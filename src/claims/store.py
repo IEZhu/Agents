@@ -11,6 +11,11 @@ same statement recorded twice lands on the same claim. The filtered state is not
 stored; it is recomputed from the verdicts on every read with the current
 parameters of ``src.claims.model``, so changing a parameter re-reads the whole
 history consistently instead of mixing two calibrations.
+
+A verdict may say how current it is (#875), in keys a version-1 line carries only
+when they were given, so a reader that predates them reads the line as before:
+``observed_at`` and ``source_date`` date its evidence, ``valid_until`` ends what it
+vouches for, and ``supersedes`` names the claim that this one replaces.
 """
 from __future__ import annotations
 
@@ -43,6 +48,13 @@ KEY = re.compile(r"[0-9a-f]{16}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 STORE_FILE = "claims.jsonl"
 STATES = ("supported", "stale", "contested", "uncertain", "refuted")
+# The dates of a verdict's evidence: when the state was read, and the date the source speaks of.
+EVIDENCE_DATES = ("observed_at", "source_date")
+# Every optional moment of a verdict, stored as UTC to the second with a ``Z``.
+MOMENTS = (*EVIDENCE_DATES, "valid_until")
+# How far past the writer's clock an evidence date may lie. A date without a time is read as
+# 00:00 UTC, so one copied from a page in a zone ahead of UTC is not yet past, and a clock runs fast.
+FUTURE_TOLERANCE_SECONDS = 86_400.0
 
 
 # The shared store error: the claims tools catch it as ClaimError, and the safe-file
@@ -121,6 +133,50 @@ def _attestation(contract_revision: object, result_sha256: object) -> dict | Non
     return {"contract_revision": contract_revision, "result_sha256": result_sha256}
 
 
+def _moment(name: str, value: object) -> float | None:
+    """An optional ISO 8601 date or time as POSIX seconds; without an offset it is UTC."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    problem = f"{name} is an ISO 8601 date or time such as 2026-12-07 or 2026-12-07T09:30:00Z; got {value!r}"
+    if not isinstance(value, str):
+        raise ClaimError("invalid_request", problem)
+    try:
+        moment = datetime.fromisoformat(value.strip())
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        seconds = float(int(moment.timestamp()))  # stored to the second
+        _iso(seconds)  # a time this platform cannot format would break every later read
+    except (ValueError, OverflowError, OSError):
+        raise ClaimError("invalid_request", problem) from None
+    return seconds
+
+
+def _supersedes(value: object, key: str, verdict: str) -> str | None:
+    """The key of the claim that a confirmed verdict replaces, or None."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    replaced = value.strip().lower() if isinstance(value, str) else value
+    if not isinstance(replaced, str) or not KEY.fullmatch(replaced):
+        raise ClaimError("invalid_request", "supersedes is the key of the replaced claim: "
+                                            "16 hexadecimal characters, as claim_lookup returns it")
+    if replaced == key:
+        raise ClaimError("invalid_request", "supersedes names this very claim; a claim cannot replace itself")
+    if verdict != "confirmed":
+        raise ClaimError("invalid_request", "supersedes goes with a confirmed verdict: "
+                                            "a refuted statement replaces nothing")
+    return replaced
+
+
+def _stored_moment(value: object) -> bool:
+    """A moment the writer could have written: its exact form, of a time this platform formats."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return _iso(_seconds(value)) == value
+    except (ValueError, OverflowError, OSError):
+        return False
+
+
 def _stored_text(value: object, limit: int) -> bool:
     """Text the writer could have written: nonblank, within ``limit``, encodable as UTF-8."""
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
@@ -153,7 +209,19 @@ def _well_formed(event: object) -> bool:
             and event.get("volatility") in model.VOLATILITY_ORDER
             and isinstance(evidence, list) and len(evidence) <= EVIDENCE_MAX_ITEMS
             and all(_stored_text(item, EVIDENCE_ITEM_MAX) for item in evidence)
-            and "attestation" in event and _well_formed_attestation(event["attestation"]))
+            and "attestation" in event and _well_formed_attestation(event["attestation"])
+            and _well_formed_actuality(event))
+
+
+def _well_formed_actuality(event: dict) -> bool:
+    """The optional keys are absent or what the writer writes; a line that only looks dated is skipped."""
+    if not all(_stored_moment(event[name]) for name in MOMENTS if name in event):
+        return False
+    if "supersedes" not in event:
+        return True
+    replaced = event["supersedes"]
+    return (isinstance(replaced, str) and bool(KEY.fullmatch(replaced)) and replaced != event["key"]
+            and event["verdict"] == "confirmed")
 
 
 def _well_formed_attestation(attestation: object) -> bool:
@@ -170,6 +238,8 @@ class Claim:
 
     key: str
     events: tuple[dict, ...]
+    # The verdict of another claim that replaces this one now (``replacements``), or None.
+    replaced_by: dict | None = None
 
     @property
     def subject(self) -> str:
@@ -181,15 +251,54 @@ class Claim:
 
     def verdicts(self) -> list[model.Verdict]:
         return [model.Verdict(at=_seconds(event["at"]), verdict=event["verdict"], level=event["level"],
-                              volatility=event["volatility"], importance=event["importance"])
+                              volatility=event["volatility"], importance=event["importance"],
+                              evidence_at=_evidence_at(event),
+                              valid_until=_seconds(event["valid_until"]) if "valid_until" in event else None)
                 for event in self.events]
 
     def assess(self, now: float) -> model.Assessment:
         return model.assess(self.verdicts(), now)
 
 
+def _evidence_at(event: dict) -> float | None:
+    """The moment a verdict's evidence speaks of: the earlier of the dates it gave, if any."""
+    given = [_seconds(event[name]) for name in EVIDENCE_DATES if name in event]
+    return min(given) if given else None
+
+
+def replacements(events: list[dict]) -> dict[str, dict]:
+    """For each replaced claim's key, the verdict that replaces it now, in the store's order.
+
+    A claim is replaced while the newest verdict that names it in ``supersedes`` is newer
+    than its own newest confirmation: a later confirmation of the claim itself is direct
+    evidence that it holds again, and outranks an older pointer. Every naming verdict is a
+    confirmation of its own claim, so the claims that replace one another never form a
+    cycle and following the pointers always ends.
+    """
+    named: dict[str, tuple[int, dict]] = {}
+    confirmed: dict[str, int] = {}
+    for position, event in enumerate(events):
+        if event["verdict"] == "confirmed":
+            confirmed[event["key"]] = position
+        if "supersedes" in event:
+            named[event["supersedes"]] = (position, event)
+    return {key: event for key, (position, event) in named.items() if position > confirmed.get(key, -1)}
+
+
+def _pointer(replaced_by: dict | None) -> dict | None:
+    """What a replaced claim says about its replacement: enough to read it next."""
+    if replaced_by is None:
+        return None
+    return {"key": replaced_by["key"], "subject": replaced_by["subject"], "claim": replaced_by["claim"],
+            "at": replaced_by["at"]}
+
+
 def view(claim: Claim, assessment: model.Assessment) -> dict:
-    """The compact form of a claim's state, as both tools return it."""
+    """The compact form of a claim's state, as both tools return it.
+
+    A replaced claim is usable for nothing, whatever its own verdicts say: the reader is
+    sent to ``superseded_by`` instead of reusing a statement that another one replaced.
+    """
     return {
         "key": claim.key,
         "subject": claim.subject,
@@ -200,7 +309,7 @@ def view(claim: Claim, assessment: model.Assessment) -> dict:
         "level": assessment.level,
         "families": list(assessment.families),
         "importance": assessment.importance,
-        "usable_for": list(assessment.usable_for),
+        "usable_for": [] if claim.replaced_by is not None else list(assessment.usable_for),
         "revalidate_at": None if assessment.revalidate_at is None else _iso(assessment.revalidate_at),
         "checks": assessment.checks,
         "confirmed": assessment.confirmed,
@@ -208,13 +317,18 @@ def view(claim: Claim, assessment: model.Assessment) -> dict:
         "last_verdict": assessment.last_verdict,
         "last_checked": _iso(assessment.last_at),
         "last_surprise": round(assessment.surprise, 4),
+        "evidence_as_of": None if assessment.evidence_at is None else _iso(assessment.evidence_at),
+        "valid_until": None if assessment.valid_until is None else _iso(assessment.valid_until),
+        "expired": assessment.expired,
+        "superseded_by": _pointer(claim.replaced_by),
     }
 
 
 def history_view(claim: Claim, limit: int) -> list[dict]:
-    """The newest ``limit`` verdicts of a claim, newest first."""
-    return [{key: event[key] for key in ("id", "at", "verdict", "level", "importance", "volatility",
-                                         "evidence", "attestation")}
+    """The newest ``limit`` verdicts of a claim, newest first; an optional key it lacks reads None."""
+    return [{**{key: event[key] for key in ("id", "at", "verdict", "level", "importance", "volatility",
+                                            "evidence", "attestation")},
+             **{key: event.get(key) for key in (*MOMENTS, "supersedes")}}
             for event in reversed(claim.events[-limit:])]
 
 
@@ -251,7 +365,8 @@ class ClaimStore:
         grouped: dict[str, list[dict]] = {}
         for event in events:
             grouped.setdefault(event["key"], []).append(event)
-        return {key: Claim(key, tuple(items)) for key, items in grouped.items()}
+        replaced = replacements(events)
+        return {key: Claim(key, tuple(items), replaced.get(key)) for key, items in grouped.items()}
 
     def claims(self) -> dict[str, Claim]:
         return self._group(self._events())
@@ -266,7 +381,8 @@ class ClaimStore:
         """Claims whose subject or text contains ``query`` and whose state is ``state``.
 
         Newest verdict first; with ``state`` set, the earliest revalidation first, so
-        the list reads as a work queue.
+        the list reads as a work queue. Either way the claims that another one replaced
+        come after the rest, in the same order among themselves.
         """
         if state is not None:
             _choice("state", state, STATES)
@@ -284,6 +400,7 @@ class ClaimStore:
             matches.sort(key=lambda pair: pair[1].last_at, reverse=True)
         else:
             matches.sort(key=lambda pair: (pair[1].revalidate_at is None, pair[1].revalidate_at or 0.0))
+        matches.sort(key=lambda pair: pair[0].replaced_by is not None)  # stable: only the replaced move
         return matches
 
     # --- writing -------------------------------------------------------------------
@@ -291,8 +408,14 @@ class ClaimStore:
     def record(self, *, subject: object, claim: object, verdict: object, level: object,
                importance: object = "load_bearing", volatility: object = "normal",
                evidence: object = None, contract_revision: object = None,
-               result_sha256: object = None) -> dict:
-        """Append one verdict and return the claim's state before and after it."""
+               result_sha256: object = None, observed_at: object = None, source_date: object = None,
+               valid_until: object = None, supersedes: object = None) -> dict:
+        """Append one verdict and return the claim's state before and after it.
+
+        A refused request writes nothing, so everything is checked before the store is opened
+        for writing; the claim that ``supersedes`` names is looked for in a read of its own,
+        which is enough because the store only grows.
+        """
         subject = _text("subject", subject, SUBJECT_MAX)
         claim = _text("claim", claim, CLAIM_MAX)
         verdict = _choice("verdict", verdict, model.VERDICTS)
@@ -305,12 +428,17 @@ class ClaimStore:
         evidence = _evidence(evidence)
         attestation = _attestation(contract_revision, result_sha256)
         key = claim_key(subject, claim)
+        actuality = self._actuality(observed_at, source_date, valid_until)
+        replaced = self._replaced(_supersedes(supersedes, key, verdict))
+        if replaced is not None:
+            actuality["supersedes"] = replaced.key
         with safe_store.store_directory(self.root, self.DIRECTORY, create=True, private=True) as directory, \
                 safe_store.store_file(directory, STORE_FILE, os.O_RDWR | os.O_CREAT | os.O_APPEND, "r+b",
                                       private=True) as handle, \
                 safe_store.exclusive(handle, self.path):
             handle.seek(0)
-            existing = self._group(self._parse(handle.read(MAX_STORE_BYTES + 1))).get(key)
+            stored = self._parse(handle.read(MAX_STORE_BYTES + 1))
+            existing = self._group(stored).get(key)
             # Never earlier than the newest verdict, so the filter's time only moves forward.
             now = self.clock()
             if existing is not None:
@@ -319,12 +447,13 @@ class ClaimStore:
             event = {"v": FORMAT_VERSION, "id": uuid.uuid4().hex[:12], "key": key, "at": _iso(now),
                      "subject": subject, "claim": claim, "verdict": verdict, "level": level,
                      "importance": importance, "volatility": volatility, "evidence": evidence,
-                     "attestation": attestation}
+                     "attestation": attestation, **actuality}
             line = (json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
             safe_store.append_line(handle, line, MAX_STORE_BYTES, self.path)
-            updated = Claim(key, (existing.events if existing else ()) + (event,))
+            updated = Claim(key, (existing.events if existing else ()) + (event,),
+                            replacements([*stored, event]).get(key))
         after = updated.assess(_seconds(event["at"]))
-        return {
+        result = {
             "status": "recorded",
             "event_id": event["id"],
             "contradiction": after.contested,
@@ -333,3 +462,36 @@ class ClaimStore:
                                                      "confidence": round(before.confidence, 3)},
             "claim": view(updated, after),
         }
+        if replaced is not None:
+            result["replaced"] = {"key": replaced.key, "subject": replaced.subject, "claim": replaced.text}
+        return result
+
+    def _actuality(self, observed_at: object, source_date: object, valid_until: object) -> dict:
+        """The optional moments of a verdict as the line stores them, checked against the clock."""
+        now = self.clock()
+        stored = {}
+        for name, value in (("observed_at", observed_at), ("source_date", source_date)):
+            seconds = _moment(name, value)
+            if seconds is None:
+                continue
+            if seconds > now + FUTURE_TOLERANCE_SECONDS:
+                raise ClaimError("invalid_request", f"{name} {_iso(seconds)} is in the future; "
+                                                    "it dates evidence that was already read")
+            stored[name] = _iso(seconds)
+        seconds = _moment("valid_until", valid_until)
+        if seconds is not None:
+            if seconds <= now:
+                raise ClaimError("invalid_request", f"valid_until {_iso(seconds)} is not in the future "
+                                                    "(a date alone is 00:00 UTC of that day); "
+                                                    "record what holds now")
+            stored["valid_until"] = _iso(seconds)
+        return stored
+
+    def _replaced(self, key: str | None) -> Claim | None:
+        """The stored claim that ``supersedes`` names; one the store does not hold is refused."""
+        if key is None:
+            return None
+        found = self.claims().get(key)
+        if found is None:
+            raise ClaimError("invalid_request", f"supersedes names no claim in this store: {key}")
+        return found

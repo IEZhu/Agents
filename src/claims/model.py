@@ -18,6 +18,8 @@ Markov model:
   split of time: two predicts of seven days equal one of fourteen;
 * update: a verdict multiplies every combination by ``b`` when it agrees with its
   family's reading and by ``1 - b`` when it does not, then the belief is normalised.
+  A verdict whose evidence is older than the verdict reads with a smaller ``b``
+  (``evidence_accuracy``): it keeps its place in time, and only its weight changes.
 
 It is exact under its model. Two consequences are the point of it:
 
@@ -167,15 +169,34 @@ def predict(belief: dict[Cell, float], days: float, rate: float) -> dict[Cell, f
     return carried
 
 
-def _likelihood(cell: Cell, confirmed: bool, level: str) -> float:
-    route = ROUTES[level]
-    reading = cell[1 + FAMILY_ORDER.index(route.family)]
-    return route.accuracy if (reading == 1) == confirmed else 1.0 - route.accuracy
+def evidence_accuracy(level: str, evidence_days: float, rate: float) -> float:
+    """A route's accuracy ``b`` for a verdict whose evidence is ``evidence_days`` old.
+
+    The evidence read the claim as it was then, and the claim has switched since at
+    ``rate`` per day, so as a reading of the claim now it relaxes towards a coin flip
+    the way an unchecked confidence does (``aged``). For a claim's first verdict that
+    is exact: its confidence is the one the same verdict would have had if it had been
+    recorded when its evidence was read. After other verdicts it is an approximation
+    that never counts old evidence as fresh and never moves the filter's time back,
+    which exact smoothing could not do without recomputing the history.
+    """
+    return aged(ROUTES[level].accuracy, evidence_days, rate)
 
 
-def update(belief: dict[Cell, float], confirmed: bool, level: str) -> tuple[dict[Cell, float], float]:
-    """Fold in one verdict: the new belief and the verdict's predictive probability."""
-    weighted = {cell: weight * _likelihood(cell, confirmed, level) for cell, weight in belief.items()}
+def _likelihood(cell: Cell, confirmed: bool, level: str, accuracy: float) -> float:
+    reading = cell[1 + FAMILY_ORDER.index(ROUTES[level].family)]
+    return accuracy if (reading == 1) == confirmed else 1.0 - accuracy
+
+
+def update(belief: dict[Cell, float], confirmed: bool, level: str, evidence_days: float = 0.0,
+           rate: float = 0.0) -> tuple[dict[Cell, float], float]:
+    """Fold in one verdict: the new belief and the verdict's predictive probability.
+
+    ``evidence_days`` is how long before the verdict its evidence was read, and ``rate``
+    the claim's volatility then; together they discount the route (``evidence_accuracy``).
+    """
+    accuracy = evidence_accuracy(level, evidence_days, rate)
+    weighted = {cell: weight * _likelihood(cell, confirmed, level, accuracy) for cell, weight in belief.items()}
     evidence = sum(weighted.values())
     return {cell: weight / evidence for cell, weight in weighted.items()}, evidence
 
@@ -206,6 +227,18 @@ class Verdict:
     level: str
     volatility: str
     importance: str
+    # The moment the evidence speaks of, when the verdict gave one; the verdict is
+    # discounted for the time from it to ``at``.
+    evidence_at: float | None = None
+    # The moment after which the verdict no longer vouches for the claim.
+    valid_until: float | None = None
+
+    @property
+    def evidence_days(self) -> float:
+        """Days from the evidence to the verdict; 0 without a date or with one that is not earlier."""
+        if self.evidence_at is None:
+            return 0.0
+        return max(0.0, self.at - self.evidence_at) / SECONDS_PER_DAY
 
 
 @dataclass(frozen=True)
@@ -228,6 +261,11 @@ class Assessment:
     last_verdict: str
     last_at: float
     as_of: float
+    # Of the newest verdict: the moment its evidence speaks of, the end of its validity,
+    # and whether ``as_of`` is at or past that end.
+    evidence_at: float | None = None
+    valid_until: float | None = None
+    expired: bool = False
 
 
 def _at_least(level: str | None, needed: str) -> bool:
@@ -252,7 +290,8 @@ def assess(verdicts: list[Verdict], now: float) -> Assessment:
         belief = predict(belief, (verdict.at - at) / SECONDS_PER_DAY, VOLATILITY[volatility])
         at = max(at, verdict.at)
         agrees = verdict.verdict == "confirmed"
-        belief, predictive = update(belief, agrees, verdict.level)
+        belief, predictive = update(belief, agrees, verdict.level, verdict.evidence_days,
+                                    VOLATILITY[verdict.volatility])
         contested = predictive < SURPRISE
         volatility = verdict.volatility
         if IMPORTANCE_ORDER.index(verdict.importance) > IMPORTANCE_ORDER.index(importance):
@@ -292,8 +331,18 @@ def assess(verdicts: list[Verdict], now: float) -> Assessment:
         days = days_until_below(settled, need.confidence, rate)
         revalidate_at = None if days is None else at + days * SECONDS_PER_DAY
     last = verdicts[-1]
+    # The newest verdict's own end of validity: from then on nothing vouches for the claim, so it
+    # is due, usable for nothing and no longer decided, whatever the filter's confidence says.
+    expired = last.valid_until is not None and now >= last.valid_until
+    if last.valid_until is not None:
+        revalidate_at = last.valid_until if revalidate_at is None else min(revalidate_at, last.valid_until)
+    if expired:
+        usable = ()
+        if state in ("supported", "refuted"):
+            state = "stale"
     return Assessment(confidence=confidence, settled=settled, state=state, level=level,
                       families=tuple(families), importance=importance, usable_for=usable,
                       revalidate_at=revalidate_at, contested=contested, surprise=predictive,
                       checks=len(verdicts), confirmed=confirmed, refuted=refuted,
-                      last_verdict=last.verdict, last_at=last.at, as_of=now)
+                      last_verdict=last.verdict, last_at=last.at, as_of=now,
+                      evidence_at=last.evidence_at, valid_until=last.valid_until, expired=expired)

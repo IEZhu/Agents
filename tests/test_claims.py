@@ -9,7 +9,7 @@ import pytest
 
 import src.server as server
 from src.claims import model
-from src.claims.store import (CLAIM_MAX, EVIDENCE_MAX_ITEMS, ClaimError, ClaimStore, claim_key, normalize)
+from src.claims.store import (CLAIM_MAX, EVIDENCE_MAX_ITEMS, ClaimError, ClaimStore, claim_key, normalize, view)
 from src.engine import config as engine_config
 from src.estimation.kalman import SECONDS_PER_DAY
 
@@ -240,6 +240,15 @@ def test_assess_needs_a_verdict():
     ({"evidence": ["e"] * (EVIDENCE_MAX_ITEMS + 1)}, "evidence"),
     ({"evidence": [""]}, "evidence"),
     ({"contract_revision": "abc"}, "contract_revision"),
+    ({"observed_at": "yesterday"}, "observed_at"),
+    ({"source_date": 20261207}, "source_date"),
+    ({"observed_at": "2030-01-01"}, "in the future"),
+    ({"valid_until": "2020-01-01"}, "not in the future"),
+    ({"valid_until": "soon"}, "valid_until"),
+    ({"supersedes": "xyz"}, "supersedes"),
+    ({"supersedes": "0" * 16}, "names no claim"),
+    ({"supersedes": claim_key("src/result_size.py", "INLINE_LIMIT is 50000")}, "replace itself"),
+    ({"supersedes": "0" * 16, "verdict": "refuted"}, "confirmed verdict"),
 ])
 def test_bad_requests_are_refused_and_nothing_is_written(store, change, fragment):
     with pytest.raises(ClaimError, match=fragment) as raised:
@@ -536,3 +545,294 @@ async def test_a_listing_stays_under_the_result_limit(served):
     assert payload["total"] == 25
     assert len(payload["claims"]) + payload.get("omitted", 0) == 20
     assert server.shown_size(server.to_json(payload)) <= server.CLAIM_RESULT_BUDGET
+
+
+# --- actuality: evidence dates, an end of validity and replacement (#875) ------------------------------
+
+# Every key of a version-1 line before #875. A reader of that time requires exactly these and looks
+# at no other key, which is why a line with the newer optional keys still reads there.
+VERSION_1_KEYS = {"v", "id", "key", "at", "subject", "claim", "verdict", "level", "importance", "volatility",
+                  "evidence", "attestation"}
+ACTUALITY_KEYS = {"observed_at", "source_date", "valid_until", "supersedes"}
+
+
+def iso(seconds):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def lines(store):
+    return [json.loads(line) for line in store.path.read_text(encoding="utf-8").splitlines()]
+
+
+def dated(at, evidence_at=None, verdict="confirmed", level="V2", volatility="normal", valid_until=None):
+    return model.Verdict(at, verdict, level, volatility, "routine", evidence_at=evidence_at,
+                         valid_until=valid_until)
+
+
+@pytest.mark.parametrize("volatility", model.VOLATILITY_ORDER)
+def test_a_first_verdict_with_earlier_evidence_ages_from_it(volatility):
+    # Recorded now about evidence read 30 days ago: the same confidence, at any later moment, as the
+    # same verdict recorded when its evidence was read.
+    late = [dated(START, evidence_at=START - 30 * DAY, volatility=volatility)]
+    on_time = [dated(START - 30 * DAY, volatility=volatility)]
+    undated = [dated(START, volatility=volatility)]
+    for now in (START, START + 10 * DAY, START + 300 * DAY):
+        assert model.assess(late, now).confidence == pytest.approx(model.assess(on_time, now).confidence, abs=1e-12)
+    assert model.assess(late, START).confidence < model.assess(undated, START).confidence
+    assert model.assess(late, START).last_at == START  # the verdict keeps its own time
+
+
+def test_older_evidence_brings_the_due_date_forward():
+    fresh = model.assess([dated(START)], START)
+    week_old = model.assess([dated(START, evidence_at=START - 7 * DAY)], START)
+    assert START < week_old.revalidate_at < fresh.revalidate_at
+    assert week_old.revalidate_at == pytest.approx(fresh.revalidate_at - 7 * DAY)
+    assert week_old.evidence_at == START - 7 * DAY and fresh.evidence_at is None
+
+
+def test_evidence_dated_at_or_after_its_verdict_is_not_discounted():
+    undated = model.assess([dated(START)], START)
+    for evidence_at in (START, START + DAY):
+        assert model.assess([dated(START, evidence_at=evidence_at)], START).confidence == undated.confidence
+
+
+def test_old_evidence_is_weak_evidence_not_a_contradiction():
+    confirmed = [dated(START, level="V3"), dated(START, level="V4")]
+    fresh_refutation = model.assess([*confirmed, dated(START + DAY, verdict="refuted")], START + DAY)
+    old_refutation = model.assess([*confirmed, dated(START + DAY, evidence_at=START - 400 * DAY,
+                                                     verdict="refuted")], START + DAY)
+    before = model.assess(confirmed, START + DAY)
+    assert fresh_refutation.contested and not old_refutation.contested
+    assert old_refutation.confidence == pytest.approx(before.confidence, abs=1e-2)
+    # The older the evidence, the less the verdict moves the claim.
+    moves = [before.confidence - model.assess([*confirmed, dated(START + DAY, evidence_at=START + DAY - days * DAY,
+                                                                verdict="refuted", level="V4")],
+                                              START + DAY).confidence for days in (0, 5, 50, 500)]
+    assert moves == sorted(moves, reverse=True) and moves[0] > moves[-1] > -1e-9
+
+
+def test_dated_evidence_keeps_the_family_cap():
+    verdicts = [dated(START, evidence_at=START - index * DAY, level="V3") for index in range(12)]
+    assert model.assess(verdicts, START).confidence <= model.FAMILIES["model"] + 1e-9
+
+
+def test_a_verdict_past_its_valid_until_is_stale_and_usable_for_nothing():
+    until = START + 3 * DAY
+    plain = [dated(START)]
+    limited = [dated(START, valid_until=until)]
+    before, after = model.assess(limited, until - 1), model.assess(limited, until)
+    assert before.state == "supported" and before.usable_for == ("routine", "load_bearing") and not before.expired
+    assert before.revalidate_at == until < model.assess(plain, START).revalidate_at
+    assert after.state == "stale" and after.usable_for == () and after.expired
+    assert after.confidence == model.assess(plain, until).confidence  # the filter's number does not jump
+    assert model.assess([dated(START, verdict="refuted", valid_until=until)], until).state == "stale"
+    # A due date that comes first stays, and a newer verdict without an end lifts the earlier one.
+    far = model.assess([dated(START, valid_until=START + 10_000 * DAY)], START)
+    assert far.revalidate_at == model.assess(plain, START).revalidate_at
+    renewed = model.assess([*limited, dated(START + DAY)], until + DAY)
+    assert renewed.state == "supported" and not renewed.expired and renewed.valid_until is None
+
+
+def test_a_contested_claim_stays_contested_past_its_valid_until():
+    verdicts = [dated(START, level="V3"), dated(START, level="V4"),
+                dated(START + DAY, verdict="refuted", valid_until=START + 2 * DAY)]
+    late = model.assess(verdicts, START + 5 * DAY)
+    assert late.state == "contested" and late.expired and late.usable_for == ()
+
+
+def test_a_line_carries_the_new_keys_only_when_they_were_given(store, clock):
+    record(store)
+    first = record(store, subject="a", claim="old")["claim"]["key"]
+    record(store, subject="a", claim="new", observed_at="2026-12-07T12:00:00+03:00", source_date="2026-12-01",
+           valid_until=iso(clock() + 5 * DAY), supersedes=first.upper())
+    plain, _, full = lines(store)
+    assert set(plain) == VERSION_1_KEYS
+    assert set(full) == VERSION_1_KEYS | ACTUALITY_KEYS and full["v"] == 1
+    # Stored as UTC to the second: an offset is converted, a date alone is the start of its day.
+    assert full["observed_at"] == "2026-12-07T09:00:00Z" and full["source_date"] == "2026-12-01T00:00:00Z"
+    assert full["valid_until"] == iso(clock() + 5 * DAY) and full["supersedes"] == first
+
+
+def test_blank_actuality_arguments_are_absent(store):
+    record(store, observed_at=" ", source_date="", valid_until=None, supersedes="  ")
+    assert set(lines(store)[0]) == VERSION_1_KEYS
+
+
+def test_a_version_1_reader_reads_lines_with_keys_it_does_not_know(store, clock):
+    # The reader checks the keys it knows and ignores the rest: that is what lets the reader of
+    # before #875 read these lines, and this reader the lines of a later one.
+    old = record(store, subject="a", claim="old")["claim"]["key"]
+    key = record(store, subject="a", claim="new", observed_at=iso(clock() - DAY), supersedes=old)["claim"]["key"]
+    [event] = store.get(key).events
+    assert VERSION_1_KEYS <= set(event) and event["v"] == 1
+    with store.path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({**event, "id": "later", "a_key_of_a_later_version": {"any": "shape"}}) + "\n")
+    assert [stored["id"] for stored in store.get(key).events] == [event["id"], "later"]
+
+
+def test_at_stays_monotonic_when_the_evidence_is_older(store, clock):
+    first = record(store, observed_at=iso(clock() - 10 * DAY))
+    assert first["claim"]["last_checked"] == iso(clock()) and first["claim"]["evidence_as_of"] == iso(clock() - 10 * DAY)
+    clock.advance(1)
+    record(store, verdict="refuted", level="V1", source_date=iso(clock() - 400 * DAY))
+    clock.advance(-5)  # the clock steps back: the next verdict still does not go before the last
+    third = record(store, observed_at=iso(clock() - 30 * DAY))
+    stored = [event["at"] for event in lines(store)]
+    assert stored == sorted(stored) == [iso(START), iso(START + DAY), iso(START + DAY)]
+    assert third["claim"]["checks"] == 3 and third["claim"]["last_verdict"] == "confirmed"
+    # The history is read in the order it was written, whatever the evidence dates say.
+    found = store.get(first["claim"]["key"])
+    assert [verdict.verdict for verdict in found.verdicts()] == ["confirmed", "refuted", "confirmed"]
+
+
+def test_a_dated_verdict_counts_for_less_in_the_store(store, clock):
+    fresh = record(store, subject="a", claim="fresh")["claim"]
+    old = record(store, subject="a", claim="old", observed_at=iso(clock() - 14 * DAY))["claim"]
+    both = record(store, subject="a", claim="both", observed_at=iso(clock() - DAY),
+                  source_date=iso(clock() - 14 * DAY))["claim"]
+    # Two weeks on a claim of normal volatility: still decided, no longer enough for load-bearing reuse.
+    assert fresh["usable_for"] == ["routine", "load_bearing"] and old["usable_for"] == ["routine"]
+    assert old["confidence"] == pytest.approx(model.aged(model.route_accuracy("V2"), 14, model.VOLATILITY["normal"]),
+                                              abs=1e-4)
+    # The verdict ages from the earlier of the two dates.
+    assert both["confidence"] == old["confidence"] and both["evidence_as_of"] == iso(clock() - 14 * DAY)
+    ancient = record(store, subject="a", claim="ancient", source_date=iso(clock() - 400 * DAY))["claim"]
+    assert ancient["state"] == "uncertain" and ancient["usable_for"] == []
+    assert fresh["evidence_as_of"] is None and fresh["valid_until"] is None and fresh["expired"] is False
+    assert fresh["superseded_by"] is None
+
+
+def test_an_evidence_date_just_ahead_of_the_clock_is_taken(store, clock):
+    # A date copied from a page in a zone ahead of UTC is not yet past; it earns no discount.
+    claim = record(store, source_date=iso(clock() + 0.5 * DAY))["claim"]
+    assert claim["confidence"] == pytest.approx(model.route_accuracy("V2"), abs=1e-4)
+
+
+def test_the_store_reads_a_claim_past_its_valid_until_as_stale(store, clock):
+    claim = record(store, valid_until=iso(clock() + 2 * DAY))["claim"]
+    assert claim["state"] == "supported" and claim["revalidate_at"] == claim["valid_until"] == iso(clock() + 2 * DAY)
+    clock.advance(3)
+    [(found, assessment)] = store.search(state="stale")
+    assert found.key == claim["key"] and assessment.expired and assessment.usable_for == ()
+
+
+def test_a_replaced_claim_points_to_its_replacement_and_is_usable_for_nothing(store, clock):
+    old = record(store, subject="limits", claim="INLINE_LIMIT is 50000")["claim"]
+    assert old["usable_for"] == ["routine", "load_bearing"] and old["superseded_by"] is None
+    clock.advance(1)
+    result = record(store, subject="limits", claim="INLINE_LIMIT is 60000", supersedes=old["key"])
+    new = result["claim"]
+    assert result["replaced"] == {"key": old["key"], "subject": "limits", "claim": "INLINE_LIMIT is 50000"}
+    assert new["superseded_by"] is None and new["usable_for"] == ["routine", "load_bearing"]
+    found = store.get(old["key"])
+    seen = view(found, found.assess(clock()))
+    # Its own verdicts still say supported; the pointer, not the filter, takes it out of reuse.
+    assert seen["state"] == "supported" and seen["usable_for"] == []
+    assert seen["superseded_by"] == {"key": new["key"], "subject": "limits", "claim": "INLINE_LIMIT is 60000",
+                                     "at": iso(clock())}
+    assert "replaced" not in record(store, subject="other", claim="unrelated")
+
+
+def test_replaced_claims_are_listed_after_the_rest(store, clock):
+    keys = {}
+    for name in ("first", "second", "third"):
+        keys[name] = record(store, subject=name, claim="holds")["claim"]["key"]
+        clock.advance(1)
+    record(store, subject="fourth", claim="holds", supersedes=keys["third"])
+    assert [claim.subject for claim, _ in store.search()] == ["fourth", "second", "first", "third"]
+    clock.advance(400)
+    queue = [claim.subject for claim, _ in store.search(state="stale")]
+    assert queue == ["first", "second", "fourth", "third"]
+
+
+def test_a_later_confirmation_of_the_replaced_claim_lifts_the_pointer(store, clock):
+    old = record(store, subject="s", claim="old")["claim"]["key"]
+    new = record(store, subject="s", claim="new", supersedes=old)["claim"]["key"]
+    clock.advance(1)
+    # A refutation of the replaced claim changes nothing about the pointer.
+    assert record(store, subject="s", claim="old", verdict="refuted")["claim"]["superseded_by"]["key"] == new
+    # It was confirmed again: direct evidence that it holds outranks the older pointer.
+    assert record(store, subject="s", claim="old")["claim"]["superseded_by"] is None
+    assert store.get(old).replaced_by is None and store.get(new).replaced_by is None
+    # And replacing back is one verdict: the old claim is current, the new one points to it.
+    record(store, subject="s", claim="new", supersedes=old)
+    clock.advance(1)
+    record(store, subject="s", claim="old", supersedes=new)
+    assert store.get(old).replaced_by is None and store.get(new).replaced_by["key"] == old
+
+
+def test_the_newest_naming_verdict_is_the_pointer_and_a_chain_is_followed_one_step_at_a_time(store, clock):
+    first = record(store, subject="s", claim="one")["claim"]["key"]
+    second = record(store, subject="s", claim="two", supersedes=first)["claim"]["key"]
+    third = record(store, subject="s", claim="three", supersedes=second)["claim"]["key"]
+    record(store, subject="s", claim="three", supersedes=first)  # one claim may replace several
+    assert store.get(first).replaced_by["key"] == third and store.get(second).replaced_by["key"] == third
+    assert store.get(third).replaced_by is None
+
+
+def test_lines_with_optional_keys_the_writer_would_not_write_are_skipped(store, clock):
+    old = record(store, subject="a", claim="old")["claim"]["key"]
+    key = record(store, subject="a", claim="new", observed_at=iso(clock() - DAY),
+                 valid_until=iso(clock() + DAY), supersedes=old)["claim"]["key"]
+    good = lines(store)[1]
+    refuted = {**good, "verdict": "refuted"}
+    broken = [{**good, "observed_at": "yesterday"}, {**good, "observed_at": "2026-12-07"},
+              {**good, "source_date": None}, {**good, "valid_until": 1_800_000_000},
+              {**good, "valid_until": good["valid_until"][:-1] + "+00:00"},
+              {**good, "supersedes": "nope"}, {**good, "supersedes": good["key"]},
+              {**good, "supersedes": old + "\n"}, {**good, "supersedes": None}, refuted]
+    with store.path.open("a", encoding="utf-8") as handle:
+        for event in broken:
+            handle.write(json.dumps(event) + "\n")
+    assert len(store.get(key).events) == 1 and len(store.claims()) == 2
+    # The same lines without the offending key are verdicts like any other.
+    with store.path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({key_: value for key_, value in refuted.items() if key_ != "supersedes"}) + "\n")
+    assert len(store.get(key).events) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_tools_take_and_show_the_actuality_arguments(served):
+    old = json.loads(await server.claim_record(subject="svc", claim="X does not clear Y", verdict="confirmed",
+                                               level="V2"))["claim"]["key"]
+    recorded = json.loads(await server.claim_record(
+        subject="svc", claim="X clears Y after a delay", verdict="confirmed", level="V2",
+        observed_at="2026-12-15T13:24:36Z", source_date="2026-12-15", valid_until="2999-01-01",
+        supersedes=old.upper(), volatility="volatile"))
+    assert recorded["status"] == "recorded" and recorded["replaced"]["key"] == old
+    new = recorded["claim"]
+    assert new["evidence_as_of"] == "2026-12-15T00:00:00Z" and new["valid_until"] == "2999-01-01T00:00:00Z"
+    found = json.loads(await server.claim_lookup(key=new["key"]))
+    assert found["verdicts"][0] == {**found["verdicts"][0], "observed_at": "2026-12-15T13:24:36Z",
+                                    "source_date": "2026-12-15T00:00:00Z",
+                                    "valid_until": "2999-01-01T00:00:00Z", "supersedes": old}
+    replaced = json.loads(await server.claim_lookup(key=old))
+    assert replaced["claims"][0]["superseded_by"]["key"] == new["key"]
+    assert replaced["claims"][0]["usable_for"] == []
+    assert replaced["verdicts"][0] == {**replaced["verdicts"][0], "observed_at": None, "source_date": None,
+                                       "valid_until": None, "supersedes": None}
+    listing = json.loads(await server.claim_lookup(query="svc"))
+    assert [claim["key"] for claim in listing["claims"]] == [new["key"], old]
+    refused = json.loads(await server.claim_record(subject="svc", claim="Z", verdict="confirmed", level="V2",
+                                                   supersedes="f" * 16))
+    assert refused["status"] == "error" and refused["code"] == "invalid_request"
+
+
+@pytest.mark.asyncio
+async def test_the_claim_tool_descriptions_fit_claude_codes_limit_and_state_the_conventions():
+    """The bound of tests/test_read_history_size.py: Claude Code cuts a description at 2,048 characters."""
+    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+    for name in ("claim_record", "claim_lookup"):
+        description = tools[name].description
+        stripped_indent = 4 * description.count("\n") if sys.version_info >= (3, 13) else 0
+        assert len(description) + stripped_indent < 2_048, name
+    record_tool = tools["claim_record"]
+    flat = " ".join(record_tool.description.split())
+    assert "A state read right after changing it is a reading, not a rule" in flat
+    assert "``volatility: volatile``, or read again before generalising" in flat
+    evidence = " ".join(record_tool.inputSchema["properties"]["evidence"]["description"].split())
+    assert ('<source> | as_of=<date or unknown> (<kind>, <from>) | fetched=<UTC> via <route> | rev=<revision> | '
+            '"<quote>"') in evidence
+    assert ACTUALITY_KEYS <= set(record_tool.inputSchema["properties"])
+    assert "superseded_by" in tools["claim_lookup"].description

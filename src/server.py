@@ -2712,10 +2712,25 @@ async def claim_record(
                            "volatile (days).") = None,
     evidence: ta.whole_str_list("Optional references the check rests on, at most 10, each at most 500 "
                                 "characters: a file:line, a command and its output, a URL. A plain string "
-                                "is one item.") = None,
+                                "is one item. Write each as one line: <source> | as_of=<date or unknown> "
+                                "(<kind>, <from>) | fetched=<UTC> via <route> | rev=<revision> | "
+                                "\"<quote>\". as_of is the date the content speaks of, with what kind "
+                                "of date it is (published, modified, observed) and where it was read; "
+                                "fetched is when and how you read it; rev its commit or version; the "
+                                "quote the words that carry the claim.") = None,
     contract_revision: ta.opt_str("Optional contract_revision of the validated worker result the "
                                   "verdict comes from.") = None,
     result_sha256: ta.opt_str("Optional result_sha256 that validate_subagent_result returned for it.") = None,
+    observed_at: ta.opt_str("Optional: when the state was read, if that was before now. An ISO 8601 date "
+                            "or time, UTC unless it carries an offset, e.g. 2026-12-15T13:24:36Z.") = None,
+    source_date: ta.opt_str("Optional: the date the source itself speaks of, when it is older than the "
+                            "reading: a page's published or modified date, a release date. Same format. "
+                            "The verdict counts for less the older the earlier of the two dates is.") = None,
+    valid_until: ta.opt_str("Optional: the moment, in the future, after which this verdict no longer "
+                            "vouches for the claim: an expiry, an end date. Same format. From then the "
+                            "claim reads stale and is usable for nothing.") = None,
+    supersedes: ta.opt_str("Optional key of the claim this one replaces, as claim_lookup returns it; "
+                           "with a confirmed verdict only. The replaced claim stays readable.") = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> str:
@@ -2733,6 +2748,11 @@ async def claim_record(
     ``contested`` until a later verdict is not surprising. That is a reason to validate
     again, not a ruling on which verdict is right.
 
+    Date older evidence with ``observed_at`` or ``source_date``: it then counts for less.
+    A state read right after changing it is a reading, not a rule: record it with its
+    time and ``volatility: volatile``, or read again before generalising. ``supersedes``
+    names the claim this one replaces: claim_lookup then points from that one here.
+
     The store is append-only and local to the workspace (``data/claims/claims.jsonl``).
     It is for the parent session: give a worker a stored fact only as a pinned artifact.
     A ``workspace`` argument outside the registered root is refused with
@@ -2741,7 +2761,7 @@ async def claim_record(
 
     Returns JSON: {status: recorded, event_id, contradiction, predictive (the verdict's
     probability before it arrived), previous: {state, confidence} | null, claim,
-    workspace}. ``claim`` is the state claim_lookup returns.
+    replaced?, workspace}. ``claim`` is the state claim_lookup returns.
     Errors: {status: error, code (invalid_request, store_full, unsafe_store, workspace,
     workspace_mismatch), error}.
     """
@@ -2753,7 +2773,9 @@ async def claim_record(
             subject=subject, claim=claim, verdict=verdict, level=level,
             importance=(importance or "load_bearing").strip(), volatility=(volatility or "normal").strip(),
             evidence=evidence, contract_revision=(contract_revision or "").strip() or None,
-            result_sha256=(result_sha256 or "").strip() or None))
+            result_sha256=(result_sha256 or "").strip() or None,
+            observed_at=observed_at, source_date=source_date, valid_until=valid_until,
+            supersedes=supersedes))
         result.update(workspace_report)
         debug_log("claim_record", "res", {"key": result["claim"]["key"], "state": result["claim"]["state"],
                                           "contradiction": result["contradiction"]})
@@ -2805,10 +2827,12 @@ async def claim_lookup(
     confidence_at_last_check, level (the strongest confirming level since the last
     refutation), families (of those confirmations), importance (the highest it was
     recorded for), usable_for, revalidate_at, checks, confirmed, refuted, last_verdict,
-    last_checked, last_surprise (the last verdict's predictive probability)}. States:
-    supported (confidence at least 0.75), refuted (at most 0.25), stale (decided at
-    its last check, and time alone moved it back), contested (the last verdict was a
-    contradiction), uncertain.
+    last_checked, last_surprise (the last verdict's predictive probability),
+    evidence_as_of (the date its last evidence speaks of), valid_until, expired,
+    superseded_by}. States: supported (confidence at least 0.75), refuted (at most 0.25),
+    stale (decided at its last check, and time or valid_until moved it back), contested
+    (the last verdict was a contradiction), uncertain. A claim with ``superseded_by``
+    {key, subject, claim, at} was replaced: listed last, usable for nothing; read that one.
 
     Returns JSON: {mode (claim or listing), total, claims, verdicts? (claim mode, newest
     first), omitted?, workspace}. Errors: {status: error, code (invalid_request, unsafe_store,
