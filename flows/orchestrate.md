@@ -22,11 +22,15 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    each node in it, call `get_subagent_context` with `task_id`, `workmap_node` and, when
    the stage builds on earlier ones, `workmap_inputs`; rate `complexity`. Launch the worker
    in the background with the receipt's `launch` text and `execution.spawn` arguments, and
-   keep working. Before preparing a stage, look at the nodes it depends on: each
-   `load_bearing` or `critical` one that is `validated` below V3 needs its spot check
-   (step 6) reported first. The map keeps no trace of that check, so when you resume a
-   task, or no longer hold a node's spot-check report, check it again before you launch:
-   the same result gives the same sample.
+   keep working. Before preparing a stage, read each node it depends on that the view
+   shows `validated` below V3 with `workmap_view(task_id, node=<id>)`, whose record gives
+   its risk: a `load_bearing` or `critical` one needs the spot check that step 6 calls
+   for to have passed, with no miss and at least half of the sample checkable. After a
+   miss, or a check that does not settle the node, prepare the stage only once a new
+   attempt passes the check or a verifier makes the node `verified`. The map keeps no
+   trace of a spot check, so when you resume a task, or no longer hold a node's
+   spot-check report, check it again before you launch: the same result gives the same
+   sample.
 3. **Read the node, not the result.** A bound worker submits its result with
    `workmap_submit` and hands back one line: `submitted <task>/<node> <sha> <status>`, or
    `not recorded <task>/<node> <code>` when the map refused a valid result for good
