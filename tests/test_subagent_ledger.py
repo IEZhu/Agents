@@ -255,3 +255,18 @@ def test_the_default_is_one_constant_and_it_is_on(worker_tree, ledger, monkeypat
         for default in (False, True):  # a set value wins over either default
             monkeypatch.setattr(subagent_ledger, "ENABLED_BY_DEFAULT", default)
             assert subagent_ledger.enabled() is expected, (value, default)
+
+
+def test_the_reliability_plan_names_the_switch_that_turns_the_ledger_off():
+    """#1048: the ledger is on by default (#893), so the privacy shape the plan keeps names the
+    switch that turns it off and no longer calls the ledger opt-in."""
+    assert subagent_ledger.ENABLED_BY_DEFAULT is True
+    plan = (Path(__file__).resolve().parents[1] / "docs" / "delegation-reliability-plan.md").read_text(
+        encoding="utf-8")
+    [shape] = [" ".join(paragraph.split()) for paragraph in plan.split("\n\n")
+               if paragraph.lstrip().startswith("Keep the current privacy shape")]
+    assert "opt-in" not in shape
+    assert "on by default" in shape and "`AGENTS_SUBAGENT_LEDGER=0`" in shape
+    # What the default did not change stays as it was.
+    for kept in ("hashed task IDs", "never task text", "a write failure that never fails a tool call"):
+        assert kept in shape, kept

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from src.workmap.store import (SETTLED, EdgeIndex, WorkMap, WorkmapError, is_ready, is_stale, required_level,
-                                settled)
+                                settled, usage_spent)
 
 DEFAULT_BUDGET = 3_000
 MIN_BUDGET = 500
@@ -149,6 +149,10 @@ USAGE_LABELS = (("responses", "responses"), ("input_tokens", "input tokens"), ("
                 ("tool_calls", "tool calls"))
 
 
+# What a node record says once its map's usage records have spent their budget (``usage_spent``).
+USAGE_FULL = "usage records: full, so this map keeps no further counters"
+
+
 def _usage(entry: dict) -> str:
     """One attempt's usage entry on one line: its counters, then the submission they came with."""
     counters = entry["counters"]
@@ -206,6 +210,8 @@ def render_node(workmap: WorkMap, node_id: str) -> str:
     if invalid:  # in any status: it says why a node went to needs_attention
         codes = list(dict.fromkeys(workmap.invalid_codes.get(contract, [])))
         lines.append(f"invalid submissions: {invalid}" + (f" (codes {', '.join(codes)})" if codes else ""))
+    if usage_spent(workmap):  # why a later submission left no counters, before the ones kept
+        lines.append(USAGE_FULL)
     # Last, the newest attempt first: when the record runs out of room, the oldest usage goes.
     lines.extend(_usage(entry) for entry in reversed(node.get("usage", ())))
     text = "\n".join(lines)

@@ -1675,7 +1675,8 @@ async def workmap_submit(
     validate_subagent_result does (same limits and diagnostics) and answers its fields, valid,
     errors, escalation, result_sha256 and truncated, plus the receipt workmap: {task_id, node,
     status, level, revision, duplicate, refused}. The first valid submission for a contract is
-    final: the same result again answers duplicate: true and writes nothing new. A valid result
+    final: the same result again answers duplicate: true and records no second result, only
+    usage counters the node does not hold yet. A valid result
     the map does not take keeps valid: true, and workmap.refused names the code:
     already_submitted, stale_contract or node_not_open, which no resubmission changes, or
     workmap_unavailable, store_full, unsafe_store, unknown_map, unknown_node or key_collision. An

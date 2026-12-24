@@ -872,9 +872,10 @@ The ρ estimates Layer 3 needs come from coincident-failure counts across route
 pairs on the same control items, which is again the control set rather than
 production.
 
-Keep the current privacy shape exactly: opt-in
-behind the environment variable, hashed task IDs, routing and outcome facts only,
-never task text, and a write failure that never fails a tool call.
+Keep the current privacy shape exactly: on by default, with
+`AGENTS_SUBAGENT_LEDGER=0` as the switch that turns it off, hashed task IDs, routing
+and outcome facts only, never task text, and a write failure that never fails a tool
+call.
 
 Three measurement traps to avoid in that ledger, all documented:
 
