@@ -253,10 +253,11 @@ def line_commands(line: str) -> list[list[str]]:
 
 
 def ends_inside_quote(line: str) -> bool:
-    """Whether a script line ends with a quote still open, as it reads under bash's quoting.
+    """Whether a script line ends with a quote still open, as the reader's POSIX quoting reads it.
 
-    A runner's shell can quote otherwise (in PowerShell a backslash escapes nothing), so the open
-    part may hold commands that run there.
+    A runner's shell can quote otherwise: in PowerShell a backslash escapes nothing, and in bash's
+    `$'...'` an escaped `\\'` stays inside the string while this reader takes it for the closing
+    quote. Then the open part may hold commands that run.
     """
     quote = None
     for unit, _ in shell_units(line):
@@ -346,7 +347,9 @@ def unread_pytest_commands(script: str) -> list[str]:
     run pytest itself (`python -m coverage run -m pytest`), so it is reported. The word counts
     inside a quoted argument too, where `python -c 'import pytest; pytest.main()'` may run it. A
     line's last command whose quote stays open gets no exemption: under another shell's quoting,
-    `echo "C:\\dir\\"; pytest tests/x.py` in PowerShell, the open part is a command that runs.
+    `echo "C:\\dir\\"; pytest tests/x.py` in PowerShell, the open part is a command that runs. A
+    string that a quote carries onto the next line is reported for the same reason: a needless
+    report is loud, a dropped command would be silent.
     """
     unread = []
     for line in script_lines(script):
@@ -873,8 +876,9 @@ def test_a_pytest_the_reader_cannot_follow_is_reported_not_read_as_none():
     # The word pytest inside a quoted argument still counts: that code may run it.
     for command in ("python -c 'import pytest; pytest.main([\"tests/test_a.py\"])'", 'sh -c "pytest tests/test_a.py"'):
         assert unread_pytest_commands(command) == [command], command
-    # A quote that bash leaves open may be closed under the runner's shell, where what follows runs:
-    # PowerShell escapes nothing with a backslash, and bash's ANSI-C quoting reads `\'` as a quote.
+    # A quote the reader sees left open may be closed under the runner's shell, where what follows
+    # runs: PowerShell escapes nothing with a backslash, and in bash's `$'...'` quoting `\'` is an
+    # escaped quote that the reader takes for a closing one.
     for command in ('echo "C:\\dir\\"; pytest tests/test_b.py', "echo $'a\\'b'; pytest tests/test_b.py",
                     "pip install 'x; pytest tests/test_b.py"):
         assert unread_pytest_commands(command) == [command], command
@@ -882,6 +886,9 @@ def test_a_pytest_the_reader_cannot_follow_is_reported_not_read_as_none():
     # Only the command the open quote runs into loses its exemption, and a quote holds the other kind.
     assert unread_pytest_commands('echo "pytest"; echo "x; pytest tests/a.py') == ['echo "x; pytest tests/a.py']
     assert unread_pytest_commands("echo \"it's pytest\"") == []
+    assert unread_pytest_commands("echo it\\'s pytest") == []
+    # A string carried onto the next line is reported: the trade-off of a loud report for a silent drop.
+    assert unread_pytest_commands('echo "Run pytest\nlater"') == ['echo "Run pytest']
     assert unread_pytest_commands("echo start\ntime pytest tests/a.py # x\nexec pytest") == [
         "time pytest tests/a.py", "exec pytest"]
 
@@ -1109,7 +1116,9 @@ def test_a_link_inside_an_html_comment_is_not_read(tmp_path):
         "<!--\n[docs/old.md](new.md)\n`-->` ends it even in backticks: [docs/a.md](new.md)\n"
         "<!-- opens [docs/old.md](new.md)\nand closes --> on another line,\n"
         "<!-- one --> text <!-- [docs/old.md](new.md) --> two on a line,\n"
-        "[docs/old.md]<!-- -->(new.md) forms no link across a comment.\n", encoding="utf-8")
+        "[docs/old.md]<!-- -->(new.md) forms no link across a comment.\n\n"
+        "text <!-- one\ntwo [docs/old.md](new.md)\nthree --> closes two lines later.\n\n"  # 10-13
+        "  <!-- an indented opening starts its line\n\n[docs/old.md](new.md)\n\n-->\n", encoding="utf-8")
     assert check_link_labels(tmp_path, [document]) == [_mismatch("docs/guide.md:5", "docs/a.md", "docs/new.md")]
 
 
@@ -1140,10 +1149,14 @@ def test_an_opening_after_text_is_a_comment_only_when_its_paragraph_closes_it(tm
         "<!-- a comment that starts its line\n\n[docs/c.md](new.md)\n\nruns across blank lines -->\n\n"  # 22-27
         "text <!-- [docs/d.md](new.md) --> closes on its line: [docs/old.md](new.md)\n\n"  # 28-29
         "text <!-- before a fence\n```\ncode\n```\n[docs/old.md](new.md) and then -->\n\n"  # 30-35
-        "text [docs/<!--old.md](new.md) has one in its label, which is then no path.\n",  # 36
+        "text [docs/<!--old.md](new.md) has one in its label, which is then no path.\n\n"  # 36-37
+        "a --> b <!-- c\n\n[docs/old.md](new.md) after a close that came before the opening\n\nd -->\n\n"  # 38-43
+        "text <!-- x\n   \n[docs/old.md](new.md) after a line of blanks -->\n\n"  # 44-47
+        "See [docs/old.md<!-->](new.md), where the whole comment leaves the label a path.\n",  # 48
         encoding="utf-8")
     assert check_link_labels(tmp_path, [document]) == [
-        _mismatch(f"docs/guide.md:{number}", "docs/old.md", "docs/new.md") for number in (3, 7, 11, 11, 14, 20, 28, 34)]
+        _mismatch(f"docs/guide.md:{number}", "docs/old.md", "docs/new.md")
+        for number in (3, 7, 11, 11, 14, 20, 28, 34, 40, 46, 48)]
 
 
 def test_a_mismatch_is_reported_in_every_form_a_link_is_written_in(tmp_path):

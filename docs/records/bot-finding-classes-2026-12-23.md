@@ -106,10 +106,11 @@ Read the same three endpoints for the new window, keep the bot comments without
 that a workflow starts for and none of its steps names, a test file that a step names and the
 workflow's `paths:` filter does not start for, and a link label that differs from its
 destination. For the first form, record two numbers: all its findings, and the subset the check
-would report, which leaves out every file of a workflow that runs no pytest or holds a command
-the check cannot read, and a file of any other workflow only when every pattern of its
-`paths:` filter that matches the file, a negated one aside, is recorded in `KNOWN_PARTLY_RUN`
-(today `tests/test_cooperation*.py` is one of six); compare check coverage on the subset.
+would report, which leaves out every file of a workflow that runs no pytest, holds a command
+the check cannot read or has a `paths:` filter it cannot read, and a file of any other
+workflow only when every pattern of its filter that matches the file, a negated one aside, is
+recorded in `KNOWN_PARTLY_RUN` (today `tests/test_cooperation*.py` is one of six); compare
+check coverage on the subset.
 Count a test that no step runs on a pull request into a branch other than `dev` or `main`
 separately as well. The class table above needs the titles read again; the
 phrase searches behind the "at least" counts were "still says" with its variants (describes,
