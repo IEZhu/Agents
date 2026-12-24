@@ -273,8 +273,10 @@ The Review rounds level, `#rounds`, has a row for each open pull request toward 
 reviews were not read says why, and a draft's never are.
 
 A round is a head that a trusted review bot reviewed: CodeRabbit or Copilot left a review of that
-head with a body, or a finding on it. Each head counts once, in the order the bots first reviewed
-it, as the [review flow](../flows/pr-review.md#keep-the-cycle-converging) counts rounds. The two
+head with a body, or a finding on it. Copilot's answer that it "was unable to review this pull
+request" is no review, as for [ready to merge](#ready-to-merge). Each head counts once, in the
+order the bots first reviewed it, as the
+[review flow](../flows/pr-review.md#keep-the-cycle-converging) counts rounds. The two
 bots are matched by their numeric account ids, the accounts `src/schedules/gate.py` allowlists:
 GitHub names Copilot's account one way on a review and another on an inline comment, and an id
 does not change.

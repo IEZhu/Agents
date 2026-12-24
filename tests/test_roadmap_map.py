@@ -2167,6 +2167,51 @@ def test_only_the_review_bots_count_and_a_reply_starts_no_finding():
     assert rm.review_rounds(None, comments) is None
 
 
+@pytest.mark.parametrize("refusal", sorted(COPILOT_REFUSALS))
+def test_a_head_that_copilot_only_refused_to_review_is_no_round(refusal):
+    coderabbit, copilot = {"id": 136622811, "type": "Bot"}, {"id": 175728472, "type": "Bot"}
+
+    def review(number, user, head, body):
+        return {"id": number, "user": user, "commit_id": head, "submitted_at": f"2026-12-06T0{number}:00:00Z",
+                "body": body}
+
+    def rounds(*reviews, comments=()):
+        return [(item["n"], item["head"], item["at"][11:13], item["bots"])
+                for item in rm.review_rounds(list(reviews), list(comments))]
+
+    body = COPILOT_REFUSALS[refusal]
+    refused = review(1, copilot, SHA840, body)
+    assert rounds(refused) == []
+    # Another bot's review makes the head a round, from the time of that review and without Copilot.
+    assert rounds(refused, review(2, coderabbit, SHA840, "Review.")) == [(1, SHA840, "02", ["coderabbit"])]
+    # So does Copilot's own once it answers a later request, and one that quotes the refusal.
+    assert rounds(refused, review(3, copilot, SHA840, f"## Overview\n\nNo longer a round:\n\n{body}")) == [
+        (1, SHA840, "03", ["copilot"])]
+    # The words are Copilot's: another bot's review that opens with them is a review.
+    assert rounds(review(4, coderabbit, SHA840, body)) == [(1, SHA840, "04", ["coderabbit"])]
+
+
+def test_a_refused_head_between_rounds_does_not_hide_a_repeated_path():
+    # Findings landed in one file in each of the three rounds. The head after the second, which Copilot refused to
+    # review and nobody else did, counted as a round without findings and broke the run.
+    coderabbit, copilot = {"id": 136622811, "type": "Bot"}, {"id": 175728472, "type": "Bot"}
+    reviews, comments = [], []
+    for n in (1, 2, 3, 4):
+        head, at = str(n) * 40, f"2026-12-0{n}T08:00:00Z"
+        if n == 3:
+            reviews.append({"id": n, "user": copilot, "commit_id": head, "submitted_at": at,
+                            "body": COPILOT_REFUSALS["insufficient quota"]})
+            continue
+        reviews.append({"id": n, "user": coderabbit, "commit_id": head, "submitted_at": at, "body": "Review."})
+        comments.append({"id": 10 * n, "user": coderabbit, "pull_request_review_id": n, "path": "a/x.py",
+                         "body": "_Potential issue_ | _Minor_", "created_at": at})
+    source = rm.read_fixture(FIXTURE)
+    source["reviews"]["836"], source["review_comments"]["836"] = reviews, comments
+    row = {row["number"]: row for row in build(source)["rounds"]}[836]
+    assert (row["count"], [item["head"][0] for item in row["rounds"]]) == (3, ["1", "2", "4"])
+    assert row["repeat"] == {"path": "a/x.py", "kind": "file", "rounds": 3, "findings": 3, "first": 1, "last": 3}
+
+
 def test_each_bots_severity_is_read_from_its_own_words():
     assert rm.coderabbit_severity("<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img alt=\"\"></picture> Major** · "
                                   "**Functional Correctness**\n\n**Fix a minor slip.**") == "major"
@@ -2210,6 +2255,13 @@ def test_the_review_bots_are_the_accounts_the_autodev_gate_allowlists():
     # the pipeline's, which opens the self-development pull requests and writes their state comments.
     ids = {int(found) for found in re.findall(r'"user":\s*\{\s*"id":\s*(\d+)', FIXTURE.read_text(encoding="utf-8"))}
     assert ids == set(rm.REVIEW_BOTS) | {PIPELINE["id"]}
+
+
+def test_the_gate_and_the_map_recognise_the_same_copilot_refusal():
+    # The script imports nothing of src, so each keeps the pattern and the login, and this holds them together.
+    from src.schedules import gate
+    assert (gate.COPILOT_REVIEWER, gate.COPILOT_REFUSAL.pattern, gate.COPILOT_REFUSAL.flags) == (
+        rm.COPILOT_REVIEWER, rm.COPILOT_REFUSAL.pattern, rm.COPILOT_REFUSAL.flags)
 
 
 def test_every_read_is_a_get_and_the_closed_issues_reach_back_over_the_widest_window():

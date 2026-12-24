@@ -175,8 +175,9 @@ def test_recorded_reviews_and_inline_comments_give_the_trusted_bot_findings():
         ("copilot-pull-request-reviewer[bot]", 175728472), ("coderabbitai[bot]", 136622811), ("WonderMr", 5370211)}
     # The bot's reply names its thread's first comment in in_reply_to_id; the owner's reply is not a finding.
     assert [comment.get("in_reply_to_id") for comment in comments] == [None, 4249722422, 4249722422]
+    # Copilot's review 5492801882 is its answer that it could not review the head, which states no finding.
     assert gate_module.bot_findings(reviews, comments) == {
-        "review:5492801882", "review:5492845478", "review:5492875620", "comment:4249722422", "comment:4249748836"}
+        "review:5492845478", "review:5492875620", "comment:4249722422", "comment:4249748836"}
 
 
 def as_self_development(snapshot, findings):
@@ -207,6 +208,36 @@ def test_recorded_bot_reply_not_yet_seen_resumes():
     decision = gate(as_self_development(snapshot, seen - {"comment:4249748836"}), [1], max_bot_rounds=3,
                     now=RECORDED_NOW)
     assert decision.decision == "resume" and decision.reason.endswith("comment:4249748836")
+
+
+def test_a_recorded_copilot_refusal_does_not_resume_and_its_review_does():
+    # The state has seen everything but Copilot's one review of the PR, which the user's quota refused.
+    seen = {"review:5492845478", "review:5492875620", "comment:4249722422", "comment:4249748836"}
+    data = as_self_development(recorded_snapshot(), seen)
+    refusal = next(review for review in data["reviews"]["355"] if review["id"] == 5492801882)
+    assert refusal["body"].startswith("Copilot was unable to review this pull request")
+    decision = gate(data, [1], max_bot_rounds=3, now=RECORDED_NOW)
+    assert (decision.decision, decision.reason) == ("wait", "WIP limit 1: PR #355: waiting for the bots")
+    refusal["body"] = "## Pull request overview\n\nThe change is small."
+    decision = gate(data, [1], max_bot_rounds=3, now=RECORDED_NOW)
+    assert decision.decision == "resume" and decision.reason.endswith("review:5492801882")
+
+
+def test_only_an_answer_of_copilot_that_opens_with_the_refusal_is_no_finding():
+    copilot = {"login": "copilot-pull-request-reviewer[bot]", "id": 175728472}
+    coderabbit = {"login": "coderabbitai[bot]", "id": 136622811}
+    error = ("Copilot encountered an error and was unable to review this pull request. You can try again by "
+             "re-requesting a review.")
+
+    def found(user, body, comments=()):
+        return gate_module.bot_findings([{"id": 1, "state": "COMMENTED", "user": user, "body": body}], comments)
+
+    assert found(copilot, error) == set()
+    # A review that quotes the refusal is one, and so are a review with no body and another bot's words.
+    assert found(copilot, f"## Pull request overview\n\nThe gate skips this answer: {error}") == {"review:1"}
+    assert found(copilot, None) == found(copilot, "") == found(coderabbit, error) == {"review:1"}
+    # An inline comment is a finding of its own, whatever its review says.
+    assert found(copilot, error, [{"id": 2, "user": copilot, "pull_request_review_id": 1}]) == {"comment:2"}
 
 
 def test_recorded_label_events_give_the_age_of_a_label(monkeypatch):

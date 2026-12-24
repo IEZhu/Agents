@@ -61,7 +61,7 @@ CODERABBIT_CHECK = ("CodeRabbit", "coderabbitai")  # the check run's name and it
 COPILOT_REVIEWER = "copilot-pull-request-reviewer[bot]"
 # How Copilot opens an answer that it could not review, which GitHub records as a review of the head with a body.
 # The reason that follows, a quota or an error, changes its wording and is left out here: src/cooperation/quota.py
-# knows the quota ones, for the pause they start.
+# knows the quota ones, for the pause they start. src/schedules/gate.py has the same pattern; a test compares them.
 COPILOT_REFUSAL = re.compile(r"\s*Copilot (?:encountered an error and )?was unable to review this pull request\b")
 HEAD_SHA = re.compile(r"[0-9a-f]{40}")
 # The default of max_bot_rounds, the autodev flows' bot-round limit, past which the gate never resumes a pull
@@ -1255,7 +1255,9 @@ def review_rounds(reviews, comments) -> list[dict] | None:
     """The review rounds of a pull request, oldest first, or None when its reviews were not read.
 
     A round is a head that a trusted review bot reviewed: a review of that head with a body, or a finding
-    on it. A finding is a thread the bot started (a review comment that replies to none), in the round of
+    on it. Copilot's answer that it could not review the head is no review.
+
+    A finding is a thread the bot started (a review comment that replies to none), in the round of
     the review it belongs to, else of the commit it was made on, with its file and the severity the bot
     gave it: CodeRabbit's label in the comment, Copilot's in its review body. A finding CodeRabbit states
     only in its review body counts too, with its file when it names one. Each round has every file its
@@ -1292,7 +1294,7 @@ def review_rounds(reviews, comments) -> list[dict] | None:
         body = review.get("body") if isinstance(review.get("body"), str) else ""
         if bot == "copilot":
             copilot.update(copilot_severities(body))
-        if body.strip():
+        if body.strip() and not (bot == "copilot" and COPILOT_REFUSAL.match(body)):
             entry = round_of(head, review.get("submitted_at"), bot)
             if bot == "coderabbit":
                 for label, path in coderabbit_body_findings(body):

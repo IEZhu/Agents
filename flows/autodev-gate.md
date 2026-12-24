@@ -69,7 +69,10 @@ together (`gate.TRUSTED_BOTS`).
    - `next_attempt` has come: `resume`;
    - a finding from a trusted bot that the state's `findings` does not list
      (a review, an inline comment, or a bot's reply in a thread that the owner
-     account or a trusted bot started): `resume`;
+     account or a trusted bot started): `resume`. Copilot's answer that it "was
+     unable to review this pull request", for a quota or an error, is a review
+     object but not a finding, and resumes nothing: a pull request that waits
+     for the bots is taken up at its `next_attempt`;
    - the PR conflicts with its base: `resume`;
    - the PR's head differs from the state's `head`: `resume`;
    - otherwise `wait` for the bots.
