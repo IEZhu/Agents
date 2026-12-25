@@ -182,19 +182,28 @@ workspace repository lists it as a checkout: the workspace itself, the main chec
 directory that holds the repository's `.git` directory), or a linked worktree, wherever it
 lies, whose checkout the repository's own list names (`.git/worktrees/*/gitdir`, absolute
 or relative to the entry). The path the brief names is compared with these as a string,
-normalized (on Windows also case-folded) but never resolved, before anything touches it,
+normalized (on Windows also case-folded) but never resolved, and is never touched itself,
 so a worktree has to be named as the list records it, which is how `git worktree list`
-prints it: a symlink to a checkout, or another spelling of one, is skipped. A linked
-worktree that matches is then confirmed from its own side, whose `.git` file has to name
-that entry back. A UNC or device path (`\\server\share\...`, `//server/share/...`,
-`\\?\...`, `\\.\...`) is skipped before any lookup, even where the list names it, since
-on Windows a lookup there can contact another machine. The workspace is the root the call
-resolves, with `workspace` read as the work-map tools read it, and its repository is the
-one that root is a checkout of, never one above it; a workspace argument outside the
-registered root does not widen it. Any other directory is skipped without a diagnostic:
-it is never looked up and git never runs in it, so no answer tells anything about another
-repository's refs. A caller whose workspace does not resolve, or is no checkout, gets no
-worktree inspected.
+prints it: a symlink to a checkout, or another spelling of one, is skipped. A match is
+inspected at the checkout as recorded, never at the brief's spelling, which a symlink
+followed by a parent component (`/repos/main/link/..`) can lead elsewhere than its
+normalized string. A recorded checkout is first confirmed from its own side: a linked
+worktree's `.git` file has to name its entry back, and the main checkout's `.git` has to
+be the common directory, as the system follows the workspace's own pointers to it, the
+way git does; the list of linked worktrees is read from there too. The workspace itself
+is inspected as the root it is. A UNC or device path (`\\server\share\...`,
+`//server/share/...`, `\\?\...`, `\\.\...`) is skipped before any lookup, even where the
+list names it, since on Windows a lookup there can contact another machine. The workspace
+is the session's own root, resolved as for a call that names no `workspace` (over HTTP,
+the registered root): the resolution looks a named workspace up before it checks that the
+registration or the client's MCP roots cover it, so the argument is never resolved for
+the preflight, and one that starts with two separators skips the inspection before
+anything is resolved. A stdio client with several MCP roots, where only the argument
+would pick one, therefore gets no worktree inspected. The repository is the one that root
+is a checkout of, never one above it. Any other directory is skipped without a
+diagnostic: it is never looked up and git never runs in it, so no answer tells anything
+about another repository's refs. A caller whose workspace does not resolve, or is no
+checkout, gets no worktree inspected.
 
 **Order and effect.** The patterns run first: a brief they refuse is answered without
 touching the disk, and git is asked only for a brief whose words pass. The MCP endpoint

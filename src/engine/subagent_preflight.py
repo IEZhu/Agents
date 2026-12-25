@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 import contextvars
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import islice
 import logging
 import os
@@ -434,17 +434,33 @@ def _key(path: str) -> str:
 _REMOTE = re.compile(r"[\\/]{2}")
 
 
-def _checkouts(common: str, workspace: str) -> dict[str, str | None]:
+def is_remote(path: str) -> bool:
+    """Whether ``path`` starts with two separators: a UNC share or a Windows device path, never looked up."""
+    return _REMOTE.match(path) is not None
+
+
+def _own_git_dir(checkout: str) -> str | None:
+    """The git directory that git uses in ``checkout``: its .git directory, or the one its .git file names."""
+    dot_git = os.path.join(checkout, ".git")
+    return dot_git if os.path.isdir(dot_git) else _gitdir(checkout)
+
+
+def _checkouts(common: str, workspace: str) -> dict[str, tuple[str, str | None]]:
     """The checkouts of the repository whose common directory is ``common``, by ``_key``.
 
-    Each linked worktree has an entry in ``common``/worktrees whose ``gitdir`` file names the
-    .git file of its checkout, absolute or relative to the entry; the checkout maps to its
-    entry. The workspace, and the main checkout when ``common`` is a .git directory, are the
-    repository's own and map to None. Only the workspace and the repository's files are read
-    here, never a path a brief names.
+    Each maps to the checkout as the workspace or the repository records it, which is the path
+    inspected for it, and to the git directory that path has to use, None where nothing needs
+    confirming. Each linked worktree has an entry in ``common``/worktrees whose ``gitdir`` file
+    names the .git file of its checkout, absolute or relative to the entry; that checkout has to
+    use the entry. The main checkout, the directory above ``common`` when that is a .git
+    directory, has to use ``common`` itself: ``common`` is read as the system follows it, the
+    way git does, and the normalized spelling can lead elsewhere when a symlink precedes a
+    parent component. The workspace is inspected as given, the very path the caller's root is,
+    so it needs no confirmation. Only the workspace and the repository's files are read here,
+    never a path a brief names.
     """
-    common = os.path.normpath(common)
-    listed: dict[str, str | None] = {}
+    normalized = os.path.normpath(common)
+    listed: dict[str, tuple[str, str | None]] = {}
     try:
         with os.scandir(os.path.join(common, "worktrees")) as listing:
             entries = [entry.path for entry in islice(listing, MAX_LINKED_WORKTREES)]
@@ -453,29 +469,34 @@ def _checkouts(common: str, workspace: str) -> dict[str, str | None]:
     for entry in entries:
         named = _pointer(os.path.join(entry, "gitdir"))
         if named is not None:
-            listed[_key(os.path.dirname(os.path.normpath(os.path.join(entry, named))))] = entry
-    if os.path.basename(common) == ".git":
-        listed[_key(os.path.dirname(common))] = None
-    listed[_key(workspace)] = None
+            checkout = os.path.dirname(os.path.normpath(os.path.join(entry, named)))
+            listed[_key(checkout)] = (checkout, entry)
+    if os.path.basename(normalized) == ".git":
+        main = os.path.dirname(normalized)
+        listed[_key(main)] = (main, common)
+    listed[_key(workspace)] = (workspace, None)
     return listed
 
 
-def _belongs(path: str, checkouts: dict[str, str | None]) -> bool:
-    """Whether ``path``, a path a brief names, is one of the repository's ``checkouts``.
+def _checkout(path: str, checkouts: dict[str, tuple[str, str | None]]) -> str | None:
+    """The checkout to inspect for ``path``, a path a brief names; None when it is none of ``checkouts``.
 
-    It is compared with them as a string before anything touches it: a UNC or device path,
+    ``path`` is compared with them as a string and never touched itself: a UNC or device path,
     and a path that no checkout has (another spelling of one included), are skipped without a
     lookup, so a brief can make the server neither contact a network share nor read another
-    directory. A linked worktree that matches is then confirmed from its own side: its .git
-    file has to name the entry that lists it.
+    directory. A match answers with the checkout as recorded, which alone is looked up and
+    given to git from then on: the brief's own spelling has the same key but can lead
+    elsewhere, as ``/repos/main/link/..`` does when ``link`` is a symlink (CR #1056). A recorded
+    checkout is first confirmed from its own side: a linked worktree has to use the entry that
+    lists it, the main checkout the common directory.
     """
-    if _REMOTE.match(path) or (key := _key(path)) not in checkouts:
-        return False
-    entry = checkouts[key]
-    if entry is None:
-        return True
-    gitdir = _gitdir(path)
-    return gitdir is not None and _same(gitdir, entry)
+    if is_remote(path) or (key := _key(path)) not in checkouts:
+        return None
+    checkout, git_dir = checkouts[key]
+    if git_dir is None:
+        return checkout
+    used = _own_git_dir(checkout)
+    return checkout if used is not None and _same(used, git_dir) else None
 
 
 # --- the base of a named worktree ----------------------------------------------------------------
@@ -589,7 +610,8 @@ def _inspected(worktrees: tuple[NamedWorktree, ...], workspace: str, deadline: f
     for named in worktrees if checkouts else ():
         if time.monotonic() >= deadline:
             break
-        if _belongs(named.path, checkouts) and (refusal := base_mismatch(named, deadline)) is not None:
+        checkout = _checkout(named.path, checkouts)
+        if checkout is not None and (refusal := base_mismatch(replace(named, path=checkout), deadline)) is not None:
             found.append(refusal)
     return found
 
@@ -601,12 +623,13 @@ def inspect_worktrees(preflight: Preflight, workspace: str | Callable[[], str | 
     is then called in the inspection's own thread and under its deadline: the MCP endpoint
     resolves its caller's workspace there, so that a path lookup that stalls holds neither the
     server's loop nor a shared worker. A named worktree is inspected only when the workspace's
-    repository lists it as a checkout (``_belongs``); any other is skipped without a
-    diagnostic, and so is every worktree when there is no workspace. The inspection reads the
-    disk and asks git about paths a brief chose, so it runs in a thread of its own and is given
-    up after DEADLINE seconds in all, finding the workspace included: a stalled filesystem then
-    holds that thread and no shared worker, and the worktrees stay unchecked. While
-    MAX_INSPECTIONS such threads are running, nothing more is inspected.
+    repository lists it as a checkout, and then at the path the listing records (``_checkout``);
+    any other is skipped without a diagnostic, and so is every worktree when there is no
+    workspace. The inspection reads the disk and asks git about checkouts a brief chose, so it
+    runs in a thread of its own and is given up after DEADLINE seconds in all, finding the
+    workspace included: a stalled filesystem then holds that thread and no shared worker, and
+    the worktrees stay unchecked. While MAX_INSPECTIONS such threads are running, nothing more
+    is inspected.
     """
     unchecked = Preflight(preflight.refusals, preflight.warnings)
     if not preflight.worktrees or preflight.refusals or workspace is None or not _SLOTS.acquire(blocking=False):

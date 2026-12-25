@@ -25,6 +25,7 @@ from src.schemas.subagent import MAX_ERRORS, PreparationRequest, PreparedPackage
 from tests.test_subagent import codes, prepared, request, worker_tree  # noqa: F401
 from tests.test_subagent_artifacts import manifest
 from tests.test_subagent_exchange import call
+from tests.test_workspace_mismatch import http_context
 
 ROOT = Path(__file__).resolve().parents[1]
 # One brief entry per way of contradicting the text result format, and the code it is refused with.
@@ -702,16 +703,73 @@ def test_a_listed_path_that_holds_another_checkout_now_is_not_inspected(worker_t
     assert not [command for command in queried if "-C" in command]
 
 
+@pytest.mark.parametrize("workspace,listed", [("main", "main"), ("on_feature", "main"), ("main", "on_default")],
+                         ids=["the-workspace", "the-main-checkout", "a-linked-worktree"])
+def test_a_symlink_and_a_parent_component_never_lead_the_inspection_into_another_repository(
+        worker_tree, trees, tmp_path, monkeypatch, workspace, listed):
+    """``<checkout>/jump/..`` has the key of a listed checkout, while the system follows the symlink ``jump``
+    before the parent component and arrives in another repository (CR #1056). Only the checkout as the
+    workspace or the repository records it is looked up and given to git, never the brief's own spelling."""
+    other = tmp_path / "other"  # another repository, which the server can read and git trusts
+    (other / "child").mkdir(parents=True)
+    git(other, "init", "-q", "-b", "main")
+    commit(other, "other.txt")
+    checkout = getattr(trees, listed)
+    try:
+        (checkout / "jump").symlink_to(other / "child", target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks without the privilege on Windows")
+    traversing = os.path.join(str(checkout), "jump", "..")
+    real = os.path.realpath
+    assert real(traversing) == real(other)  # where the system's own traversal of the brief's path leads
+    queried, _ = spy_on_the_inspection(monkeypatch)
+    touched = spy_on_lookups(monkeypatch)
+    response = prepare_in(getattr(trees, workspace), request(scope=[named(traversing, "cut from feature")]))
+    looked_up = [real(path) for path in list(touched)]
+    worktrees = [command[command.index("-C") + 1] for command in queried if "-C" in command]
+    assert under(looked_up, real(other)) == [] and under([real(path) for path in worktrees], real(other)) == []
+    # The checkout itself is inspected: like every checkout of the fixture but on-feature, not cut from feature.
+    assert worktrees and set(worktrees) == {str(checkout)}
+    assert found(response) == [("$.scope[0]", "worktree_base_mismatch")]
+
+
+def test_the_checkouts_are_those_of_the_repository_git_uses_in_the_workspace(worker_tree, trees, tmp_path,
+                                                                            monkeypatch):
+    """The main checkout is the directory above the common directory as normalized, and a symlink in the
+    workspace's own pointers can make that another repository (CR #1056). It is inspected only where its
+    .git is the common directory as the system follows it, and linked worktrees are listed from there."""
+    decoy = tmp_path / "decoy"  # another repository, with a linked worktree of its own
+    decoy.mkdir()
+    git(decoy, "init", "-q", "-b", "main")
+    commit(decoy, "decoy.txt")
+    git(decoy, "worktree", "add", "-q", "-b", "decoy-1", str(tmp_path / "decoy-1"))
+    try:
+        (decoy / ".git" / "sub").symlink_to(trees.main / ".git" / "worktrees", target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks without the privilege on Windows")
+    # The workspace names its own entry through the symlink: <decoy>/.git/sub/on-feature, whose commondir
+    # ../.. normalizes to <decoy>/.git while the system arrives at the .git of trees.
+    entry = Path((trees.on_feature / ".git").read_text(encoding="utf-8").split(":", 1)[1].strip())
+    (trees.on_feature / ".git").write_text(f"gitdir: {decoy / '.git' / 'sub' / entry.name}\n", encoding="utf-8")
+    queried, _ = spy_on_the_inspection(monkeypatch)
+    for path in (decoy, tmp_path / "decoy-1"):
+        assert prepared_in(trees.on_feature, request(scope=[named(path, "cut from feature")])).warnings is None, path
+    assert not [command for command in queried if "-C" in command]
+    # A checkout of the repository git uses there is inspected as before.
+    assert codes(prepare_in(trees.on_feature, request(scope=[named(trees.on_default, "cut from feature")]))) == {
+        "worktree_base_mismatch"}
+
+
 def test_a_stalled_filesystem_is_given_up_after_the_deadline(worker_tree, trees, monkeypatch):
     """A lookup that never returns costs the caller DEADLINE seconds and leaves the worktree unchecked."""
     release = threading.Event()
 
     def stalled(*args):
         release.wait(10)
-        return True
+        return None
 
     monkeypatch.setattr(subagent_preflight, "DEADLINE", 0.5)
-    monkeypatch.setattr(subagent_preflight, "_belongs", stalled)
+    monkeypatch.setattr(subagent_preflight, "_checkout", stalled)
     started = time.monotonic()
     try:
         result = prepare_in(trees.main, request(scope=[named(trees.on_default, "cut from feature")]))
@@ -941,7 +999,7 @@ async def test_the_workspace_is_resolved_only_for_a_worktree_to_inspect(worker_t
     assert resolved == []
     await call("get_subagent_context", request(scope=[named(trees.on_feature, "cut from feature")],
                                                workspace=str(trees.main)))
-    assert resolved == [str(trees.main)]
+    assert resolved == [None]  # resolved once, and without the argument, which is never looked up (CR #1056)
 
 
 @pytest.mark.asyncio
@@ -1020,6 +1078,44 @@ async def test_a_workspace_bound_to_the_request_reaches_the_inspection_thread(wo
         engine_config._reset_client_repo_root_cache()
     answer = response.model_dump(mode="json")
     assert [error["code"] for error in answer.get("errors", [])] == ["worktree_base_mismatch"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("argument", ["\\\\server\\share\\unc-1", "//server/share/unc-2", "/\\server\\share\\unc-3",
+                                      "\\\\?\\UNC\\server\\share\\unc-4", "\\\\?\\C:\\repos\\device-5",
+                                      " \\\\.\\C:\\repos\\device-6"])
+async def test_the_workspace_argument_is_never_looked_up_for_the_preflight(worker_tree, trees, tmp_path, monkeypatch,
+                                                                          argument):
+    """Over HTTP the registered root decides, and the resolution looks a named workspace up before it checks
+    that the registration covers it (CR #1056). The preflight resolves the root without the argument, and a
+    UNC or device path in it skips the inspection before the resolver is called: on Windows a lookup there
+    can contact another machine."""
+    resolved, real = [], server.resolve_client_context
+
+    async def counted(ctx, workspace, **options):
+        resolved.append(workspace)
+        return await real(ctx, workspace, **options)
+
+    monkeypatch.setattr(server, "resolve_client_context", counted)
+    ctx = http_context(trees.main)  # a session registered for the repository of trees
+    scope = [named(trees.on_default, "cut from feature")]
+    elsewhere = tmp_path / "elsewhere"  # a directory the registration does not cover
+    elsewhere.mkdir()
+    touched = spy_on_lookups(monkeypatch)
+    response = await server.get_subagent_context(**request(scope=scope), ctx=ctx, workspace=argument)
+    join_inspections()
+    name = re.split(r"[\\/]", argument)[-1]
+    assert not [path for path in touched if name in path]  # no lookup of the argument
+    assert resolved == []  # nor any resolution
+    assert response.model_dump(mode="json")["status"] == "prepared"  # unchecked: the preflight fails open
+    # The registered workspace is still inspected, for a call that names another directory, which is not
+    # looked up either, as for one that names none.
+    for workspace in (str(elsewhere), None):
+        answer = (await server.get_subagent_context(**request(scope=scope), ctx=ctx,
+                                                    workspace=workspace)).model_dump(mode="json")
+        assert [error["code"] for error in answer["errors"]] == ["worktree_base_mismatch"], workspace
+    assert under(touched, elsewhere) == []
+    assert resolved == [None, None]
 
 
 # --- the codes are documented ---------------------------------------------------------------------

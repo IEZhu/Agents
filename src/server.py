@@ -1518,15 +1518,23 @@ class _ServerLoopContext:
 
 
 def _preflight_workspace(ctx, workspace, loop) -> str | None:
-    """The caller's workspace root, whose repository alone the brief preflight inspects; None when none resolves.
+    """The session's own workspace root, whose repository alone the brief preflight inspects; None when none resolves.
 
     Called in the preflight's inspection thread, under its deadline (CR #1056): the path lookups
     of the resolution then block that thread instead of ``loop``, the server's, while the one
     request the resolution may make of the client, roots/list, is still sent from ``loop``,
-    where the session lives.
+    where the session lives. The ``workspace`` argument is never resolved (CR #1056): the
+    resolution looks a named workspace up before it checks that the HTTP registration or the
+    client's MCP roots cover it, which on Windows can contact the share a UNC path names. The
+    root is therefore resolved as for a call without the argument, the registered one where
+    there is one, and an argument that starts with two separators skips the inspection before
+    anything is resolved. A stdio client with several MCP roots, where the argument alone
+    would pick one, gets no inspection: the preflight fails open.
     """
+    if isinstance(workspace, str) and subagent_preflight.is_remote(workspace.strip()):
+        return None
     try:
-        client = asyncio.run(resolve_client_context(_ServerLoopContext(ctx, loop), workspace,
+        client = asyncio.run(resolve_client_context(_ServerLoopContext(ctx, loop), None,
                                                     allow_install_fallback=False))
         return str(client.workspace_root())
     except (WorkspaceError, OSError, RuntimeError):
@@ -1582,7 +1590,9 @@ async def get_subagent_context(
     checked. A write path that is not absolute still prepares, and the receipt's warnings name
     it (relative_write_path).
 
-    workspace finds that repository and, with workmap_node, the map as workmap_update does:
+    That repository is the session's own workspace, the registered root where there is one,
+    found without resolving the workspace argument; a UNC or device path there leaves the
+    worktrees unchecked. With workmap_node, workspace finds the map as workmap_update does:
     there a workspace outside the registered root is refused with workspace_mismatch, and
     nothing is written.
     """
