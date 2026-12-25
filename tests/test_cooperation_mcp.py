@@ -393,6 +393,14 @@ async def test_renewals_have_a_limit_of_their_own(checkouts, coordinator, monkey
             assert (service.renewals, service.inflight) == (0, 0)
             fake.renewal_hook = None
             assert (await renew()).status_code == 200
+            # The limit holds by itself while the renewals' threads are free: an admitted
+            # renewal still reading its body has no thread yet, and is counted all the same.
+            fake.renewals.clear()
+            service.renewals = MAX_RENEWALS
+            held_out = await renew()
+            assert (held_out.status_code, held_out.json(), fake.renewals) == (503, {"error": "busy"}, [])
+            assert (service.renewals, service.inflight, service.renewal_io.inflight) == (MAX_RENEWALS, 0, 0)
+            service.renewals = 0
 
 
 @pytest.mark.asyncio
