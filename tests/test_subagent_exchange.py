@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 import src.server as server
-from src.engine import subagent_exchange
+from src.engine import subagent_exchange, subagent_ledger
 from src.engine.subagent import prepare_subagent
 from src.engine.subagent_text import CONTRACT_PREFIX_CHARS, PAYLOAD_KEYS
 from src.engine.subagent_validation import contract_fingerprint, validate_result
@@ -1326,6 +1326,37 @@ async def test_validation_of_a_running_transcript_answers_no_result_yet_without_
     ended = write_records(tmp_path / "agent-a2.jsonl", running_transcript() + [
         TOOL_ANSWER, assistant_record("m2", {"type": "text", "text": text}, stop_reason="end_turn")])
     assert await call("validate_subagent_result", {**revision, "result_ref": str(ended)}) == handed_back
+
+
+def append_records(path, *records):
+    with path.open("a", encoding="utf-8") as handle:
+        for record in records:
+            handle.write(json.dumps(record) + "\n")
+
+
+@pytest.mark.asyncio
+async def test_validating_a_running_transcript_records_no_outcome_in_the_tier_ledger(
+        worker_tree, tmp_path, monkeypatch):
+    """#955: the ledger records an outcome for each validation of a tiered contract, so a worker
+    validated while it still runs leaves none there; its hand-back then records one."""
+    ledger = tmp_path / "ledger.jsonl"
+    monkeypatch.setattr(subagent_ledger, "ledger_path", lambda: ledger)
+    monkeypatch.setenv("AGENTS_SUBAGENT_LEDGER", "1")
+    monkeypatch.delenv("AGENTS_SUBAGENT_TIERING", raising=False)
+    receipt = await call("get_subagent_context", request(complexity="low", client="claude"))
+    package = PreparedPackage.model_validate(await call("get_subagent_context", request(
+        complexity="low", client="claude", delivery="inline")))
+    transcript = write_records(tmp_path / "agent-a1.jsonl", stamped_running_transcript())
+    by_reference = {"contract_revision": receipt["contract_revision"], "result_ref": str(transcript)}
+
+    def validated():
+        return [entry for entry in subagent_ledger.read_entries(ledger) if entry["event"] == "validated"]
+
+    waiting = await call("validate_subagent_result", by_reference)
+    assert [error["code"] for error in waiting["errors"]] == ["result_ref_empty"] and validated() == []
+    append_records(transcript, assistant_record("m2", handback_call(text_result(package)), stop_reason="tool_use"))
+    handed_back = await call("validate_subagent_result", by_reference)
+    assert handed_back["valid"] and [entry["valid"] for entry in validated()] == [True]
 
 
 @pytest.mark.asyncio
