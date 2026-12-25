@@ -357,7 +357,8 @@ class Bridge:
         answer, has run out.
         """
         loop = asyncio.get_running_loop()
-        interval = LEASE_INTERVAL
+        # The interval the daemon named holds for the time its answer named.
+        interval, interval_until = LEASE_INTERVAL, float("inf")
         headers = {"Authorization": self.config["headers"]["Authorization"], "Content-Type": "application/json"}
         while True:
             armed = self.armed
@@ -380,6 +381,9 @@ class Bridge:
                     # Decided after the latest binding call, the answer is the daemon's word; one
                     # that crossed such a call cannot speak for what that call may have bound.
                     self.lease_until = until if armed == self.armed else max(self.lease_until, until)
+                    interval_until = until
+                else:
+                    interval_until = float("inf")
             if 400 <= status < 500 or (not answered and time.monotonic() >= self.lease_until):
                 # Nothing of this process's is live, or no longer can be: end here, with no
                 # further wait, so that the next cooperation call starts over at once. One that
@@ -388,7 +392,13 @@ class Bridge:
                 if armed == self.armed:
                     return
                 continue
-            await asyncio.sleep(interval)
+            # Past the time the answer that named the interval gave, only a binding call's window
+            # carries unanswered renewals on, and they go at the default pace, not at the short one
+            # an answer names for a participant near its end.
+            if not answered and time.monotonic() >= interval_until:
+                await asyncio.sleep(max(interval, LEASE_INTERVAL))
+            else:
+                await asyncio.sleep(interval)
 
     def claim(self, message):
         params = message.get("params")

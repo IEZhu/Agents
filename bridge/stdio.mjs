@@ -76,6 +76,7 @@ const LEASE_ARMED_MS = 300_000;
 const LEASE_LIVE_MAX = 3600; // the most seconds an answer's live_for may say
 const leaving = new AbortController(); // the client closed this bridge: stop vouching at once
 let armed = 0, renewing = false, renewTimer, leaseUntil = 0;
+let intervalUntil = Infinity; // the interval the daemon named holds for the time its answer named
 // The model's own calls used to be the only proof of life, and a model makes none while one of its
 // tools runs or waits for an approval. This process lives exactly as long as its client keeps it,
 // so it vouches instead; the daemon bounds how long that counts without a call of the model.
@@ -87,7 +88,7 @@ let armed = 0, renewing = false, renewTimer, leaseUntil = 0;
 function arm() {
   armed++; // also carries the renewals across a refusal that is already on its way
   leaseUntil = Math.max(leaseUntil, performance.now() + LEASE_ARMED_MS);
-  if (!renewing) { renewing = true; renew(LEASE_INTERVAL_MS); }
+  if (!renewing) { renewing = true; intervalUntil = Infinity; renew(LEASE_INTERVAL_MS); }
 }
 async function renew(interval) {
   const seen = armed;
@@ -110,6 +111,9 @@ async function renew(interval) {
         // Decided after the latest binding call, the answer is the daemon's word; one that crossed
         // such a call cannot speak for what that call may have bound.
         leaseUntil = seen === armed ? until : Math.max(leaseUntil, until);
+        intervalUntil = until;
+      } else {
+        intervalUntil = Infinity;
       }
     } else {
       await response.body?.cancel().catch(() => {}); // free the connection: nothing in it is read
@@ -126,7 +130,11 @@ async function renew(interval) {
     if (seen === armed) { renewing = false; return; }
     return renew(interval);
   }
-  renewTimer = setTimeout(() => renew(interval), interval);
+  // Past the time the answer that named the interval gave, only a binding call's window carries
+  // unanswered renewals on, and they go at the default pace, not at the short one an answer names
+  // for a participant near its end.
+  const wait = !answered && performance.now() >= intervalUntil ? Math.max(interval, LEASE_INTERVAL_MS) : interval;
+  renewTimer = setTimeout(() => renew(interval), wait);
   renewTimer.unref();
 }
 let output = Promise.resolve();

@@ -232,37 +232,57 @@ test('a cooperation call right after the last unanswered renewal starts over', a
   ], {}, undefined, {});
 });
 
-test('a cooperation call keeps unanswered renewals going until an answer decided after it', async () => {
+test('a cooperation call keeps unanswered renewals going at the default pace', async () => {
   // The second renewal goes unanswered only after the time the first answer named is over, and
-  // after a second call that may have bound a participant: the loop goes on, and the next answer,
-  // which the daemon decided after that call, names the time that counts from then on.
+  // after a second call that may have bound a participant: the loop goes on for that participant,
+  // and at the default interval, since no answer has named another since that call.
   let cross;
   const crossed = new Promise(resolve => { cross = resolve; });
   const daemon = await fakeDaemon(unbound, undefined, async count => {
-    if (count === 2) await crossed;
-    return count <= 3 && count !== 2 ? [200, { renewed: 1, renew_after: 0.05, live_for: 0.3 }] : [503, { error: 'draining' }];
+    if (count === 2) { await crossed; return [503, { error: 'draining' }]; }
+    return count === 1 ? [200, { renewed: 1, renew_after: 0.05, live_for: 0.3 }] : [503, { error: 'draining' }];
   });
+  let quiet;
   await session(daemon, {}, [
     cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 2)), () => pause(400),
     cooperation(2, 'cooperation_apply'), async () => cross(),
-    async () => assert.ok(await renewed(daemon, 5), JSON.stringify(daemon.order)),
-    async () => assert.ok(await settled(daemon) < 20, JSON.stringify(daemon.order)),
+    async () => { quiet = await settled(daemon); assert.equal(quiet, 2, JSON.stringify(daemon.order)); },
+    cooperation(3, 'cooperation_apply'),
+    async () => assert.equal(await renewed(daemon, quiet + 1, 500), false, JSON.stringify(daemon.order)),
   ], {}, undefined, {});
 });
 
 test('an answer that crosses a cooperation call cannot shorten what that call gave', async () => {
-  // Decided before the second call bound a participant, the first answer cannot speak for it.
+  // Decided before the second call bound a participant, the first answer cannot speak for it: the
+  // renewals go on at its interval for the time it named, then at the default one, and do not end.
   let cross;
   const crossed = new Promise(resolve => { cross = resolve; });
   const daemon = await fakeDaemon(unbound, undefined, async count => {
     if (count === 1) { await crossed; return [200, { renewed: 1, renew_after: 0.05, live_for: 0.3 }]; }
     return [503, { error: 'busy' }];
   });
+  let quiet;
   await session(daemon, {}, [
     cooperation(1, 'cooperation_register'), async () => assert.ok(await renewed(daemon, 1)),
     cooperation(2, 'cooperation_apply'), async () => cross(),
-    // Well past the 0.3 seconds that answer named, the renewals still go on.
-    async () => assert.ok(await renewed(daemon, 12), JSON.stringify(daemon.order)),
+    async () => { quiet = await settled(daemon); assert.ok(quiet >= 3, JSON.stringify(daemon.order)); },
+    cooperation(3, 'cooperation_apply'),
+    async () => assert.equal(await renewed(daemon, quiet + 1, 500), false, JSON.stringify(daemon.order)),
+  ], {}, undefined, {});
+});
+
+test('a short interval lasts only for the time its answer named', async () => {
+  // An answer names a short interval for a participant near its end; a later cooperation call
+  // carries the renewals on against a daemon that has stopped answering, at the default pace.
+  const daemon = await fakeDaemon(unbound, undefined,
+    count => count === 1 ? [200, { renewed: 0, renew_after: 0.05, live_for: 0.3 }] : [503, { error: 'draining' }]);
+  let quiet;
+  await session(daemon, {}, [
+    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 2)),
+    cooperation(2, 'cooperation_apply'),
+    async () => { quiet = await settled(daemon); assert.ok(quiet < 20, JSON.stringify(daemon.order)); },
+    cooperation(3, 'cooperation_apply'),
+    async () => assert.equal(await renewed(daemon, quiet + 1, 500), false, JSON.stringify(daemon.order)),
   ], {}, undefined, {});
 });
 

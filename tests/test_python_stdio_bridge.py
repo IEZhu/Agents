@@ -291,19 +291,17 @@ class PythonStdioBridgeTests(unittest.TestCase):
             client.request(call(2, name="cooperation_apply"))
             self.assertTrue(daemon.renewed(3), daemon.order)
 
-    def test_a_cooperation_call_keeps_unanswered_renewals_going_until_an_answer_decided_after_it(self):
+    def test_a_cooperation_call_keeps_unanswered_renewals_going_at_the_default_pace(self):
         # The second renewal goes unanswered only after the time the first answer named is over,
-        # and after a second call that may have bound a participant: the loop goes on, and the
-        # next answer, which the daemon decided after that call, names the time that counts then.
+        # and after a second call that may have bound a participant: the loop goes on for that
+        # participant, at the default interval, since no answer has named another since the call.
+        # A running loop only counts the next call, so that call starts no renewal at once.
         crossed = threading.Event()
 
         def renewal(count):
             if count == 2:
                 crossed.wait(8)
-                return 503, {"error": "draining"}
-            if count <= 3:
-                return 200, {"renewed": 1, "renew_after": 0.05, "live_for": 0.3}
-            return 503, {"error": "draining"}
+            return (200, {"renewed": 1, "renew_after": 0.05, "live_for": 0.3}) if count == 1 else (503, {"error": "draining"})
 
         with self.session(renewal=renewal) as (daemon, client):
             client.request(call(1, name="cooperation_apply"))
@@ -311,11 +309,13 @@ class PythonStdioBridgeTests(unittest.TestCase):
             time.sleep(0.4)
             client.request(call(2, name="cooperation_apply"))
             crossed.set()
-            self.assertTrue(daemon.renewed(5), daemon.order)
-            self.assertLess(daemon.settled(), 20, daemon.order)
+            self.assertEqual(daemon.settled(), 2, daemon.order)
+            client.request(call(3, name="cooperation_apply"))
+            self.assertFalse(daemon.renewed(3, timeout=0.5), daemon.order)
 
     def test_an_answer_that_crosses_a_cooperation_call_cannot_shorten_what_that_call_gave(self):
-        # Decided before the second call bound a participant, the first answer cannot speak for it.
+        # Decided before the second call bound a participant, the first answer cannot speak for it:
+        # the renewals go on at its interval for the time it named, then at the default one.
         crossed = threading.Event()
 
         def renewal(count):
@@ -329,8 +329,23 @@ class PythonStdioBridgeTests(unittest.TestCase):
             self.assertTrue(daemon.renewed(1))
             client.request(call(2, name="cooperation_apply"))
             crossed.set()
-            # Well past the 0.3 seconds that answer named, the renewals still go on.
-            self.assertTrue(daemon.renewed(12), daemon.order)
+            quiet = daemon.settled()
+            self.assertGreaterEqual(quiet, 3, daemon.order)
+            client.request(call(3, name="cooperation_apply"))
+            self.assertFalse(daemon.renewed(quiet + 1, timeout=0.5), daemon.order)
+
+    def test_a_short_interval_lasts_only_for_the_time_its_answer_named(self):
+        # An answer names a short interval for a participant near its end; a later cooperation call
+        # carries the renewals on against a daemon that has stopped answering, at the default pace.
+        renewal = lambda count: (200, {"renewed": 0, "renew_after": 0.05, "live_for": 0.3}) if count == 1 else (503, {"error": "draining"})
+        with self.session(renewal=renewal) as (daemon, client):
+            client.request(call(1, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(2))
+            client.request(call(2, name="cooperation_apply"))
+            quiet = daemon.settled()
+            self.assertLess(quiet, 20, daemon.order)
+            client.request(call(3, name="cooperation_apply"))
+            self.assertFalse(daemon.renewed(quiet + 1, timeout=0.5), daemon.order)
 
     def test_renewals_go_on_while_forwarded_calls_hold_every_worker(self):
         # Forwarded calls share the loop's default executor; a renewal queued behind them would
