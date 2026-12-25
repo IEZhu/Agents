@@ -871,6 +871,17 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert "That line records no launch, though the attempt it names ran." in packages
     assert ("After a context loss, take each bound's count from these lines, a merge's or the tally's line "
             "counting for the role it names too") in packages
+    # The same review: a ballot the user leaves out is set aside in one call, and stays aside through a
+    # timeline without hot spots, both when the ballots are blocked and when they are replaced.
+    assert ("A ballot that a `mark-<n>` already set aside is not blocked again: it keeps the mark as its "
+            "reason") in stage8
+    assert ("read the `mark-*` nodes: a role that a mark leaves out of the vote gets no new ballot, whatever "
+            "its ballot's reason says") in stage8
+    assert "a ballot whose mark a later reason replaced is set `blocked` with the mark as its reason again" in stage8
+    assert "except the ballot of a role that a `mark-<n>` leaves out of the vote, as stage 8 says" in item2
+    assert ("Write the mark, the block and the edge's removal in one `workmap_update` call, which applies them "
+            "together or not at all") in stage8
+    assert "the tally's next package pins the timeline and only the ballots its `after` list names" in stage8
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
     assert ("a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that "

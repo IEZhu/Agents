@@ -311,11 +311,17 @@ Each stage names its goal, input, output and redo condition. A redo follows
   the hot spot count, and count its hot spots before you launch or block a ballot: a
   missing count is never zero. A timeline with no hot spots leaves nothing to vote on:
   set every `vote-<role>` and the `tally` `blocked` with that reason, launch none of
-  them, and say so in the report. That block holds only while the timeline in use has no
-  hot spots: once a replacement timeline has some, each `vote-<role>` and `tally` node
-  blocked only because an earlier timeline had no hot spots is set `superseded` with the
-  reason and replaced, as [Redo](#redo) says; left `blocked`, it would let the map reach
-  [Done](#done) without the vote.
+  them, and say so in the report. A ballot that a `mark-<n>` already set aside is not
+  blocked again: it keeps the mark as its reason, since a node keeps only its last reason
+  and the mark outlasts every timeline. That block holds only while the timeline in use
+  has no hot spots: once a replacement timeline has some, each `vote-<role>` and `tally`
+  node blocked only because an earlier timeline had no hot spots is set `superseded` with
+  the reason and replaced, as [Redo](#redo) says; left `blocked`, it would let the map
+  reach [Done](#done) without the vote. Before replacing a ballot so, read the `mark-*`
+  nodes: a role that a mark leaves out of the vote gets no new ballot, whatever its
+  ballot's reason says; a ballot whose mark a later reason replaced is set `blocked` with
+  the mark as its reason again, and the new tally neither depends on that ballot nor pins
+  it.
 - **Output:** a ballot. A role votes for the pain of its own role, not for general
   importance or ease of fixing: exactly the stated number of votes, at most the stated
   maximum on one hot spot, existing hot spot IDs only, and one sentence per vote.
@@ -330,8 +336,12 @@ Each stage names its goal, input, output and redo condition. A redo follows
   result, remove the tally's `depends_on` edge to it with `remove_edge`, and leave it out
   of the tally's `workmap_inputs`: the tally's next attempt reports that ballot's check as
   `not_run`, citing the mark, leaves it out of the count and settles, and the report names
-  the role as not counted. No later stage uses a blocked ballot, so its own checks need no
-  mark and it is never prepared again.
+  the role as not counted. Write the mark, the block and the edge's removal in one
+  `workmap_update` call, which applies them together or not at all, so that no context
+  loss leaves a blocked ballot the tally still depends on. After a context loss, the
+  tally's next package pins the timeline and only the ballots its `after` list names. No
+  later stage uses a blocked ballot, so its own checks need no mark and it is never
+  prepared again.
 - **Redo:** the timeline is replaced.
 
 ## Redo
@@ -355,7 +365,8 @@ stale one. Never prepare again a node that later stages built on:
    the vote, stays set aside. A `vote-<role>` or `tally` node blocked only because an
    earlier timeline had no hot spots loses its reason once the replacement timeline's
    summary shows hot spots: set it `superseded` with the reason and replace it too, the
-   ballots before the tally. That tally shows no stale mark until its ballots are set
+   ballots before the tally, except the ballot of a role that a `mark-<n>` leaves out of
+   the vote, as stage 8 says. That tally shows no stale mark until its ballots are set
    `superseded`, since `blocked` marks no dependant stale.
 3. A stale node that did not pin the replaced node, such as a `chaos-<role>` that a
    replaced report did not serve, keeps its result: move its `depends_on` edge from the
