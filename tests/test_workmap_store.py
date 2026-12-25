@@ -1619,6 +1619,29 @@ def test_a_node_changed_twice_in_one_commit_keeps_each_step(tmp_path):
 # Work done before the map or outside it (#808): the parent marks it done with a reason and a reference.
 DONE = {"op": "update_node", "id": "map-code", "status": "done", "reason": "Merged before the map",
         "ref": "IEZhu/Agents#912"}
+# Links the writer refuses and the fold skips alike, whichever Python reads them: some Python versions'
+# urlsplit raises for the bracket cases and others read past the extra text, so the rule is the authority
+# rebuilt from the host and the port, and nothing else.
+REFUSED_LINKS = [
+    "http://example.com/pr/912", "ftp://example.com/pr/912",  # not https
+    "https://user:token@github.com/IEZhu/Agents/pull/912",  # a user name and a token before the host
+    "https://github.com@evil.example/pr/912",  # reads as github.com, opens evil.example
+    "https://@example.com/pr/912",  # an empty user name
+    "https://evil.example\\@github.com/IEZhu/Agents/pull/912",  # a browser reads \ as / and opens evil.example
+    "https://github.com\\IEZhu/Agents/pull/912",
+    "https://example.com/pr\\912",  # a backslash anywhere
+    "https://[2001:db8::1]\\pr/912",
+    "https://[2001:db8::1]junk/pr/912",  # text after the brackets
+    "https://[2001:db8::1]junk:8443/pr/912",
+    "https://a[2001:db8::1]/pr/912",  # text before them
+    "https://[fe80::1%eth0]/pr/912",  # a zone names an interface of one machine
+    "https://[fe80::1%25eth0]/pr/912",
+    "https://[not-an-ipv6]/pr/912",
+    "https://[192.0.2.1]/pr/912",  # an IPv4 address goes without brackets
+    "https://example.com:/pr/912",  # a colon without a port
+    "https://[2001:db8::1]:/pr/912",
+    "https://example.com:08443/pr/912",  # a port with a leading zero
+]
 
 
 def test_done_settles_its_node_and_readies_its_dependant_without_making_it_stale(store):
@@ -1651,8 +1674,7 @@ def test_done_settles_its_node_and_readies_its_dependant_without_making_it_stale
     ({"ref": "abc123"}, "ref"),  # six hex digits: too short for a commit
     ({"ref": "a" * 41}, "ref"),
     ({"ref": "F" * 40}, "ref"),  # git prints a commit in lowercase
-    ({"ref": "http://example.com/pr/912"}, "ref"),
-    ({"ref": "ftp://example.com/pr/912"}, "ref"),
+    *(({"ref": link}, "ref") for link in REFUSED_LINKS),
     ({"ref": "https://:443"}, "ref"),  # names no host
     ({"ref": "https://[broken"}, "ref"),  # an address in brackets that never closes
     ({"ref": "https://example.com:99999/pr/912"}, "ref"),  # a port above 65535
@@ -1677,7 +1699,10 @@ def test_done_is_refused_without_a_reason_and_one_valid_ref(store, change, field
 @pytest.mark.parametrize("ref", ["https://github.com/IEZhu/Agents/pull/912", "https://github.com/IEZhu/Agents/issues/808",
                                  "https://ci.example/runs/7?attempt=2", "https://ci.example:8443/runs/7",
                                  "https://[2001:db8::1]:8443/runs/7", "IEZhu/Agents#912", "50ec152", "a44964b1",
-                                 "3afab3fea63f", "f" * 40])  # 3afab3fea63f: a journal entry id
+                                 "3afab3fea63f", "f" * 40,  # 3afab3fea63f: a journal entry id
+                                 # A host in capitals, an address in capitals, an @ past the host.
+                                 "https://GitHub.com/IEZhu/Agents/pull/912", "https://[2001:DB8::1]/runs/7",
+                                 "https://www.npmjs.com/package/@types/node"])
 def test_done_takes_a_commit_an_entry_id_an_issue_or_an_https_link_as_its_ref(store, ref):
     plan(store)
     store.apply(TASK, [{**DONE, "ref": f" {ref}  "}])  # trimmed as every text is
@@ -1881,7 +1906,7 @@ DONE_EVENT = {"op": "update_node", "id": "a", "status": "done", "reason": "Merge
     {**DONE_EVENT, "ref": "two words"},
     {**DONE_EVENT, "ref": "chat"},
     {**DONE_EVENT, "ref": "#912"},
-    {**DONE_EVENT, "ref": "http://example.com/pr/912"},
+    *({**DONE_EVENT, "ref": link} for link in REFUSED_LINKS),
     {**DONE_EVENT, "ref": "https://:443"},
     {**DONE_EVENT, "ref": "https://[broken"},
     {**DONE_EVENT, "ref": "https://example.com/\u202e"},

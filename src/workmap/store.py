@@ -389,26 +389,36 @@ def _takes_submission(workmap: WorkMap, node: dict, contract_revision: object) -
 
 
 def _is_https(value: str) -> bool:
-    """An https link as urllib.parse reads it, to a host and a port a link can reach: one token, a host
-    of HOST's form or an IPv6 address in brackets, and no port or one from 1 to 65535. https://:443
-    names no host, and https://[broken an address that never closes."""
-    if not value.startswith("https://") or any(character.isspace() for character in value):
+    """An https link to a host and a port a link can reach, with nothing else in its authority: one
+    token, a host of HOST's form or an IPv6 address in brackets without a zone (%eth0 names an
+    interface of one machine), then no port or one from 1 to 65535 written as its number. urlsplit
+    finds the parts, and the authority must be the one they rebuild: a user name before '@', text
+    before or after the brackets, a colon without a port and a port with a leading zero are refused
+    whether this Python's urlsplit raises for them or reads past them, so the answer, which the fold
+    applies to every committed ref, depends on the text alone. A backslash is refused anywhere, since
+    a browser reads it as '/' and urlsplit does not. https://:443 names no host, and https://[broken
+    an address that never closes."""
+    if not value.startswith("https://") or "\\" in value or any(character.isspace() for character in value):
         return False
     try:
         parts = urlsplit(value)
         port = parts.port  # raises for a port that is no number from 0 to 65535
-    except ValueError:  # urlsplit raises for brackets that never close
+    except ValueError:  # urlsplit raises for brackets that never close, and some versions for more
         return False
     host = parts.hostname
     if not host or port == 0:
         return False
-    if not parts.netloc.rpartition("@")[2].startswith("["):
-        return HOST.fullmatch(host) is not None
-    try:  # a host in brackets must be an IPv6 address, checked here rather than left to urlsplit
-        ipaddress.IPv6Address(host)
-    except ValueError:
+    bracketed = parts.netloc.startswith("[")
+    if bracketed:
+        try:  # a host in brackets must be an IPv6 address, checked here rather than left to urlsplit
+            if ipaddress.IPv6Address(host).scope_id is not None:
+                return False
+        except ValueError:
+            return False
+    elif HOST.fullmatch(host) is None:
         return False
-    return True
+    # urlsplit returns the host in lowercase, so the authority is compared in lowercase.
+    return parts.netloc.lower() == (f"[{host}]" if bracketed else host) + ("" if port is None else f":{port}")
 
 
 def _is_ref(value: object) -> bool:
