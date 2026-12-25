@@ -396,6 +396,89 @@ async def test_renewals_have_a_limit_of_their_own(checkouts, coordinator, monkey
 
 
 @pytest.mark.asyncio
+async def test_a_renewal_does_not_wait_behind_the_models_calls(checkouts, coordinator, monkeypatch):
+    # The models' synchronous calls share the daemon's executor, and some of them, a long
+    # describe_repo read for one, have no deadline. A renewal queued behind them would reach
+    # the journal only after the participants it extends had run out of time.
+    _, _, directory = checkouts
+    monkeypatch.setenv("AGENTS_COOPERATION_ENABLED", "1")
+    app = create_app(directory, TOKEN, runtime_loader=runtime)
+    async with app.router.lifespan_context(app):
+        await ready(app)
+        service, fake = app.state.service, coordinator.instances[0]
+        blocked, writing = threading.Event(), threading.Event()
+        busy = [service.io.submit(blocked.wait, 10) for _ in range(service.io._max_workers)]
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
+                renewed = await asyncio.wait_for(
+                    http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE}), 5)
+                assert (renewed.status_code, fake.renewals) == (200, [LEASE])
+                # A renewal that is still writing after its waiter went away holds a drain:
+                # it counts in io_pending until it ends, and in the renewals' own limit.
+                fake.renewal_hook = lambda: writing.wait(10)
+                orphans = [asyncio.create_task(
+                    http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE}))
+                    for _ in range(MAX_RENEWALS)]
+                for _ in range(500):
+                    if service.renewal_io.inflight == MAX_RENEWALS:
+                        break
+                    await asyncio.sleep(0.01)
+                for orphan in orphans:
+                    orphan.cancel()
+                for orphan in orphans:
+                    with pytest.raises(asyncio.CancelledError):
+                        await orphan
+                assert (service.renewals, service.inflight, service.renewal_io.inflight) == (0, 0, MAX_RENEWALS)
+                assert service.health()["io_pending"] == len(busy) + MAX_RENEWALS
+                fake.renewals.clear()
+                full = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+                assert (full.status_code, full.json(), full.headers["retry-after"]) == (503, {"error": "busy"}, "1")
+                assert (fake.renewals, service.renewals, service.inflight) == ([], 0, 0)
+                writing.set()
+                for _ in range(500):
+                    if not service.renewal_io.inflight:
+                        break
+                    await asyncio.sleep(0.01)
+                assert service.health()["io_pending"] == len(busy)
+        finally:
+            writing.set()
+            blocked.set()
+        fake.renewal_hook = None
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_a_renewal_still_writing(checkouts, coordinator, monkeypatch):
+    # The coordinator closes its journal only once no renewal writes to it, also one whose
+    # waiter went away, as it does for the work on the shared executor.
+    _, _, directory = checkouts
+    monkeypatch.setenv("AGENTS_COOPERATION_ENABLED", "1")
+    app = create_app(directory, TOKEN, runtime_loader=runtime)
+    lifespan, writing, stopping = app.router.lifespan_context(app), threading.Event(), None
+    await lifespan.__aenter__()
+    try:
+        await ready(app)
+        service, fake = app.state.service, coordinator.instances[0]
+        fake.renewal_hook = lambda: writing.wait(10)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
+            orphan = asyncio.create_task(http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE}))
+            for _ in range(500):
+                if service.renewal_io.inflight:
+                    break
+                await asyncio.sleep(0.01)
+            orphan.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await orphan
+        assert (service.inflight, service.renewal_io.inflight) == (0, 1)
+        stopping = asyncio.create_task(lifespan.__aexit__(None, None, None))
+        await asyncio.sleep(0.3)
+        assert (stopping.done(), fake.closed) == (False, 0)
+    finally:
+        writing.set()
+        if stopping is None:
+            await lifespan.__aexit__(None, None, None)
+    await asyncio.wait_for(stopping, 10)
+    assert (fake.closed, service.renewal_io.inflight) == (1, 0)
+
+@pytest.mark.asyncio
 async def test_the_lease_route_tells_a_missing_coordinator_from_one_not_ready_yet(checkouts, coordinator, monkeypatch):
     _, _, directory = checkouts
     monkeypatch.delenv("AGENTS_COOPERATION_ENABLED", raising=False)

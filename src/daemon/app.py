@@ -100,6 +100,7 @@ class Service:
         self.stream_closers = set()
         self.last_activity = time.monotonic()
         self.io = None
+        self.renewal_io = None  # lease renewals' own threads, apart from `io` (`renew_lease`)
         self.transport = None
         self.server = None
         self.cooperation = None
@@ -145,7 +146,8 @@ class Service:
                 "inflight": self.inflight, "streams": self.streams,
                 "idle_seconds": 0.0 if self.inflight else round(time.monotonic() - self.last_activity, 1),
                 # User sync's engine calls run in their own threads (sync_loop.py) and count here too.
-                "io_pending": (self.io.inflight if self.io else 0) + self.user_sync.pending + self.artifacts.pending,
+                "io_pending": ((self.io.inflight if self.io else 0) + (self.renewal_io.inflight if self.renewal_io else 0)
+                               + self.user_sync.pending + self.artifacts.pending),
                 "loop_lag_max_seconds": round(self.loop_lag_max, 6),
                 "startup_loop_lag_max_seconds": round(self.startup_loop_lag_max, 6),
                 "inference_pending": inference.pending if inference else 0,
@@ -240,6 +242,10 @@ class Service:
     @asynccontextmanager
     async def lifespan(self, app):
         self.io = TrackedExecutor()
+        # Lease renewals run on threads of their own: the models' calls that fill `io`, a
+        # long describe_repo read for one, must not keep a renewal in its queue while the
+        # participants it would extend run out of time (`renew_lease`).
+        self.renewal_io = TrackedExecutor(workers=MAX_RENEWALS, capacity=MAX_RENEWALS)
         # Fix the version before the first request can compute it on the event loop.
         await asyncio.to_thread(agents_core_version)
         await asyncio.to_thread(agents_core_branch)
@@ -274,7 +280,8 @@ class Service:
                 logger.warning("Optional local inference cleanup was not confirmed")
             await self.artifacts.close()
             deadline = time.monotonic() + 60
-            while (self.inflight or self.io.inflight or self.user_sync.pending) and time.monotonic() < deadline:
+            while ((self.inflight or self.io.inflight or self.renewal_io.inflight or self.user_sync.pending)
+                   and time.monotonic() < deadline):
                 await asyncio.sleep(.05)
             await self.mcp_proxy.close()
             self.stop.set()
@@ -291,6 +298,7 @@ class Service:
             if self.server is not None:
                 await asyncio.to_thread(self.server.drain_pending_logs)
             self.io.shutdown(wait=True, cancel_futures=False)
+            self.renewal_io.shutdown(wait=True, cancel_futures=False)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -460,7 +468,10 @@ class Service:
         takes any well-formed key and a key that matches no grant is refused only inside
         a journal write: past that limit a renewal is answered 503 at once, so renewals
         cannot crowd out the models' calls or the coordinator's own work either. An
-        official bridge sends one renewal at a time. It leaves `last_activity` alone, which an
+        official bridge sends one renewal at a time. It runs on threads of its own,
+        `renewal_io`, never in the queue of the executor the models' calls share, and a
+        renewal whose waiter went away while it still writes counts in `io_pending` until
+        it ends, which a drain waits for as well. It leaves `last_activity` alone, which an
         automatic update reads as the service's idle time, so a session that only renews
         does not keep the update away; an update check that meets a renewal in flight
         waits for its next interval, as it does for any request in flight.
@@ -471,9 +482,9 @@ class Service:
         longest-lived of them stays live with no further renewal. 409 says this process holds no live participant, and
         404 that this daemon runs no coordinator: the bridge stops until the next
         `cooperation_register` or `cooperation_apply` it forwards. 503 is a daemon that
-        is not ready or draining, `MAX_RENEWALS` renewals already running, or a busy
-        journal, which the bridge retries for as long as the last `live_for` it read
-        leaves time.
+        is not ready or draining, `MAX_RENEWALS` renewals already running or still
+        writing, or a busy journal, which the bridge retries for as long as the last
+        `live_for` it read leaves time.
         """
         if self.state != "ready":
             return JSONResponse({"error": self.state}, 503)
@@ -490,7 +501,12 @@ class Service:
             except (ValueError, AttributeError):
                 lease = None
             try:
-                result = await asyncio.to_thread(coordinator.renew_lease, lease)
+                # Refused when the renewals still writing for waiters that went away fill it.
+                pending = asyncio.get_running_loop().run_in_executor(self.renewal_io, coordinator.renew_lease, lease)
+            except RuntimeError:
+                return JSONResponse({"error": "busy"}, 503, headers={"Retry-After": "1"})
+            try:
+                result = await pending
             except Exception:
                 # As elsewhere, nothing from the private coordination store is logged.
                 logger.warning("Cooperation lease renewal failed")
