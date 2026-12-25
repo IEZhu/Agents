@@ -104,11 +104,18 @@ context loss. An attempt number counts a package, which may never launch, so rig
 each launch append one line to `<task_id>-workers.md` in the output folder, named as the
 report is: the node, the attempt and what the worker is for. That log, and for an
 unlogged attempt a result on its node, give the workers that ran, after a context loss
-too, not the numbers. Role and research workers report
-their own rule checks as checks of their result, so a passing result reaches V2 and
-settles without the parent's acceptance. A `generic` result holds at most 50 `items` of
-at most 4000 characters, so the packages of the merges and the timeline say that an item
-carries several stickies or events and never splits one.
+too, not the numbers. A new attempt clears the last one's checks from the node's record,
+and an attempt number does not say which checks fell short, which is what the bounds in
+[Stages](#stages) count. So before you prepare a node again because a check failed, was
+left unrun without its mark, or is missing or repeated, append one more line to that log:
+the node, the attempt that fell short and each such check as `<slug>: <rule>`, with how it
+fell short. That line records no launch, though the attempt it names ran. After a context
+loss, take each bound's count from these lines, a merge's or the tally's line counting for
+the role it names too, and from the node's own result while no line names its current
+attempt. Role and research workers report their own rule checks as checks of their result,
+so a passing result reaches V2 and settles without the parent's acceptance. A `generic`
+result holds at most 50 `items` of at most 4000 characters, so the packages of the merges
+and the timeline say that an item carries several stickies or events and never splits one.
 
 ## Stages
 

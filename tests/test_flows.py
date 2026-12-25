@@ -862,6 +862,15 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert "checks each ballot in one check named by its role" in stage8
     assert ("the timeline's verifier, each merge and the tally before their use, to match their checks to the "
             "checks they owe") in rules
+    # The same review: a new attempt clears the last one's checks, so each shortfall goes into the launch
+    # log before the next package, and after a context loss the bounds count from those lines.
+    packages = flat.split("**Every package**", 1)[1].split("## Stages", 1)[0]
+    assert "A new attempt clears the last one's checks from the node's record" in packages
+    assert ("So before you prepare a node again because a check failed, was left unrun without its mark, or "
+            "is missing or repeated, append one more line to that log") in packages
+    assert "That line records no launch, though the attempt it names ran." in packages
+    assert ("After a context loss, take each bound's count from these lines, a merge's or the tally's line "
+            "counting for the role it names too") in packages
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
     assert ("a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that "
