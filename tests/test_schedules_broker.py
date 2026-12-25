@@ -873,6 +873,16 @@ def _connection(data):
         "pageInfo": {"hasNextPage": False}, "nodes": []}), "a review thread came back without its comments"),
     (lambda data: _connection(data)["nodes"][0].update(comments={"pageInfo": {"hasNextPage": True}, "nodes": []}),
      "a review thread came back without its comments"),
+    # A page that does not say whether another follows was read as the last one (#1021 review): the
+    # listing stopped early, and a long thread was checked on its first comments.
+    (lambda data: _connection(data)["pageInfo"].pop("hasNextPage"),
+     "a page of review threads without saying whether another follows"),
+    (lambda data: _connection(data)["pageInfo"].update(hasNextPage=None),
+     "a page of review threads without saying whether another follows"),
+    (lambda data: _connection(data)["nodes"][0]["comments"]["pageInfo"].pop("hasNextPage"),
+     "a review thread came back without saying whether more comments follow"),
+    (lambda data: _connection(data)["nodes"][0]["comments"]["pageInfo"].update(hasNextPage=None),
+     "a review thread came back without saying whether more comments follow"),
 ])
 def test_check_complete_refuses_an_answer_that_leaves_the_threads_out(tmp_path, credentials, change, error):
     """#1021 review: GitHub declares ``Repository.pullRequest`` nullable, so an answer without errors

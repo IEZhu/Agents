@@ -1157,7 +1157,11 @@ class Broker:
             if not all(isinstance(node, dict) and node.get("id") for node in nodes):
                 raise BrokerRefused(f"{op}: a review thread of PR #{self.run.pr} came back without its ID")
             found.extend(nodes)
-            if not page.get("hasNextPage"):
+            # GitHub declares hasNextPage non-null: a page without it is not read as the last one.
+            if not isinstance(page.get("hasNextPage"), bool):
+                raise BrokerRefused(f"{op}: GitHub gave a page of review threads without saying whether "
+                                    "another follows")
+            if not page["hasNextPage"]:
                 return found
             after = page.get("endCursor")
             if not after:
@@ -1189,8 +1193,11 @@ class Broker:
                 raise BrokerRefused("check_complete: a review thread came back without its comments")
             if not all(isinstance(node, dict) for node in comments["nodes"]):
                 raise BrokerRefused("check_complete: a review thread came back with a comment left out")
+            if not isinstance(comments["pageInfo"].get("hasNextPage"), bool):
+                raise BrokerRefused("check_complete: a review thread came back without saying whether more "
+                                    "comments follow")
             nodes = comments["nodes"]
-            if comments["pageInfo"].get("hasNextPage"):
+            if comments["pageInfo"]["hasNextPage"]:
                 if _resolvable(thread) or _owner_started(thread):
                     raise BrokerRefused(f"check_complete: a thread has more than {MAX_THREAD_COMMENTS} comments")
                 # A thread neither the agent may resolve nor the owner started never gates, however long.
