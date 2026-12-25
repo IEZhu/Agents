@@ -207,12 +207,19 @@ def test_a_wait_the_reviewer_states_beats_a_fixed_reset():
     COPILOT_INSUFFICIENT + "\n\nTry requesting a review at a lower effort level.",
     COPILOT_LIMIT_REACHED + " Try requesting a review at a lower effort level.",
     COPILOT_LIMIT_REACHED + "\nTry requesting a review at a lower effort level.",
+    # A line break or a run of spaces between the two words, and any case.
+    COPILOT_INSUFFICIENT + " Try requesting a review at a lower\neffort level.",
+    COPILOT_LIMIT_REACHED + " Try requesting a review at a lower  effort level.",
+    _COPILOT_REFUSAL + "Insufficient Remaining Quota. Try requesting a review at a Lower Effort level.",
+    # The offer before the quota wording, and the wording repeated after the offer.
+    "Try requesting a review at a lower effort level. " + COPILOT_INSUFFICIENT,
+    COPILOT_LOWER_EFFORT + "\nDetails: insufficient remaining quota.",
 ])
 def test_a_refusal_that_offers_a_lower_effort_is_not_an_exhausted_quota(refusal):
     # On #1013 a Lite review started four minutes after this refusal, so a day's
     # pause would give up a reviewer that still answers. It states no wait and no
     # rule knows one: the default pause, with the offer quoted for the next session,
-    # whichever quota wording comes first and wherever a line break puts the offer.
+    # whichever quota wording it carries and wherever the offer stands.
     pause = quota.observed_pause("copilot-pull-request-reviewer[bot]", refusal, observed_at=0.0)
     assert (pause.rule_id, pause.wait_seconds, pause.source) == (None, quota.DEFAULT_BACKOFF_SECONDS, "default")
     assert pause.quote == refusal
