@@ -354,14 +354,16 @@ class Bridge:
         proves nothing about the lease: the loop keeps its interval and ends only once no
         renewal can help any more, when the time that the daemon's last answer gave this
         process's participants (live_for), or that a binding call gave them before any
-        answer, has run out.
+        answer, has run out. After an answer the interval counts from when its renewal was
+        sent, since the daemon decided it on the way and a slow answer would otherwise push
+        the next renewal past a short deadline.
         """
         loop = asyncio.get_running_loop()
         # The interval the daemon named holds for the time its answer named (renew_for).
         interval, interval_until = LEASE_INTERVAL, float("inf")
         headers = {"Authorization": self.config["headers"]["Authorization"], "Content-Type": "application/json"}
         while True:
-            armed = self.armed
+            armed, sent = self.armed, time.monotonic()
             try:
                 status, _, raw = await loop.run_in_executor(
                     self.lease_worker, self.http, "/cooperation/lease", {"lease": self.lease}, headers, LEASE_TIMEOUT)
@@ -397,7 +399,9 @@ class Bridge:
             # Past the time the answer that named the interval gave, only a binding call's window
             # carries unanswered renewals on, and they go at the default pace, not at the short one
             # an answer names for a participant near its end.
-            if not answered and time.monotonic() >= interval_until:
+            if answered:
+                await asyncio.sleep(max(interval - (time.monotonic() - sent), 0))
+            elif time.monotonic() >= interval_until:
                 await asyncio.sleep(max(interval, LEASE_INTERVAL))
             else:
                 await asyncio.sleep(interval)

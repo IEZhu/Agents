@@ -2987,7 +2987,7 @@ def test_two_renewals_lost_in_a_row_do_not_lapse_the_lease(h, bridge):
     holder, start = _held_through(h)
     # Past the unit's window, where only the lease keeps the silent holder live.
     last = _renewed_until(h, start + 2 * WINDOW)
-    # The bridge waits its interval after each answer and its whole timeout for the two that
+    # The bridge waits at most its interval after each answer and its whole timeout for the two that
     # never come, so the third renewal arrives this long after the last accepted one.
     h.now = last + 3 * interval + 2 * timeout
     assert h.service.renew_lease(PROCESS)["status"] == "ok"

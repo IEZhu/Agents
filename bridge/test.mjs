@@ -55,7 +55,7 @@ test('stdio forwards concurrent IDs and notifications, suppresses callbacks, nev
 // and /cooperation/lease records the lease key it is asked to renew and answers from `renewal`;
 // `closed` lists the renewals whose connection has closed.
 async function fakeDaemon(answer, onCall = undefined, renewal = () => [200, { renewed: 1, renew_after: 0.05 }]) {
-  const registrations = [], calls = [], renewals = [], order = [], closed = [];
+  const registrations = [], calls = [], renewals = [], times = [], order = [], closed = [];
   const server = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
@@ -69,6 +69,7 @@ async function fakeDaemon(answer, onCall = undefined, renewal = () => [200, { re
       return;
     }
     if (request.url === '/cooperation/lease') {
+      times.push(performance.now());
       renewals.push(message.lease);
       order.push('renewal');
       const index = renewals.length;
@@ -88,7 +89,7 @@ async function fakeDaemon(answer, onCall = undefined, renewal = () => [200, { re
     response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }));
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  return { server, registrations, calls, renewals, order, closed, url: `http://127.0.0.1:${server.address().port}/mcp` };
+  return { server, registrations, calls, renewals, times, order, closed, url: `http://127.0.0.1:${server.address().port}/mcp` };
 }
 
 // A client that declares roots and answers roots/list; nested message arrays run concurrently,
@@ -299,6 +300,20 @@ test('a short interval lasts only for the renew_for its answer names', async () 
     cooperation(2, 'cooperation_apply'),
     async () => assert.equal(await renewed(daemon, quiet + 1, 500), false, JSON.stringify(daemon.order)),
   ], {}, undefined, {});
+});
+
+test('a slow answer does not put off the next renewal', async () => {
+  // The daemon decides renew_after on the answer's way: counted from when the answer arrives, a
+  // slow one would push the next renewal past the deadline a short wait was named for.
+  const daemon = await fakeDaemon(unbound, undefined, async count => {
+    if (count === 1) await pause(1500);
+    return [200, { renewed: 1, renew_after: 2, renew_for: 60, live_for: 60 }];
+  });
+  await session(daemon, {}, [
+    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 2), JSON.stringify(daemon.order)),
+  ], {}, undefined, {});
+  const gap = daemon.times[1] - daemon.times[0];
+  assert.ok(gap > 1800 && gap < 3000, String(gap));
 });
 
 test('a renewal answer the bridge does not read frees its connection', async () => {

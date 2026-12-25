@@ -33,8 +33,9 @@ HEARTBEAT_DEADLINE_SECONDS = 120
 #: place are never carried by a renewal at all (``_vouched``).
 LEASE_TTL_SECONDS = 3600
 #: What a renewal names as the time to the next one: a quarter of the deadline.
-#: A bridge waits that long after each answer and up to 10 seconds for one, so
-#: two renewals in a row can be lost and the third still arrives in time.
+#: A bridge waits at most that long after each answer, counting from when it
+#: sent the renewal, and up to 10 seconds for one, so two renewals in a row can
+#: be lost and the third still arrives in time.
 LEASE_RENEW_SECONDS = HEARTBEAT_DEADLINE_SECONDS // 4
 #: The shortest time to the next renewal an answer names. When a live
 #: participant that the answer did not extend has less than two intervals left,

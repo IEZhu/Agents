@@ -44,8 +44,9 @@ def signature(workspace):
 class Daemon:
     def __init__(self, registration=None, response=None, renewal=None):
         self.registrations, self.calls, self.authorization = [], [], []
-        # `renewals` holds the lease keys posted to /cooperation/lease; `order` tells them from tool calls.
-        self.renewals, self.order = [], []
+        # `renewals` holds the lease keys posted to /cooperation/lease and `times` when each arrived;
+        # `order` tells them from tool calls.
+        self.renewals, self.times, self.order = [], [], []
         self.registration = registration or self.bind
         self.response = response
         self.renewal = renewal or (lambda _count: (200, {"renewed": 1, "renew_after": 0.05}))
@@ -66,6 +67,7 @@ class Daemon:
                     daemon.registrations.append(message)
                     status, payload = daemon.registration(message, len(daemon.registrations))
                 elif self.path == "/cooperation/lease":
+                    daemon.times.append(time.monotonic())
                     daemon.renewals.append(message.get("lease"))
                     daemon.order.append("renewal")
                     status, payload = daemon.renewal(len(daemon.renewals))
@@ -360,6 +362,21 @@ class PythonStdioBridgeTests(unittest.TestCase):
             self.assertLess(quiet, 8, daemon.order)
             client.request(call(2, name="cooperation_apply"))
             self.assertFalse(daemon.renewed(quiet + 1, timeout=0.5), daemon.order)
+
+    def test_a_slow_answer_does_not_put_off_the_next_renewal(self):
+        # The daemon decides renew_after on the answer's way: counted from when the answer arrives,
+        # a slow one would push the next renewal past the deadline a short wait was named for.
+        def renewal(count):
+            if count == 1:
+                time.sleep(1.5)
+            return 200, {"renewed": 1, "renew_after": 2.0, "renew_for": 60, "live_for": 60}
+
+        with self.session(renewal=renewal) as (daemon, client):
+            client.request(call(1, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(2), daemon.order)
+            gap = daemon.times[1] - daemon.times[0]
+            self.assertGreater(gap, 1.8)
+            self.assertLess(gap, 3.0)
 
     def test_renewals_go_on_while_forwarded_calls_hold_every_worker(self):
         # Forwarded calls share the loop's default executor; a renewal queued behind them would

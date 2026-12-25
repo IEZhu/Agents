@@ -85,6 +85,8 @@ let intervalUntil = Infinity; // the interval the daemon named holds for the tim
 // draining or failing daemon, proves nothing about the lease: the loop keeps its interval and ends
 // only once no renewal can help any more, when the time that the daemon's last answer gave this
 // process's participants (live_for), or that a binding call gave them before any answer, is over.
+// After an answer the interval counts from when its renewal was sent, since the daemon decided it
+// on the way and a slow answer would otherwise push the next renewal past a short deadline.
 function arm() {
   armed++; // also carries the renewals across a refusal that is already on its way
   leaseUntil = Math.max(leaseUntil, performance.now() + LEASE_ARMED_MS);
@@ -92,6 +94,7 @@ function arm() {
 }
 async function renew(interval) {
   const seen = armed;
+  const sent = performance.now();
   let status = 0;
   try {
     const response = await fetch(leaseEndpoint, {
@@ -135,7 +138,8 @@ async function renew(interval) {
   // Past the time the answer that named the interval gave, only a binding call's window carries
   // unanswered renewals on, and they go at the default pace, not at the short one an answer names
   // for a participant near its end.
-  const wait = !answered && performance.now() >= intervalUntil ? Math.max(interval, LEASE_INTERVAL_MS) : interval;
+  const wait = answered ? Math.max(interval - (performance.now() - sent), 0)
+    : performance.now() >= intervalUntil ? Math.max(interval, LEASE_INTERVAL_MS) : interval;
   renewTimer = setTimeout(() => renew(interval), wait);
   renewTimer.unref();
 }
