@@ -101,12 +101,14 @@ client's project root using the
 same workspace when preparing and reading a manifest.
 
 The three readers, `artifact_manifest_get`, `artifact_read` and
-`artifact_manifest_verify`, take an optional `workspace`, resolved as the
-work-map tools resolve theirs: it never widens the session's grant, and a
-workspace outside the registered root is refused with `workspace_mismatch`
-before anything is read, as `get_subagent_context` refuses it. A connection
-with no project bound of its own, such as a bridge serving several sessions,
-binds a call only to the workspace the call names
+`artifact_manifest_verify`, take an optional `workspace`, resolved as
+`workmap_update` and `get_subagent_context` resolve theirs: it never widens the
+session's grant, and a workspace outside the registered root is refused with
+`workspace_mismatch` before anything is read. A reader does not answer for the
+registered root with a `workspace_note`, as `workmap_view` does. A bridge
+serving several sessions has no project bound of its own: it binds a call to
+the workspace the call names inside the client's MCP roots, and a call that
+names none only while the client declares a single distinct root
 ([memory and errors](shared-mcp-daemon.md#memory-and-errors)). A package
 prepared with a `workspace` therefore names it in each `artifact_read` call it
 prints, whether the server pinned `workmap_inputs` there or verified the

@@ -109,6 +109,12 @@ receipt's `contract_revision` (inline: the original contract). Structural
 validation and artifact integrity checks have different purposes; neither
 proves that a worker's conclusions are correct.
 
+The three artifact readers, `artifact_manifest_get`, `artifact_read` and
+`artifact_manifest_verify`, take an optional `workspace` and refuse one outside
+the registered root with `workspace_mismatch`, as `get_subagent_context` and
+`workmap_update` do, while `workmap_view` answers for the registered workspace
+and adds `workspace_note`; the other three artifact tools take no `workspace`.
+
 | Tool | Purpose and boundary | Reference |
 |---|---|---|
 | `get_subagent_context` | Prepare one scoped assignment and its contract; by default store the package in a private file and return a receipt with the worker's `launch` text; plain-text or JSON result format; optional model-tier selection | [Worker contract](subagent-contract.md), [model tiers](subagent-model-tiers.md) |
