@@ -138,18 +138,19 @@ class Daemon:
             time.sleep(0.01)
         return len(self.renewals) >= count
 
-    def paced(self, paced=2, gap=0.9 * PACE, timeout=8.0):
+    def paced(self, paced=2, since=0, gap=0.9 * PACE, timeout=8.0):
         """Wait until `paced` renewals have come at the default pace; how many came before it began.
 
-        The pace begins at the first renewal that came `gap` seconds or more after the one before,
-        and every later renewal has to keep it: one that comes sooner fails, and so does a loop
-        that stops before `paced` renewals have kept it.
+        The pace begins at the first renewal after the first `since` that came `gap` seconds or
+        more after the one before, and every later renewal has to keep it: one that comes sooner
+        fails, and so does a loop that stops before `paced` renewals have kept it. A test that
+        holds a renewal back passes `since`, so that the time it held one is not read as the pace.
         """
         deadline = time.monotonic() + timeout
         while True:
             times = list(self.times)
             gaps = [after - before for before, after in zip(times, times[1:])]
-            first = next((index for index, value in enumerate(gaps) if value >= gap), None)
+            first = next((index for index, value in enumerate(gaps) if index >= since and value >= gap), None)
             if first is not None and any(value < gap for value in gaps[first:]):
                 raise AssertionError(f"a renewal came before the default pace: {gaps} {self.order}")
             if first is not None and len(gaps) - first >= paced:
@@ -350,9 +351,9 @@ class PythonStdioBridgeTests(unittest.TestCase):
             time.sleep(0.4)
             client.request(call(2, name="cooperation_apply"))
             crossed.set()
-            self.assertEqual(daemon.paced(), 2, daemon.order)
+            self.assertEqual(daemon.paced(since=1), 2, daemon.order)
             client.request(call(3, name="cooperation_apply"))
-            self.assertEqual(daemon.paced(len(daemon.renewals)), 2, daemon.order)
+            self.assertEqual(daemon.paced(len(daemon.renewals), since=1), 2, daemon.order)
 
     def test_an_answer_that_crosses_a_cooperation_call_cannot_shorten_what_that_call_gave(self):
         # Decided before the second call bound a participant, the first answer cannot speak for it:
@@ -370,10 +371,10 @@ class PythonStdioBridgeTests(unittest.TestCase):
             self.assertTrue(daemon.renewed(1))
             client.request(call(2, name="cooperation_apply"))
             crossed.set()
-            quick = daemon.paced()
+            quick = daemon.paced(since=1)
             self.assertGreaterEqual(quick, 3, daemon.order)
             client.request(call(3, name="cooperation_apply"))
-            self.assertEqual(daemon.paced(len(daemon.renewals) - quick + 2), quick, daemon.order)
+            self.assertEqual(daemon.paced(len(daemon.renewals) - quick + 2, since=1), quick, daemon.order)
 
     def test_a_short_interval_lasts_only_for_the_time_its_answer_named(self):
         # An answer names a short interval for a participant near its end; a later cooperation call
