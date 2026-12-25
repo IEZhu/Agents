@@ -29,7 +29,8 @@ on a timer, so that the session's cooperation participants stay live while its m
 can make no call. The
 [cooperation runtime guide](agent-cooperation/runtime.md#priority-and-host-limitations)
 states the rules and their bound. A daemon that runs no coordinator answers 404 and
-the bridge stops asking until the next of those two calls. A renewal writes to the
+the bridge stops asking until the next of those two calls, or asks again at once when
+one of them was forwarded while that renewal was on its way. A renewal writes to the
 cooperation journal, so the route admits it only while the daemon is ready (503 while
 it starts or drains, which the bridge retries) and counts it among the requests a drain
 waits for. It is not refused when the requests in flight reach their limit, which would
