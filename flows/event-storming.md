@@ -113,8 +113,9 @@ as `<slug>: <rule>`, or by its role alone for a tally check left unrun, missing 
 repeated, with how it fell short. Write one line per node and attempt, for the node whose
 own result fell short: when a merge or the tally fails a role's check, the line names the
 merge or the tally, not the role. That line records no launch, though the attempt it
-names ran. After a context loss, take each bound's count from these lines, and from a
-node's own result while no line names its current attempt. Count only the lines and
+names ran. After a context loss, take each bound's count from these shortfall lines, and
+from a node's own result while no shortfall line names its current attempt.
+Count only the lines and
 result of the node at hand and, for a role, of its stage's merge or tally, none of them
 set aside: a superseded node or one of another stage keeps its own count. A role's count
 also takes each failed check of that merge or tally on one of the role's rules,
@@ -456,10 +457,10 @@ character a file name cannot hold, such as a colon:
    any rejected ballot.
 4. The parent's marks, from the `mark-*` nodes.
 5. How many workers ran and what each was for, retries included, from the launch log, as
-   orchestrate asks. An attempt with no line in the log whose node record holds a result
-   for that attempt ran: count it. Any other attempt number of a node, a superseded one
-   included, with no line in the log was prepared and not launched, or launched just
-   before a context loss: name it as such instead of counting it.
+   orchestrate asks. An attempt with no launch line ran if a shortfall line names it or its
+   node record holds a result for that attempt: count it. Any other attempt number of a
+   node, a superseded one included, with no launch line was prepared and not launched, or
+   launched just before a context loss: name it as such instead of counting it.
 6. Not covered: Process Level (as-is and to-be on the top hot spot) and Design Level
    (aggregates, the roles' critique of them, a domain model) are later work.
 

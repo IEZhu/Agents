@@ -788,7 +788,8 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert "count the superseded verifier nodes whose record pins the timeline's current result" in flat
     assert ("A dropped role's `chaos-`, `story-` and `vote-` nodes are set `superseded` with the reason, "
             "never replaced") in flat
-    assert "whose node record holds a result for that attempt ran: count it" in flat
+    assert ("An attempt with no launch line ran if a shortfall line names it or its node record holds a result "
+            "for that attempt: count it.") in flat
     assert "for the tally's check of that role's ballot, leaves that role out of the vote" in flat
     assert ("the replacement merges and tally depend on only the nodes of the roles that remain and, "
             "beside the brief or the timeline, pin only those, so no `depends_on` edge reaches") in flat
@@ -870,8 +871,8 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert ("So when a result holds a check that failed, was left unrun without its mark, or is missing or "
             "repeated, append one more line to that log before you prepare any node again") in packages
     assert "That line records no launch, though the attempt it names ran." in packages
-    assert ("After a context loss, take each bound's count from these lines, and from a node's own result while "
-            "no line names its current attempt") in packages
+    assert ("After a context loss, take each bound's count from these shortfall lines, and from a node's own "
+            "result while no shortfall line names its current attempt.") in packages
     # The same review: a ballot the user leaves out is set aside in one call, and stays aside through a
     # timeline without hot spots, both when the ballots are blocked and when they are replaced.
     assert ("A ballot that a `mark-<n>` already set aside is not blocked again: it keeps the mark as its "
@@ -907,8 +908,9 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert "loses its reason once the replacement timeline has hot spots, counted as stage 8 says" in item2
     assert "summary shows hot spots" not in flat
     for sentence in re.split(r"(?<=\.)\s+", flat):
-        if "blocked" in sentence and re.search(r"\b(?:vote|ballot|tally)", sentence):
-            assert not re.search(r"\b(?:never|not) (?:be )?(?:replaced|revived)\b", sentence), sentence
+        lower = sentence.lower()
+        if "blocked" in lower and re.search(r"\b(?:vote|ballot|tally)", lower):
+            assert not re.search(r"\b(?:never|not) (?:be )?(?:replaced|revived)\b", lower), sentence
     # The fifth review of ab9623b: the map writes `verify-timeline` with the rest and a replaced timeline gets
     # its verifier at once, so the call that accepts a timeline at V4, which takes no verdict, sets each open
     # verifier of it aside, in stage 7 and in Redo item 2 alike, and Done waits for none of them.
