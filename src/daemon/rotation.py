@@ -30,8 +30,8 @@ def rotate_token(controller):
         journal = {"operation": "token_rotate",
                    "was_running": controller.status().get("state") in ("ready", "starting", "draining")}
         from .update import phase, probation, cleanup
+        phase(controller, journal, "draining")  # the journal first, so `recover` finds it (update.MARKERS)
         write_json(controller.directory / "maintenance.json", {"operation": "token_rotate"})
-        phase(controller, journal, "draining")
         try:
             controller._stop()
             def prepared(backup):

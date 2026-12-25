@@ -65,8 +65,14 @@ def restored_probation(controller, journal, *, expected_commit):
         raise
 
 
+# A transaction's files, in the order `cleanup` removes them. The journal (transaction.json) goes last,
+# as `offline_update` and `rotate_token` write it first: while any of them is left, `recover` finds the
+# journal it finishes or undoes, and the work map refuses done (src/workmap/store.py).
+MARKERS = ("probation.json", "maintenance.json", "transaction.json")
+
+
 def cleanup(controller):
-    for name in ("transaction.json", "maintenance.json", "probation.json"):
+    for name in MARKERS:
         (controller.directory / name).unlink(missing_ok=True)
 
 
@@ -552,8 +558,8 @@ def _offline_update(controller, expected_target, precheck, notes):
         journal["runtime_sha"] = subprocess.run(
             [executables.path("git"), "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True,
             stdin=subprocess.DEVNULL, env=executables.git_environment(root), creationflags=NO_WINDOW).stdout.strip()
+        phase(controller, journal, "draining")  # the journal first, so `recover` finds it (MARKERS)
         write_json(controller.directory / "maintenance.json", {"operation": "update"})
-        phase(controller, journal, "draining")
         mutated = False
         rollback_attempted = False
         try:
@@ -633,6 +639,11 @@ def recover(controller, precheck=None):
     The check before the lease read the service.json of that moment. Reread it here and run the
     caller's `precheck`, as `offline_update` does under this same lock, so a service installed in
     another tree in between is refused before `rollback` acts on the path read earlier (#592).
+
+    Without a journal, or with an empty one, nothing is left to finish or undo, and no transaction
+    runs beside this lock: the files left are removed, since they would refuse every start, update
+    and work-map done. An earlier version wrote maintenance.json before the journal and removed it
+    after, so a controller that died in between left it alone.
     """
     with file_lock(controller.directory / "control.lock", blocking=False):
         controller.config = read_json(controller.directory / "service.json")
@@ -641,7 +652,12 @@ def recover(controller, precheck=None):
         if precheck is not None and (refusal := precheck()):
             return refusal
         journal = read_json(controller.directory / "transaction.json")
-        if not journal: return {"state": "no_transaction"}
+        if not journal:
+            left = [name for name in MARKERS if (controller.directory / name).exists()]
+            if not left:
+                return {"state": "no_transaction"}
+            cleanup(controller)
+            return {"state": "recovered_without_journal", "removed": left}
         if journal.get("operation") == "token_rotate":
             from .rotation import restore_rotation
             return restore_rotation(controller, journal)

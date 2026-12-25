@@ -966,6 +966,110 @@ def test_recovery_before_mutation_and_fail_closed_journal(installation):
     assert controller.running
 
 
+MARKERS = ("transaction.json", "maintenance.json", "probation.json")
+
+
+def test_cleanup_removes_the_journal_last(installation, monkeypatch):
+    """Review of #1077: cleanup removed transaction.json first, so a controller that died before the other
+    markers were gone left maintenance.json without the journal recover reads. Until the journal goes, recover
+    finds what to finish or undo, and the work map keeps refusing done."""
+    from src.daemon import update
+    controller, *_ = installation
+    journal = {"phase": "committed", "was_running": True}
+    write_json(controller.directory / "transaction.json", journal)
+    for name in ("maintenance.json", "probation.json"):
+        write_json(controller.directory / name, {})
+    unlink = Path.unlink
+
+    def die_at_the_barrier(path, missing_ok=False):
+        if path.name == "maintenance.json":
+            raise KeyboardInterrupt  # the controller dies part-way through its cleanup
+        return unlink(path, missing_ok=missing_ok)
+    monkeypatch.setattr(Path, "unlink", die_at_the_barrier)
+    with pytest.raises(KeyboardInterrupt):
+        update.cleanup(controller)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert read_json(controller.directory / "transaction.json") == journal
+    assert (controller.directory / "maintenance.json").exists()
+
+
+def test_an_update_interrupted_at_its_barrier_leaves_the_journal_for_recover(installation, monkeypatch):
+    """Review of #1077: the update wrote maintenance.json before its journal, so a controller that died between
+    the two left a barrier that recover answered with no_transaction. The journal goes first: recover finds it
+    however early the controller died, and verifies the service it restarts."""
+    from src.daemon import update
+    controller, root, old, _ = installation
+    write = update.write_json
+
+    def die_at_the_barrier(path, value):
+        if Path(path).name == "maintenance.json":
+            raise KeyboardInterrupt  # the controller dies before its second marker
+        return write(path, value)
+    monkeypatch.setattr(update, "write_json", die_at_the_barrier)
+    with pytest.raises(KeyboardInterrupt):
+        offline_update(controller)
+    monkeypatch.setattr(update, "write_json", write)
+    assert (controller.directory / "transaction.json").exists()
+    assert read_json(controller.directory / "transaction.json")["phase"] == "draining"
+    assert recover(controller)["state"] == "recovered_before_mutation"
+    assert controller.running and controller.probes == 1 and git(root, "rev-parse", "HEAD") == old
+    assert not any((controller.directory / name).exists() for name in MARKERS)
+
+
+@pytest.mark.parametrize("journal", [None, {}], ids=["no journal", "an empty journal"])
+@pytest.mark.parametrize("left", [["maintenance.json"], ["probation.json", "maintenance.json"]])
+def test_recover_removes_markers_left_without_a_journal(installation, journal, left):
+    """Review of #1077: an earlier version removed transaction.json first and wrote it second, so a controller
+    that died in between left maintenance.json alone; recover answered no_transaction and kept it, and every
+    start, update and work-map done stayed refused, naming the recover that changed nothing. Without a journal
+    nothing is left to finish or undo, so recover removes the markers and touches nothing else."""
+    controller, root, old, _ = installation
+    for name in left:
+        write_json(controller.directory / name, {"operation": "update"})
+    if journal is not None:
+        write_json(controller.directory / "transaction.json", journal)
+    with pytest.raises(RuntimeError, match="maintenance"):
+        assert_service_safe(controller.directory)
+    removed = left + ([] if journal is None else ["transaction.json"])
+    assert recover(controller) == {"state": "recovered_without_journal", "removed": removed}
+    assert not any((controller.directory / name).exists() for name in MARKERS)
+    assert_service_safe(controller.directory)  # the service may start again
+    assert controller.running and controller.stops == controller.probes == 0
+    assert git(root, "rev-parse", "HEAD") == old
+    assert recover(controller) == {"state": "no_transaction"}
+
+
+def test_done_waits_for_the_update_to_commit_and_for_recover_to_remove_a_barrier(installation, tmp_path,
+                                                                                 monkeypatch):
+    """The work map refuses done while a failed probation or recover could still put back a version that cannot
+    read it (#808): through the new version's probation until the update commits, and while a barrier is left
+    without its journal, until recover removes it."""
+    from src.workmap.store import WorkmapError, WorkmapStore
+    controller, *_ = installation
+    monkeypatch.setenv("AGENTS_SERVICE_DIR", str(controller.directory))  # as bootstrap.serve sets it
+    (tmp_path / "workspace").mkdir()
+    maps = WorkmapStore(tmp_path / "workspace")
+    maps.apply("task", [{"op": "add_node", "id": "merged", "title": "Merged by hand"}])
+    done = [{"op": "update_node", "id": "merged", "status": "done", "reason": "Merged", "ref": "a44964b1"}]
+    refused = []
+    wait_ready = controller.wait_ready
+
+    def ready():  # the new version serves its probation, and a failure would still roll it back
+        with pytest.raises(WorkmapError) as raised:
+            maps.apply("task", done)
+        refused.append(raised.value.code)
+        return wait_ready()
+    controller.wait_ready = ready
+    assert offline_update(controller)["state"] == "UPDATED" and refused == ["update_in_progress"]
+    write_json(controller.directory / "maintenance.json", {"operation": "update"})  # left behind
+    with pytest.raises(WorkmapError) as raised:
+        maps.apply("task", done)
+    assert raised.value.code == "update_in_progress"
+    assert recover(controller)["state"] == "recovered_without_journal"
+    maps.apply("task", done)
+    assert maps.load("task").nodes["merged"]["status"] == "done"
+
+
 def test_a_missing_manifest_fails_closed_before_build_or_stop(installation):
     """A requirements change whose revisions have no pyproject.toml cannot be verified."""
     controller, root, old, target = installation

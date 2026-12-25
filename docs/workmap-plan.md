@@ -700,8 +700,11 @@ until the update commits, a failed probation or `recover` puts the previous vers
 the same logs. So while the service's state directory holds `transaction.json` or
 `maintenance.json`, `workmap_update` refuses `done` with `update_in_progress`, and the parent
 marks the node done once the update has finished; every other write keeps the form the
-previous version reads. A downgrade, or a server of another checkout that runs an older
-version, is still the owner's to keep to the rule.
+previous version reads. The update writes `transaction.json`, the journal a rollback reads,
+first and removes it last, so an interrupted one leaves it for `recover`, which then removes
+both; a `maintenance.json` an earlier version left without it, `recover` removes as well. A
+downgrade, or a server of another checkout that runs an older version, is still the owner's
+to keep to the rule.
 
 ## Cost
 

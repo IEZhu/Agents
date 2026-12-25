@@ -36,6 +36,32 @@ def test_rotation_is_coherent_or_restores_token_and_clients(installation, tmp_pa
     assert not (controller.directory / "maintenance.json").exists()
 
 
+def test_a_rotation_interrupted_at_its_barrier_leaves_the_journal_for_recover(installation, monkeypatch):
+    """Review of #1077: the rotation wrote maintenance.json before its journal, so a controller that died
+    between the two left a barrier that recover answered with no_transaction. The journal goes first."""
+    from src.daemon import rotation
+    from src.daemon.update import recover
+    controller, _, _, _ = installation
+    old = "old-private-token-" * 4
+    write_json(controller.directory / "service.json", controller.config)
+    atomic_private(controller.directory / "token", old + "\n")
+    write = rotation.write_json
+
+    def die_at_the_barrier(path, value):
+        if Path(path).name == "maintenance.json":
+            raise KeyboardInterrupt  # the controller dies before its second marker
+        return write(path, value)
+    monkeypatch.setattr(rotation, "write_json", die_at_the_barrier)
+    with pytest.raises(KeyboardInterrupt):
+        rotate_token(controller)
+    monkeypatch.setattr(rotation, "write_json", write)
+    assert (controller.directory / "transaction.json").exists()
+    assert recover(controller) == {"state": "token_rotation_rolled_back"}
+    assert (controller.directory / "token").read_text().strip() == old and controller.running
+    assert not any((controller.directory / name).exists()
+                   for name in ("transaction.json", "maintenance.json", "probation.json"))
+
+
 def test_repeated_rotation_updates_token_and_managed_client(installation, tmp_path):
     controller, _, _, _ = installation
     old = "old-private-token-" * 4
