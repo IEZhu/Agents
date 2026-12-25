@@ -332,6 +332,39 @@ class PythonStdioBridgeTests(unittest.TestCase):
             # Well past the 0.3 seconds that answer named, the renewals still go on.
             self.assertTrue(daemon.renewed(12), daemon.order)
 
+    def test_renewals_go_on_while_forwarded_calls_hold_every_worker(self):
+        # Forwarded calls share the loop's default executor; a renewal queued behind them would
+        # wait while the lease runs out, so renewals have a thread of their own.
+        release = threading.Event()
+
+        def response(event):
+            message = event["message"]
+            if message.get("method") == "tools/call" and message["params"]["name"] == "describe_repo":
+                release.wait(10)
+            if "id" not in message:
+                return 202, None
+            result = ({"protocolVersion": "2025-11-25", "serverInfo": {"name": "Agents-Core"},
+                       "capabilities": {"tools": {}, "resources": {}}} if message["method"] == "initialize" else {})
+            return 200, {"jsonrpc": "2.0", "id": message["id"], "result": result}
+
+        with self.session(response=response) as (daemon, client):
+            try:
+                client.request(call(1, name="cooperation_apply"))
+                self.assertTrue(daemon.renewed(2))
+                # As many as the bridge takes at once, more than any default executor has workers.
+                for identity in range(10, 42):
+                    client.send(call(identity))
+                held, deadline = -1, time.monotonic() + 8
+                while held != len(daemon.calls) and time.monotonic() < deadline:
+                    held = len(daemon.calls)
+                    time.sleep(0.3)
+                self.assertGreater(held, 2, daemon.order)
+                self.assertTrue(daemon.renewed(len(daemon.renewals) + 5, timeout=2), daemon.order)
+            finally:
+                release.set()
+            for identity in range(10, 42):
+                client.wait(identity)
+
     def test_a_refusal_that_crosses_a_cooperation_call_asks_again_at_once(self):
         # The daemon decided the refusal before the second call bound a participant, and
         # answers it only after that call: the bridge must not take it as the last word.

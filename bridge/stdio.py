@@ -7,6 +7,7 @@ an absolute Python executable, this script, and their private bridge config.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import hashlib
 import hmac
 import http.client
@@ -115,6 +116,9 @@ class Bridge:
         self.armed = 0
         self.renewal = None
         self.lease_until = 0.0  # monotonic time past which an unanswered renewal can no longer help
+        # Renewals get a thread of their own: forwarded calls that fill the shared executor must
+        # not keep one waiting in its queue while the lease runs out.
+        self.lease_worker = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="agents-core-lease")
         overridden = os.environ.get("AGENTS_CLIENT_REPO_ROOT", "").strip()
         self.override = os.path.abspath(os.path.expanduser(overridden)) if config.get("workspace") == "auto" and overridden else None
         self.native_token = None
@@ -352,13 +356,14 @@ class Bridge:
         process's participants (live_for), or that a binding call gave them before any
         answer, has run out.
         """
+        loop = asyncio.get_running_loop()
         interval = LEASE_INTERVAL
         headers = {"Authorization": self.config["headers"]["Authorization"], "Content-Type": "application/json"}
         while True:
             armed = self.armed
             try:
-                status, _, raw = await asyncio.to_thread(
-                    self.http, "/cooperation/lease", {"lease": self.lease}, headers, LEASE_TIMEOUT)
+                status, _, raw = await loop.run_in_executor(
+                    self.lease_worker, self.http, "/cooperation/lease", {"lease": self.lease}, headers, LEASE_TIMEOUT)
             except Exception:
                 status, raw = 0, b""
             answered = 200 <= status < 300
@@ -530,6 +535,7 @@ class Bridge:
             await asyncio.gather(*pending, return_exceptions=True)
         if self.renewal is not None:
             self.renewal.cancel()  # the client is gone, and with it what this process vouched for
+        self.lease_worker.shutdown(wait=False, cancel_futures=True)
 
 
 def main():
