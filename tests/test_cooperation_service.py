@@ -3135,6 +3135,30 @@ def test_a_renewal_does_not_bring_back_a_participant_that_has_lapsed(h):
     assert _status(h, holder) == ("active", None)
 
 
+def test_a_renewal_reads_the_clock_once_it_holds_the_journal(h, monkeypatch):
+    # The holder is live at the deadline itself, and the deadline passes while the renewal waits
+    # for the journal's lock: a time read before that wait would extend a participant that lapsed.
+    holder, start = _held_through(h)
+    h.now = start + WINDOW
+    held = h.service.store.transaction
+    waited = []
+
+    @contextmanager
+    def after_a_wait(*args, **kwargs):
+        with held(*args, **kwargs) as db:
+            if not waited:
+                waited.append(h.now)
+                h.now += 1
+            yield db
+
+    monkeypatch.setattr(h.service.store, "transaction", after_a_wait)
+    refused = h.service.renew_lease(PROCESS)
+    assert waited == [start + WINDOW]
+    assert (refused["status"], refused["error"]) == ("error", "unauthorized_actor"), refused
+    monkeypatch.undo()
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
+
+
 def test_a_renewal_is_no_act_of_the_model(h):
     holder, start = _held_through(h)
     before = h.read()
@@ -3451,9 +3475,9 @@ def test_a_journal_from_before_the_lease_table_gains_it_on_start(h):
 
 
 def test_a_grant_of_an_earlier_generation_gives_no_time_whatever_the_clock_order(h):
-    # A renewal reads the clock before it waits for the journal's lock, so it can commit a time
-    # later than the last_seen of a recovery, through a client without the process, that read
-    # the clock earlier and committed after it. That grant names the ended generation.
+    # A recovery reads the clock before it waits for the journal's lock, so a renewal committed
+    # while it waited can carry a time later than the last_seen that the recovery, through a
+    # client without the process, then commits. That grant names the ended generation.
     holder, start = _held_through(h)
     h.now = start + 10
     assert h.service.renew_lease(PROCESS)["renewed"] == 1

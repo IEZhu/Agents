@@ -417,10 +417,9 @@ class CooperationService:
         (#900). ``_live_until`` reads it; the two places that store a unit's
         window read ``_unit_windows`` instead, so a renewal is never written
         down as a work unit's time. A grant counts only for the generation it
-        names, as a unit's window does: ``renew_lease`` extends no other, but it
-        reads the clock before it waits for the journal's lock, so a renewal can
-        commit a time later than the ``last_seen`` of a recovery that started the
-        next generation meanwhile.
+        names, as a unit's window does: ``renew_lease`` extends no other, and a
+        renewal made for an execution that has since ended says nothing about
+        the one that followed it.
         """
         windows = cls._unit_windows(db, repo)
         rows = db.execute("SELECT l.participant_id, l.renewed_at, l.generation, p.body FROM participant_leases l "
@@ -1657,9 +1656,11 @@ class CooperationService:
             holder = lease_holder(lease)
             if holder is None:
                 raise CooperationError("invalid_request", "A lease key is required")
-            now = self.clock()
             with self.store.transaction() as db:
                 self._epoch_check(db)
+                # Read once the journal is held: a deadline that passes while this renewal waits
+                # for the lock has passed, and the answer's times count from when it was decided.
+                now = self.clock()
                 rows = db.execute("SELECT l.generation, p.body FROM participant_leases l "
                                   "JOIN participants p ON p.id = l.participant_id WHERE l.holder=?", (holder,)).fetchall()
                 windows, live, held_out, renewed = {}, [], [], 0
