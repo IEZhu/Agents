@@ -33,7 +33,10 @@ the bridge stops asking until the next of those two calls, or asks again at once
 one of them was forwarded while that renewal was on its way. A renewal writes to the
 cooperation journal, so the route admits it only while the daemon is ready (503 while
 it starts or drains, which the bridge retries) and counts it among the requests a drain
-waits for. It is not refused when the requests in flight reach their limit, which would
+waits for. It runs on threads of its own, apart from those the models' calls share, so
+slow calls in their queue do not hold it back, and one still writing after its request
+went away counts in `io_pending` until it ends. It is not refused when the requests in
+flight reach their limit, which would
 let the participants of a busy daemon lapse; renewals have a limit of their own instead,
 four at once, past which the route answers 503 at once, so that they cannot crowd out the
 models' calls either. It does not reset
@@ -685,7 +688,8 @@ responds; otherwise it reports `not_installed`, `starting`, or `stopped` from lo
 configuration and launchd. A live response includes PID, boot ID, request
 counts (`inflight` for work, `streams` for open client notification streams),
 `idle_seconds` since the last request finished, and pending job counts
-(`io_pending` for running or queued I/O jobs, user sync and artifact work included,
+(`io_pending` for running or queued I/O jobs, user sync, artifact work and lease
+renewals included,
 `inference_pending` for embedding work, and `local_inference_pending` for detached
 local-generation work), and the `user_sync` summary
 (see [User library sync](#user-library-sync)).
