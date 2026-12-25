@@ -17,10 +17,20 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    exists: then choose another `task_id`. The call holds a `goal` node, one `stage` node
    per part that genuinely needs its own worker, a `risk` for each (`critical` where a
    wrong result would be costly or hard to notice), and `depends_on` edges between stages.
-   Decide the fan-out as the description of `get_subagent_context` says.
+   Decide the fan-out as the description of `get_subagent_context` says. Work already
+   finished before the map or outside it (a merged pull request, a step you did by hand)
+   gets a node of its own, set to `done` in the same call with a `reason` and a `ref` that
+   someone can check (a commit, a journal entry id, `owner/repo#12` or an `https://` link
+   such as the pull request's), so the stages that build on it keep their `depends_on`
+   edges and become ready. Never mark such work `superseded`, which makes every dependant
+   stale. A node that needs V3 (`critical`, or once prepared with `complexity=high`)
+   settles as `done` only with `level: "V4"`, when the user accepted the work; without it,
+   it waits under `needs attention:`. A verifier is never `done`: a check that never ran
+   is set aside.
 2. **Launch the ready stages.** Read `workmap_view(task_id)` for its `ready:` list. For
    each node in it, call `get_subagent_context` with `task_id`, `workmap_node` and, when
-   the stage builds on earlier ones, `workmap_inputs`; rate `complexity`. Launch the worker
+   the stage builds on earlier ones, `workmap_inputs`; a `done` node holds no result to
+   pass, so name its `ref` in the task instead. Rate `complexity`. Launch the worker
    in the background with the receipt's `launch` text and `execution.spawn` arguments, and
    keep working.
 3. **Read the node, not the result.** A bound worker submits its result with
@@ -40,8 +50,10 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    `workmap.refused`. A node that has moved on already holds what the worker submitted.
    `validate_subagent_result` records nothing.
 4. **Handle what needs you.** The view's `needs attention:` list names nodes in
-   `needs_attention` or `disputed`, and every `validated`, `verified` or `accepted` node
-   below the level its dependants need (V1, or V2 where the node needs V3). Handle as well a node that stayed
+   `needs_attention` or `disputed`, and every `validated`, `verified`, `accepted` or `done`
+   node below the level its dependants need (V1, or V2 where the node needs V3; a `done`
+   one that needs V3, which is marked `done` again with `level: "V4"` once the user accepted
+   it, or set back to `planned`). Handle as well a node that stayed
    `prepared` after its worker finished and every `not recorded` hand-back. Read
    `workmap_view(task_id, node=<id>)`: besides the counts, the record shows the worker's
    `result status`, its `question`, the escalation as
@@ -74,6 +86,11 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
      cannot reach the server waits about a minute, tries once more and then hands back its
      full result (step 3); one without the tool hands it back at once. A `submitted` line
      that the node does not confirm is not a submission.
+   - **Finished by hand.** A stage whose worker you stopped and whose work you then
+     finished yourself is set aside (`blocked`) and marked `done` with its `reason` and
+     `ref` in one `workmap_update` call; the stopped worker's late submission is then
+     refused. A node that holds a worker's result is never marked `done`: accept it,
+     verify it or attempt it again.
    - **A new attempt needs a new `attempt_id`.** An unchanged request reproduces a
      contract that already has a result or reached five invalid submissions, and is
      refused with `attempt_reused`.
