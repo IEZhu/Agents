@@ -865,6 +865,14 @@ def _connection(data):
     (lambda data: _connection(data)["nodes"][0].pop("comments"), "a review thread came back without its comments"),
     (lambda data: _connection(data)["nodes"][0]["comments"]["nodes"].append(None),
      "a review thread came back with a comment left out"),
+    # A thread with no comment names no starter, so whether it gates cannot be told: a resolved one was
+    # left out and an open one only listed for the owner, long or not, so the check passed (#1021 review).
+    (lambda data: _connection(data)["nodes"][0]["comments"].update(nodes=[]),
+     "a review thread came back without its comments"),
+    (lambda data: _connection(data)["nodes"][0].update(isResolved=False, comments={
+        "pageInfo": {"hasNextPage": False}, "nodes": []}), "a review thread came back without its comments"),
+    (lambda data: _connection(data)["nodes"][0].update(comments={"pageInfo": {"hasNextPage": True}, "nodes": []}),
+     "a review thread came back without its comments"),
 ])
 def test_check_complete_refuses_an_answer_that_leaves_the_threads_out(tmp_path, credentials, change, error):
     """#1021 review: GitHub declares ``Repository.pullRequest`` nullable, so an answer without errors

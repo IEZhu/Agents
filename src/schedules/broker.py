@@ -1182,8 +1182,10 @@ class Broker:
         gating, owner, firsts = [], [], {}
         for thread in self._threads(request, CHECK_QUERY, "check_complete"):
             comments = thread.get("comments")
+            # A thread with no comment names no starter, so whether it gates cannot be told: a thread the
+            # broker did not read, never one to leave out or to list for the owner.
             if (not isinstance(comments, dict) or not isinstance(comments.get("nodes"), list)
-                    or not isinstance(comments.get("pageInfo"), dict)):
+                    or not comments["nodes"] or not isinstance(comments.get("pageInfo"), dict)):
                 raise BrokerRefused("check_complete: a review thread came back without its comments")
             if not all(isinstance(node, dict) for node in comments["nodes"]):
                 raise BrokerRefused("check_complete: a review thread came back with a comment left out")
@@ -1194,10 +1196,10 @@ class Broker:
                 # A thread neither the agent may resolve nor the owner started never gates, however long.
                 if not thread.get("isResolved"):
                     owner.append({"thread": thread["id"], "path": thread.get("path"), "line": thread.get("line"),
-                                  "comment": nodes[0].get("databaseId") if nodes else None})
+                                  "comment": nodes[0].get("databaseId")})
                 continue
             answerable = [node for node in nodes if _trusted(node) or _agents(node)]
-            first = nodes[0].get("databaseId") if nodes else None
+            first = nodes[0].get("databaseId")
             # The owner resolves a thread it started, so only a trusted reply that waits makes it gate.
             owners_finding = _owner_started(thread) and thread_check.waiting(answerable, _agents, handled)
             if _resolvable(thread) or owners_finding:
