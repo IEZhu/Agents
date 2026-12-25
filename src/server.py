@@ -1523,7 +1523,8 @@ async def get_subagent_context(
 
     workspace is used only with workmap_node, to find the map as workmap_update does: a
     workspace outside the registered root is refused with workspace_mismatch, and nothing is
-    written.
+    written. With workmap_inputs, each artifact_read call the package prints names it too, so
+    the worker reads the inputs in the workspace they were pinned in.
     """
     if delivery not in ("file", "inline"):
         return PreparationResponse(PreparationError(errors=diagnostics(
@@ -1560,7 +1561,9 @@ async def get_subagent_context(
         except ArtifactError as error:
             return PreparationResponse(PreparationError(errors=diagnostics(
                 ContractError(error.code, error.message, "$.artifact_manifest"))))
-    result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root)
+    # Only the inputs' manifest was resolved with workspace; a caller's manifest was not (#1092).
+    result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root,
+                                     artifact_workspace=workspace if inputs_manifest is not None else None)
     if not isinstance(result, PreparedPackage):
         return PreparationResponse(result)
     await asyncio.to_thread(subagent_ledger.record_prepared, result)

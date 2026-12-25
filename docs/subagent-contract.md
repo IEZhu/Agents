@@ -137,7 +137,10 @@ invalid submissions (`attempt_reused`: prepare a new attempt with a new `attempt
 map it cannot read or write answers `workmap_unavailable`. `workmap_inputs` names up to
 ten nodes, each `validated`, `verified`, `accepted` or `disputed` with a stored result
 (`input_not_ready` otherwise), whose results the server publishes and pins as artifacts
-for the worker. The request's fields, the node and its inputs are checked first, before
+for the worker. Each `artifact_read` call the package prints names the `workspace` the
+request named, so a worker on a connection with no project bound of its own reads the
+inputs in the workspace they were pinned in; the call is an instruction, not part of the
+contract. The request's fields, the node and its inputs are checked first, before
 anything is published; the agent profile, the request's size and the context budget are
 checked after the inputs are published, so a request refused there can leave published
 input artifacts behind. `attempt_reused` needs the contract's revision, so it is found

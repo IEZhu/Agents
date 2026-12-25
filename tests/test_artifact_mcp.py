@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import logging
 import os
+import re
 from uuid import uuid4
 
 import httpx
@@ -17,14 +18,19 @@ import src.server as server
 from src.artifacts import tools
 from src.artifacts.service import ArtifactService, REQUEST_MODELS
 from src.daemon.app import create_app
-from src.daemon.workspaces import WorkspaceRegistry
+from src.daemon.workspaces import WorkspaceMismatch, WorkspaceRegistry
 from src.local_inference.config import OwnerConfig
 from src.local_inference.service import LocalInferenceService
 from src.schemas.subagent import PreparedPackage
+from src.workmap.store import WorkmapStore
 from tests.test_artifact_service import reference
 from tests.test_subagent import request, report, worker_tree, write_mdc
+from tests.test_subagent_artifacts import artifact_worker_tree  # noqa: F401  (fixture)
+from tests.test_workmap_binding import TASK, settle_map_code
 
 TOKEN = "artifact-mcp-private-http-token" * 3
+# The readers that take a workspace (#1092); the writers resolve the connection's alone.
+READERS = ("artifact_manifest_get", "artifact_read", "artifact_manifest_verify")
 VALID = {
     "artifact_publish": {"name": "input.txt", "content": "sentinel-private-body"},
     "artifact_manifest_create": {"task_id": "task-1", "entries": [
@@ -47,7 +53,8 @@ def runtime(port):
 
 
 @asynccontextmanager
-async def application(tmp_path):
+async def application(tmp_path, *, bound=True):
+    """The daemon over ASGI; ``bound=False`` sends no X-Agents-Workspace, a connection with no project."""
     repo = tmp_path / "repo"
     repo.mkdir(exist_ok=True)
     registry = WorkspaceRegistry((tmp_path / "daemon").resolve())
@@ -62,9 +69,11 @@ async def application(tmp_path):
                 await asyncio.sleep(0)
             assert app.state.service.state == "ready"
         await asyncio.wait_for(ready(), 2)
+        headers = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json, text/event-stream"}
+        if bound:
+            headers["X-Agents-Workspace"] = identity
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765",
-            headers={"Authorization": "Bearer " + TOKEN, "Accept": "application/json, text/event-stream",
-                     "X-Agents-Workspace": identity}) as http:
+                                     headers=headers) as http:
             yield http, artifacts, app, repo.resolve()
 
 
@@ -87,6 +96,33 @@ async def pinned(http, body="sentinel-exact-shared-artifact-body"):
     manifest = value(await rpc(http, "artifact_manifest_create", {"task_id": "task-1", "entries": [
         {"artifact_id": artifact["artifact_id"], "sha256": artifact["sha256"], "purpose": "Exact shared input"}]}))["data"]
     return artifact, manifest
+
+
+async def bridged(http, name, arguments, roots):
+    """A tools/call as bridge/stdio.mjs forwards it for a client with several MCP roots.
+
+    That bridge serves several sessions and has no project of its own: a call naming its workspace is
+    registered with the client's roots and bound to it for that one request, any other goes unbound.
+    """
+    options = {}
+    if arguments.get("workspace"):
+        registered = await http.post("/workspaces", json={"path": arguments["workspace"],
+                                                          "roots": [root.as_uri() for root in roots]})
+        assert registered.status_code == 200, registered.text
+        options["headers"] = {"X-Agents-Workspace": registered.json()["workspace_id"]}
+    return await rpc(http, name, arguments, **options)
+
+
+def printed_reads(context_path):
+    """Each artifact_read call a stored package prints, as the arguments it names, exactly as written."""
+    calls = []
+    for line in Path(context_path).read_text(encoding="utf-8").splitlines():
+        if line.startswith("artifact_read("):
+            pairs = re.findall(r'(\w+)=("(?:[^"\\]|\\.)*"|\d+)', line[len("artifact_read("):-1])
+            # Rebuilt from what was parsed, the line is unchanged: no argument was skipped.
+            assert line == "artifact_read(" + ", ".join(f"{key}={raw}" for key, raw in pairs) + ")", line
+            calls.append({key: json.loads(raw) for key, raw in pairs})
+    return calls
 
 
 @pytest.mark.asyncio
@@ -277,3 +313,68 @@ async def test_generated_output_manifest_roundtrip_keeps_original_input_contract
         assert output_manifest["manifest_id"] != input_manifest["manifest_id"]
         assert value(await rpc(http, "artifact_manifest_release", output_ref))["status"] == "ok"
         assert value(await rpc(http, "artifact_manifest_verify", reference(input_manifest)))["data"]["verified"]
+
+
+@pytest.mark.asyncio
+async def test_a_package_prepared_with_a_workspace_is_read_over_an_unbound_connection(artifact_worker_tree):
+    """#1092: preparation pins the work-map inputs in the workspace it names, so the read it prints names it.
+
+    A bridge serving several sessions binds only a call that names its workspace. Its worker,
+    reading with the exact call the package prints, must reach the inputs the call pinned.
+    """
+    roots = []
+    for name in ("project-a", "project-b"):
+        root = artifact_worker_tree / name
+        root.mkdir()
+        (root / "CLAUDE.md").write_text("# Project\n", encoding="utf-8")
+        roots.append(root.resolve())
+    project = roots[1]
+    WorkmapStore(project).apply(TASK, [
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Ship it"},
+        {"op": "add_node", "id": "map-code", "title": "Map the code"},
+        {"op": "add_node", "id": "write", "title": "Write it"},
+        {"op": "add_edge", "from": "write", "to": "map-code", "type": "depends_on"}])
+    settle_map_code(project, "mapped code")
+    async with application(artifact_worker_tree, bound=False) as (http, _artifacts, _app, _repo):
+        receipt = value(await bridged(http, "get_subagent_context", request(
+            workmap_node="write", workmap_inputs=["map-code"], workspace=str(project)), roots))
+        assert receipt["status"] == "prepared", receipt
+        [call] = printed_reads(receipt["context_path"])
+        read = value(await bridged(http, "artifact_read", call, roots))
+        assert read["status"] == "ok", read
+        assert read["data"]["text"] == "mapped code" and read["data"]["eof"] is True
+        assert call["workspace"] == str(project)
+        # The same call without its workspace goes unbound, which is what the worker met before.
+        unnamed = {key: item for key, item in call.items() if key != "workspace"}
+        assert value(await bridged(http, "artifact_read", unnamed, roots))["error"]["code"] == "workspace_required"
+        pinned_manifest = {"manifest_id": call["manifest_id"], "manifest_sha256": call["manifest_sha256"],
+                           "workspace": call["workspace"]}
+        manifest = value(await bridged(http, "artifact_manifest_get", pinned_manifest, roots))
+        assert manifest["data"]["entries"][0]["artifact"]["artifact_id"] == call["artifact_id"]
+        assert value(await bridged(http, "artifact_manifest_verify", pinned_manifest, roots))["data"]["verified"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", READERS)
+async def test_a_reader_refuses_a_workspace_outside_the_registered_root(name, worker_tree):
+    """A reader refuses another repository's path as get_subagent_context and workmap_update do (#576)."""
+    async with application(worker_tree) as (http, _artifacts, _app, root):
+        artifact, manifest = await pinned(http)
+        arguments = reference(manifest)
+        if name == "artifact_read":
+            arguments["artifact_id"] = artifact["artifact_id"]
+        other = worker_tree / "other"
+        other.mkdir()
+        refused = value(await rpc(http, name, {**arguments, "workspace": str(other)}))
+        assert refused == {"schema": "agents-core/artifacts/1", "status": "error", "error": {
+            "code": "workspace_mismatch", "message": str(WorkspaceMismatch(root, str(other))), "retryable": False}}
+        preparation = value(await rpc(http, "get_subagent_context", request(workmap_node="stage",
+                                                                            workspace=str(other))))
+        assert preparation["errors"][0]["code"] == "workspace_mismatch", preparation
+        # The same refusal; preparation's diagnostics cut a message at 240 characters.
+        assert refused["error"]["message"].startswith(preparation["errors"][0]["message"])
+        inside = root / "nested"
+        inside.mkdir()
+        for named in (str(root), str(inside), None):
+            answered = value(await rpc(http, name, {**arguments, **({"workspace": named} if named else {})}))
+            assert answered["status"] == "ok", (named, answered)

@@ -171,8 +171,8 @@ def _components(request: PreparationRequest, profile: dict) -> tuple[list[Compon
 
 def _assemble(request: PreparationRequest, task_id: str, body: str, rules: list[tuple[str, str]],
               components: list[Component], schema: dict,
-              execution: ExecutionPlan | None, workmap: dict | None = None
-              ) -> tuple[str, TaskContract, WorkerDescriptor]:
+              execution: ExecutionPlan | None, workmap: dict | None = None,
+              artifact_workspace: str | None = None) -> tuple[str, TaskContract, WorkerDescriptor]:
     plain = request.result_format == "text"
     reusable = [TEXT_WORKER_GUIDANCE if plain else WORKER_GUIDANCE, f"## Role: {request.agent_name}\n{body}"]
     reusable.extend(f"## Rule: {name}\n{text}" for name, text in rules)
@@ -202,11 +202,14 @@ def _assemble(request: PreparationRequest, task_id: str, body: str, rules: list[
                           "Read required artifacts completely before claiming completion. Start with "
                           "the exact calls below, then follow returned chunk offsets until complete. "
                           "Optional entries may be read only using the same pinned manifest ID and SHA256."]
+        # The workspace the server pinned the inputs in, so that a worker on a connection with no
+        # project bound of its own reads them there (#1092); an instruction, not a contract term.
+        named = "" if artifact_workspace is None else ", workspace=" + canonical_json(artifact_workspace)
         artifact_reads.extend(
             "artifact_read(manifest_id=" + canonical_json(manifest.manifest_id)
             + ", manifest_sha256=" + canonical_json(manifest.sha256)
             + ", artifact_id=" + canonical_json(entry.artifact.artifact_id)
-            + ", offset=0, max_bytes=16384)"
+            + ", offset=0, max_bytes=16384" + named + ")"
             for entry in manifest.entries if entry.required)
     contract_data["contract_revision"] = contract_fingerprint(contract_data)
     contract = TaskContract.model_validate(contract_data)
@@ -226,11 +229,19 @@ def _assemble(request: PreparationRequest, task_id: str, body: str, rules: list[
     return context, contract, descriptor
 
 
-def prepare_subagent(arguments: dict, *, workmap_root: str | None = None) -> PreparedPackage | PreparationError:
-    """All-or-nothing preparation with whole-component omissions; no global writes."""
+def prepare_subagent(arguments: dict, *, workmap_root: str | None = None,
+                     artifact_workspace: str | None = None) -> PreparedPackage | PreparationError:
+    """All-or-nothing preparation with whole-component omissions; no global writes.
+
+    ``artifact_workspace`` is the workspace argument the server resolved the manifest's
+    workspace with; every artifact_read call the package prints names it.
+    """
     try:
         arguments = bounded_object(arguments, max_chars=MAX_REQUEST_CHARS)
         request = PreparationRequest.model_validate(arguments)
+        # Read as resolve_client_context reads the argument: stripped, and blank is none.
+        artifact_workspace = (artifact_workspace.strip() if isinstance(artifact_workspace, str)
+                              and artifact_workspace.strip() else None)
         workmap = None
         if request.workmap_node is not None:
             if workmap_root is None:
@@ -245,7 +256,8 @@ def prepare_subagent(arguments: dict, *, workmap_root: str | None = None) -> Pre
         execution = model_tiers.plan(request, request.client) if request.complexity else None
         task_id = request.task_id or (request.artifact_manifest.task_id
                                      if request.artifact_manifest is not None else str(uuid.uuid4()))
-        mandatory_context, _, _ = _assemble(request, task_id, body, rules, [], schema, execution, workmap=workmap)
+        mandatory_context, _, _ = _assemble(request, task_id, body, rules, [], schema, execution, workmap=workmap,
+                                            artifact_workspace=artifact_workspace)
         if len(mandatory_context) > request.max_context_chars:
             # Both causes raise here, and only one of them has an artifact for an answer:
             # mandatory role, rule and schema text cannot be published away, and a manifest
@@ -257,7 +269,8 @@ def prepare_subagent(arguments: dict, *, workmap_root: str | None = None) -> Pre
             # bullets or JSON syntax around them, so the context-free package is assembled
             # and measured instead.
             bare, _, _ = _assemble(request.model_copy(update={"context": []}), task_id, body,
-                                   rules, [], schema, execution, workmap=workmap)
+                                   rules, [], schema, execution, workmap=workmap,
+                                   artifact_workspace=artifact_workspace)
             if len(bare) <= request.max_context_chars:
                 cost = len(mandatory_context) - len(bare)
                 remedy = (f"Context adds {cost}; without it the package fits. Consider "
@@ -271,7 +284,8 @@ def prepare_subagent(arguments: dict, *, workmap_root: str | None = None) -> Pre
                                 f"budget is {request.max_context_chars}. {remedy}")
         while True:
             context, contract, descriptor = _assemble(request, task_id, body, rules, components, schema,
-                                                      execution, workmap=workmap)
+                                                      execution, workmap=workmap,
+                                                      artifact_workspace=artifact_workspace)
             if len(context) <= request.max_context_chars:
                 return PreparedPackage(
                     task_id=task_id, attempt_id=request.attempt_id, bundle_id=str(uuid.uuid4()),
