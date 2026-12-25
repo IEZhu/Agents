@@ -281,22 +281,24 @@ Each stage names its goal, input, output and redo condition. A redo follows
   timeline's result, not to the checks, so its package names the three checks in
   `acceptance_criteria` and it reports each as one check of its result, named by that
   criterion's ID. Once the user accepted the timeline at V4, as orchestrate's step 6
-  allows, launch the ballots without reading or adding a verifier. Otherwise, before
-  launching a ballot, read the result of the verifier that pins the timeline's current
-  result and is not set aside, with `workmap_view`, `node` and `detail="result"`, the
-  reason being to match its checks: a record counts checks and never names them, so three
-  passes can hide one criterion left out and another checked twice. Unless each of the
-  three criteria has exactly one check named by its ID, and that check passed, the review
-  did not cover the timeline, whatever its verdict, so set that verifier node `superseded`
-  with the reason, add a new verifier node such as `verify-timeline-2` with its own
-  `verifies` edge, and launch the ballots once a verifier's checks match its three
-  criteria.
+  allows, stage 8 and the report use it without reading a verifier's result, and no
+  verifier is added for it. Otherwise, before stage 8 or the report uses the timeline at
+  all, its hot spot count included, read the result of the verifier that pins the
+  timeline's current result and is not set aside, with `workmap_view`, `node` and
+  `detail="result"`, the reason being to match its checks: a record counts checks and
+  never names them, so three passes can hide one criterion left out and another checked
+  twice. Unless each of the three criteria has exactly one check named by its ID, and that
+  check passed, the review did not cover the timeline, whatever its verdict, so set that
+  verifier node `superseded` with the reason, add a new verifier node such as
+  `verify-timeline-2` with its own `verifies` edge, and use the timeline once a verifier's
+  checks match its three criteria.
   The second verifier of the same timeline result that does not cover it
-  ends the retries: set it `superseded` too, keep the ballots unlaunched and report the
-  timeline's verification to the user as a blocker, adding another verifier only on the
-  user's word. After a context loss, count the superseded verifier nodes whose record pins
-  the timeline's current result (its `inputs` name the start of that result's
-  `result_sha256`) and whose reason says the review did not cover it.
+  ends the retries: set it `superseded` too, keep stage 8 unstarted and the report
+  unwritten, and report the timeline's verification to the user as a blocker, adding
+  another verifier only on the user's word. After a context loss, count the superseded
+  verifier nodes whose record pins the timeline's current result (its `inputs` name the
+  start of that result's `result_sha256`) and whose reason says the review did not cover
+  it.
 - **Redo:** a merged round is replaced, or a new mark changes an event.
 
 ### 8. Hot spot vote
@@ -357,17 +359,18 @@ stale one. Never prepare again a node that later stages built on:
 2. Replace each stale node the same way, from the earliest, its edges and pins pointing
    at the replacements. A merge, the timeline or the tally is stale as soon as one of its
    inputs is replaced, and is replaced whole. A replaced timeline gets a new verifier
-   node with its own `verifies` edge, and each verifier of the old timeline that is not
-   settled or set aside is set `superseded` with the reason. A verifier has no
-   `depends_on` edge, so the view never marks it stale, and one left `planned`,
-   `prepared` or `needs_attention` would keep the map from [Done](#done). A stale node
-   `blocked` for a reason that still holds, such as a `mark-<n>` that leaves a role out of
-   the vote, stays set aside. A `vote-<role>` or `tally` node blocked only because an
-   earlier timeline had no hot spots loses its reason once the replacement timeline's
-   summary shows hot spots: set it `superseded` with the reason and replace it too, the
-   ballots before the tally, except the ballot of a role that a `mark-<n>` leaves out of
-   the vote, as stage 8 says. That tally shows no stale mark until its ballots are set
-   `superseded`, since `blocked` marks no dependant stale.
+   node with its own `verifies` edge (none when the user already accepted the replacement
+   at V4, as stage 7 says), and each verifier of the old timeline that is not settled or
+   set aside is set `superseded` with the reason. A verifier has no `depends_on` edge, so
+   the view never marks it stale, and one left `planned`, `prepared` or `needs_attention`
+   would keep the map from [Done](#done). A stale node `blocked` for a reason that still
+   holds, such as a `mark-<n>` that leaves a role out of the vote, stays set aside. A
+   `vote-<role>` or `tally` node blocked only because an earlier timeline had no hot spots
+   loses its reason once the replacement timeline's summary shows hot spots: set it
+   `superseded` with the reason and replace it too, the ballots before the tally, except
+   the ballot of a role that a `mark-<n>` leaves out of the vote, as stage 8 says. That
+   tally shows no stale mark until its ballots are set `superseded`, since `blocked` marks
+   no dependant stale.
 3. A stale node that did not pin the replaced node, such as a `chaos-<role>` that a
    replaced report did not serve, keeps its result: move its `depends_on` edge from the
    old node to the replacement with `remove_edge` and `add_edge`. Move it off a report

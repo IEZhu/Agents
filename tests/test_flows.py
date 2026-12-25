@@ -774,7 +774,8 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert "match each `not_run` check to its own mark" in flat
     assert "A mark covers one check of a node, and no mark covers `preserved`." in flat
     assert "The second verifier of the same timeline result that does not cover it ends the retries" in flat
-    assert "keep the ballots unlaunched and report the timeline's verification to the user as a blocker" in flat
+    assert ("keep stage 8 unstarted and the report unwritten, and report the timeline's verification to the "
+            "user as a blocker") in flat
     assert ("Write the changed `role-*` nodes and the brief's replacement in one `workmap_update` call, "
             "which applies its operations together or not at all") in flat
     assert "That log, and for an unlogged attempt a result on its node, give the workers that ran" in flat
@@ -782,8 +783,8 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     # The review of that commit: the verifier bound counts by the timeline's current result and
     # yields to the user's acceptance, a dropped role's nodes are set aside, a logged-less attempt
     # that holds a result still ran, and the catalog names the launch log.
-    assert ("Once the user accepted the timeline at V4, as orchestrate's step 6 allows, launch the ballots "
-            "without reading or adding a verifier") in flat
+    assert ("Once the user accepted the timeline at V4, as orchestrate's step 6 allows, stage 8 and the report "
+            "use it without reading a verifier's result, and no verifier is added for it") in flat
     assert "count the superseded verifier nodes whose record pins the timeline's current result" in flat
     assert ("A dropped role's `chaos-`, `story-` and `vote-` nodes are set `superseded` with the reason, "
             "never replaced") in flat
@@ -857,7 +858,7 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert "read the result of the verifier that pins the timeline's current result and is not set aside" in verify
     assert "a record counts checks and never names them" in verify
     assert "Unless each of the three criteria has exactly one check named by its ID, and that check passed" in verify
-    assert "launch the ballots once a verifier's checks match its three criteria" in verify
+    assert "and use the timeline once a verifier's checks match its three criteria" in verify
     assert "fewer than three passed checks" not in flat
     assert "checks each ballot in one check named by its role" in stage8
     assert ("the timeline's verifier, each merge and the tally before their use, to match their checks to the "
@@ -882,6 +883,12 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert ("Write the mark, the block and the edge's removal in one `workmap_update` call, which applies them "
             "together or not at all") in stage8
     assert "the tally's next package pins the timeline and only the ballots its `after` list names" in stage8
+    # The fourth independent review of cdc040a: a summary saying "hot spots: 0" skipped the match of the
+    # verifier's checks, which now comes before stage 8 or the report uses the timeline at all; and, for
+    # CodeRabbit's review of 2523804, a V4 acceptance adds no verifier in stage 7 and in Redo item 2 alike.
+    assert "before stage 8 or the report uses the timeline at all, its hot spot count included" in verify
+    assert "before launching a ballot" not in flat
+    assert "(none when the user already accepted the replacement at V4, as stage 7 says)" in item2
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
     assert ("a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that "
