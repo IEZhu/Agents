@@ -283,7 +283,7 @@ Each stage names its goal, input, output and redo condition. A redo follows
   existing stickies, and the result's summary starts with `hot spots: <n>` giving their
   number, which stage 8 reads from the node record. It reports each violation as a `high`
   finding and marks a check failed only when it could not run that check: only a review
-  without a failed check gives a verdict.
+  that is completed without a failed check gives a verdict.
   Without a `critical` or `high` finding the timeline is `verified`; with one it is
   `disputed`, and you decide as orchestrate's step 5 says. The verdict is bound to the
   timeline's result, not to the checks, so its package names the three checks in
