@@ -10,6 +10,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import stat
 
 import pytest
 
@@ -904,6 +905,39 @@ def _symlinks_or_skip(tmp_path):
         pytest.skip("symlinks are not available")
 
 
+#: What Windows' ``lstat`` answers for a directory junction besides its own identity: a directory that is a
+#: reparse point with a mount point's tag, never ``S_IFLNK``.
+JUNCTION = {"st_file_attributes": getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0x10)
+            | getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400),
+            "st_reparse_tag": getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)}
+
+
+class _Seen:
+    """An ``lstat`` result with some of its fields answered otherwise."""
+
+    def __init__(self, real, **fields):
+        self._real = real
+        vars(self).update(fields)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def _lstat_as_on_windows(monkeypatch, *, file_ids: bool = True) -> None:
+    """``os.lstat`` answers as on Windows, where a test's symbolic link stands for a directory junction;
+    without ``file_ids`` every file ID is 0, as on a file system that reports none."""
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        info = real(path, *args, **kwargs)
+        fields = {} if file_ids else {"st_ino": 0}
+        if stat.S_ISLNK(info.st_mode):
+            fields.update(JUNCTION, st_mode=stat.S_IFDIR | stat.S_IMODE(info.st_mode))
+        return _Seen(info, **fields) if fields else info
+
+    monkeypatch.setattr("os.lstat", lstat)
+
+
 @pytest.mark.parametrize("by_handle", [True, False], ids=["by-descriptor", "by-path"])
 def test_a_project_swapped_for_a_link_after_its_check_is_not_read(tmp_path, monkeypatch, by_handle):
     """Listed through a descriptor, the swapped project is refused as it is listed; listed by path, its
@@ -944,13 +978,14 @@ def test_a_directory_swapped_for_a_link_after_its_check_is_not_listed(tmp_path, 
     assert (reader._children(project), reader.skipped) == ([], 1)
 
 
-@pytest.mark.parametrize("change", ["a link", "another directory"])
+@pytest.mark.parametrize("change", ["a link", "another directory", "a junction, with no file IDs"])
 def test_a_directory_listed_by_path_that_changes_while_it_is_listed_is_refused(tmp_path, monkeypatch, change):
     """Where a directory cannot be listed through a descriptor (Windows), it is listed by path, and its
     identity is read before and after: a project that became a link or another directory while it was
-    listed is not listed through it and counts as skipped (#1008, item 7)."""
+    listed is not listed through it and counts as skipped (#1008, item 7). A junction, which Windows'
+    ``lstat`` reports as a directory, is refused as one even where no file ID tells the two apart."""
     from src.daymap import transcripts
-    if change == "a link":
+    if change != "another directory":
         _symlinks_or_skip(tmp_path)
     monkeypatch.setattr(transcripts, "_LIST_BY_HANDLE", False)
     outside = tmp_path / "outside"
@@ -958,12 +993,14 @@ def test_a_directory_listed_by_path_that_changes_while_it_is_listed_is_refused(t
     config = tmp_path / "config"
     project = config / "projects" / "p"
     project.mkdir(parents=True)
+    if change == "a junction, with no file IDs":
+        _lstat_as_on_windows(monkeypatch, file_ids=False)
     real_scandir = os.scandir
 
     def scandir(path):  # the swap lands between the identity read before the listing and the listing
         if Path(path) == project:
             project.rename(project.with_name("p-moved"))
-            if change == "a link":
+            if change != "another directory":
                 project.symlink_to(outside / "projects" / "p", target_is_directory=True)
             else:
                 project.mkdir()
@@ -983,6 +1020,32 @@ def test_a_directory_listed_by_path_that_holds_still_is_listed(tmp_path, monkeyp
     (project / f"{sid(75)}.jsonl").write_text("")
     reader = Reader(UTC, [tmp_path / "config"], KEY)
     assert (reader._children(project), reader.skipped) == ([project / f"{sid(75)}.jsonl"], 0)
+
+
+def test_a_project_swapped_for_a_junction_after_its_check_is_not_listed_by_path(tmp_path, monkeypatch):
+    """Windows' ``lstat`` reports a directory junction as a directory carrying ``FILE_ATTRIBUTE_REPARSE_POINT``,
+    with the junction's own identity before and after the listing. Listed by path, a project swapped for one
+    after its check is refused before anything is listed through it, and counts as skipped (#1008)."""
+    from src.daymap import transcripts
+    from src.environments import is_link
+    _symlinks_or_skip(tmp_path)
+    monkeypatch.setattr(transcripts, "_LIST_BY_HANDLE", False)
+    outside = tmp_path / "outside"
+    write(outside, "p", sid(76), rows(sid(76)))
+    config = tmp_path / "config"
+    project = config / "projects" / "p"
+    project.mkdir(parents=True)
+    _lstat_as_on_windows(monkeypatch)
+    real_scandir, listed = os.scandir, []
+
+    def scandir(path):
+        listed.append(Path(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
+    check = _swap_when_asked(is_link, project, outside / "projects" / "p", about=project)
+    reader = Reader(UTC, [config], KEY, link_check=check)
+    assert (reader._children(project), reader.skipped, listed) == ([], 1, [])
 
 
 def test_a_subagent_file_read_through_a_directory_swapped_after_listing_is_refused(tmp_path):
