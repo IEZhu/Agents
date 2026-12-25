@@ -36,10 +36,10 @@ LEASE_TTL_SECONDS = 3600
 #: A bridge waits that long after each answer and up to 10 seconds for one, so
 #: two renewals in a row can be lost and the third still arrives in time.
 LEASE_RENEW_SECONDS = HEARTBEAT_DEADLINE_SECONDS // 4
-#: The shortest time to the next renewal an answer names. An answer whose
-#: ``live_for`` is under two intervals names half of it instead, so a process
-#: that renews nothing at the moment asks again before its participants' time
-#: is over, also when what kept them from being vouched for ends late in it.
+#: The shortest time to the next renewal an answer names. When a live
+#: participant that the answer did not extend has less than two intervals left,
+#: the answer names half of that instead, so the process asks again before its
+#: time is over, also when what kept it from being vouched for ends late in it.
 LEASE_RENEW_MIN_SECONDS = 1
 #: A lease key as a session process sends it: URL-safe text of at least 32
 #: characters, which 24 random bytes encode to; the bridges send 43.
@@ -1646,8 +1646,9 @@ class CooperationService:
         is live any more. ``live_for`` says for how many more seconds the
         longest-lived of them stays live with no further renewal reaching this
         coordinator, so a process whose renewals go unanswered knows how long
-        another attempt can still help, and ``renew_after`` shrinks to half of it
-        once it is under two intervals (``LEASE_RENEW_MIN_SECONDS``).
+        another attempt can still help. ``renew_after`` shrinks to half the time
+        left of the soonest to lapse of the participants it did not extend, once
+        that is under two intervals (``LEASE_RENEW_MIN_SECONDS``).
         """
         try:
             self._available()
@@ -1659,7 +1660,7 @@ class CooperationService:
                 self._epoch_check(db)
                 rows = db.execute("SELECT l.generation, p.body FROM participant_leases l "
                                   "JOIN participants p ON p.id = l.participant_id WHERE l.holder=?", (holder,)).fetchall()
-                windows, live, renewed = {}, [], 0
+                windows, live, held_out, renewed = {}, [], [], 0
                 for generation, body in rows:
                     participant = json.loads(body)
                     repo = participant["repository_id"]
@@ -1673,11 +1674,19 @@ class CooperationService:
                         db.execute("UPDATE participant_leases SET renewed_at=? WHERE participant_id=?",
                                    (now, participant["participant_id"]))
                         renewed += 1
+                    else:
+                        held_out.append(participant)
                 if not live:
                     raise CooperationError("unauthorized_actor", "This session process holds no live participant to renew")
                 windows = {repo: self._windows(db, repo) for repo in windows}
-                live_for = max(_live_until(participant, windows[participant["repository_id"]]) for participant in live) - now
-                renew_after = min(LEASE_RENEW_SECONDS, max(live_for / 2, LEASE_RENEW_MIN_SECONDS))
+                left = {participant["participant_id"]: _live_until(participant, windows[participant["repository_id"]]) - now
+                        for participant in live}
+                live_for = max(left.values())
+                # A participant the answer extended gains nothing from an earlier renewal; one it held
+                # out may become one to extend before its time is over, so ask again before then.
+                soonest = min((left[participant["participant_id"]] for participant in held_out), default=None)
+                renew_after = (LEASE_RENEW_SECONDS if soonest is None
+                               else min(LEASE_RENEW_SECONDS, max(soonest / 2, LEASE_RENEW_MIN_SECONDS)))
                 return {"protocol": PROTOCOL, "status": "ok", "renewed": renewed, "renew_after": round(renew_after, 3),
                         "live_for": round(live_for, 3)}
         except CooperationError as error:

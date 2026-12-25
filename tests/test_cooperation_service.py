@@ -3257,25 +3257,29 @@ def test_a_participant_a_proposal_stops_excluding_is_carried_again(h):
     assert _status(h, owner) == ("active", None)
 
 
-def test_a_lift_late_in_the_window_still_finds_the_process_asking(h):
+@pytest.mark.parametrize("companion", [False, True])
+def test_a_lift_late_in_the_window_still_finds_the_process_asking(h, companion):
     # The process follows the waits the answers name, each answer arriving half a second
     # after its wait. A rejection 20 seconds before the owner's deadline, inside the last
-    # 30-second interval, is in time only because the answers name shorter waits near the end.
+    # 30-second interval, is in time only because the answers name shorter waits near the end,
+    # also when an idle participant in the same process, which every answer extends, lives longer.
     allowance = _allowance(UNKNOWN_REVIEWER)
     proposer, reviewer = h.register("proposer", scope=[allowance]), h.register("reviewer", scope=[allowance])
     with _through(h, PROCESS):
         owner = h.register("owner", scope=[allowance])
+        if companion:
+            h.register("idle")
     registered = h.now
     proposal = h.apply(proposer, h.proposal([proposer, owner, reviewer], owner=owner,
                                             resources=[{**allowance, "owner": owner["participant_id"]}]))["agreement"]
     h.ack(proposer, proposal)
-    lift_at, lifted = registered + HEARTBEAT_DEADLINE_SECONDS - 20, False
+    lift_at, lifted, carried = registered + HEARTBEAT_DEADLINE_SECONDS - 20, False, 1 + companion
     for _ in range(20):
         answer = h.service.renew_lease(PROCESS)
         assert answer["status"] == "ok", (h.now - registered, answer)
-        if answer["renewed"]:
+        if answer["renewed"] == carried:
             break
-        assert answer["renew_after"] == min(LEASE_RENEW_SECONDS, max(answer["live_for"] / 2, LEASE_RENEW_MIN_SECONDS)), answer
+        assert answer["renewed"] == carried - 1, answer
         arrival = h.now + answer["renew_after"] + 0.5
         if not lifted and arrival >= lift_at:
             h.now = lift_at
@@ -3284,7 +3288,7 @@ def test_a_lift_late_in_the_window_still_finds_the_process_asking(h):
             assert rejected["agreement"]["state"] == "rejected", rejected
             lifted = True
         h.now = arrival
-    assert lifted and answer["renewed"] == 1, answer
+    assert lifted and answer["renewed"] == carried, answer
     assert h.now <= registered + HEARTBEAT_DEADLINE_SECONDS
     _renewed_until(h, h.now + 600)
     assert _status(h, owner) == ("active", None)
