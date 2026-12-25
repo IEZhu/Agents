@@ -926,6 +926,13 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
             "holds no `critical` or `high` finding") in verify
     assert ("A partial, failed or input_required result does not cover it either, whatever its checks: it gives "
             "no verdict, so the timeline keeps any verdict an earlier verifier gave it") in verify
+    # The same review: once every ballot is left out, the tally keeps no edge to the timeline it pins, so a
+    # replaced timeline marks it stale nowhere, and the report checks the tally's pin of the timeline in use.
+    assert ("The tally pins the timeline but has no `depends_on` edge to it, so once every ballot is left out, "
+            "the view never marks the tally stale when the timeline is replaced") in stage8
+    assert ("before the report uses the tally, check that its record pins the current result of the timeline in "
+            "use (its `inputs` name that timeline and the start of that result's `result_sha256`), and replace a "
+            "tally that pins another as [Redo](#redo) says") in stage8
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
     assert ("a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that "

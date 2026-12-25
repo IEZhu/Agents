@@ -359,7 +359,11 @@ Each stage names its goal, input, output and redo condition. A redo follows
   loss leaves a blocked ballot the tally still depends on. After a context loss, the
   tally's next package pins the timeline and only the ballots its `after` list names. No
   later stage uses a blocked ballot, so its own checks need no mark and it is never
-  prepared again.
+  prepared again. The tally pins the timeline but has no `depends_on` edge to it, so once
+  every ballot is left out, the view never marks the tally stale when the timeline is
+  replaced: before the report uses the tally, check that its record pins the current
+  result of the timeline in use (its `inputs` name that timeline and the start of that
+  result's `result_sha256`), and replace a tally that pins another as [Redo](#redo) says.
 - **Redo:** the timeline is replaced.
 
 ## Redo
