@@ -713,15 +713,17 @@ JSON
 Then start the review in the background, with the printed directory as `RUN_DIR`:
 
 ```bash
-cd RUN_DIR/repo && agy -p "$(cat "CONTEXT_PATH")" --model gemini-4-neon-high --sandbox \
+cd RUN_DIR/repo && agy -p "$(cat "CONTEXT_PATH")" --model gemini-4-neon-xhigh --sandbox \
   --settings ../settings.json --output-format json --print-timeout 25m > ../run.json &&
   jq -er 'select(.status == "SUCCESS" and .response != "") | .response' ../run.json > ../result.txt
 ```
 
 Always name the model: the CLI also serves models of other vendors, and its
-default can be one of them. Keep `agentMode` and the deny rules as they are.
-`--sandbox` alone holds nothing back: in the CLI's default `auto` mode the
-reviewer ran commands outside the sandbox and read files outside its directory.
+default can be one of them. Take the highest reasoning level `agy models`
+lists for it, here `xhigh`, as for every other worker. Keep `agentMode` and
+the deny rules as they are. `--sandbox` alone holds nothing back: in the
+CLI's default `auto` mode the reviewer ran commands outside the sandbox and
+read files outside its directory.
 A deny rule wins over every allow rule the owner has saved in the app. A read
 outside both the working directory and the home directory, unless a saved rule
 allows it, ends the run with the status `SUCCESS` and an empty response, on which
