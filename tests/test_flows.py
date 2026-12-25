@@ -789,6 +789,23 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
             "beside the brief or the timeline, pin only those, so no `depends_on` edge reaches") in flat
     assert "a role, merge or tally result whose record shows a `not run` check" in flat
     assert "marks the reports stale in the same call" in flat
+    # An independent review of 3c41f96: no depends_on edge marks a verifier stale, so a redo sets the
+    # replaced timeline's open verifiers aside, at once and after a context loss; a kept chaos node
+    # waits for the replacement report's roles; the vote count takes the hot spots from the
+    # timeline's summary and a timeline without one skips the vote; no worker searches the web; and
+    # a verifier is rated standard, since one rated high would need V3 itself.
+    assert ("each verifier of the old timeline that is not settled or set aside is set `superseded` "
+            "with the reason") in flat
+    assert ("A verifier has no `after` list: one that verifies a node set aside, and is neither settled "
+            "nor set aside itself, was left behind by a replaced timeline") in flat
+    assert ("only once the replacement report has settled and its `roles:` line still leaves the role "
+            "out") in flat
+    assert "The result's summary starts with `hot spots: <n>`" in flat
+    assert "or the number of hot spots in the timeline's summary times that maximum" in flat
+    assert ("A timeline with no hot spots leaves nothing to vote on: set every `vote-<role>` and the "
+            "`tally` `blocked` with that reason") in flat
+    assert "which also forbid web search and any other request to the internet" in flat
+    assert "`standard` for the research, role, merge, timeline and verifier nodes" in flat
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
     assert ("a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that "
