@@ -883,6 +883,9 @@ def _connection(data):
      "a review thread came back without saying whether more comments follow"),
     (lambda data: _connection(data)["nodes"][0]["comments"]["pageInfo"].update(hasNextPage=None),
      "a review thread came back without saying whether more comments follow"),
+    # GitHub's ID is a string; the broker keeps the IDs it lists apart, so it reads no other shape.
+    (lambda data: _connection(data)["nodes"][0].update(id=["PRRT_bot"]),
+     "a review thread of PR #501 came back without its ID"),
 ])
 def test_check_complete_refuses_an_answer_that_leaves_the_threads_out(tmp_path, credentials, change, error):
     """#1021 review: GitHub declares ``Repository.pullRequest`` nullable, so an answer without errors
@@ -893,6 +896,45 @@ def test_check_complete_refuses_an_answer_that_leaves_the_threads_out(tmp_path, 
     _, registry, _ = make(tmp_path, credentials, pr=501, api=api)
     refused(ask(registry, "gh.check_complete", {"findings": "comment:11"}), error)
     assert api.writes() == []
+
+
+class Paged(FakeGitHub):
+    """A GitHub that answers the thread query page by page: ``pages`` maps the cursor a request names
+    (None for the first page) to the threads of that page and the cursor of the next one, if any."""
+
+    def __init__(self, pages):
+        super().__init__()
+        self.pages = pages
+
+    def __call__(self, method, url, headers, body):
+        status, answer_headers, answer = super().__call__(method, url, headers, body)
+        payload = json.loads(body) if body else {}
+        if url.endswith("/graphql") and "resolveReviewThread" not in payload["query"]:
+            nodes, cursor = self.pages[payload["variables"]["after"]]
+            data = json.loads(answer)
+            data["data"]["repository"]["pullRequest"]["reviewThreads"] = {
+                "pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor}, "nodes": nodes}
+            answer = json.dumps(data).encode()
+        return status, answer_headers, answer
+
+
+def test_check_complete_reads_each_page_by_its_cursor(tmp_path, credentials):
+    api = Paged({None: ([checked("PRRT_bot", note(11, CODERABBIT))], "c1"),
+                 "c1": ([checked("PRRT_open", note(21, CODERABBIT), resolved=False)], None)})
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=api)
+    result = ask(registry, "gh.check_complete", {"findings": "comment:11"})["result"]
+    assert [(item["thread"], item["comment"]) for item in result["blocking"]] == [("PRRT_open", 21)]
+    assert [call[2]["variables"]["after"] for call in api.calls] == [None, "c1"]
+
+
+def test_check_complete_refuses_a_thread_listed_twice(tmp_path, credentials):
+    """#1021 review: a thread GitHub lists on two pages means the pages are not one listing, and the
+    check named a blocking thread by the first comment of whichever copy came last; it refuses instead."""
+    bot = checked("PRRT_bot", note(11, CODERABBIT))
+    api = Paged({None: ([bot], "c1"), "c1": ([bot], None)})
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=api)
+    refused(ask(registry, "gh.check_complete", {"findings": "comment:11"}), "listed a review thread of PR #501 twice")
+    refused(ask(registry, "gh.threads"), "listed a review thread of PR #501 twice")
 
 
 def test_check_complete_lists_a_long_thread_that_cannot_gate_for_the_owner(tmp_path, credentials):

@@ -1154,7 +1154,7 @@ class Broker:
             page = threads.get("pageInfo") if isinstance(threads, dict) else None
             if not isinstance(nodes, list) or not isinstance(page, dict):
                 raise BrokerRefused(f"{op}: GitHub's answer holds no review threads of PR #{self.run.pr}")
-            if not all(isinstance(node, dict) and node.get("id") for node in nodes):
+            if not all(isinstance(node, dict) and isinstance(node.get("id"), str) and node["id"] for node in nodes):
                 raise BrokerRefused(f"{op}: a review thread of PR #{self.run.pr} came back without its ID")
             found.extend(nodes)
             # GitHub declares hasNextPage non-null: a page without it is not read as the last one.
@@ -1162,6 +1162,10 @@ class Broker:
                 raise BrokerRefused(f"{op}: GitHub gave a page of review threads without saying whether "
                                     "another follows")
             if not page["hasNextPage"]:
+                # A thread on two pages means the pages are not one listing, and the check would name it
+                # by whichever copy came last.
+                if len({node["id"] for node in found}) != len(found):
+                    raise BrokerRefused(f"{op}: GitHub listed a review thread of PR #{self.run.pr} twice")
                 return found
             after = page.get("endCursor")
             if not after:
