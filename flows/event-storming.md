@@ -177,8 +177,9 @@ Each stage names its goal, input, output and redo condition. A redo follows
   counts and the forbidden terms in `context`: the same list the roles were given, the
   user's or, when the user set none, the brief's. It returns the round: each
   sticky with an ID `<role>-<n>`, its role, text, mark, reference and flag; the count per
-  role; and one check per role and rule, a violation being a failed check. One of them
-  per role, named `preserved`, checks that every sticky of the role's pinned result
+  role; and one check per role and rule, named `<slug>: <rule>` for each rule its package
+  lists in `acceptance_criteria`, a violation being a failed check. One of them per role,
+  on the rule `preserved`, checks that every sticky of the role's pinned result
   appears exactly once with its text, mark, reference and flag unchanged. Its summary
   names each role with a violation as `<slug>: <rule>`, shortest first, since a summary
   is cut at 300 characters.
@@ -215,6 +216,18 @@ Each stage names its goal, input, output and redo condition. A redo follows
   every check is run or cites the mark that waives it. After the second attempt that leaves
   a check unrun without its mark, stop: for a role, ask the user as for a rule it cannot
   meet; for a merge or the tally, report it to the user as a blocker.
+- **A check left out is no pass either.** The map counts a result's checks by status and
+  never compares them with the checks the result owes, so a merge that drops a role's
+  `preserved` check and passes the rest also reaches V2 with nothing unrun, and the
+  timeline's verifier, which sees only the merged rounds, cannot find what the merge lost.
+  So before a later stage or the report uses a merge or the tally, read its result as
+  well, the reason being to match its checks to the set it owes: for a merge, exactly one
+  check for each role whose result it pins and each rule its package lists, `preserved`
+  included; for the tally, exactly one for each ballot it pins and one `not_run` citing
+  its mark for each role a mark leaves out of the vote. A check missing or repeated counts
+  as an unrun check without its mark: prepare the node again as for one, the missing
+  checks in `context`, under the same bound. A `not_run` check of the set is matched to
+  its mark as above.
 - **When it passes,** accept the round's nodes.
 - **Redo:** a role's result changes, or the brief or a report a role pinned is replaced.
 
@@ -259,13 +272,18 @@ Each stage names its goal, input, output and redo condition. A redo follows
   Without a `critical` or `high` finding the timeline is `verified`; with one it is
   `disputed`, and you decide as orchestrate's step 5 says. The verdict is bound to the
   timeline's result, not to the checks, so its package names the three checks in
-  `acceptance_criteria` and it reports each as a check of its result. Once the user
-  accepted the timeline at V4, as orchestrate's step 6 allows, launch the ballots without
-  reading or adding a verifier. Otherwise, before launching a ballot, read the verifier's
-  node: with fewer than three passed checks, or any check not run, the review did not
-  cover the timeline, whatever its verdict, so set that verifier node `superseded` with
-  the reason, add a new verifier node such as `verify-timeline-2` with its own `verifies`
-  edge, and launch the ballots once its node shows three passed checks and none not run.
+  `acceptance_criteria` and it reports each as one check of its result, named by that
+  criterion's ID. Once the user accepted the timeline at V4, as orchestrate's step 6
+  allows, launch the ballots without reading or adding a verifier. Otherwise, before
+  launching a ballot, read the result of the verifier that pins the timeline's current
+  result and is not set aside, with `workmap_view`, `node` and `detail="result"`, the
+  reason being to match its checks: a record counts checks and never names them, so three
+  passes can hide one criterion left out and another checked twice. Unless each of the
+  three criteria has exactly one check named by its ID, and that check passed, the review
+  did not cover the timeline, whatever its verdict, so set that verifier node `superseded`
+  with the reason, add a new verifier node such as `verify-timeline-2` with its own
+  `verifies` edge, and launch the ballots once a verifier's checks match its three
+  criteria.
   The second verifier of the same timeline result that does not cover it
   ends the retries: set it `superseded` too, keep the ballots unlaunched and report the
   timeline's verification to the user as a blocker, adding another verifier only on the
@@ -294,10 +312,10 @@ Each stage names its goal, input, output and redo condition. A redo follows
 - **Output:** a ballot. A role votes for the pain of its own role, not for general
   importance or ease of fixing: exactly the stated number of votes, at most the stated
   maximum on one hot spot, existing hot spot IDs only, and one sentence per vote.
-- **Tally:** `tally` pins the timeline and every ballot, checks each ballot, rejects a
-  ballot that breaks a rule by its role's name as a failed check and leaves it out of the
-  count, and counts the votes of each hot spot with the roles that cast them and the
-  sentence of each counted vote. Its summary names each rejected ballot.
+- **Tally:** `tally` pins the timeline and every ballot, checks each ballot in one check
+  named by its role, rejects a ballot that breaks a rule as a failed check and leaves it
+  out of the count, and counts the votes of each hot spot with the roles that cast them
+  and the sentence of each counted vote. Its summary names each rejected ballot.
 - **On a rejected ballot,** prepare that role's `vote-<role>` again as in stage 4, with
   the rule it broke, then `tally` again, keeping its complexity; the bound of stage 4
   applies to a ballot too. When the user leaves that role out of the vote, record it as a
@@ -386,9 +404,10 @@ attempt that stage 4 describes.
   private source's names or text out.
 - **Results read by the parent:** the `actors-*` results for the role list, the timeline
   and the tally for the report, the timeline also for its hot spot count when its summary
-  does not give one, a role, merge or tally result whose record shows a `not run` check,
-  to match each to its mark, and a merged round only for a stated reason. Everything else
-  stays on the map.
+  does not give one, the timeline's verifier, each merge and the tally before their use,
+  to match their checks to the checks they owe, a role, merge or tally result whose record
+  shows a `not run` check, to match each to its mark, and a merged round for any other
+  reason only when you state it. Everything else stays on the map.
 
 ## Report
 

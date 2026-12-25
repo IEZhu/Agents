@@ -838,6 +838,30 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
             "timeline's result") in stage8
     assert "count its hot spots before you launch or block a ballot: a missing count is never zero" in stage8
     assert "the timeline also for its hot spot count when its summary does not give one" in flat
+    # CodeRabbit's review of 2523804: a node's record counts checks and never names them, so the parent
+    # matches the verifier's checks to its three criteria by ID and a merge's or the tally's to the set
+    # it owes, a check missing or repeated counting as one left unrun.
+    stage4 = flat.split("### 4. Chaos round", 1)[1].split("### 5. Story mining", 1)[0]
+    rules = flat.split("## Rules", 1)[1].split("## Report", 1)[0]
+    assert "named `<slug>: <rule>` for each rule its package lists in `acceptance_criteria`" in stage4
+    assert "One of them per role, on the rule `preserved`, checks that every sticky" in stage4
+    assert "A check left out is no pass either." in stage4
+    assert ("The map counts a result's checks by status and never compares them with the checks the result "
+            "owes") in stage4
+    assert "read its result as well, the reason being to match its checks to the set it owes" in stage4
+    assert ("for the tally, exactly one for each ballot it pins and one `not_run` citing its mark for each "
+            "role a mark leaves out of the vote") in stage4
+    assert "A check missing or repeated counts as an unrun check without its mark" in stage4
+    assert "A `not_run` check of the set is matched to its mark as above." in stage4
+    assert "it reports each as one check of its result, named by that criterion's ID" in verify
+    assert "read the result of the verifier that pins the timeline's current result and is not set aside" in verify
+    assert "a record counts checks and never names them" in verify
+    assert "Unless each of the three criteria has exactly one check named by its ID, and that check passed" in verify
+    assert "launch the ballots once a verifier's checks match its three criteria" in verify
+    assert "fewer than three passed checks" not in flat
+    assert "checks each ballot in one check named by its role" in stage8
+    assert ("the timeline's verifier, each merge and the tally before their use, to match their checks to the "
+            "checks they owe") in rules
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
     assert ("a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that "
