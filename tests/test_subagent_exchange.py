@@ -1108,6 +1108,7 @@ def test_reference_to_an_unfinished_transcript_is_empty(worker_tree, tmp_path):
 
 
 NARRATION = "Running the focused tests now."
+THINKING = {"type": "thinking", "thinking": "..."}
 TOOL_ANSWER = {"type": "user", "message": {"role": "user", "content": [
     {"type": "tool_result", "tool_use_id": "t1", "content": "12 passed"}]}}
 
@@ -1139,9 +1140,37 @@ def text_then_call(text):
             assistant_record("m2", tool_call("Read"), stop_reason="tool_use"), TOOL_ANSWER]
 
 
+def stamped(message_id, *blocks, stop_reason):
+    """The records of one message as this installation's Claude Code writes them: one per content
+    block, each stamped with the stop reason of the whole message, so the thinking and text records
+    of a message that calls a tool say tool_use as well."""
+    return [assistant_record(message_id, block, stop_reason=stop_reason) for block in blocks]
+
+
+def stamped_step():
+    """A step of a worker's run in that form: thinking, narration and a call, then the tool's answer."""
+    return [{"type": "user", "message": {"role": "user", "content": "Read the package"}},
+            *stamped("m1", THINKING, {"type": "text", "text": NARRATION}, tool_call(command="pytest -q"),
+                     stop_reason="tool_use"), TOOL_ANSWER]
+
+
+def stamped_running_transcript():
+    """The next message of that run has only its thinking on disk: the record of its call is not
+    written yet, and the thinking record already says tool_use."""
+    return stamped_step() + stamped("m2", THINKING, stop_reason="tool_use")
+
+
 def write_records(path, records):
     path.write_text("\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8")
     return path
+
+
+def read_or_code(path):
+    """What read_result answers for a file: the result, or the code of the error it raised."""
+    try:
+        return subagent_exchange.read_result(str(path))
+    except subagent_exchange.ContractError as error:
+        return error.code
 
 
 @pytest.mark.parametrize("records", [
@@ -1154,8 +1183,20 @@ def write_records(path, records):
      *running_transcript()],
     [assistant_record("m0", handback_call("task: the result before a correction"), stop_reason="tool_use"),
      assistant_record("m1", tool_call(command="pytest -q"), stop_reason="tool_use")],
+    running_transcript() + [TOOL_ANSWER, assistant_record("m2", THINKING, stop_reason="tool_use")],
+    running_transcript() + [TOOL_ANSWER, assistant_record("m2", {"type": "text", "text": "Reading the module."},
+                                                          stop_reason="tool_use")],
+    running_transcript() + [TOOL_ANSWER, assistant_record("m2", stop_reason="tool_use")],
+    running_transcript() + [TOOL_ANSWER, assistant_record("m2", tool_call("Read"), {"type": "text", "text": "Read."},
+                                                          stop_reason="tool_use")],
+    running_transcript() + [TOOL_ANSWER, assistant_record("m2", tool_call("Read"), handback_call("  \n"),
+                                                          stop_reason="tool_use")],
+    stamped_running_transcript(),
 ], ids=["the tool runs", "the tool answered", "the next message has no text yet", "a second call",
-        "one record for the message", "a correction round after a hand-back", "a correction round without text"])
+        "one record for the message", "a correction round after a hand-back", "a correction round without text",
+        "a thinking record stamped tool_use", "a text record stamped tool_use before its call",
+        "an empty record stamped tool_use", "a call before text in one record",
+        "a call beside a blank hand-back in one record", "a stamped run at the next thinking record"])
 def test_a_transcript_that_waits_on_a_tool_call_holds_no_result_yet(worker_tree, tmp_path, records):
     """#955: the text before a tool call the worker waits on narrates a step. Read as the result it
     answered invalid_header and an escalation for work that was not finished."""
@@ -1164,6 +1205,33 @@ def test_a_transcript_that_waits_on_a_tool_call_holds_no_result_yet(worker_tree,
         subagent_exchange.read_result(str(transcript))
     assert (error.value.code, str(error.value), error.value.path) == (
         "result_ref_empty", subagent_exchange.EMPTY_REFERENCE, "$.result_ref")
+
+
+@pytest.mark.parametrize("torn", [False, True], ids=["whole lines", "the next line half written"])
+@pytest.mark.parametrize("last_message", [
+    lambda text: [THINKING, {"type": "text", "text": "Handing the result back."}, handback_call(text)],
+    lambda text: [THINKING, {"type": "text", "text": text}, handback_call("  \n")],
+    lambda text: [THINKING, handback_call(text), {"type": "text", "text": "Handed back."}, tool_call("Read")],
+], ids=["a hand-back after its narration", "a blank hand-back after the text", "records after the hand-back"])
+def test_a_stamped_run_holds_no_result_at_any_line_before_its_hand_back(worker_tree, tmp_path, last_message, torn):
+    """Every record of a message carries the message's stop reason, so its thinking and text records
+    say tool_use before the record of its call is on disk, or while that record is half written.
+    Read after any line before the hand-back call, the run holds no result; from that call on, it
+    holds the result: the hand-back's message, or the text beside a blank one. The narration
+    before the call is never judged, and the records after it do not restart the wait."""
+    text = text_result(prepared())
+    blocks = last_message(text)
+    records = stamped_step() + stamped("m2", *blocks, stop_reason="tool_use") + [TOOL_ANSWER]
+    lines = [json.dumps(record) for record in records]
+    handback = len(stamped_step()) + next(
+        index for index, block in enumerate(blocks) if block.get("name") == "SubagentHandback")
+    transcript = tmp_path / "agent-live.jsonl"
+    answers = []
+    for end in range(1, len(lines) + 1):
+        tail = lines[end][:len(lines[end]) // 2] if torn and end < len(lines) else ""
+        transcript.write_text("".join(line + "\n" for line in lines[:end]) + tail, encoding="utf-8")
+        answers.append(read_or_code(transcript))
+    assert answers == ["result_ref_empty"] * handback + [text] * (len(lines) - handback)
 
 
 @pytest.mark.parametrize("later", [

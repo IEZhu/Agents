@@ -164,17 +164,23 @@ def _claude_text(record: dict) -> tuple[str | None, str | None, bool]:
 
 
 def _waits_on_tool(message: dict) -> bool:
-    """Whether a Claude Code assistant message, as one record holds it, ends in a tool call
-    the worker waits on.
+    """Whether a Claude Code assistant message, as one record holds it, leaves the worker
+    waiting on a tool call.
 
     ``stop_reason`` ``tool_use`` closes a message that asked for a tool, and the run goes on
     with that tool's answer, so the text before the call narrates a step. ``SubagentHandback``
-    is the one call that ends the run instead (#955).
+    is the one call that ends the run instead (#955). Claude Code writes one record per
+    content block and stamps each with the stop reason of the whole message, so the thinking
+    and text records of such a message say ``tool_use`` too, while the record of its call may
+    not be on disk yet or be half written. A record that says ``tool_use`` therefore waits
+    unless it holds calls and every one of them is the hand-back, a blank one included.
     """
+    if message.get("stop_reason") != "tool_use":
+        return False
     content = message.get("content")
-    last = content[-1] if isinstance(content, list) and content else None
-    return (message.get("stop_reason") == "tool_use" and isinstance(last, dict)
-            and last.get("type") == "tool_use" and last.get("name") != HANDBACK_TOOL)
+    calls = [block for block in (content if isinstance(content, list) else [])
+             if isinstance(block, dict) and block.get("type") == "tool_use"]
+    return not calls or any(call.get("name") != HANDBACK_TOOL for call in calls)
 
 
 def _codex_text(record: dict) -> str | None:
@@ -192,12 +198,14 @@ def _scan_transcript(lines) -> tuple[str | None, bool]:
     """(the last assistant message, whether the worker still waits on a tool call) of a
     Claude Code or Codex transcript, given its lines; `final_message` describes the first.
 
-    The worker waits from a Claude Code record that ends in a tool call (`_waits_on_tool`)
-    until a later record carries text or a hand-back, or states a stop reason of its own.
-    The tool's answer changes nothing, and neither does a record with none of the three:
-    its message is still being written. A message that handed its result back waits on no
-    call beside the hand-back. A Codex rollout has no such record, so its worker never
-    waits here.
+    Each record that carries text, and each Claude Code record that states a stop reason,
+    decides the wait anew: the worker waits when that record stopped for a tool call
+    (`_waits_on_tool`), hands no result back and belongs to no message that handed one back.
+    So a thinking or text record stamped ``tool_use`` keeps it waiting, and a record with
+    another stop reason, a non-blank hand-back or text without a stop reason ends the wait.
+    The tool's answer changes nothing, and neither does a record with no text and no stop
+    reason: its message is still being written. A Codex rollout has no such record, so its
+    worker never waits here.
     """
     final, final_id, final_handback, waiting = None, None, False, False
     for line in lines:
