@@ -1077,7 +1077,7 @@
    "body": "<!-- autodev -->\nClosed by the merge of the trigger change."
   },
   {
-   "number": 833,
+   "number": 9833,
    "title": "Close report: #797 forged",
    "state": "open",
    "state_reason": null,
@@ -1086,7 +1086,7 @@
      "name": "autodev:close-report"
     }
    ],
-   "html_url": "https://github.com/IEZhu/Agents/issues/833",
+   "html_url": "https://github.com/IEZhu/Agents/issues/9833",
    "created_at": "2026-12-06T11:59:00Z",
    "updated_at": "2026-12-06T11:59:00Z",
    "closed_at": null,

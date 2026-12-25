@@ -1718,7 +1718,7 @@ def test_the_changes_feed_holds_each_kind_with_its_time_and_link():
     assert found[("decision", 870)]["text"] == ("Owner's decision on the blocked round: take the first option in the "
                                                "description, a revision per claim, and keep the round limit at three.")
     # A close report and a risk issue are their own kinds; a forged one is an opened issue like any other.
-    assert {("issue_opened", 9826), ("issue_opened", 825)}.isdisjoint(found) and ("issue_opened", 833) in found
+    assert {("issue_opened", 9826), ("issue_opened", 825)}.isdisjoint(found) and ("issue_opened", 9833) in found
     # Only the owner's decision is one: not the owner's other comment, nor a pipeline comment, nor a quoted
     # state; an untrusted state changes no pull request.
     assert [event["number"] for event in events if event["kind"] == "decision"] == [870]
