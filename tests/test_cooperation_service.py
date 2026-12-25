@@ -2053,7 +2053,7 @@ def test_a_checkpoint_an_older_coordinator_took_on_left_behind_consent_never_com
     assert (agreement["state"], agreement.get("terminal_at")) == ("checkpointed", None)
 
 
-def test_an_agreement_completes_on_consent_renewed_after_a_recovery(h):
+def test_an_agreement_completes_on_consent_given_after_a_recovery(h):
     """Completion compares each party with its binding, not with its first generation."""
     writer, reviewer = h.register("writer"), h.register("reviewer")
     proposed = h.apply(writer, h.proposal([writer, reviewer]))["agreement"]
