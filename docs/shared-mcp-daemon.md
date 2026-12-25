@@ -30,9 +30,10 @@ can make no call. The
 [cooperation runtime guide](agent-cooperation/runtime.md#priority-and-host-limitations)
 states the rules and their bound. A daemon that runs no coordinator answers 404 and
 the bridge stops asking until the next of those two calls. A renewal writes to the
-cooperation journal, so the route admits it like other work: only while the daemon is
-ready (503 while it starts or drains, which the bridge retries), within the same limit
-of requests in flight, and counted among those a drain waits for. It does not reset
+cooperation journal, so the route admits it only while the daemon is ready (503 while
+it starts or drains, which the bridge retries) and counts it among the requests a drain
+waits for. It is not refused when the requests in flight reach their limit, which would
+let the participants of a busy daemon lapse. It does not reset
 the service's idle time, so a session that only renews does not keep an
 [automatic update](#automatic-updates-opt-in) waiting.
 

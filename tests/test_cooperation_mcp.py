@@ -319,18 +319,20 @@ async def test_the_lease_route_renews_through_the_coordinator(checkouts, coordin
             await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
             fake.renewal_hook = None
             assert (during, service.inflight, service.last_activity) == ([1], 0, idle_since)
-            # And it is not admitted while the daemon drains or has no room, so a drain
-            # that has finished never has a renewal still writing behind it.
+            # And it is not admitted while the daemon drains, so a drain that has finished
+            # never has a renewal still writing behind it.
             fake.renewals.clear()
             service.state = "draining"
             draining = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
             assert (draining.status_code, draining.json()) == (503, {"error": "draining"})
             service.state = "ready"
-            service.inflight = MAX_INFLIGHT
-            busy = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
-            assert (busy.status_code, busy.json()) == (503, {"error": "busy"})
-            service.inflight = 0
             assert fake.renewals == []
+            # The models' own calls filling the daemon do not keep a renewal out: that would
+            # let their participants lapse exactly when the daemon is busy.
+            service.inflight = MAX_INFLIGHT
+            loaded = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+            assert (loaded.status_code, service.inflight, fake.renewals) == (200, MAX_INFLIGHT, [LEASE])
+            service.inflight = 0
             for error, status in (("unauthorized_actor", 409), ("invalid_request", 409),
                                   ("busy", 503), ("store_unavailable", 503)):
                 fake.renewal = {"protocol": PROTOCOL, "status": "error", "error": error, "message": "private"}
@@ -339,12 +341,14 @@ async def test_the_lease_route_renews_through_the_coordinator(checkouts, coordin
             fake.renewal = RuntimeError("private-capability-do-not-log")
             failed = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
             assert (failed.status_code, failed.json()) == (503, {"error": "store_unavailable"})
+            # A failed renewal gives its place back, or every drain would wait for it in vain.
+            assert service.inflight == 0
             assert "private-capability-do-not-log" not in caplog.text
             # A body that is no JSON object reaches the coordinator as no key at all.
             fake.renewals.clear()
             for body in (b"not json", b"[]", b'"text"', b"{}"):
                 await http.post("/cooperation/lease", headers=AUTHORIZED, content=body)
-            assert fake.renewals == [None] * 4
+            assert (fake.renewals, service.inflight) == ([None] * 4, 0)
 
 
 @pytest.mark.asyncio
