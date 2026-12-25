@@ -2943,6 +2943,21 @@ def _bridge_cadence():
                           constant("LEASE_LIVE_MAX"))}
 
 
+def _bridge_interval_bounds():
+    """The range of renew_after each bridge takes from an answer, in seconds, from its source."""
+    bridges = Path(__file__).resolve().parents[1] / "bridge"
+    spec = importlib.util.spec_from_file_location("agents_core_stdio_bridge_bounds", bridges / "stdio.py")
+    python = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(python)
+    node = (bridges / "stdio.mjs").read_text(encoding="utf-8")
+
+    def constant(name):
+        return float(re.search(rf"^const {name} = ([0-9.]+);", node, re.MULTILINE).group(1))
+
+    return {"stdio.py": python.LEASE_INTERVAL_BOUNDS,
+            "stdio.mjs": (constant("LEASE_INTERVAL_MIN"), constant("LEASE_INTERVAL_MAX"))}
+
+
 def test_a_renewing_session_process_keeps_a_silent_participant_live(h):
     holder, start = _held_through(h)
     # Twenty minutes with no call of the model: four times its unit's window.
@@ -3292,6 +3307,20 @@ def test_a_lift_late_in_the_window_still_finds_the_process_asking(h, companion):
     assert h.now <= registered + HEARTBEAT_DEADLINE_SECONDS
     _renewed_until(h, h.now + 600)
     assert _status(h, owner) == ("active", None)
+
+
+def test_the_wait_an_answer_names_stays_inside_what_the_bridges_take(h):
+    # Half the time a held-out participant has left, never under a second and never over an interval.
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    with _through(h, PROCESS):
+        holder = h.register("holder", scope=[allowance])
+        due = h.acquire(holder, allowance)["claims"][0]["checkpoint_due"]
+    for left, wait in ((WINDOW - 1, LEASE_RENEW_SECONDS), (50, 25), (1.5, LEASE_RENEW_MIN_SECONDS), (0, LEASE_RENEW_MIN_SECONDS)):
+        h.now = due - left
+        answer = h.service.renew_lease(PROCESS)
+        assert (answer["renewed"], answer["renew_after"]) == (0, wait), (left, answer)
+    for bridge, (low, high) in _bridge_interval_bounds().items():
+        assert low <= LEASE_RENEW_MIN_SECONDS and LEASE_RENEW_SECONDS <= high, bridge
 
 
 @pytest.mark.parametrize("ended_by", ["restart", "lapse"])

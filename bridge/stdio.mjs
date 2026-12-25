@@ -67,6 +67,8 @@ const leaseEndpoint = new URL('/cooperation/lease', endpoint);
 // The cooperation calls that bind a participant's lease to this process.
 const LEASE_TOOLS = new Set(['cooperation_register', 'cooperation_apply']);
 const LEASE_INTERVAL_MS = 30_000; // until the daemon's answer names its own
+const LEASE_INTERVAL_MIN = 0.05; // seconds: the shortest interval an answer's renew_after may set
+const LEASE_INTERVAL_MAX = 60; // seconds: the longest
 const LEASE_TIMEOUT_MS = 10_000; // to wait for one renewal's answer
 // How long unanswered renewals go on after a binding call, until an answer says otherwise: the
 // longest the participant's own call keeps it live by itself, a work unit's window of 300 seconds.
@@ -99,9 +101,9 @@ async function renew(interval) {
     status = response.status;
     if (response.ok) {
       const answer = await response.json().catch(() => ({}));
-      // The daemon names the seconds to the next renewal; anything but 0.05 to 60 keeps the last interval.
+      // The daemon names the seconds to the next renewal; anything outside its bounds keeps the last interval.
       const named = answer?.renew_after;
-      if (typeof named === 'number' && named >= 0.05 && named <= 60) interval = named * 1000;
+      if (typeof named === 'number' && named >= LEASE_INTERVAL_MIN && named <= LEASE_INTERVAL_MAX) interval = named * 1000;
       const live = answer?.live_for;
       if (typeof live === 'number' && live >= 0 && live <= LEASE_LIVE_MAX) {
         const until = performance.now() + live * 1000;
