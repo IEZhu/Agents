@@ -181,22 +181,35 @@ def _peer(origin: dict) -> str | None:
     return records.app_id(origin.get("from"))
 
 
-def _names_by_path(folder: Path) -> list[str]:
-    """Names in ``folder`` listed by path, where a directory cannot be opened without following a link
-    (Windows): the directory's identity is read before and after the listing, and a listing whose
-    directory was a link or a junction either time, or another directory the second time, is refused.
-    ``plain_directory`` tells a junction, which Windows' ``lstat`` reports as a directory, by its reparse
-    point. A swap there and back while the listing runs is not caught this way, nor, on a file system
-    that reports no file IDs, a swap for another directory."""
-    before = os.lstat(folder)
-    if not plain_directory(before):
-        raise NotADirectoryError(f"{folder.name} is not a plain directory")
+def _names_by_path(root: Path, folder: Path) -> list[str]:
+    """The names in ``folder``, a directory at or below ``root``, listed by path, where a directory cannot
+    be opened without following a link (Windows): the identity of each directory from ``root`` down to
+    ``folder`` is read before and after the listing, and a listing for which one of them was a link or a
+    junction either time, or another directory the second time, is refused. ``plain_directory`` tells a
+    junction, which Windows' ``lstat`` reports as a directory, by its reparse point. A swap there and
+    back while the listing runs is not caught this way, nor, on a file system that reports no file IDs,
+    a swap for another directory."""
+    directories = [root]
+    for part in folder.relative_to(root).parts:
+        directories.append(directories[-1] / part)
+    before = _identities(directories)
     with os.scandir(folder) as entries:
         names = [entry.name for entry in entries]
-    after = os.lstat(folder)
-    if not plain_directory(after) or (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino):
+    if _identities(directories) != before:
         raise OSError(f"{folder.name} changed while it was listed")
     return names
+
+
+def _identities(directories: list[Path]) -> list[tuple[int, int]]:
+    """``(st_dev, st_ino)`` of each of ``directories`` by ``lstat``; one that is no plain directory raises
+    ``NotADirectoryError``."""
+    found = []
+    for directory in directories:
+        info = os.lstat(directory)
+        if not plain_directory(info):
+            raise NotADirectoryError(f"{directory.name} is not a plain directory")
+        found.append((info.st_dev, info.st_ino))
+    return found
 
 
 def _names_below(root: Path, folder: Path) -> list[str]:
@@ -265,14 +278,15 @@ class Reader:
         With ``_LIST_BY_HANDLE`` the listing goes through ``_names_below`` from the configuration directory,
         so a directory swapped for a link after this check, or one above it, is not listed through the link
         and counts as skipped; without it ``_names_by_path`` lists the directory by path and refuses the
-        listing when the directory was a link or a junction, or its identity changed while it ran."""
+        listing when a directory from the configuration directory down to it was a link or a junction, or
+        changed its identity while the listing ran."""
         if self.link_check(folder):
             return []
         try:
             if _LIST_BY_HANDLE:
                 names = _names_below(self._root(folder), folder)
             else:
-                names = _names_by_path(folder)
+                names = _names_by_path(self._root(folder), folder)
         except FileNotFoundError:
             return []
         except OSError:
