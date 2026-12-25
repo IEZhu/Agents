@@ -121,6 +121,16 @@ class Daemon:
             time.sleep(0.01)
         return len(self.renewals) >= count
 
+    def settled(self, quiet=0.5, timeout=8.0):
+        """Wait until the renewals stop; how many there were. Fails if they do not stop."""
+        deadline, seen = time.monotonic() + timeout, -1
+        while seen != len(self.renewals) and time.monotonic() < deadline:
+            seen = len(self.renewals)
+            time.sleep(quiet)
+        if seen != len(self.renewals):
+            raise AssertionError(f"renewals did not stop: {self.order}")
+        return seen
+
     def close(self):
         self.server.shutdown()
         self.server.server_close()
@@ -260,44 +270,67 @@ class PythonStdioBridgeTests(unittest.TestCase):
             self.assertTrue(daemon.renewed(2))
             self.assertFalse(daemon.renewed(3, timeout=0.5), daemon.order)
 
-    def test_unanswered_renewals_end_after_three_in_a_row(self):
-        renewal = lambda count: (200, {"renewed": 1, "renew_after": 0.05}) if count == 1 else (503, {"error": "draining"})
+    def test_unanswered_renewals_go_on_while_the_last_answer_leaves_its_participants_live(self):
+        # A busy daemon answers at once: counting such answers would end the renewals while the
+        # daemon still keeps the participants live. Only the time its last answer named ends them.
+        renewal = lambda count: (200, {"renewed": 1, "renew_after": 0.05, "live_for": 1}) if count == 1 else (503, {"error": "busy"})
         with self.session(renewal=renewal) as (daemon, client):
             client.request(call(1, name="cooperation_apply"))
-            self.assertTrue(daemon.renewed(4))
-            self.assertFalse(daemon.renewed(5, timeout=0.5), daemon.order)
-            # The lease has lapsed by then; the model's next cooperation call starts over.
+            self.assertTrue(daemon.renewed(6), daemon.order)
+            ended = daemon.settled()
+            # That time is over; the model's next cooperation call starts over.
             client.request(call(2, name="cooperation_apply"))
-            self.assertTrue(daemon.renewed(5))
+            self.assertTrue(daemon.renewed(ended + 1))
 
     def test_a_cooperation_call_right_after_the_last_unanswered_renewal_starts_over(self):
         # A long interval: a loop that still waited it out after its last failure would swallow the call.
-        renewal = lambda count: (200, {"renewed": 1, "renew_after": 1.0}) if count == 1 else (503, {"error": "draining"})
+        renewal = lambda count: (200, {"renewed": 1, "renew_after": 1.0, "live_for": 0.5}) if count == 1 else (503, {"error": "draining"})
         with self.session(renewal=renewal) as (daemon, client):
             client.request(call(1, name="cooperation_apply"))
-            self.assertTrue(daemon.renewed(4))
+            self.assertTrue(daemon.renewed(2))
             client.request(call(2, name="cooperation_apply"))
-            self.assertTrue(daemon.renewed(5), daemon.order)
+            self.assertTrue(daemon.renewed(3), daemon.order)
 
-    def test_a_lost_renewal_that_crosses_a_cooperation_call_starts_over_from_zero(self):
-        # The third answer in a row is lost only after a second call was answered: that call may
-        # have bound a participant, so the bridge asks again at once and counts three anew.
+    def test_a_cooperation_call_keeps_unanswered_renewals_going_until_an_answer_decided_after_it(self):
+        # The second renewal goes unanswered only after the time the first answer named is over,
+        # and after a second call that may have bound a participant: the loop goes on, and the
+        # next answer, which the daemon decided after that call, names the time that counts then.
         crossed = threading.Event()
 
         def renewal(count):
-            if count == 1:
-                return 200, {"renewed": 1, "renew_after": 0.05}
-            if count == 4:
+            if count == 2:
                 crossed.wait(8)
+                return 503, {"error": "draining"}
+            if count <= 3:
+                return 200, {"renewed": 1, "renew_after": 0.05, "live_for": 0.3}
             return 503, {"error": "draining"}
 
         with self.session(renewal=renewal) as (daemon, client):
             client.request(call(1, name="cooperation_apply"))
-            self.assertTrue(daemon.renewed(4))
+            self.assertTrue(daemon.renewed(2))
+            time.sleep(0.4)
             client.request(call(2, name="cooperation_apply"))
             crossed.set()
-            self.assertTrue(daemon.renewed(7), daemon.order)
-            self.assertFalse(daemon.renewed(8, timeout=0.5), daemon.order)
+            self.assertTrue(daemon.renewed(5), daemon.order)
+            self.assertLess(daemon.settled(), 20, daemon.order)
+
+    def test_an_answer_that_crosses_a_cooperation_call_cannot_shorten_what_that_call_gave(self):
+        # Decided before the second call bound a participant, the first answer cannot speak for it.
+        crossed = threading.Event()
+
+        def renewal(count):
+            if count == 1:
+                crossed.wait(8)
+                return 200, {"renewed": 1, "renew_after": 0.05, "live_for": 0.3}
+            return 503, {"error": "busy"}
+
+        with self.session(renewal=renewal) as (daemon, client):
+            client.request(call(1, name="cooperation_register"))
+            self.assertTrue(daemon.renewed(1))
+            client.request(call(2, name="cooperation_apply"))
+            crossed.set()
+            # Well past the 0.3 seconds that answer named, the renewals still go on.
+            self.assertTrue(daemon.renewed(12), daemon.order)
 
     def test_a_refusal_that_crosses_a_cooperation_call_asks_again_at_once(self):
         # The daemon decided the refusal before the second call bound a participant, and

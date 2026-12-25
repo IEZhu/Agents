@@ -53,7 +53,7 @@ def coordinator(monkeypatch):
             self.calls = []
             self.leases = []
             self.renewals = []
-            self.renewal = {"protocol": PROTOCOL, "status": "ok", "renewed": 1, "renew_after": 40}
+            self.renewal = {"protocol": PROTOCOL, "status": "ok", "renewed": 1, "renew_after": 40, "live_for": 120}
             self.instances.append(self)
 
         def start(self):
@@ -307,7 +307,7 @@ async def test_the_lease_route_renews_through_the_coordinator(checkouts, coordin
             assert fake.renewals == []
             idle_since = service.last_activity
             renewed = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
-            assert (renewed.status_code, renewed.json()) == (200, {"renewed": 1, "renew_after": 40})
+            assert (renewed.status_code, renewed.json()) == (200, {"renewed": 1, "renew_after": 40, "live_for": 120})
             # A renewal is no client activity: an update waiting for an idle daemon is not held up.
             assert service.last_activity == idle_since and service.inflight == 0
             for error, status in (("unauthorized_actor", 409), ("invalid_request", 409),
@@ -366,7 +366,7 @@ async def test_a_real_journal_renews_only_for_the_process_that_carried_the_calls
             registered = await call(http, "cooperation_register", {"request": registration(main), "workspace": str(main)},
                                     identity, LEASE)
             assert registered["status"] == "ok", registered
-            assert await renew(LEASE) == (200, {"renewed": 1, "renew_after": 30})
+            assert await renew(LEASE) == (200, {"renewed": 1, "renew_after": 30, "live_for": 120})
             assert await renew("M" * 43) == (409, {"error": "unauthorized_actor"})
             assert await renew("not a key") == (409, {"error": "invalid_request"})
             # Neither the key nor its participant's capability is in the answer of the route.

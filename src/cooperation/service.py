@@ -411,7 +411,11 @@ class CooperationService:
         ``LEASE_TTL_SECONDS`` after the participant's own last refreshing call
         (#900). ``_live_until`` reads it; the two places that store a unit's
         window read ``_unit_windows`` instead, so a renewal is never written
-        down as a work unit's time.
+        down as a work unit's time. A grant for an earlier generation needs no
+        check here, unlike a unit's window: only ``renew_lease`` moves its time,
+        and only for the generation it names, and the call that started the
+        participant's current generation set its ``last_seen`` after that time,
+        so such a row never gives longer than the participant's own deadline.
         """
         windows = cls._unit_windows(db, repo)
         rows = db.execute("SELECT l.participant_id, l.renewed_at, p.body FROM participant_leases l "
@@ -428,13 +432,19 @@ class CooperationService:
         The process of the latest accepted call holds the lease, so a session
         resumed in a new process moves it with its next ``cooperation_apply``
         and the process it left can no longer renew it. A call that names no
-        process leaves the lease where it was.
+        process leaves the lease where it was, but only for the generation it
+        was granted for: the grant records the participant's generation as the
+        call left it, and counts for nothing once a recovery or a revival has
+        moved past it (store.LEASES_TABLE).
         """
         if holder is None:
             return
         for participant_id in set(participant_ids):
-            db.execute("INSERT INTO participant_leases VALUES (?,?,?) ON CONFLICT(participant_id) DO UPDATE SET "
-                       "holder=excluded.holder, renewed_at=excluded.renewed_at", (participant_id, holder, now))
+            generation = json.loads(db.execute("SELECT body FROM participants WHERE id=?",
+                                               (participant_id,)).fetchone()[0])["generation"]
+            db.execute("INSERT INTO participant_leases VALUES (?,?,?,?) ON CONFLICT(participant_id) DO UPDATE SET "
+                       "holder=excluded.holder, renewed_at=excluded.renewed_at, generation=excluded.generation",
+                       (participant_id, holder, now, generation))
 
     @staticmethod
     def _set_window(db, participant, due):
@@ -1614,10 +1624,21 @@ class CooperationService:
         for an approval. It is no model's act: it moves no revision, writes no
         event, changes no status and leaves ``last_seen`` alone, which is what
         ``LEASE_TTL_SECONDS`` is counted from. Only a participant that is still
-        live, and that a process may vouch for (``_vouched``), is extended. One
-        that has lapsed, is suspected or is cancelled comes back as before, by
-        its own next action or ``recover``, and a process that extends none is
-        refused, so a key that is not the holder's renews nothing.
+        live, on the generation its grant names, and that a process may vouch
+        for (``_vouched``), is extended. One that has lapsed, is suspected or is
+        cancelled comes back as before, by its own next action or ``recover``.
+
+        A process whose grants leave no live participant is refused, so a key
+        that is not the holder's renews nothing and the process can stop. One
+        that holds live participants none of which it may vouch for at the
+        moment is answered with ``renewed`` 0 instead: that is a decision about
+        now, such as an agreement still open that would assign one of them an
+        allowance, which a rejection can lift while the participant is still
+        live, so the process keeps asking until a refusal says nothing it holds
+        is live any more. ``live_for`` says for how many more seconds the
+        longest-lived of them stays live with no further renewal reaching this
+        coordinator, so a process whose renewals go unanswered knows how long
+        another attempt can still help.
         """
         try:
             self._available()
@@ -1627,23 +1648,28 @@ class CooperationService:
             now = self.clock()
             with self.store.transaction() as db:
                 self._epoch_check(db)
-                rows = db.execute("SELECT p.body FROM participant_leases l JOIN participants p ON p.id = l.participant_id "
-                                  "WHERE l.holder=?", (holder,)).fetchall()
-                windows, renewed = {}, 0
-                for (body,) in rows:
+                rows = db.execute("SELECT l.generation, p.body FROM participant_leases l "
+                                  "JOIN participants p ON p.id = l.participant_id WHERE l.holder=?", (holder,)).fetchall()
+                windows, live, renewed = {}, [], 0
+                for generation, body in rows:
                     participant = json.loads(body)
                     repo = participant["repository_id"]
                     if repo not in windows:
                         windows[repo] = self._windows(db, repo)
-                    if (not self._is_live(participant) or now > _live_until(participant, windows[repo])
-                            or not self._vouched(db, participant)):
+                    if (participant["generation"] != generation or not self._is_live(participant)
+                            or now > _live_until(participant, windows[repo])):
                         continue
-                    db.execute("UPDATE participant_leases SET renewed_at=? WHERE participant_id=?",
-                               (now, participant["participant_id"]))
-                    renewed += 1
-                if not renewed:
-                    raise CooperationError("unauthorized_actor", "This session process holds no participant to renew")
-                return {"protocol": PROTOCOL, "status": "ok", "renewed": renewed, "renew_after": LEASE_RENEW_SECONDS}
+                    live.append(participant)
+                    if self._vouched(db, participant):
+                        db.execute("UPDATE participant_leases SET renewed_at=? WHERE participant_id=?",
+                                   (now, participant["participant_id"]))
+                        renewed += 1
+                if not live:
+                    raise CooperationError("unauthorized_actor", "This session process holds no live participant to renew")
+                windows = {repo: self._windows(db, repo) for repo in windows}
+                until = max(_live_until(participant, windows[participant["repository_id"]]) for participant in live)
+                return {"protocol": PROTOCOL, "status": "ok", "renewed": renewed, "renew_after": LEASE_RENEW_SECONDS,
+                        "live_for": round(until - now, 3)}
         except CooperationError as error:
             return _error(error)
 

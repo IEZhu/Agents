@@ -18,6 +18,7 @@ import socket
 import stat
 import sys
 import threading
+import time
 from urllib.parse import quote, unquote, urlsplit
 from urllib.request import url2pathname
 
@@ -31,7 +32,16 @@ LEASE_TOOLS = {"cooperation_register", "cooperation_apply"}
 LEASE_INTERVAL = 30.0  # seconds; the daemon's answer names its own
 LEASE_INTERVAL_BOUNDS = (0.05, 60.0)  # what an answer may set it to
 LEASE_TIMEOUT = 10  # seconds to wait for one renewal's answer
-LEASE_FAILURES = 3  # unanswered renewals in a row after which the lease has lapsed anyway
+# How long unanswered renewals go on after a binding call, until an answer says otherwise: the
+# longest the participant's own call keeps it live by itself, a work unit's window of 300 seconds.
+LEASE_ARMED_FOR = 300.0
+LEASE_LIVE_BOUNDS = (0.0, 3600.0)  # what an answer's live_for may say, in seconds
+
+
+def seconds_within(value, bounds):
+    """Whether ``value`` is a number of seconds inside ``bounds``, as an answer may name one."""
+    low, high = bounds
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and low <= value <= high
 
 
 def load_config(path: str, *, allow_stdio: bool = False) -> tuple[dict, object]:
@@ -104,6 +114,7 @@ class Bridge:
         self.lease = secrets.token_urlsafe(32)
         self.armed = 0
         self.renewal = None
+        self.lease_until = 0.0  # monotonic time past which an unanswered renewal can no longer help
         overridden = os.environ.get("AGENTS_CLIENT_REPO_ROOT", "").strip()
         self.override = os.path.abspath(os.path.expanduser(overridden)) if config.get("workspace") == "auto" and overridden else None
         self.native_token = None
@@ -323,20 +334,25 @@ class Bridge:
     def arm(self):
         """Renew this process's lease from now on, also across a refusal that is already on its way."""
         self.armed += 1
+        self.lease_until = max(self.lease_until, time.monotonic() + LEASE_ARMED_FOR)
         if self.renewal is None or self.renewal.done():
             self.renewal = asyncio.create_task(self.renew())
 
     async def renew(self):
-        """Tell the daemon that this session's client is alive, until it has nothing to renew.
+        """Tell the daemon that this session's client is alive, until it has nothing left to renew.
 
         The model's own calls used to be the only proof of life, and a model makes none while
         one of its tools runs or waits for an approval. This process lives exactly as long as
         its client keeps it, so it vouches instead; the daemon bounds how long that counts
-        without a call of the model. A refusal, or the third renewal in a row without an
-        answer, ends the renewals until the next cooperation_register or cooperation_apply,
-        so a session that never coordinates sends none.
+        without a call of the model. A refusal ends the renewals until the next
+        cooperation_register or cooperation_apply, so a session that never coordinates sends
+        none. A renewal without an answer, or answered by a busy, draining or failing daemon,
+        proves nothing about the lease: the loop keeps its interval and ends only once no
+        renewal can help any more, when the time that the daemon's last answer gave this
+        process's participants (live_for), or that a binding call gave them before any
+        answer, has run out.
         """
-        failures, interval = 0, LEASE_INTERVAL
+        interval = LEASE_INTERVAL
         headers = {"Authorization": self.config["headers"]["Authorization"], "Content-Type": "application/json"}
         while True:
             armed = self.armed
@@ -345,26 +361,27 @@ class Bridge:
                     self.http, "/cooperation/lease", {"lease": self.lease}, headers, LEASE_TIMEOUT)
             except Exception:
                 status, raw = 0, b""
-            refused = 400 <= status < 500
-            if 200 <= status < 300:
-                failures = 0
+            answered = 200 <= status < 300
+            if answered:
                 try:
-                    named = json.loads(raw).get("renew_after")
-                except (ValueError, AttributeError):
-                    named = None
-                low, high = LEASE_INTERVAL_BOUNDS
-                if isinstance(named, (int, float)) and not isinstance(named, bool) and low <= named <= high:
-                    interval = named
-            elif not refused:
-                failures += 1
-            if refused or failures >= LEASE_FAILURES:
-                # Nothing of this process's is live, or its lease has lapsed unanswered: end here,
-                # with no further wait, so that the next cooperation call starts over at once. One
-                # that finished while this renewal was on its way may have bound a participant
-                # after the daemon answered, so then ask again now, counting from zero.
+                    answer = json.loads(raw)
+                except ValueError:
+                    answer = None
+                answer = answer if isinstance(answer, dict) else {}
+                if seconds_within(answer.get("renew_after"), LEASE_INTERVAL_BOUNDS):
+                    interval = answer["renew_after"]
+                if seconds_within(answer.get("live_for"), LEASE_LIVE_BOUNDS):
+                    until = time.monotonic() + answer["live_for"]
+                    # Decided after the latest binding call, the answer is the daemon's word; one
+                    # that crossed such a call cannot speak for what that call may have bound.
+                    self.lease_until = until if armed == self.armed else max(self.lease_until, until)
+            if 400 <= status < 500 or (not answered and time.monotonic() >= self.lease_until):
+                # Nothing of this process's is live, or no longer can be: end here, with no
+                # further wait, so that the next cooperation call starts over at once. One that
+                # finished while this renewal was on its way may have bound a participant after
+                # the daemon answered, so then ask again now.
                 if armed == self.armed:
                     return
-                failures = 0
                 continue
             await asyncio.sleep(interval)
 

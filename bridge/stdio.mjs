@@ -68,19 +68,26 @@ const leaseEndpoint = new URL('/cooperation/lease', endpoint);
 const LEASE_TOOLS = new Set(['cooperation_register', 'cooperation_apply']);
 const LEASE_INTERVAL_MS = 30_000; // until the daemon's answer names its own
 const LEASE_TIMEOUT_MS = 10_000; // to wait for one renewal's answer
-const LEASE_FAILURES = 3; // unanswered renewals in a row after which the lease has lapsed anyway
+// How long unanswered renewals go on after a binding call, until an answer says otherwise: the
+// longest the participant's own call keeps it live by itself, a work unit's window of 300 seconds.
+const LEASE_ARMED_MS = 300_000;
+const LEASE_LIVE_MAX = 3600; // the most seconds an answer's live_for may say
 const leaving = new AbortController(); // the client closed this bridge: stop vouching at once
-let armed = 0, renewing = false, renewTimer;
+let armed = 0, renewing = false, renewTimer, leaseUntil = 0;
 // The model's own calls used to be the only proof of life, and a model makes none while one of its
 // tools runs or waits for an approval. This process lives exactly as long as its client keeps it,
 // so it vouches instead; the daemon bounds how long that counts without a call of the model.
-// A refusal, or the third renewal in a row without an answer, ends the renewals until the next
-// cooperation_register or cooperation_apply, so a session that never coordinates sends none.
+// A refusal ends the renewals until the next cooperation_register or cooperation_apply, so a
+// session that never coordinates sends none. A renewal without an answer, or answered by a busy,
+// draining or failing daemon, proves nothing about the lease: the loop keeps its interval and ends
+// only once no renewal can help any more, when the time that the daemon's last answer gave this
+// process's participants (live_for), or that a binding call gave them before any answer, is over.
 function arm() {
   armed++; // also carries the renewals across a refusal that is already on its way
-  if (!renewing) { renewing = true; renew(0, LEASE_INTERVAL_MS); }
+  leaseUntil = Math.max(leaseUntil, performance.now() + LEASE_ARMED_MS);
+  if (!renewing) { renewing = true; renew(LEASE_INTERVAL_MS); }
 }
-async function renew(failures, interval) {
+async function renew(interval) {
   const seen = armed;
   let status = 0;
   try {
@@ -91,26 +98,31 @@ async function renew(failures, interval) {
     });
     status = response.status;
     if (response.ok) {
+      const answer = await response.json().catch(() => ({}));
       // The daemon names the seconds to the next renewal; anything but 0.05 to 60 keeps the last interval.
-      const named = (await response.json().catch(() => ({})))?.renew_after;
+      const named = answer?.renew_after;
       if (typeof named === 'number' && named >= 0.05 && named <= 60) interval = named * 1000;
+      const live = answer?.live_for;
+      if (typeof live === 'number' && live >= 0 && live <= LEASE_LIVE_MAX) {
+        const until = performance.now() + live * 1000;
+        // Decided after the latest binding call, the answer is the daemon's word; one that crossed
+        // such a call cannot speak for what that call may have bound.
+        leaseUntil = seen === armed ? until : Math.max(leaseUntil, until);
+      }
     }
   } catch {
     status = 0;
   }
   if (leaving.signal.aborted) return;
-  const refused = status >= 400 && status < 500;
-  if (status >= 200 && status < 300) failures = 0;
-  else if (!refused) failures++;
-  if (refused || failures >= LEASE_FAILURES) {
-    // Nothing of this process's is live, or its lease has lapsed unanswered: end here, with no
-    // further wait, so that the next cooperation call starts over at once. One that finished
-    // while this renewal was on its way may have bound a participant after the daemon answered,
-    // so then ask again now, counting from zero.
+  const answered = status >= 200 && status < 300;
+  if ((status >= 400 && status < 500) || (!answered && performance.now() >= leaseUntil)) {
+    // Nothing of this process's is live, or no longer can be: end here, with no further wait, so
+    // that the next cooperation call starts over at once. One that finished while this renewal
+    // was on its way may have bound a participant after the daemon answered, so then ask again now.
     if (seen === armed) { renewing = false; return; }
-    return renew(0, interval);
+    return renew(interval);
   }
-  renewTimer = setTimeout(() => renew(failures, interval), interval);
+  renewTimer = setTimeout(() => renew(interval), interval);
   renewTimer.unref();
 }
 let output = Promise.resolve();

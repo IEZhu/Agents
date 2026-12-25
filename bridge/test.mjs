@@ -191,43 +191,75 @@ test('a refused renewal stops until the next cooperation call', async () => {
   ], {}, undefined, {});
 });
 
-test('unanswered renewals end after three in a row', async () => {
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Waits until the renewals stop and returns how many there were; fails if they do not.
+async function settled(daemon, quiet = 500, timeout = 8_000) {
+  const deadline = Date.now() + timeout;
+  let seen = -1;
+  while (seen !== daemon.renewals.length && Date.now() < deadline) {
+    seen = daemon.renewals.length;
+    await pause(quiet);
+  }
+  assert.equal(daemon.renewals.length, seen, `renewals did not stop: ${JSON.stringify(daemon.order)}`);
+  return seen;
+}
+
+test('unanswered renewals go on while the last answer leaves its participants live', async () => {
+  // A busy daemon answers at once: counting such answers would end the renewals while the daemon
+  // still keeps the participants live. Only the time its last answer named ends them.
   const daemon = await fakeDaemon(unbound, undefined,
-    count => count === 1 ? [200, { renewed: 1, renew_after: 0.05 }] : [503, { error: 'draining' }]);
+    count => count === 1 ? [200, { renewed: 1, renew_after: 0.05, live_for: 1 }] : [503, { error: 'busy' }]);
+  let ended;
   await session(daemon, {}, [
-    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 4)),
-    async () => assert.equal(await renewed(daemon, 5, 500), false, JSON.stringify(daemon.order)),
-    // The lease has lapsed by then; the model's next cooperation call starts over.
-    cooperation(2, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 5)),
+    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 6), JSON.stringify(daemon.order)),
+    async () => { ended = await settled(daemon); },
+    // That time is over; the model's next cooperation call starts over.
+    cooperation(2, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, ended + 1)),
   ], {}, undefined, {});
 });
 
 test('a cooperation call right after the last unanswered renewal starts over', async () => {
   // A long interval: a loop that still waited it out after its last failure would swallow the call.
   const daemon = await fakeDaemon(unbound, undefined,
-    count => count === 1 ? [200, { renewed: 1, renew_after: 1 }] : [503, { error: 'draining' }]);
+    count => count === 1 ? [200, { renewed: 1, renew_after: 1, live_for: 0.5 }] : [503, { error: 'draining' }]);
   await session(daemon, {}, [
-    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 4)),
+    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 2)),
     cooperation(2, 'cooperation_apply'),
-    async () => assert.ok(await renewed(daemon, 5), JSON.stringify(daemon.order)),
+    async () => assert.ok(await renewed(daemon, 3), JSON.stringify(daemon.order)),
   ], {}, undefined, {});
 });
 
-test('a lost renewal that crosses a cooperation call starts over from zero', async () => {
-  // The third answer in a row is lost only after a second call was answered: that call may have
-  // bound a participant, so the bridge asks again at once and counts three anew.
+test('a cooperation call keeps unanswered renewals going until an answer decided after it', async () => {
+  // The second renewal goes unanswered only after the time the first answer named is over, and
+  // after a second call that may have bound a participant: the loop goes on, and the next answer,
+  // which the daemon decided after that call, names the time that counts from then on.
   let cross;
   const crossed = new Promise(resolve => { cross = resolve; });
   const daemon = await fakeDaemon(unbound, undefined, async count => {
-    if (count === 1) return [200, { renewed: 1, renew_after: 0.05 }];
-    if (count === 4) await crossed;
-    return [503, { error: 'draining' }];
+    if (count === 2) await crossed;
+    return count <= 3 && count !== 2 ? [200, { renewed: 1, renew_after: 0.05, live_for: 0.3 }] : [503, { error: 'draining' }];
   });
   await session(daemon, {}, [
-    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 4)),
+    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 2)), () => pause(400),
     cooperation(2, 'cooperation_apply'), async () => cross(),
-    async () => assert.ok(await renewed(daemon, 7), JSON.stringify(daemon.order)),
-    async () => assert.equal(await renewed(daemon, 8, 500), false, JSON.stringify(daemon.order)),
+    async () => assert.ok(await renewed(daemon, 5), JSON.stringify(daemon.order)),
+    async () => assert.ok(await settled(daemon) < 20, JSON.stringify(daemon.order)),
+  ], {}, undefined, {});
+});
+
+test('an answer that crosses a cooperation call cannot shorten what that call gave', async () => {
+  // Decided before the second call bound a participant, the first answer cannot speak for it.
+  let cross;
+  const crossed = new Promise(resolve => { cross = resolve; });
+  const daemon = await fakeDaemon(unbound, undefined, async count => {
+    if (count === 1) { await crossed; return [200, { renewed: 1, renew_after: 0.05, live_for: 0.3 }]; }
+    return [503, { error: 'busy' }];
+  });
+  await session(daemon, {}, [
+    cooperation(1, 'cooperation_register'), async () => assert.ok(await renewed(daemon, 1)),
+    cooperation(2, 'cooperation_apply'), async () => cross(),
+    // Well past the 0.3 seconds that answer named, the renewals still go on.
+    async () => assert.ok(await renewed(daemon, 12), JSON.stringify(daemon.order)),
   ], {}, undefined, {});
 });
 

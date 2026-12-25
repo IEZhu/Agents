@@ -449,11 +449,14 @@ class Service:
         it. It leaves the service's idle time alone, which an automatic update waits
         for: a session that only renews does not keep the update away.
 
-        200 answers `{renewed, renew_after}`, the seconds to the next renewal. 409 says
-        this process has no participant to renew, and 404 that this daemon runs no
-        coordinator: the bridge stops until the next `cooperation_register` or
-        `cooperation_apply` it forwards. 503 is a daemon that is not ready or a busy
-        journal, which the bridge retries.
+        200 answers `{renewed, renew_after, live_for}`: how many participants were
+        extended (0 while none of the live ones may be vouched for right now), the
+        seconds to the next renewal, and how long the longest-lived of them stays live
+        with no further renewal. 409 says this process holds no live participant, and
+        404 that this daemon runs no coordinator: the bridge stops until the next
+        `cooperation_register` or `cooperation_apply` it forwards. 503 is a daemon that
+        is not ready or a busy journal, which the bridge retries for as long as the last
+        `live_for` it read leaves time.
         """
         coordinator = self.cooperation
         if coordinator is None:
@@ -471,7 +474,7 @@ class Service:
             logger.warning("Cooperation lease renewal failed")
             return JSONResponse({"error": "store_unavailable"}, 503)
         if result["status"] == "ok":
-            return JSONResponse({"renewed": result["renewed"], "renew_after": result["renew_after"]})
+            return JSONResponse({key: result[key] for key in ("renewed", "renew_after", "live_for")})
         refused = result["error"] in ("unauthorized_actor", "invalid_request")
         return JSONResponse({"error": result["error"]}, 409 if refused else 503)
 
