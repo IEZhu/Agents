@@ -3275,18 +3275,22 @@ def test_a_participant_a_proposal_stops_excluding_is_carried_again(h):
     assert _status(h, owner) == ("active", None)
 
 
-@pytest.mark.parametrize("companion", [None, "idle"])
+@pytest.mark.parametrize("companion", [None, "idle", "holder"])
 def test_a_lift_late_in_the_window_still_finds_the_process_asking(h, companion):
     # The process follows the waits the answers name, each answer arriving half a second
     # after its wait. A rejection 20 seconds before the owner's deadline, inside the last
     # 30-second interval, is in time only because the answers name shorter waits near the end,
-    # also when an idle participant in the same process, which every answer extends, lives longer.
-    allowance = _allowance(UNKNOWN_REVIEWER)
+    # also beside a longer-lived participant in the same process: an idle one, which every
+    # answer extends, or an allowance holder inside its unit, which none does.
+    allowance, other = _allowance(UNKNOWN_REVIEWER), _allowance("Other-Reviewer[bot]")
     proposer, reviewer = h.register("proposer", scope=[allowance]), h.register("reviewer", scope=[allowance])
     with _through(h, PROCESS):
         owner = h.register("owner", scope=[allowance])
         if companion == "idle":
             h.register("idle")
+        elif companion == "holder":
+            holder = h.register("holder", scope=[other])
+            assert h.acquire(holder, other)["status"] == "ok"
     registered = h.now
     proposal = h.apply(proposer, h.proposal([proposer, owner, reviewer], owner=owner,
                                             resources=[{**allowance, "owner": owner["participant_id"]}]))["agreement"]
