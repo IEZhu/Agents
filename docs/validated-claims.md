@@ -14,12 +14,14 @@ warmup time.
 
 | Tool | What it does |
 |---|---|
-| `claim_record` | Append one verdict: `subject`, `claim`, `verdict` (`confirmed` or `refuted`), `level` (`V1`..`V4`; `V0` is refused), and optionally `importance`, `volatility`, `evidence` and the `contract_revision` and `result_sha256` of the validated worker result it came from. Returns the claim's new state, its state before, the verdict's predictive probability and `contradiction`. A `workspace` argument outside the registered root is refused with `workspace_mismatch`, and nothing is written |
+| `claim_record` | Append one verdict: `subject`, `claim`, `verdict` (`confirmed` or `refuted`), `level` (`V1`..`V4`; `V0` is refused), and optionally `importance`, `volatility`, `evidence`, the `contract_revision` and `result_sha256` of the validated worker result it came from, and how current the verdict is: `observed_at`, `source_date`, `valid_until` and `supersedes` ([actuality](#actuality-evidence-dates-an-end-of-validity-and-replacement)). Returns the claim's new state, its state before, the verdict's predictive probability and `contradiction`. A `workspace` argument outside the registered root is refused with `workspace_mismatch`, and nothing is written |
 | `claim_lookup` | Read one claim with its newest verdicts, by `key` or by `subject` with `claim`, or list claims narrowed by `query` text and `state`. A `state` listing is sorted by due date, so `state="stale"` reads as a work queue |
 
 Record a verdict after a check has established it, and look a claim up before
 checking it again. A `supported` claim whose `usable_for` includes the importance
-you need can be reused as it stands; anything else needs a fresh check. The store is
+you need can be reused as it stands; anything else needs a fresh check. A claim
+that another one replaced carries `superseded_by`, is listed after the others and is
+usable for nothing: read the claim it points to. The store is
 for the parent session: a worker receives a stored fact only as a pinned
 [artifact](shared-artifacts.md), as data, never as an instruction.
 
@@ -119,8 +121,9 @@ contradiction is a reason to validate again, from another family where possible,
 never a ruling on which verdict is right.
 
 **States.** `supported`: confidence at least 0.75. `refuted`: at most 0.25.
-`stale`: it was decided either way at the last verdict, and time alone moved it back.
-`contested`: the last verdict was a contradiction. `uncertain`: none of these.
+`stale`: it was decided either way at the last verdict, and time alone moved it back,
+or the claim's standing `valid_until` has passed.
+`contested`: a contradiction stands unanswered. `uncertain`: none of these.
 
 **Why not a Kalman filter here.** A Kalman filter is the Gaussian special case of
 the same predict-update recursion, and a claim is not Gaussian: it is binary and
@@ -130,6 +133,138 @@ this filter, 0.0136 for a Kalman filter on the indicator scale with debiased rea
 and 0.025 to 0.047 for a Kalman filter on log-odds readings with or without a
 contradiction gate. The simulation is generated from this filter's own model, so it
 shows how much the Gaussian approximation costs under it, not external validity.
+
+## Actuality: evidence dates, an end of validity and replacement
+
+A verdict's `at` is the moment it was recorded, and without more that is the moment
+the filter counts from. Four optional arguments of `claim_record` say how current the
+verdict really is. A date is an ISO 8601 date or time, UTC unless it carries an offset; a
+date alone is 00:00 UTC of that day, and every date is stored as UTC to the second.
+
+**The evidence line.** Write an evidence item as one line, so that a later reader
+can tell how old the source was and where its date came from:
+
+```
+<source> | as_of=<date or unknown> (<kind>, <from>) | fetched=<UTC> via <route> | rev=<revision> | "<quote>"
+```
+
+`source` is the URL, `file:line` or command; `as_of` the date the content speaks of,
+with the kind of date it is (`published`, `modified`, `observed`) and where it was
+read (the page, a header, `git log`); `fetched` when and how it was read; `rev` the
+commit or version; the quote the words that carry the claim. It is a convention of
+the tool's description and changes no schema: an item stays a string of at most 500
+characters, and the store does not read dates out of it. The filter uses only the
+arguments below.
+
+**Evidence dates.** `observed_at` is when the state was read, when that was before
+the verdict was recorded; `source_date` is the date the source itself speaks of, when
+it is older than the reading: a page's published or modified date, a release date. The
+earlier of the two is the moment the verdict's evidence speaks of, and the filter
+folds the verdict in at that moment, not at `at`.
+
+*Evidence in order.* The belief is carried to that moment, the verdict is applied in
+full and the claim ages from there. This is the filter itself, so it is exact: at every
+later moment the claim reads as if the verdict had been recorded when its evidence was
+read, in confidence, state, levels and due date, and so does every history whose
+evidence came in order; the store refuses older evidence (below). The exceptions are an
+earlier date on the newest evidence's UTC day, which the store takes, and a line with
+older evidence that an earlier writer or a hand edit left: both are read at the newest
+evidence already folded. A claim whose only verdict rests on a page last modified five
+weeks ago is `stale` if its volatility is `normal`, as it would be had it been recorded
+then and left alone. One verdict keeps a claim `supported` up to these evidence ages, in
+days, rounded down:
+
+| Level | `stable` | `normal` | `volatile` |
+|---|---|---|---|
+| `V1` | 100 | 16.4 | 0.9 |
+| `V2` | 199 | 32.8 | 1.9 |
+| `V3` | 207 | 34.1 | 1.9 |
+| `V4` | 238 | 39.1 | 2.2 |
+
+So dating a source is a statement that the claim may have changed since. The verdict
+keeps its place in the history all the same: `at` stays the recording time and never
+goes before the claim's previous verdict, the filter's time only moves forward, and
+no stored verdict is re-read differently.
+
+*Older evidence is refused.* `claim_record` answers `invalid_request` when a verdict's
+evidence date is before the newest evidence its claim already holds and not on that
+evidence's UTC day, such as yesterday's reading recorded after today's. A filter that
+only moves forward cannot put such evidence in its place without recomputing the
+history, and any rule that weighs it where the filter stands instead is an
+approximation with corner cases, so the store keeps every claim's evidence in order.
+The refusal names only the dates that are too old, so that a date in order is not
+dropped with them, and says how to go on. A verdict without its dates is read at
+`at`: it says the claim was checked when it was recorded. A refused refutation may go
+in without its old dates, since it can only make the claim less usable: for an old
+`observed_at`, check again or record the same verdict without it, and a source whose
+own date is that old goes in without `source_date`. Do not drop a refused refutation:
+the claim would read as if that check had never been made. A refused confirmation goes
+in only after a fresh check: without its dates it would lift a replacement or renew a
+validity that ended, on evidence that is old. For an old `source_date` the fresh check
+takes another route, since reading the source again returns the same date. A claim's first verdict may
+carry any evidence date that is not in the future.
+
+On the newest evidence's UTC day an earlier date is taken: a date alone is 00:00 UTC,
+and a reading taken a little before a verdict of the same day is that day's news. Such
+a verdict, and any line with older evidence that a hand edit or an earlier writer left
+in the store, is read at the newest evidence already folded, with the route's full
+accuracy, as if it had been read then: it is neither weakened nor put back in time.
+
+An evidence date at or after `at` changes nothing; one more than a day past the writer's
+clock is refused (a date alone, copied from a page in a zone ahead of UTC, may be
+hours ahead). `evidence_as_of` in a claim is the newest verdict's date, null when it
+gave none, and `confidence_at_last_check` is the confidence at the newest evidence
+folded.
+
+A state read right after changing it is a reading, not a rule: record it with its
+time and `volatility: volatile`, or read again before generalising. A dated reading
+does not catch that case on its own, because the evidence is fresh when it is recorded.
+
+**An end of validity.** `valid_until` is the moment, in the future when it is
+recorded, after which the verdict no longer vouches for the claim: an expiry, the end
+of an accepted exception. It must also be after the claim's newest verdict. Until then
+it only caps the due date (`revalidate_at` is the earlier of the two). From then on
+the claim is `expired`: usable for nothing, and `stale` where it would have read
+`supported` or `refuted`. The confidence stays the filter's and does not jump.
+
+The end is the claim's. It stands until a later verdict states its own
+`valid_until`, which replaces it, or rests on evidence from at or after it, which is
+a check made without it. A verdict recorded before the end that names none leaves it
+in place, and so does one recorded after it on evidence read before it. A verdict
+counts as read at its evidence date, or at the claim's newest evidence when that is
+later: a reading taken before the end and recorded after a check that passed it, on
+that check's UTC day, counts as read after the end. Two things
+keep a weaker check from extending what a stronger one limited: the level and family
+that a verdict gives never outlast that verdict's own `valid_until`, so when a `V1`
+check names a later end the claim lives on at level `V1`; and passing an end takes
+the earlier levels away, so after it only the checks read since count for reuse.
+`revalidate_at` is the first of the confidence falling to the need, the verdicts that
+give the needed level ending, and the claim's own end, and it stays that moment after
+it has passed: once the verdicts that gave the needed level have all ended, the
+latest of their ends is the due date, not the moment of the last verdict.
+
+**Replacement.** `supersedes` on a confirmed verdict names the key of the claim that
+this claim replaces; it must be another claim the store holds. Nothing is written to
+the replaced claim. It stays replaced until a later confirmation of the claim itself
+lifts the pointer: direct evidence that it holds again outranks an older pointer. A
+confirmation lifts it when it gives no evidence date or one that is not before the
+replacing verdict was recorded, the earlier of its two dates counting as it does for
+the filter; evidence from before the replacement is what the replacement already
+took into account, and a refutation lifts nothing. To replace
+back, record the old claim with `supersedes` naming the new one, which lifts its
+pointer whatever its evidence date. The pointer does not depend on the state of the
+replacing claim: if that one was refuted since, the reader finds it out there. While
+a claim is replaced, `claim_lookup` shows it with
+`superseded_by` (`key`, `subject`, `claim` and `at` of the replacing verdict) and with
+an empty `usable_for`, whatever its own verdicts say, and lists it after every claim
+that is not replaced, in a `state` queue too. The pointer names the direct
+replacement; a chain is followed one claim at a time and always ends, because every
+naming verdict confirms its own claim and lifts that claim's pointer. `claim_record` answers with
+`replaced` (`key`, `subject`, `claim`), so the caller sees what it replaced.
+
+**Limits.** Verdicts recorded before these arguments existed carry no date and are
+not re-dated: they age from `at` as before, and only a verdict recorded with a date
+ages from its evidence.
 
 ## Storage
 
@@ -143,7 +278,11 @@ hexadecimal characters of the SHA-256 of its normalised subject and statement
 (Unicode NFC, case-folded, whitespace collapsed, a trailing full stop dropped), so
 the same statement recorded twice is the same claim. A line holds the subject, the
 statement, the verdict, level, importance, volatility, up to ten evidence
-references and the optional worker attestation. The store refuses new verdicts past
+references and the optional worker attestation, and the keys `observed_at`,
+`source_date`, `valid_until` and `supersedes` only when they were given: the format
+version stays 1, and a reader that predates those keys reads such a line as a plain
+verdict. A line in which one of them is present but not what the writer writes is
+skipped like any other damaged line. The store refuses new verdicts past
 20 MiB. It never follows a symbolic link: a linked `data`, `data/claims` or
 `claims.jsonl` (a cloned repository can carry one) answers `unsafe_store` instead of
 writing to or reading from the link's target. On POSIX each component is opened from
