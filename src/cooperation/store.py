@@ -141,6 +141,19 @@ WINDOWS_TABLE = """CREATE TABLE IF NOT EXISTS participant_windows (
     participant_id TEXT PRIMARY KEY REFERENCES participants(id), generation INTEGER NOT NULL,
     checkpoint_due REAL NOT NULL)"""
 
+#: Which session process vouches for a participant, and when it last did
+#: (#900). ``holder`` is the SHA-256 of the lease key that process sends, never
+#: the key itself. It stays out of the participant body and carries no schema
+#: version for the reasons given for the window table: an older coordinator
+#: ignores it and applies the plain heartbeat deadline. Like a window, a row
+#: counts only for the generation it names: the grant ends where the execution
+#: it vouched for ends, so a recovery or a revival, and with them every return
+#: from a coordinator restart, leaves it behind unless the call that starts the
+#: new generation comes through the same process and binds it again.
+LEASES_TABLE = """CREATE TABLE IF NOT EXISTS participant_leases (
+    participant_id TEXT PRIMARY KEY REFERENCES participants(id), holder TEXT NOT NULL,
+    renewed_at REAL NOT NULL, generation INTEGER NOT NULL)"""
+
 
 class Store:
     def __init__(self, directory, *, timeout=1.0):
@@ -201,6 +214,12 @@ class Store:
                         db.rollback()
                     raise
             db.execute(WINDOWS_TABLE)
+            db.execute(LEASES_TABLE)
+            if "generation" not in {column["name"] for column in db.execute("PRAGMA table_info(participant_leases)")}:
+                # Written by a build of #900 whose grants named no generation, so no row can be
+                # honoured: the next binding call through each process writes its grant again.
+                db.execute("DROP TABLE participant_leases")
+                db.execute(LEASES_TABLE)
         if os.name != "nt":
             self.path.chmod(0o600)
 

@@ -25,6 +25,9 @@ from .workspaces import ClientContext, WorkspaceRegistry, WorkspaceError
 logger = logging.getLogger(__name__)
 
 MAX_INFLIGHT = 32
+# Cooperation lease renewals running at once, apart from MAX_INFLIGHT (`renew_lease`). An official
+# bridge sends one at a time and each is one short journal write, so a few are plenty.
+MAX_RENEWALS = 4
 MAX_STREAMS = 32
 COOPERATION_RETENTION_INTERVAL = 60 * 60
 # Where a bridge's `/workspaces` path came from (`register_workspace`).
@@ -92,10 +95,12 @@ class Service:
         # A GET /mcp is an idle notification stream that lives as long as its
         # client (#76); it is counted apart and closed on drain instead.
         self.inflight = 0
+        self.renewals = 0  # the lease renewals among them, which have a limit of their own
         self.streams = 0
         self.stream_closers = set()
         self.last_activity = time.monotonic()
         self.io = None
+        self.renewal_io = None  # lease renewals' own threads, apart from `io` (`renew_lease`)
         self.transport = None
         self.server = None
         self.cooperation = None
@@ -141,7 +146,8 @@ class Service:
                 "inflight": self.inflight, "streams": self.streams,
                 "idle_seconds": 0.0 if self.inflight else round(time.monotonic() - self.last_activity, 1),
                 # User sync's engine calls run in their own threads (sync_loop.py) and count here too.
-                "io_pending": (self.io.inflight if self.io else 0) + self.user_sync.pending + self.artifacts.pending,
+                "io_pending": ((self.io.inflight if self.io else 0) + (self.renewal_io.inflight if self.renewal_io else 0)
+                               + self.user_sync.pending + self.artifacts.pending),
                 "loop_lag_max_seconds": round(self.loop_lag_max, 6),
                 "startup_loop_lag_max_seconds": round(self.startup_loop_lag_max, 6),
                 "inference_pending": inference.pending if inference else 0,
@@ -236,6 +242,10 @@ class Service:
     @asynccontextmanager
     async def lifespan(self, app):
         self.io = TrackedExecutor()
+        # Lease renewals run on threads of their own: the models' calls that fill `io`, a
+        # long describe_repo read for one, must not keep a renewal in its queue while the
+        # participants it would extend run out of time (`renew_lease`).
+        self.renewal_io = TrackedExecutor(workers=MAX_RENEWALS, capacity=MAX_RENEWALS)
         # Fix the version before the first request can compute it on the event loop.
         await asyncio.to_thread(agents_core_version)
         await asyncio.to_thread(agents_core_branch)
@@ -270,7 +280,8 @@ class Service:
                 logger.warning("Optional local inference cleanup was not confirmed")
             await self.artifacts.close()
             deadline = time.monotonic() + 60
-            while (self.inflight or self.io.inflight or self.user_sync.pending) and time.monotonic() < deadline:
+            while ((self.inflight or self.io.inflight or self.renewal_io.inflight or self.user_sync.pending)
+                   and time.monotonic() < deadline):
                 await asyncio.sleep(.05)
             await self.mcp_proxy.close()
             self.stop.set()
@@ -287,6 +298,7 @@ class Service:
             if self.server is not None:
                 await asyncio.to_thread(self.server.drain_pending_logs)
             self.io.shutdown(wait=True, cancel_futures=False)
+            self.renewal_io.shutdown(wait=True, cancel_futures=False)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -348,6 +360,8 @@ class Service:
             return await JSONResponse({"status": "cleared"})(scope, receive, send)
         if path == "/workspaces" and request.method == "POST":
             return await (await self.register_workspace(request))(scope, receive, send)
+        if path == "/cooperation/lease" and request.method == "POST":
+            return await (await self.renew_lease(request))(scope, receive, send)
         if path != "/mcp":
             return await JSONResponse({"error": "not_found"}, 404)(scope, receive, send)
         if self.state != "ready":
@@ -435,6 +449,75 @@ class Service:
         except (WorkspaceError, OSError) as error:
             return JSONResponse({"error": "workspace_invalid", "message": str(error)}, 400)
         return JSONResponse({"workspace_id": identity, "root": root})
+
+    async def renew_lease(self, request):
+        """Renew the cooperation leases that a session's bridge process holds (#900).
+
+        `{lease}` is the key the bridge sends as `X-Agents-Lease` with the cooperation
+        calls it forwards; the coordinator bound it to the participants whose accepted
+        calls came through that process. The bridge posts here on a timer while its
+        client is alive, so a participant stays live while its model can make no call.
+        The route takes the bearer token and is no MCP tool, so a model never reaches
+        it.
+
+        A renewal writes to the journal, so it is admitted only while the service is
+        ready and counted in `inflight`, which a drain waits for. It is not refused at
+        `MAX_INFLIGHT`: refusing renewals while the models' own calls fill the daemon
+        would let their participants lapse under load, which is what renewals prevent.
+        It has a limit of its own instead, `MAX_RENEWALS` at once, because the route
+        takes any well-formed key and a key that matches no grant is refused only inside
+        a journal write: past that limit a renewal is answered 503 at once, so renewals
+        cannot crowd out the models' calls or the coordinator's own work either. An
+        official bridge sends one renewal at a time. It runs on threads of its own,
+        `renewal_io`, never in the queue of the executor the models' calls share, and a
+        renewal whose waiter went away while it still writes counts in `io_pending` until
+        it ends, which a drain waits for as well. It leaves `last_activity` alone, which an
+        automatic update reads as the service's idle time, so a session that only renews
+        does not keep the update away; an update check that meets a renewal in flight
+        waits for its next interval, as it does for any request in flight.
+
+        200 answers `{renewed, renew_after, renew_for, live_for}`: how many participants
+        were extended (0 while none of the live ones may be vouched for right now), the
+        seconds to the next renewal, how long that wait holds, and how long the
+        longest-lived of them stays live with no further renewal. 409 says this process holds no live participant, and
+        404 that this daemon runs no coordinator: the bridge stops until the next
+        `cooperation_register` or `cooperation_apply` it forwards. 503 is a daemon that
+        is not ready or draining, `MAX_RENEWALS` renewals already running or still
+        writing, or a busy journal, which the bridge retries for as long as the last
+        `live_for` it read leaves time.
+        """
+        if self.state != "ready":
+            return JSONResponse({"error": self.state}, 503)
+        coordinator = self.cooperation
+        if coordinator is None:
+            return JSONResponse({"error": "store_unavailable"}, 404)
+        if self.renewals >= MAX_RENEWALS:
+            return JSONResponse({"error": "busy"}, 503, headers={"Retry-After": "1"})
+        self.inflight += 1  # Admission occurs before the first await.
+        self.renewals += 1
+        try:
+            try:
+                lease = (await request.json()).get("lease")
+            except (ValueError, AttributeError):
+                lease = None
+            try:
+                # Refused when the renewals still writing for waiters that went away fill it.
+                pending = asyncio.get_running_loop().run_in_executor(self.renewal_io, coordinator.renew_lease, lease)
+            except RuntimeError:
+                return JSONResponse({"error": "busy"}, 503, headers={"Retry-After": "1"})
+            try:
+                result = await pending
+            except Exception:
+                # As elsewhere, nothing from the private coordination store is logged.
+                logger.warning("Cooperation lease renewal failed")
+                return JSONResponse({"error": "store_unavailable"}, 503)
+        finally:
+            self.renewals -= 1
+            self.inflight -= 1
+        if result["status"] == "ok":
+            return JSONResponse({key: result[key] for key in ("renewed", "renew_after", "renew_for", "live_for")})
+        refused = result["error"] in ("unauthorized_actor", "invalid_request")
+        return JSONResponse({"error": result["error"]}, 409 if refused else 503)
 
     async def dispatch(self, request, scope, receive, send, app=None):
         identity = request.headers.get("x-agents-workspace")

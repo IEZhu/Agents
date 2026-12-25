@@ -756,6 +756,10 @@ def cooperation_schema_model(name: str) -> str:
     return json.dumps(document, ensure_ascii=False, separators=(",", ":"))
 
 
+#: The header in which a session's bridge process names its lease key (bridge/stdio.py, bridge/stdio.mjs).
+COOPERATION_LEASE_HEADER = "x-agents-lease"
+
+
 async def _cooperation_call(operation, request, ctx, workspace):
     from src.cooperation import models
     from src.cooperation.identity import IdentityError, resolve_identity
@@ -785,6 +789,11 @@ async def _cooperation_call(operation, request, ctx, workspace):
                                           authority_path=authority, repository_id=repository)
         if operation == "wait":
             return await coordinator.wait(parsed, identity)
+        if operation in ("register", "apply"):
+            # The session process that carried this call holds the participant's lease and
+            # renews it on a timer of its own (#900); a client without one sends no key.
+            return await asyncio.to_thread(getattr(coordinator, operation), parsed, identity,
+                                           lease=http_request.headers.get(COOPERATION_LEASE_HEADER))
         return await asyncio.to_thread(getattr(coordinator, operation), parsed, identity)
     except IdentityError as error:
         return _cooperation_error(error.code, str(error))

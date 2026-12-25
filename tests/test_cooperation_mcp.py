@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import json
 from types import SimpleNamespace
 import sys
+import threading
 
 import httpx
 import jsonschema
@@ -14,7 +15,7 @@ from mcp.types import Implementation
 
 import src.server as server
 from src.cooperation.models import PROTOCOL
-from src.daemon.app import create_app
+from src.daemon.app import MAX_INFLIGHT, MAX_RENEWALS, create_app
 from tests.test_cooperation_identity import checkouts
 from tests.test_cooperation_mailbox import RECENCY
 
@@ -51,6 +52,11 @@ def coordinator(monkeypatch):
             self.retention_days = retention_days
             self.started = self.closed = 0
             self.calls = []
+            self.leases = []
+            self.renewals = []
+            self.renewal_hook = None
+            self.renewal = {"protocol": PROTOCOL, "status": "ok", "renewed": 1, "renew_after": 40, "renew_for": 120,
+                            "live_for": 120}
             self.instances.append(self)
 
         def start(self):
@@ -60,8 +66,9 @@ def coordinator(monkeypatch):
         def close(self):
             self.closed += 1
 
-        def register(self, request, identity):
+        def register(self, request, identity, *, lease=None):
             self.calls.append((request, identity))
+            self.leases.append(("register", lease))
             return {"protocol": PROTOCOL, "status": "ok", "participant_id": "actor",
                     "repository_id": identity.repository_id, "workspace_id": identity.workspace_id,
                     "checkout_id": identity.checkout_id, "generation": 1, "service_epoch": 1,
@@ -77,8 +84,9 @@ def coordinator(monkeypatch):
                     "claims": [], "artifacts": [], "dependencies": [], "ready": [], "events": [],
                     "limitations": "Test response."}
 
-        def apply(self, request, identity):
+        def apply(self, request, identity, *, lease=None):
             self.calls.append((request, identity))
+            self.leases.append(("apply", lease))
             event = {"protocol": PROTOCOL, "event_id": "event", "operation_id": request.operation_id,
                      "repository_id": identity.repository_id, "revision": 2, "actor_id": request.participant_id,
                      "subject_id": None, "task_id": "task", "attempt_id": "1", "generation": 1,
@@ -86,6 +94,14 @@ def coordinator(monkeypatch):
                      "created_at": 1.0, "payload": request.action.model_dump(mode="json")}
             return {"protocol": PROTOCOL, "status": "ok", "revision": 2, "generation": 1,
                     "service_epoch": 1, "event": event, "cursor": 1, "checkpoint_required": []}
+
+        def renew_lease(self, lease):
+            self.renewals.append(lease)
+            if self.renewal_hook is not None:
+                self.renewal_hook()
+            if isinstance(self.renewal, Exception):
+                raise self.renewal
+            return self.renewal
 
     monkeypatch.setitem(sys.modules, "src.cooperation.service", SimpleNamespace(CooperationService=Coordinator))
     return Coordinator
@@ -99,10 +115,28 @@ async def ready(app):
     assert app.state.service.state == "ready"
 
 
-async def call(http, name, arguments, workspace_id=None):
+def renewals_in_io_pending(service):
+    """``io_pending`` less every queue but the renewals' own, read while those stood still.
+
+    Other work counts in io_pending too and may still be pending when a test reads it, user
+    sync's first engine calls and the diagnostics pass among it: one such item made an exact
+    total one higher on a Windows runner."""
+    def others():
+        return service.io.inflight, service.user_sync.pending, service.artifacts.pending
+    for _ in range(100):
+        before = others()
+        pending = service.health()["io_pending"]
+        if others() == before:
+            return pending - sum(before)
+    raise AssertionError("the daemon's other queues kept moving")
+
+
+async def call(http, name, arguments, workspace_id=None, lease=None):
     headers = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json, text/event-stream"}
     if workspace_id is not None:
         headers["X-Agents-Workspace"] = workspace_id
+    if lease is not None:
+        headers["X-Agents-Lease"] = lease
     answer = await http.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 1,
                             "method": "tools/call", "params": {"name": name, "arguments": arguments}})
     assert answer.status_code == 200
@@ -248,6 +282,272 @@ async def test_http_retains_external_access_and_single_lifecycle(checkouts, coor
             assert coordinator.instances[0].retention_days == 45
             assert len(coordinator.instances[0].calls) == 3
     assert coordinator.instances[0].closed == 1
+
+
+LEASE = "L" * 43
+AUTHORIZED = {"Authorization": "Bearer " + TOKEN}
+
+
+@pytest.mark.asyncio
+async def test_the_session_process_key_reaches_register_and_apply(checkouts, coordinator, monkeypatch):
+    """#900: the bridge names its process in a header, which no tool argument can set."""
+    main, _, directory = checkouts
+    monkeypatch.setenv("AGENTS_COOPERATION_ENABLED", "1")
+    app = create_app(directory, TOKEN, runtime_loader=runtime)
+    identity = app.state.service.registry.register(main)
+    async with app.router.lifespan_context(app):
+        await ready(app)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
+            registered = await call(http, "cooperation_register", {"request": registration(main)}, identity, LEASE)
+            read = {"protocol": PROTOCOL, "repository_id": registered["repository_id"]}
+            # The fake's read takes no lease: only the calls that prove ownership carry one.
+            assert (await call(http, "cooperation_read", {"request": read}, identity, LEASE))["status"] == "ok"
+            apply = {**read, "participant_id": "actor", "capability": "a" * 48, "operation_id": "op",
+                     "expected_revision": 0, "expected_generation": 1, "action": {"kind": "heartbeat"}}
+            assert (await call(http, "cooperation_apply", {"request": apply}, identity, LEASE))["status"] == "ok"
+            # A client that connects without a bridge names no process.
+            assert (await call(http, "cooperation_apply", {"request": {**apply, "operation_id": "op-2"}}, identity))["status"] == "ok"
+            # A model cannot name one either: the tool takes no such argument and the call stops there.
+            forged = await call(http, "cooperation_apply", {"request": {**apply, "operation_id": "op-3"}, "lease": LEASE},
+                                identity)
+            assert forged["error"] == "invalid_request", forged
+    assert coordinator.instances[0].leases == [("register", LEASE), ("apply", LEASE), ("apply", None)]
+
+
+@pytest.mark.asyncio
+async def test_the_lease_route_renews_through_the_coordinator(checkouts, coordinator, monkeypatch, caplog):
+    _, _, directory = checkouts
+    monkeypatch.setenv("AGENTS_COOPERATION_ENABLED", "1")
+    app = create_app(directory, TOKEN, runtime_loader=runtime)
+    async with app.router.lifespan_context(app):
+        await ready(app)
+        service, fake = app.state.service, coordinator.instances[0]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
+            assert (await http.post("/cooperation/lease", json={"lease": LEASE})).status_code == 401
+            assert (await http.get("/cooperation/lease", headers=AUTHORIZED)).status_code == 404
+            assert fake.renewals == []
+            idle_since = service.last_activity
+            renewed = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+            assert (renewed.status_code, renewed.json()) == (200, {"renewed": 1, "renew_after": 40, "renew_for": 120,
+                                                                   "live_for": 120})
+            # A renewal is no client activity: an update waiting for an idle daemon is not held up.
+            assert service.last_activity == idle_since and service.inflight == 0
+            # It is journal work all the same: a drain waits for it while it runs.
+            during = []
+            fake.renewal_hook = lambda: during.append(service.inflight)
+            await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+            fake.renewal_hook = None
+            assert (during, service.inflight, service.last_activity) == ([1], 0, idle_since)
+            # And it is not admitted while the daemon drains, so a drain that has finished
+            # never has a renewal still writing behind it.
+            fake.renewals.clear()
+            service.state = "draining"
+            draining = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+            assert (draining.status_code, draining.json()) == (503, {"error": "draining"})
+            service.state = "ready"
+            assert fake.renewals == []
+            # The models' own calls filling the daemon do not keep a renewal out: that would
+            # let their participants lapse exactly when the daemon is busy.
+            service.inflight = MAX_INFLIGHT
+            loaded = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+            assert (loaded.status_code, service.inflight, fake.renewals) == (200, MAX_INFLIGHT, [LEASE])
+            service.inflight = 0
+            for error, status in (("unauthorized_actor", 409), ("invalid_request", 409),
+                                  ("busy", 503), ("store_unavailable", 503)):
+                fake.renewal = {"protocol": PROTOCOL, "status": "error", "error": error, "message": "private"}
+                refused = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+                assert (refused.status_code, refused.json()) == (status, {"error": error})
+            fake.renewal = RuntimeError("private-capability-do-not-log")
+            failed = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+            assert (failed.status_code, failed.json()) == (503, {"error": "store_unavailable"})
+            # A failed renewal gives its place back, or every drain would wait for it in vain.
+            assert service.inflight == 0
+            assert "private-capability-do-not-log" not in caplog.text
+            # A body that is no JSON object reaches the coordinator as no key at all.
+            fake.renewals.clear()
+            for body in (b"not json", b"[]", b'"text"', b"{}"):
+                await http.post("/cooperation/lease", headers=AUTHORIZED, content=body)
+            assert (fake.renewals, service.inflight) == ([None] * 4, 0)
+
+
+@pytest.mark.asyncio
+async def test_renewals_have_a_limit_of_their_own(checkouts, coordinator, monkeypatch):
+    # Any well-formed key reaches a journal write before a refusal, so the renewals running at
+    # once are bounded apart from the models' calls, which they must not crowd out either.
+    _, _, directory = checkouts
+    monkeypatch.setenv("AGENTS_COOPERATION_ENABLED", "1")
+    app = create_app(directory, TOKEN, runtime_loader=runtime)
+    async with app.router.lifespan_context(app):
+        await ready(app)
+        service, fake = app.state.service, coordinator.instances[0]
+        release, entered = threading.Event(), []
+
+        def held():
+            entered.append(True)
+            release.wait(10)
+
+        fake.renewal_hook = held
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
+            def renew():
+                return http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+
+            running = [asyncio.create_task(renew()) for _ in range(MAX_RENEWALS)]
+            try:
+                for _ in range(500):
+                    if len(entered) == MAX_RENEWALS:
+                        break
+                    await asyncio.sleep(0.01)
+                assert len(entered) == MAX_RENEWALS
+                over = await renew()
+                assert (over.status_code, over.json(), over.headers["retry-after"]) == (503, {"error": "busy"}, "1")
+                # Turned away before the coordinator, and without taking a place a drain waits for.
+                assert (len(fake.renewals), service.renewals, service.inflight) == (MAX_RENEWALS,) * 3
+            finally:
+                release.set()
+                answers = await asyncio.gather(*running)
+            assert [answer.status_code for answer in answers] == [200] * MAX_RENEWALS
+            assert (service.renewals, service.inflight) == (0, 0)
+            fake.renewal_hook = None
+            assert (await renew()).status_code == 200
+            # The limit holds by itself while the renewals' threads are free: an admitted
+            # renewal still reading its body has no thread yet, and is counted all the same.
+            fake.renewals.clear()
+            service.renewals = MAX_RENEWALS
+            held_out = await renew()
+            assert (held_out.status_code, held_out.json(), fake.renewals) == (503, {"error": "busy"}, [])
+            assert (service.renewals, service.inflight, service.renewal_io.inflight) == (MAX_RENEWALS, 0, 0)
+            service.renewals = 0
+
+
+@pytest.mark.asyncio
+async def test_a_renewal_does_not_wait_behind_the_models_calls(checkouts, coordinator, monkeypatch):
+    # The models' synchronous calls share the daemon's executor, and some of them, a long
+    # describe_repo read for one, have no deadline. A renewal queued behind them would reach
+    # the journal only after the participants it extends had run out of time.
+    _, _, directory = checkouts
+    monkeypatch.setenv("AGENTS_COOPERATION_ENABLED", "1")
+    app = create_app(directory, TOKEN, runtime_loader=runtime)
+    async with app.router.lifespan_context(app):
+        await ready(app)
+        service, fake = app.state.service, coordinator.instances[0]
+        blocked, writing = threading.Event(), threading.Event()
+        busy = [service.io.submit(blocked.wait, 10) for _ in range(service.io._max_workers)]
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
+                renewed = await asyncio.wait_for(
+                    http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE}), 5)
+                assert (renewed.status_code, fake.renewals) == (200, [LEASE])
+                # A renewal that is still writing after its waiter went away holds a drain:
+                # it counts in io_pending until it ends, and in the renewals' own limit.
+                fake.renewal_hook = lambda: writing.wait(10)
+                orphans = [asyncio.create_task(
+                    http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE}))
+                    for _ in range(MAX_RENEWALS)]
+                for _ in range(500):
+                    if service.renewal_io.inflight == MAX_RENEWALS:
+                        break
+                    await asyncio.sleep(0.01)
+                for orphan in orphans:
+                    orphan.cancel()
+                for orphan in orphans:
+                    with pytest.raises(asyncio.CancelledError):
+                        await orphan
+                assert (service.renewals, service.inflight, service.renewal_io.inflight) == (0, 0, MAX_RENEWALS)
+                assert service.io.inflight >= len(busy)
+                assert renewals_in_io_pending(service) == MAX_RENEWALS
+                fake.renewals.clear()
+                full = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+                assert (full.status_code, full.json(), full.headers["retry-after"]) == (503, {"error": "busy"}, "1")
+                assert (fake.renewals, service.renewals, service.inflight) == ([], 0, 0)
+                writing.set()
+                for _ in range(500):
+                    if not service.renewal_io.inflight:
+                        break
+                    await asyncio.sleep(0.01)
+                assert renewals_in_io_pending(service) == 0
+        finally:
+            writing.set()
+            blocked.set()
+        fake.renewal_hook = None
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_a_renewal_still_writing(checkouts, coordinator, monkeypatch):
+    # The coordinator closes its journal only once no renewal writes to it, also one whose
+    # waiter went away, as it does for the work on the shared executor.
+    _, _, directory = checkouts
+    monkeypatch.setenv("AGENTS_COOPERATION_ENABLED", "1")
+    app = create_app(directory, TOKEN, runtime_loader=runtime)
+    lifespan, writing, stopping = app.router.lifespan_context(app), threading.Event(), None
+    await lifespan.__aenter__()
+    try:
+        await ready(app)
+        service, fake = app.state.service, coordinator.instances[0]
+        fake.renewal_hook = lambda: writing.wait(10)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
+            orphan = asyncio.create_task(http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE}))
+            for _ in range(500):
+                if service.renewal_io.inflight:
+                    break
+                await asyncio.sleep(0.01)
+            orphan.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await orphan
+        assert (service.inflight, service.renewal_io.inflight) == (0, 1)
+        stopping = asyncio.create_task(lifespan.__aexit__(None, None, None))
+        await asyncio.sleep(0.3)
+        assert (stopping.done(), fake.closed) == (False, 0)
+    finally:
+        writing.set()
+        if stopping is None:
+            await lifespan.__aexit__(None, None, None)
+    await asyncio.wait_for(stopping, 10)
+    assert (fake.closed, service.renewal_io.inflight) == (1, 0)
+
+@pytest.mark.asyncio
+async def test_the_lease_route_tells_a_missing_coordinator_from_one_not_ready_yet(checkouts, coordinator, monkeypatch):
+    _, _, directory = checkouts
+    monkeypatch.delenv("AGENTS_COOPERATION_ENABLED", raising=False)
+    app = create_app(directory, TOKEN, runtime_loader=runtime)
+    async with app.router.lifespan_context(app):
+        await ready(app)
+        service = app.state.service
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
+            # No coordinator runs here: the bridge stops asking.
+            absent = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+            assert (absent.status_code, absent.json()) == (404, {"error": "store_unavailable"})
+            # While the daemon starts or drains, the coordinator may only be away: ask again.
+            service.state = "starting"
+            starting = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+            assert (starting.status_code, starting.json()) == (503, {"error": "starting"})
+            service.state = "ready"
+    assert not coordinator.instances
+
+
+@pytest.mark.asyncio
+async def test_a_real_journal_renews_only_for_the_process_that_carried_the_calls(checkouts, monkeypatch):
+    """#900 end to end: header, binding, route and refusal through the real coordinator."""
+    main, _, directory = checkouts
+    monkeypatch.setenv("AGENTS_COOPERATION_ENABLED", "1")
+    monkeypatch.delenv("AGENTS_COOPERATION_RETENTION_DAYS", raising=False)
+    app = create_app(directory, TOKEN, runtime_loader=runtime)
+    identity = app.state.service.registry.register(main)
+    async with app.router.lifespan_context(app):
+        await ready(app)
+        assert app.state.service.cooperation is not None
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
+            async def renew(lease):
+                answer = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": lease})
+                return answer.status_code, answer.json()
+
+            assert await renew(LEASE) == (409, {"error": "unauthorized_actor"})
+            registered = await call(http, "cooperation_register", {"request": registration(main), "workspace": str(main)},
+                                    identity, LEASE)
+            assert registered["status"] == "ok", registered
+            assert await renew(LEASE) == (200, {"renewed": 1, "renew_after": 30, "renew_for": 120, "live_for": 120})
+            assert await renew("M" * 43) == (409, {"error": "unauthorized_actor"})
+            assert await renew("not a key") == (409, {"error": "invalid_request"})
+            # Neither the key nor its participant's capability is in the answer of the route.
+            assert registered["capability"] not in json.dumps(await renew(LEASE))
 
 
 @pytest.mark.asyncio

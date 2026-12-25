@@ -21,6 +21,28 @@ intfloat/multilingual-e5-large` pins a cached e5-large snapshot instead. See
 environment, not from `.env`, so export a custom cache directory before running
 it; the service then always uses the path recorded at installation.
 
+A stdio bridge also names its own process to the daemon. It sends a random key in
+`X-Agents-Lease` with the `cooperation_register` and `cooperation_apply` calls it
+forwards and, once its session has made one, posts that key to
+`POST /cooperation/lease` (bearer token; not an MCP tool, so a model cannot call it)
+on a timer, so that the session's cooperation participants stay live while its model
+can make no call. The
+[cooperation runtime guide](agent-cooperation/runtime.md#priority-and-host-limitations)
+states the rules and their bound. A daemon that runs no coordinator answers 404 and
+the bridge stops asking until the next of those two calls, or asks again at once when
+one of them was forwarded while that renewal was on its way. A renewal writes to the
+cooperation journal, so the route admits it only while the daemon is ready (503 while
+it starts or drains, which the bridge retries) and counts it among the requests a drain
+waits for. It runs on threads of its own, apart from those the models' calls share, so
+slow calls in their queue do not hold it back, and one still writing after its request
+went away counts in `io_pending` until it ends. It is not refused when the requests in
+flight reach their limit, which would
+let the participants of a busy daemon lapse; renewals have a limit of their own instead,
+four at once, past which the route answers 503 at once, so that they cannot crowd out the
+models' calls either. It does not reset
+the service's idle time, so a session that only renews does not keep an
+[automatic update](#automatic-updates-opt-in) waiting.
+
 The daemon supports persona protocol 2 only. Transport migration does not
 rewrite client instructions. Follow [the routing protocol](routing_flow.md) when
 keeping, switching, restoring, or refreshing a role. Persona tools never sample the final
@@ -666,7 +688,8 @@ responds; otherwise it reports `not_installed`, `starting`, or `stopped` from lo
 configuration and launchd. A live response includes PID, boot ID, request
 counts (`inflight` for work, `streams` for open client notification streams),
 `idle_seconds` since the last request finished, and pending job counts
-(`io_pending` for running or queued I/O jobs, user sync and artifact work included,
+(`io_pending` for running or queued I/O jobs, user sync, artifact work and lease
+renewals included,
 `inference_pending` for embedding work, and `local_inference_pending` for detached
 local-generation work), and the `user_sync` summary
 (see [User library sync](#user-library-sync)).

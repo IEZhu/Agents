@@ -1,10 +1,13 @@
 """Real journal acceptance scenarios; no model, live daemon or filesystem edits."""
 from dataclasses import asdict
 from contextlib import contextmanager
+import hashlib
+import importlib.util
 import json
 import multiprocessing
 import os
 from pathlib import Path
+import re
 import sqlite3
 import uuid
 
@@ -13,9 +16,11 @@ import pytest
 from src.cooperation.admin import cleanup
 from src.cooperation.identity import CooperationIdentity
 from src.cooperation import quota
-from src.cooperation.models import (PROTOCOL, ApplyResponse, Participant, ReadResponse, RegisterSuccess, parse_apply,
+from src.cooperation.models import (PROTOCOL, ApplyResponse, CheckpointSpec, Participant, ReadResponse, RegisterSuccess, parse_apply,
                                     parse_read, parse_register)
-from src.cooperation.service import REGISTER_GUIDANCE, STALE_REVISION_RETRY, CooperationService, _published_next_free
+from src.cooperation.service import (HEARTBEAT_DEADLINE_SECONDS, LEASE_RENEW_MIN_SECONDS, LEASE_RENEW_SECONDS,
+                                     LEASE_TTL_SECONDS, REGISTER_GUIDANCE, STALE_REVISION_RETRY, CooperationService,
+                                     _published_next_free)
 from src.cooperation.store import CooperationError, Store, canonical
 
 #: The default and largest checkpoint interval: a holder that makes no further
@@ -2869,3 +2874,646 @@ def test_a_relaying_parents_allowance_excludes_until_the_relayed_window_closes(h
     h.now = due + 1
     assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
     assert h.acquire(other, allowance)["status"] == "ok"
+
+
+# Only the model's own calls used to keep a participant live, and a model makes
+# none while one of its tools runs or waits for an approval: on 2026-12-12 a
+# holder waited 28 minutes inside one file copy and came back suspected. The
+# session process between the client and the daemon lives as long as the client
+# does, so it renews the lease instead, bounded by LEASE_TTL_SECONDS after the
+# participant's own last call (#900).
+PROCESS, OTHER_PROCESS = "p" * 43, "q" * 43
+
+
+@contextmanager
+def _through(h, lease):
+    """The registrations and actions made inside arrive through the session process that sends ``lease``."""
+    def carried(call):
+        return lambda request, identity: call(request, identity, lease=lease)
+
+    h.service.register, h.service.apply = carried(h.service.register), carried(h.service.apply)
+    try:
+        yield
+    finally:
+        del h.service.register, h.service.apply
+
+
+def _held_through(h, lease=PROCESS, task="holder", **register):
+    """A participant that registered and acquired a unit through ``lease``'s process, and when."""
+    with _through(h, lease):
+        holder = h.register(task, **register)
+        assert h.acquire(holder)["status"] == "ok"
+    return holder, h.now
+
+
+def _renewed_until(h, moment, lease=PROCESS):
+    """Renew every LEASE_RENEW_SECONDS up to ``moment`` with no call of the model; the last renewal's time."""
+    while h.now + LEASE_RENEW_SECONDS <= moment:
+        h.now += LEASE_RENEW_SECONDS
+        renewed = h.service.renew_lease(lease)
+        assert renewed["status"] == "ok", (h.now, renewed)
+    return h.now
+
+
+def _status(h, actor):
+    participant = _participant(h, actor)
+    return participant["status"], participant.get("reason")
+
+
+def _bridge_cadence():
+    """Each bridge's lease timing, in seconds, from its source.
+
+    The default renewal interval, the time it waits for one answer, how long it goes on
+    without an answer after a binding call, and the most an answer's ``live_for`` may say.
+    """
+    bridges = Path(__file__).resolve().parents[1] / "bridge"
+    spec = importlib.util.spec_from_file_location("agents_core_stdio_bridge_cadence", bridges / "stdio.py")
+    python = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(python)
+    node = (bridges / "stdio.mjs").read_text(encoding="utf-8")
+
+    def constant(name):
+        return int(re.search(rf"^const {name} = ([0-9_]+);", node, re.MULTILINE).group(1).replace("_", ""))
+
+    def seconds(name):
+        return constant(name) / 1000
+
+    return {"stdio.py": (python.LEASE_INTERVAL, python.LEASE_TIMEOUT, python.LEASE_ARMED_FOR, python.LEASE_LIVE_BOUNDS[1]),
+            "stdio.mjs": (seconds("LEASE_INTERVAL_MS"), seconds("LEASE_TIMEOUT_MS"), seconds("LEASE_ARMED_MS"),
+                          constant("LEASE_LIVE_MAX"))}
+
+
+def _bridge_interval_bounds():
+    """The range of renew_after each bridge takes from an answer, in seconds, from its source."""
+    bridges = Path(__file__).resolve().parents[1] / "bridge"
+    spec = importlib.util.spec_from_file_location("agents_core_stdio_bridge_bounds", bridges / "stdio.py")
+    python = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(python)
+    node = (bridges / "stdio.mjs").read_text(encoding="utf-8")
+
+    def constant(name):
+        return float(re.search(rf"^const {name} = ([0-9.]+);", node, re.MULTILINE).group(1))
+
+    return {"stdio.py": python.LEASE_INTERVAL_BOUNDS,
+            "stdio.mjs": (constant("LEASE_INTERVAL_MIN"), constant("LEASE_INTERVAL_MAX"))}
+
+
+def test_a_renewing_session_process_keeps_a_silent_participant_live(h):
+    holder, start = _held_through(h)
+    # Twenty minutes with no call of the model: four times its unit's window.
+    _renewed_until(h, start + 1200)
+    assert _status(h, holder) == ("active", None)
+    # Its next call goes through on the generation it registered with: nothing lapsed.
+    checkpoint = h.checkpoint(holder)
+    assert (checkpoint["status"], checkpoint["generation"]) == ("ok", 1), checkpoint
+
+
+def test_a_participant_goes_overdue_at_the_deadline_once_its_process_stops_renewing(h):
+    holder, start = _held_through(h)
+    last = _renewed_until(h, start + 1200)
+    h.now = last + HEARTBEAT_DEADLINE_SECONDS
+    assert _status(h, holder) == ("active", None)
+    h.now = last + HEARTBEAT_DEADLINE_SECONDS + 1
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
+    assert _suspected(h.checkpoint(holder), holder)
+
+
+@pytest.mark.parametrize("bridge", ["stdio.py", "stdio.mjs"])
+def test_two_renewals_lost_in_a_row_do_not_lapse_the_lease(h, bridge):
+    # The tolerance rests on three numbers kept in three files, so the bridge's own are read here:
+    # a longer default interval or timeout in either bridge would bring back one tolerated loss.
+    interval, timeout, _, _ = _bridge_cadence()[bridge]
+    assert interval == LEASE_RENEW_SECONDS
+    holder, start = _held_through(h)
+    # Past the unit's window, where only the lease keeps the silent holder live.
+    last = _renewed_until(h, start + 2 * WINDOW)
+    # The bridge waits at most its interval after each answer and its whole timeout for the two that
+    # never come, so the third renewal arrives this long after the last accepted one.
+    h.now = last + 3 * interval + 2 * timeout
+    assert h.service.renew_lease(PROCESS)["status"] == "ok"
+    assert _status(h, holder) == ("active", None)
+    # A third lost renewal is one too many.
+    h.now += 4 * interval + 3 * timeout
+    assert h.service.renew_lease(PROCESS)["error"] == "unauthorized_actor"
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
+
+
+@pytest.mark.parametrize("bridge", ["stdio.py", "stdio.mjs"])
+def test_a_bridge_asks_as_long_as_a_renewal_can_still_help(h, bridge):
+    # Before any answer, a bridge goes on for as long as a binding call can keep its participant
+    # live by itself: a work unit's window at its largest. Its own bound on an answer's live_for
+    # lets through anything this coordinator can say, at most the absolute bound.
+    _, _, armed_for, live_max = _bridge_cadence()[bridge]
+    largest = [bound.le for bound in CheckpointSpec.model_fields["max_interval_seconds"].metadata if hasattr(bound, "le")]
+    assert (armed_for, live_max) == (*largest, LEASE_TTL_SECONDS)
+    holder, start = _held_through(h)
+    assert _participant_window(h, holder) == start + armed_for
+    # No renewal reached the coordinator: the last moment the bridge still tries is not too late,
+    # and past it nothing is left to win.
+    h.now = start + armed_for
+    renewed = h.service.renew_lease(PROCESS)
+    assert (renewed["renewed"], renewed["live_for"]) == (1, HEARTBEAT_DEADLINE_SECONDS), renewed
+    h.now = start + armed_for + HEARTBEAT_DEADLINE_SECONDS + 1
+    assert h.service.renew_lease(PROCESS)["error"] == "unauthorized_actor"
+
+
+def _participant_window(h, participant):
+    with h.service.store.transaction(write=False) as db:
+        return db.execute("SELECT checkpoint_due FROM participant_windows WHERE participant_id=?",
+                          (participant["participant_id"],)).fetchone()[0]
+
+
+def test_a_participant_still_renewed_past_the_absolute_ttl_is_suspected(h):
+    holder, start = _held_through(h)
+    # The process keeps renewing, but the model has made no call for the whole
+    # bound: a live process says nothing about a hung session.
+    _renewed_until(h, start + LEASE_TTL_SECONDS)
+    assert _status(h, holder) == ("active", None)
+    h.now = start + LEASE_TTL_SECONDS + 1
+    refused = h.service.renew_lease(PROCESS)
+    assert (refused["status"], refused["error"]) == ("error", "unauthorized_actor"), refused
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
+    assert all(claim["quarantined"] for claim in h.read()["claims"])
+
+
+def test_the_absolute_ttl_counts_from_the_participants_own_last_call(h):
+    holder, start = _held_through(h)
+    _renewed_until(h, start + 1800)
+    with _through(h, PROCESS):
+        assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
+    called = h.now
+    # Past the bound counted from the acquire, inside the one counted from that call.
+    _renewed_until(h, start + LEASE_TTL_SECONDS + 600)
+    assert _status(h, holder) == ("active", None)
+    _renewed_until(h, called + LEASE_TTL_SECONDS)
+    h.now = called + LEASE_TTL_SECONDS + 1
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
+
+
+def test_a_renewal_from_a_process_that_does_not_hold_the_lease_is_refused(h):
+    holder, start = _held_through(h)
+    for at in (100.0, 200.0, WINDOW):
+        h.now = start + at
+        refused = h.service.renew_lease(OTHER_PROCESS)
+        assert (refused["status"], refused["error"]) == ("error", "unauthorized_actor"), refused
+    # It renewed nothing: the holder lapses when its window closes, as with no process at all.
+    assert _status(h, holder) == ("active", None)
+    h.now = start + WINDOW + 1
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
+
+
+@pytest.mark.parametrize("lease", [None, "", "short", "p" * 31, "p" * 129, "p" * 42 + "!", 7, ["p" * 43]])
+def test_a_renewal_needs_a_lease_key(h, lease):
+    _held_through(h)
+    refused = h.service.renew_lease(lease)
+    assert (refused["status"], refused["error"]) == ("error", "invalid_request"), refused
+
+
+def test_a_participant_registered_without_a_session_process_has_no_lease(h):
+    holder = h.register("holder")
+    start = h.now
+    assert h.acquire(holder)["status"] == "ok"
+    with h.service.store.transaction(write=False) as db:
+        assert db.execute("SELECT COUNT(*) FROM participant_leases").fetchone()[0] == 0
+    # A call that names an unusable key binds as little as one that names none.
+    with _through(h, "not a key"):
+        assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
+    with h.service.store.transaction(write=False) as db:
+        assert db.execute("SELECT COUNT(*) FROM participant_leases").fetchone()[0] == 0
+    h.now = start + WINDOW + 1
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
+
+
+def test_the_process_of_the_latest_accepted_call_holds_the_lease(h):
+    holder, start = _held_through(h)
+    # The session resumes in another process, which carries its next call.
+    h.now = start + 100
+    with _through(h, OTHER_PROCESS):
+        assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.service.renew_lease(PROCESS)["error"] == "unauthorized_actor"
+    _renewed_until(h, start + 1200, OTHER_PROCESS)
+    assert _status(h, holder) == ("active", None)
+
+
+def test_a_call_without_a_session_process_leaves_the_lease_where_it_was(h):
+    holder, start = _held_through(h)
+    h.now = start + 100
+    assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
+    _renewed_until(h, start + 1200)
+    assert _status(h, holder) == ("active", None)
+
+
+def test_a_refused_or_replayed_call_does_not_move_the_lease(h):
+    holder, start = _held_through(h)
+    h.now = start + 100
+    with _through(h, OTHER_PROCESS):
+        stale = h.apply(holder, {"kind": "heartbeat"}, expected_generation=holder["generation"] + 1)
+        assert stale["error"] == "stale_generation", stale
+    with _through(h, PROCESS):
+        request = h.request(holder, {"kind": "heartbeat"})
+        assert h.service.apply(request, h.identity)["status"] == "ok"
+    with _through(h, OTHER_PROCESS):
+        assert h.service.apply(request, h.identity)["status"] == "ok"  # answered from its receipt
+    assert h.service.renew_lease(OTHER_PROCESS)["error"] == "unauthorized_actor"
+    assert h.service.renew_lease(PROCESS)["status"] == "ok"
+
+
+def test_a_renewal_does_not_bring_back_a_participant_that_has_lapsed(h):
+    holder, start = _held_through(h)
+    # The process missed its renewals, say across a suspended machine, and nobody
+    # has read the journal since, so the lapse is not recorded yet.
+    h.now = start + WINDOW + 1
+    refused = h.service.renew_lease(PROCESS)
+    assert (refused["status"], refused["error"]) == ("error", "unauthorized_actor"), refused
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
+    # Nor one that is already suspected: only recover does, and renewals then count again.
+    assert h.service.renew_lease(PROCESS)["error"] == "unauthorized_actor"
+    with _through(h, PROCESS):
+        assert h.recover(holder)["status"] == "ok"
+        assert h.acquire(holder)["status"] == "ok"
+    _renewed_until(h, h.now + 1200)
+    assert _status(h, holder) == ("active", None)
+
+
+def test_a_renewal_reads_the_clock_once_it_holds_the_journal(h, monkeypatch):
+    # The holder is live at the deadline itself, and the deadline passes while the renewal waits
+    # for the journal's lock: a time read before that wait would extend a participant that lapsed.
+    holder, start = _held_through(h)
+    h.now = start + WINDOW
+    held = h.service.store.transaction
+    waited = []
+
+    @contextmanager
+    def after_a_wait(*args, **kwargs):
+        with held(*args, **kwargs) as db:
+            if not waited:
+                waited.append(h.now)
+                h.now += 1
+            yield db
+
+    monkeypatch.setattr(h.service.store, "transaction", after_a_wait)
+    refused = h.service.renew_lease(PROCESS)
+    assert waited == [start + WINDOW]
+    assert (refused["status"], refused.get("error")) == ("error", "unauthorized_actor"), refused
+    monkeypatch.undo()
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
+
+
+def test_a_renewal_is_no_act_of_the_model(h):
+    holder, start = _held_through(h)
+    before = h.read()
+    h.now = start + 100
+    renewed = h.service.renew_lease(PROCESS)
+    # The unit's window outlasts the 120 seconds this renewal gives, so it decides how long
+    # the holder stays live if no further renewal arrives.
+    assert renewed == {"protocol": PROTOCOL, "status": "ok", "renewed": 1, "renew_after": LEASE_RENEW_SECONDS,
+                       "renew_for": WINDOW - 100, "live_for": WINDOW - 100}
+    after = h.read()
+    # No revision, event, status or last_seen moves, so peers keep their decisions
+    # and the bound keeps counting from the model's own last call.
+    assert (after["revision"], after["snapshot_cursor"]) == (before["revision"], before["snapshot_cursor"])
+    assert after["participants"] == before["participants"]
+    assert _participant(h, holder)["last_seen"] == start
+    with h.service.store.transaction(write=False) as db:
+        stored = [json.loads(row[0]) for row in db.execute("SELECT body FROM participants")]
+        leases = db.execute("SELECT participant_id, holder, renewed_at, generation FROM participant_leases").fetchall()
+    # The lease stays out of the participant body, whose schema clients hold closed,
+    # and the journal keeps the key's digest, never the key.
+    assert all(set(body) <= set(Participant.model_fields) for body in stored)
+    assert [tuple(row) for row in leases] == [(holder["participant_id"], hashlib.sha256(PROCESS.encode()).hexdigest(), start + 100, 1)]
+
+
+# A process proves that its client runs, not that the model behind a participant still works:
+# a conversation that ended, was cleared or lost its context leaves its participant behind in a
+# process that goes on renewing. So a renewal carries only what costs no other session anything.
+def test_a_session_process_never_vouches_for_an_external_allowance(h):
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    with _through(h, PROCESS):
+        holder = h.register("holder", scope=[allowance])
+        due = h.acquire(holder, allowance)["claims"][0]["checkpoint_due"]
+    other = h.register("other", scope=[allowance])
+    # The holder's conversation is gone, its process is not: every renewal extends nothing,
+    # and the reviewer frees when the holder's window closes, exactly as with no process.
+    # Until then the answer says how long the holder stays live, so the process keeps asking.
+    while h.now + LEASE_RENEW_SECONDS <= due:
+        h.now += LEASE_RENEW_SECONDS
+        renewed = h.service.renew_lease(PROCESS)
+        assert (renewed["status"], renewed["renewed"], renewed["renew_for"], renewed["live_for"]) == (
+            "ok", 0, due - h.now, due - h.now), renewed
+        assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+        assert h.acquire(other, allowance)["error"] == "claim_conflict"
+    h.now = due + 1
+    assert h.service.renew_lease(PROCESS)["error"] == "unauthorized_actor"
+    assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
+    assert h.acquire(other, allowance)["status"] == "ok"
+
+
+def test_an_abandoned_allowance_does_not_block_its_own_successor_in_the_same_process(h):
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    with _through(h, PROCESS):
+        abandoned = h.register("abandoned", scope=[allowance, resource()])
+        # A unit on a file and an allowance together is no more carried than the allowance alone.
+        due = h.acquire(abandoned, allowance, resource())["claims"][0]["checkpoint_due"]
+        # The conversation starts over in the same client and registers again through the same process.
+        successor = h.register("successor", scope=[allowance, resource("next.py")])
+        assert h.acquire(successor, resource("next.py"))["status"] == "ok"
+    # The process's renewals carry the successor's unit and nothing of the abandoned participant.
+    while h.now + LEASE_RENEW_SECONDS <= due:
+        h.now += LEASE_RENEW_SECONDS
+        assert h.service.renew_lease(PROCESS)["renewed"] == 1
+    h.now = due + 1
+    assert h.service.renew_lease(PROCESS)["renewed"] == 1
+    assert (_status(h, abandoned), _status(h, successor)) == (("suspect", "heartbeat_overdue"), ("active", None))
+    with _through(h, PROCESS):
+        assert h.checkpoint(successor)["status"] == "ok"
+        assert _release(h, successor)["status"] == "ok"
+        assert h.acquire(successor, allowance)["status"] == "ok"
+
+
+def test_a_session_process_does_not_vouch_for_an_allowance_an_open_agreement_assigns(h):
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    with _through(h, PROCESS):
+        proposer, owner = h.register("proposer", scope=[allowance]), h.register("owner", scope=[allowance])
+        assert h.service.renew_lease(PROCESS)["renewed"] == 2
+        proposal = h.apply(proposer, h.proposal([proposer, owner], owner=owner,
+                                                resources=[{**allowance, "owner": owner["participant_id"]}]))["agreement"]
+        h.ack(proposer, proposal)
+        assert h.ack(owner, proposal)["agreement"]["state"] == "committed"
+    committed = h.now
+    # The owner holds nothing yet, but the agreement keeps the reviewer for it while it is
+    # live, so only the proposer, which holds and is assigned nothing, is carried.
+    h.now = committed + HEARTBEAT_DEADLINE_SECONDS
+    assert h.service.renew_lease(PROCESS)["renewed"] == 1
+    h.now = committed + HEARTBEAT_DEADLINE_SECONDS + 1
+    assert (_status(h, owner), _status(h, proposer)) == (("suspect", "heartbeat_overdue"), ("active", None))
+    # Once the agreement binds nobody any more, the owner is like any idle participant again.
+    with _through(h, PROCESS):
+        assert h.recover(owner)["status"] == "ok"
+        assert h.apply(proposer, {"kind": "cancel", "agreement_id": "agreement", "reason": "round over"})["status"] == "ok"
+    assert h.service.renew_lease(PROCESS)["renewed"] == 2
+
+
+def test_an_answer_names_the_time_of_the_longest_lived_participant(h):
+    # One process carries an allowance holder inside its unit, which it may not vouch for, and an
+    # idle participant it renews. Unanswered renewals can help as long as either is live, so the
+    # answer names whichever stays live longer.
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    with _through(h, PROCESS):
+        holder = h.register("holder", scope=[allowance])
+        due = h.acquire(holder, allowance)["claims"][0]["checkpoint_due"]
+        idle = h.register("idle")
+    h.now += LEASE_RENEW_SECONDS
+    answer = h.service.renew_lease(PROCESS)
+    assert (answer["renewed"], answer["live_for"], answer["renew_for"]) == (1, due - h.now, due - h.now), answer
+    _renewed_until(h, due - 10)
+    h.now = due - 10
+    answer = h.service.renew_lease(PROCESS)
+    # The wait it names holds for the time the held-out holder has left, not for the idle one's.
+    assert (answer["renewed"], answer["live_for"], answer["renew_for"]) == (1, HEARTBEAT_DEADLINE_SECONDS, 10), answer
+    assert (_status(h, holder), _status(h, idle)) == (("active", None), ("active", None))
+
+
+def test_a_participant_a_proposal_stops_excluding_is_carried_again(h):
+    # Not vouching for an assignee is a decision about now: a rejection lifts it while the
+    # assignee is still live, and the process, which holds nothing else, must not have
+    # stopped asking in the meantime.
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    proposer, reviewer = h.register("proposer", scope=[allowance]), h.register("reviewer", scope=[allowance])
+    with _through(h, PROCESS):
+        owner = h.register("owner", scope=[allowance])
+    registered = h.now
+    proposal = h.apply(proposer, h.proposal([proposer, owner, reviewer], owner=owner,
+                                            resources=[{**allowance, "owner": owner["participant_id"]}]))["agreement"]
+    h.ack(proposer, proposal)
+    h.now = registered + LEASE_RENEW_SECONDS
+    waiting = h.service.renew_lease(PROCESS)
+    assert (waiting["status"], waiting["renewed"]) == ("ok", 0), waiting
+    assert waiting["live_for"] == HEARTBEAT_DEADLINE_SECONDS - LEASE_RENEW_SECONDS
+    rejected = h.apply(reviewer, {"kind": "reject", "agreement_id": "agreement",
+                                  "proposal_revision": proposal["proposal_revision"], "reason": "not now"})
+    assert rejected["agreement"]["state"] == "rejected", rejected
+    h.now = registered + 2 * LEASE_RENEW_SECONDS
+    assert h.service.renew_lease(PROCESS)["renewed"] == 1
+    _renewed_until(h, registered + 1200)
+    assert _status(h, owner) == ("active", None)
+
+
+@pytest.mark.parametrize("companion", [None, "idle", "holder"])
+def test_a_lift_late_in_the_window_still_finds_the_process_asking(h, companion):
+    # The process follows the waits the answers name, each answer arriving half a second
+    # after its wait. A rejection 20 seconds before the owner's deadline, inside the last
+    # 30-second interval, is in time only because the answers name shorter waits near the end,
+    # also beside a longer-lived participant in the same process: an idle one, which every
+    # answer extends, or an allowance holder inside its unit, which none does.
+    allowance, other = _allowance(UNKNOWN_REVIEWER), _allowance("Other-Reviewer[bot]")
+    proposer, reviewer = h.register("proposer", scope=[allowance]), h.register("reviewer", scope=[allowance])
+    with _through(h, PROCESS):
+        owner = h.register("owner", scope=[allowance])
+        if companion == "idle":
+            h.register("idle")
+        elif companion == "holder":
+            holder = h.register("holder", scope=[other])
+            assert h.acquire(holder, other)["status"] == "ok"
+    registered = h.now
+    proposal = h.apply(proposer, h.proposal([proposer, owner, reviewer], owner=owner,
+                                            resources=[{**allowance, "owner": owner["participant_id"]}]))["agreement"]
+    h.ack(proposer, proposal)
+    lift_at, lifted, carried = registered + HEARTBEAT_DEADLINE_SECONDS - 20, False, 1 + (companion == "idle")
+    for _ in range(20):
+        answer = h.service.renew_lease(PROCESS)
+        assert answer["status"] == "ok", (h.now - registered, answer)
+        if answer["renewed"] == carried:
+            break
+        assert answer["renewed"] == carried - 1, answer
+        arrival = h.now + answer["renew_after"] + 0.5
+        if not lifted and arrival >= lift_at:
+            h.now = lift_at
+            rejected = h.apply(reviewer, {"kind": "reject", "agreement_id": "agreement",
+                                          "proposal_revision": proposal["proposal_revision"], "reason": "not now"})
+            assert rejected["agreement"]["state"] == "rejected", rejected
+            lifted = True
+        h.now = arrival
+    assert lifted and answer["renewed"] == carried, answer
+    assert h.now <= registered + HEARTBEAT_DEADLINE_SECONDS
+    _renewed_until(h, h.now + 600)
+    assert _status(h, owner) == ("active", None)
+
+
+def test_the_wait_an_answer_names_stays_inside_what_the_bridges_take(h):
+    # Half the time a held-out participant has left, never under a second and never over an interval.
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    with _through(h, PROCESS):
+        holder = h.register("holder", scope=[allowance])
+        due = h.acquire(holder, allowance)["claims"][0]["checkpoint_due"]
+    for left, wait in ((WINDOW - 1, LEASE_RENEW_SECONDS), (50, 25), (1.5, LEASE_RENEW_MIN_SECONDS), (0, LEASE_RENEW_MIN_SECONDS)):
+        h.now = due - left
+        answer = h.service.renew_lease(PROCESS)
+        assert (answer["renewed"], answer["renew_after"], answer["renew_for"]) == (0, wait, left), (left, answer)
+    for bridge, (low, high) in _bridge_interval_bounds().items():
+        assert low <= LEASE_RENEW_MIN_SECONDS and LEASE_RENEW_SECONDS <= high, bridge
+
+
+@pytest.mark.parametrize("ended_by", ["restart", "lapse"])
+def test_a_lease_ends_with_the_generation_it_was_granted_for(h, ended_by):
+    # The holder comes back through a client without the process that vouched for it, which
+    # still runs: its grant was for the execution that ended, so it renews nothing now.
+    holder, start = _held_through(h)
+    if ended_by == "restart":
+        h.service.close()
+        h.service.start()
+    else:
+        h.now = start + WINDOW + 1
+    assert _status(h, holder)[0] == "suspect"
+    assert h.recover(holder)["status"] == "ok"
+    recovered = h.now
+    assert _status(h, holder) == ("active", None)
+    refused = h.service.renew_lease(PROCESS)
+    assert (refused["status"], refused["error"]) == ("error", "unauthorized_actor"), refused
+    # Nor does the old grant keep it live in anyone's reading of the journal.
+    h.now = recovered + HEARTBEAT_DEADLINE_SECONDS + 1
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
+    # Its own next binding call through a process grants the new generation again.
+    assert h.recover(holder)["status"] == "ok"
+    with _through(h, PROCESS):
+        assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
+    _renewed_until(h, h.now + 1200)
+    assert _status(h, holder) == ("active", None)
+
+
+def test_a_session_process_does_not_keep_a_place_in_the_ready_queue(h):
+    with _through(h, PROCESS):
+        waiting, idle = h.register("waiting"), h.register("idle")
+        assert h.apply(waiting, _intent([resource("wanted.py")]))["status"] == "ok"
+    start = h.now
+    # A declared next unit refuses the conflicting acquires queued behind it, so a
+    # participant that only waits is carried no longer than its own calls carry it.
+    assert h.service.renew_lease(PROCESS)["renewed"] == 1
+    h.now = start + HEARTBEAT_DEADLINE_SECONDS
+    assert h.service.renew_lease(PROCESS)["renewed"] == 1
+    h.now = start + HEARTBEAT_DEADLINE_SECONDS + 1
+    assert (_status(h, waiting), _status(h, idle)) == (("suspect", "heartbeat_overdue"), ("active", None))
+
+
+def test_a_unit_acquired_from_a_declared_intent_and_a_file_assignment_are_carried(h):
+    with _through(h, PROCESS):
+        holder, peer = h.register("holder"), h.register("peer")
+        # The intent stays on the participant while it works the unit it declared.
+        assert h.apply(holder, _intent([resource("wanted.py")]))["status"] == "ok"
+        assert h.acquire(holder, resource("wanted.py"))["status"] == "ok"
+        # An agreement that assigns a file keeps blocking whoever is live, so its owner is carried too.
+        proposal = h.apply(holder, h.proposal([holder, peer], owner=peer,
+                                              resources=[{**resource("assigned.py"), "owner": peer["participant_id"]}]))["agreement"]
+        h.ack(holder, proposal)
+        assert h.ack(peer, proposal)["agreement"]["state"] == "committed"
+    start = h.now
+    assert _participant(h, holder)["intent"]
+    _renewed_until(h, start + 2 * WINDOW)
+    assert h.service.renew_lease(PROCESS)["renewed"] == 2
+    assert _status(h, holder) == _status(h, peer) == ("active", None)
+    # Nobody lapsed, so the agreement was never suspended.
+    assert _agreement_state(h) == "committed"
+
+
+def test_a_relaying_process_holds_the_leases_of_the_parent_and_its_child(h):
+    with _through(h, PROCESS):
+        parent = h.register("parent")
+        child = _relayed_child(h, parent)
+        start = h.now
+        assert h.apply(parent, _unit(), **_relay(child))["status"] == "ok"
+    h.now = start + LEASE_RENEW_SECONDS
+    assert h.service.renew_lease(PROCESS)["renewed"] == 2
+    _renewed_until(h, start + 1200)
+    assert _status(h, parent) == _status(h, child) == ("active", None)
+    # A relayed call is the parent's own call too, so the process that carries one takes both leases.
+    with _through(h, OTHER_PROCESS):
+        assert h.apply(parent, {"kind": "heartbeat"}, **_relay(child))["status"] == "ok"
+    assert h.service.renew_lease(PROCESS)["error"] == "unauthorized_actor"
+    assert h.service.renew_lease(OTHER_PROCESS)["renewed"] == 2
+
+
+def test_a_renewal_is_never_stored_as_a_work_units_window(h):
+    # A relayed acquire and a handoff keep the longer of two unit windows; the
+    # time a renewal gives is no unit's and must not be written down as one.
+    with _through(h, PROCESS):
+        parent = h.register("parent")
+        child = _relayed_child(h, parent)
+        old, new = h.register("old"), h.register("new")
+    start = h.now
+    h.now = start + LEASE_RENEW_SECONDS
+    assert h.service.renew_lease(PROCESS)["renewed"] == 4
+    relayed = h.apply(parent, {**_unit(), "checkpoint": {"trigger": "unit done", "max_interval_seconds": 60}}, **_relay(child))
+    assert relayed["status"] == "ok", relayed
+    claims = h.acquire(old, resource("handed.py"), checkpoint={"trigger": "unit done", "max_interval_seconds": 60})["claims"]
+    proposal = h.apply(old, h.proposal([old, new], owner=new, pattern="handoff", checkpoint={"trigger": "unit done", "max_interval_seconds": 60},
+                                       resources=[{**resource("handed.py"), "owner": new["participant_id"]}]))["agreement"]
+    h.ack(old, proposal)
+    assert h.checkpoint(old)["status"] == "ok"
+    assert h.ack(new, proposal, accepted_checkpoint="cp")["agreement"]["state"] == "committed"
+    assert h.apply(old, _handoff(old, new, claims))["status"] == "ok"
+    with h.service.store.transaction(write=False) as db:
+        windows = dict(db.execute("SELECT participant_id, checkpoint_due FROM participant_windows").fetchall())
+    # 60 seconds from each call, although the renewal just before gave 120.
+    assert windows[parent["participant_id"]] == windows[new["participant_id"]] == h.now + 60
+
+
+def test_a_journal_from_before_the_lease_table_gains_it_on_start(h):
+    holder, _ = _held_through(h)
+    h.service.close()
+    with sqlite3.connect(h.service.store.path) as db:
+        db.execute("DROP TABLE participant_leases")
+    h.service.start()
+    with h.service.store.transaction(write=False) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert h.service.renew_lease(PROCESS)["error"] == "unauthorized_actor"
+    # The restart suspected everyone; the recover arrives through the process and binds it again.
+    with _through(h, PROCESS):
+        assert h.recover(holder)["status"] == "ok"
+        assert h.acquire(holder)["status"] == "ok"
+    _renewed_until(h, h.now + 1200)
+    assert _status(h, holder) == ("active", None)
+
+
+def test_a_grant_of_an_earlier_generation_gives_no_time_whatever_the_clock_order(h):
+    # A recovery reads the clock before it waits for the journal's lock, so a renewal committed
+    # while it waited can carry a time later than the last_seen that the recovery, through a
+    # client without the process, then commits. That grant names the ended generation.
+    holder, start = _held_through(h)
+    h.now = start + 10
+    assert h.service.renew_lease(PROCESS)["renewed"] == 1
+    h.now = start + 5
+    assert h.recover(holder)["status"] == "ok"
+    h.now = start + 5 + HEARTBEAT_DEADLINE_SECONDS
+    assert _status(h, holder) == ("active", None)
+    h.now += 1
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
+
+
+def test_a_lease_table_whose_grants_name_no_generation_is_replaced_on_start(h):
+    holder, _ = _held_through(h)
+    h.service.close()
+    with sqlite3.connect(h.service.store.path) as db:
+        db.execute("DROP TABLE participant_leases")
+        db.execute("CREATE TABLE participant_leases (participant_id TEXT PRIMARY KEY REFERENCES participants(id), "
+                   "holder TEXT NOT NULL, renewed_at REAL NOT NULL)")
+        db.execute("INSERT INTO participant_leases VALUES (?,?,?)",
+                   (holder["participant_id"], hashlib.sha256(PROCESS.encode()).hexdigest(), h.now))
+    h.service.start()
+    with h.service.store.transaction(write=False) as db:
+        assert [column["name"] for column in db.execute("PRAGMA table_info(participant_leases)")] == [
+            "participant_id", "holder", "renewed_at", "generation"]
+        assert db.execute("SELECT COUNT(*) FROM participant_leases").fetchone()[0] == 0
+    with _through(h, PROCESS):
+        assert h.recover(holder)["status"] == "ok"
+    _renewed_until(h, h.now + 1200)
+    assert _status(h, holder) == ("active", None)
+
+
+def test_a_renewal_counts_only_for_the_coordinator_that_is_running(h):
+    _held_through(h)
+    h.service.close()
+    stopped = h.service.renew_lease(PROCESS)
+    assert (stopped["status"], stopped["error"]) == ("error", "store_unavailable"), stopped
+    h.service.start()
+    # Every participant of the earlier lifecycle is suspected until it recovers.
+    assert h.service.renew_lease(PROCESS)["error"] == "unauthorized_actor"
