@@ -1070,6 +1070,29 @@ def test_done_waits_for_the_update_to_commit_and_for_recover_to_remove_a_barrier
     assert maps.load("task").nodes["merged"]["status"] == "done"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links")
+@pytest.mark.parametrize("name", ["maintenance.json", "transaction.json"])
+def test_recover_removes_a_dangling_link_in_place_of_a_barrier(installation, tmp_path, monkeypatch, name):
+    """Review of #1077: the work map and stdio servers refuse on a link in a barrier's place even when it dangles
+    (os.path.lexists), while recover looked with exists(), answered no_transaction and kept the link."""
+    from src.workmap.store import WorkmapError, WorkmapStore
+    controller, root, old, _ = installation
+    monkeypatch.setenv("AGENTS_SERVICE_DIR", str(controller.directory))  # as bootstrap.serve sets it
+    (tmp_path / "workspace").mkdir()
+    maps = WorkmapStore(tmp_path / "workspace")
+    maps.apply("task", [{"op": "add_node", "id": "merged", "title": "Merged by hand"}])
+    done = [{"op": "update_node", "id": "merged", "status": "done", "reason": "Merged", "ref": "a44964b1"}]
+    (controller.directory / name).symlink_to(tmp_path / "gone.json")
+    with pytest.raises(WorkmapError) as raised:
+        maps.apply("task", done)
+    assert raised.value.code == "update_in_progress"
+    assert recover(controller) == {"state": "recovered_without_journal", "removed": [name]}
+    assert not os.path.lexists(controller.directory / name)
+    maps.apply("task", done)
+    assert controller.running and controller.stops == controller.probes == 0
+    assert recover(controller) == {"state": "no_transaction"}
+
+
 def fail_the_first_barrier_removal(monkeypatch, directory, error):
     """Make the first removal of maintenance.json raise *error*; return the journal phases seen at that moment."""
     unlink, phases = Path.unlink, []

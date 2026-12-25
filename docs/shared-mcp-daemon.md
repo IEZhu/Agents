@@ -1775,7 +1775,10 @@ when the service stays stopped. If that probation fails, the service is stopped
 and the journal stays committed for the next `recover`. A
 `maintenance.json` or `probation.json` left without a journal, or with an empty
 one, holds nothing to finish or undo: `recover` removes those files and answers
-`{"state": "recovered_without_journal", "removed": [...]}`. An earlier version
+`{"state": "recovered_without_journal", "removed": [...]}`. A symbolic link left
+as `transaction.json`, `maintenance.json` or `probation.json` counts as that file
+even when it points nowhere, as stdio servers and the work map count one in place
+of the first two when they refuse. An earlier version
 removed the journal first, so a controller that died between the two removals left
 the barrier alone, and `recover` answered `no_transaction` and kept it.
 

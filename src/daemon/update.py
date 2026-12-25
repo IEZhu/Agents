@@ -680,7 +680,9 @@ def recover(controller, precheck=None):
             return refusal
         journal = read_json(controller.directory / "transaction.json")
         if not journal:
-            left = [name for name in MARKERS if (controller.directory / name).exists()]
+            # lexists: a link in a file's place, even a dangling one, refuses as the file does
+            # (src/workmap/store.py, src/startup.py).
+            left = [name for name in MARKERS if os.path.lexists(controller.directory / name)]
             if not left:
                 return {"state": "no_transaction"}
             cleanup(controller)
