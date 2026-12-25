@@ -1653,6 +1653,11 @@ def test_done_settles_its_node_and_readies_its_dependant_without_making_it_stale
     ({"ref": "F" * 40}, "ref"),  # git prints a commit in lowercase
     ({"ref": "http://example.com/pr/912"}, "ref"),
     ({"ref": "ftp://example.com/pr/912"}, "ref"),
+    ({"ref": "https://:443"}, "ref"),  # names no host
+    ({"ref": "https://[broken"}, "ref"),  # an address in brackets that never closes
+    ({"ref": "https://example.com:99999/pr/912"}, "ref"),  # a port above 65535
+    ({"ref": "https://example.com:0/pr/912"}, "ref"),  # port 0, which no link opens
+    ({"ref": "https://exa<mple.com/pr/912"}, "ref"),  # a host name of other characters
     ({"ref": "https://example.com/" + "x" * 290}, "ref"),  # longer than REF_MAX
     ({"ref": "https://example.com/\u202epr"}, "ref"),  # a right-to-left override is not printable
     ({"ref": ["IEZhu/Agents#912"]}, "ref"),
@@ -1670,7 +1675,8 @@ def test_done_is_refused_without_a_reason_and_one_valid_ref(store, change, field
 
 
 @pytest.mark.parametrize("ref", ["https://github.com/IEZhu/Agents/pull/912", "https://github.com/IEZhu/Agents/issues/808",
-                                 "https://ci.example/runs/7?attempt=2", "IEZhu/Agents#912", "50ec152", "a44964b1",
+                                 "https://ci.example/runs/7?attempt=2", "https://ci.example:8443/runs/7",
+                                 "https://[2001:db8::1]:8443/runs/7", "IEZhu/Agents#912", "50ec152", "a44964b1",
                                  "3afab3fea63f", "f" * 40])  # 3afab3fea63f: a journal entry id
 def test_done_takes_a_commit_an_entry_id_an_issue_or_an_https_link_as_its_ref(store, ref):
     plan(store)
@@ -1850,6 +1856,8 @@ DONE_EVENT = {"op": "update_node", "id": "a", "status": "done", "reason": "Merge
     {**DONE_EVENT, "ref": "chat"},
     {**DONE_EVENT, "ref": "#912"},
     {**DONE_EVENT, "ref": "http://example.com/pr/912"},
+    {**DONE_EVENT, "ref": "https://:443"},
+    {**DONE_EVENT, "ref": "https://[broken"},
     {**DONE_EVENT, "ref": "https://example.com/\u202e"},
     {**DONE_EVENT, "ref": 912},
     {**DONE_EVENT, "reason": None},

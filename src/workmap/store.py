@@ -15,12 +15,14 @@ import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import time
 from typing import Callable
+from urllib.parse import urlsplit
 
 from src import safe_store
 from src.safe_store import StoreError
@@ -56,9 +58,13 @@ SETTLED = ("validated", "verified", "accepted")
 # package's input and never what a verifier checks.
 BUILDS_ON = SETTLED + ("done",)
 # What a done node points to, in a form someone can check: an https link (a GitHub issue or pull
-# request, or any other page), owner/repo#12 for an issue or pull request, or a commit or a journal
-# entry id (7 to 40 lowercase hex digits; an entry id has 12).
-REF = re.compile(r"https://[^\s/?#]+\S*|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*|[0-9a-f]{7,40}")
+# request, or any other page), which _is_https reads with urllib.parse, owner/repo#12 for an issue or
+# pull request, or a commit or a journal entry id (7 to 40 lowercase hex digits; an entry id has 12).
+REF = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*|[0-9a-f]{7,40}")
+# The host name of an https ref: labels of letters and digits, with hyphens or underscores inside
+# them, joined by dots, with a dot at the end allowed. An address in brackets is read by ipaddress.
+_LABEL = r"[^\W_](?:[\w-]*[^\W_])?"
+HOST = re.compile(rf"{_LABEL}(?:\.{_LABEL})*\.?")
 # What a package's input may be: a settled node, or a disputed one, whose second verifier
 # needs the disputed result itself.
 INPUT_STATUSES = SETTLED + ("disputed",)
@@ -377,9 +383,34 @@ def _takes_submission(workmap: WorkMap, node: dict, contract_revision: object) -
             and node["status"] in ("prepared", "needs_attention") and contract_revision not in workmap.resulted)
 
 
+def _is_https(value: str) -> bool:
+    """An https link as urllib.parse reads it, to a host and a port a link can reach: one token, a host
+    of HOST's form or an IPv6 address in brackets, and no port or one from 1 to 65535. https://:443
+    names no host, and https://[broken an address that never closes."""
+    if not value.startswith("https://") or any(character.isspace() for character in value):
+        return False
+    try:
+        parts = urlsplit(value)
+        port = parts.port  # raises for a port that is no number from 0 to 65535
+    except ValueError:  # urlsplit raises for brackets that never close
+        return False
+    host = parts.hostname
+    if not host or port == 0:
+        return False
+    if not parts.netloc.rpartition("@")[2].startswith("["):
+        return HOST.fullmatch(host) is not None
+    try:  # a host in brackets must be an IPv6 address, checked here rather than left to urlsplit
+        ipaddress.IPv6Address(host)
+    except ValueError:
+        return False
+    return True
+
+
 def _is_ref(value: object) -> bool:
-    """A done node's reference as _ref leaves it: one printable token of REF's forms, within REF_MAX."""
-    return _is_line(value, REF_MAX) and value.isprintable() and REF.fullmatch(value) is not None
+    """A done node's reference as _ref leaves it: one printable token within REF_MAX, of REF's forms or
+    an https link _is_https takes."""
+    return (_is_line(value, REF_MAX) and value.isprintable()
+            and (REF.fullmatch(value) is not None or _is_https(value)))
 
 
 def _done_problem(workmap: WorkMap, node: dict) -> str | None:
