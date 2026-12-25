@@ -528,19 +528,22 @@ class CooperationService:
         """
         return participant["status"] == "active"
 
-    def _refresh(self, participant, now):
+    def _refresh(self, participant, now, *, confirm=True):
         """Record an accepted call that a participant, or its relaying parent for it, made at ``now``.
 
         It refreshes liveness and, for an active participant that a coordinator
         start left waiting to reconnect, confirms it in this epoch (#901): from
-        then on its silence is an ordinary lapse again. A suspect participant
-        keeps the epoch it has: ``_revive_idle`` reads it to tell a lapse of
-        this epoch, which the participant's own next action can end, from an
-        earlier one, which only ``recover`` ends. The caller saves the
-        participant.
+        then on its silence is an ordinary lapse again. ``confirm=False`` is for
+        the replay of a mailbox operation answered from its stored receipt: it
+        refreshes liveness as the original did, but it is no new act, so it
+        confirms nobody and cannot make a participant the new owner of a
+        handoff. A suspect participant keeps the epoch it has: ``_revive_idle``
+        reads it to tell a lapse of this epoch, which the participant's own
+        next action can end, from an earlier one, which only ``recover`` ends.
+        The caller saves the participant.
         """
         participant["last_seen"] = now
-        if participant["status"] == "active":
+        if confirm and participant["status"] == "active":
             participant["service_epoch"] = self.epoch
 
     def _live(self, participant):
@@ -1431,7 +1434,19 @@ class CooperationService:
             if agreement["state"] != "checkpointed" or any(c["agreement_id"] == agreement["agreement_id"] for c in claims):
                 continue
             contracts = agreement["terms"]["artifact_contracts"]
-            checkpoints = [self._participant(db, repo, identifier).get("checkpoint") for identifier in agreement["required_participants"]]
+            parties = [self._participant(db, repo, identifier) for identifier in agreement["required_participants"]]
+            # Every checkpoint counted here must come from the generation that
+            # consented. ``_checkpoint`` refuses any other, and a recovery
+            # clears the checkpoint it leaves behind, so a journal this
+            # coordinator wrote passes. A checkpoint that a coordinator from
+            # before that refusal recorded for a recovered party is carried
+            # across an upgrade unchecked, and a start no longer suspends its
+            # agreement (#901), so the consent is checked again where it is
+            # consumed.
+            bound = {binding["participant_id"]: binding["generation"] for binding in agreement["task_bindings"]}
+            if any(bound.get(party["participant_id"]) != party["generation"] for party in parties):
+                continue
+            checkpoints = [party.get("checkpoint") for party in parties]
             completed_checks = all(cp and cp["agreement_id"] == agreement["agreement_id"] and cp["release_ready"] and cp["checks"] and all(check["status"] == "passed" for check in cp["checks"]) for cp in checkpoints)
             accepted_contracts = True
             for contract in contracts:

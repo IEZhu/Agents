@@ -12,6 +12,7 @@ from src.cooperation.models import PROTOCOL, SendResponse, ReceiveResponse, AckR
 from src.cooperation.models import parse_send, parse_receive, parse_ack
 from src.cooperation.service import HEARTBEAT_DEADLINE_SECONDS, RECONNECT_WINDOW_SECONDS
 from tests.test_cooperation_service import UNKNOWN_REVIEWER, WINDOW, Harness, _allowance, _pause
+from tests.test_cooperation_service import _pending_handoff, _restart
 
 # Words that would steer a sender to pick a recipient by registration order (#633, PR 934).
 RECENCY = ("newest", "newly registered", "latest", "most recent", "registered last", "last registered")
@@ -561,6 +562,27 @@ def test_a_refused_late_call_records_nothing_so_a_later_send_still_confirms_its_
     assert states == {a["participant_id"]: ("active", None, h.service.epoch),
                       b["participant_id"]: ("suspect", "coordinator_restart", h.service.epoch - 1)}
 
+
+
+@pytest.mark.parametrize("operation", ["send", "ack"])
+def test_a_mailbox_retry_after_a_restart_confirms_nobody_so_a_handoff_still_waits(h, operation):
+    """A retry answered from its stored receipt refreshes liveness as the original did, but it is no new act (#901)."""
+    old, new, handoff = _pending_handoff(h)
+    if operation == "send":
+        request, call = send_request(new, old), h.service.send
+    else:
+        request, call = ack_request(new, send(h, old, new)["message"]), h.service.ack
+    original = call(request, h.identity)
+    assert original["status"] == "ok", original
+    _restart(h, down=7200)
+    assert call(request, h.identity) == original
+    participant = [p for p in h.read()["participants"] if p["participant_id"] == new["participant_id"]][0]
+    assert (participant["status"], participant["service_epoch"], participant["last_seen"]) == ("active", h.service.epoch - 1, h.now)
+    refused = h.apply(old, handoff)
+    assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
+    # A new act of the new owner's own confirms it, and the same handoff goes through.
+    assert send(h, new, old)["status"] == "ok"
+    assert h.apply(old, handoff)["status"] == "ok"
 
 def test_v2_migration_preserves_participants_claims_receipts_and_adds_mail(h):
     a, b = h.register("a"), h.register("b")

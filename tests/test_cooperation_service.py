@@ -2030,6 +2030,28 @@ def test_a_relayed_checkpoint_needs_the_consent_of_the_child_it_is_recorded_for(
         assert db.execute("SELECT 1 FROM receipts WHERE operation_id=?", (request.operation_id,)).fetchone() is None
 
 
+
+def test_a_checkpoint_an_older_coordinator_took_on_left_behind_consent_never_completes_the_agreement(h, monkeypatch):
+    """Completion checks consent itself: an upgrade carries such a checkpoint, and a start no longer suspends (#901)."""
+    writer, reviewer = h.register("writer"), h.register("reviewer")
+    proposed = h.apply(writer, h.proposal([writer, reviewer]))["agreement"]
+    assert h.ack(writer, proposed)["status"] == "ok"
+    assert h.ack(reviewer, proposed)["agreement"]["state"] == "committed"
+    assert h.recover(writer)["status"] == "ok"
+    passed = [{"name": "checks", "status": "passed"}]
+    # A coordinator from before the binding check accepted this checkpoint of
+    # the recovered generation toward the agreement it never consented to.
+    with monkeypatch.context() as older:
+        older.setattr(CooperationService, "_check_bindings", lambda *args, **kwargs: None)
+        assert h.checkpoint(writer, agreement_id="agreement", checks=passed)["status"] == "ok"
+    assert [a["state"] for a in h.read()["agreements"]] == ["checkpointed"]
+    # The upgrade starts the current coordinator, which suspends nothing, and
+    # the reviewer's checkpoint is the last one the agreement waits for.
+    _restart(h, down=60)
+    assert h.checkpoint(reviewer, agreement_id="agreement", checks=passed)["status"] == "ok"
+    (agreement,) = h.read()["agreements"]
+    assert (agreement["state"], agreement.get("terminal_at")) == ("checkpointed", None)
+
 def test_two_recovered_consenters_can_each_renew_their_consent(h):
     # Renewing consent never waits on another party's recovery; only the final
     # acknowledgement needs every earlier consent current.
