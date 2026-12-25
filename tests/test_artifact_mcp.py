@@ -21,6 +21,7 @@ from src.artifacts import tools
 from src.artifacts.service import ArtifactService, REQUEST_MODELS
 from src.daemon.app import create_app
 from src.daemon.workspaces import WorkspaceMismatch, WorkspaceRegistry
+from src.engine import config as engine_config
 from src.local_inference.config import OwnerConfig
 from src.local_inference.service import LocalInferenceService
 from src.schemas.artifacts import MAX_WORKSPACE_CHARS
@@ -31,6 +32,7 @@ from tests.test_subagent import request, report, worker_tree, write_mdc
 from tests.test_subagent_artifacts import artifact_worker_tree  # noqa: F401  (fixture)
 from tests.test_subagent_artifacts import manifest as sealed_manifest
 from tests.test_workmap_binding import TASK, settle_map_code, two_roots  # noqa: F401  (fixture)
+from tests.test_workspace_mismatch import linked_worktree
 
 TOKEN = "artifact-mcp-private-http-token" * 3
 # The readers that take a workspace (#1092); the writers resolve the connection's alone.
@@ -207,6 +209,13 @@ async def test_production_handler_rejects_unknown_artifact_fields_before_resolut
     ("artifact_read", {"offset": True}),
     ("artifact_read", {"offset": "0"}),
     ("artifact_read", {"max_bytes": 4.0}),
+    # A reader's workspace is text of at most MAX_WORKSPACE_CHARS; a writer takes none (#1092).
+    ("artifact_read", {"workspace": 7}),
+    ("artifact_manifest_get", {"workspace": True}),
+    ("artifact_manifest_verify", {"workspace": "/" + "w" * MAX_WORKSPACE_CHARS}),
+    ("artifact_publish", {"workspace": "/sentinel-private"}),
+    ("artifact_manifest_create", {"workspace": "/sentinel-private"}),
+    ("artifact_manifest_release", {"workspace": "/sentinel-private"}),
 ])
 async def test_real_mcp_dispatch_preserves_strict_raw_artifact_types(name, updates, monkeypatch, caplog):
     async def unexpected(*args, **kwargs):
@@ -496,3 +505,89 @@ async def test_preparation_refuses_a_workspace_no_reader_takes_before_resolving_
         assert json.loads(content[0].text) == structured
         assert [(error["code"], error["path"]) for error in structured["errors"]] == [
             ("workspace_invalid", "$.workspace")], (extra, structured)
+
+
+async def published(ctx, text):
+    """An artifact and its manifest published through the stdio tools with ``ctx``."""
+    artifact = data(await tools.artifact_publish(name="data.txt", content=text, ctx=ctx))
+    manifest = data(await tools.artifact_manifest_create(task_id=TASK, entries=[
+        {"artifact_id": artifact["artifact_id"], "sha256": artifact["sha256"], "purpose": "Stdio input"}], ctx=ctx))
+    return artifact, manifest
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", READERS)
+async def test_a_reader_over_stdio_reads_only_inside_the_clients_roots(artifact_worker_tree, two_roots, name):
+    """#1092 review: over stdio a reader's workspace is checked against the client's MCP roots on
+    each call and never pinned: the root it names is read, a path outside every root answers
+    workspace_invalid, and a later call that names none still meets two roots."""
+    ctx, (first, second) = two_roots
+    artifact, manifest = await published(stdio_roots(second), "stdio input")
+    arguments = reference(manifest)
+    if name == "artifact_read":
+        arguments["artifact_id"] = artifact["artifact_id"]
+    reader = getattr(tools, name)
+    assert data(await reader(**arguments, ctx=ctx, workspace=str(second)))
+    outside = artifact_worker_tree / "outside"
+    outside.mkdir()
+    refused = await reader(**arguments, ctx=ctx, workspace=str(outside))
+    assert refused["status"] == "error" and refused["error"]["code"] == "workspace_invalid", refused
+    assert (await reader(**arguments, ctx=ctx))["error"]["code"] == "workspace_required"
+    assert (await reader(**arguments, ctx=ctx, workspace=str(first)))["error"]["code"] == "artifact_unavailable"
+    assert data(await reader(**arguments, ctx=ctx, workspace=str(second)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pin", ["AGENTS_CLIENT_REPO_ROOT", "CLAUDE_PROJECT_DIR"], ids=["override", "no-roots"])
+async def test_a_reader_over_stdio_with_a_pinned_root_ignores_its_workspace(artifact_worker_tree, two_roots,
+                                                                            monkeypatch, pin):
+    """#1092 review: a stdio session whose root is pinned, by AGENTS_CLIENT_REPO_ROOT even for a
+    client with roots or by a client that declares none, ignores a reader's workspace as it
+    ignores preparation's: naming another project reads none of its manifests, and a package
+    prepared with that name prints it and still reads its own inputs."""
+    roots_ctx, (first, second) = two_roots
+    artifact, foreign = await published(stdio_roots(second), "other project")
+    monkeypatch.setenv(pin, str(first))
+    engine_config._reset_client_repo_root_cache()
+    ctx = roots_ctx if pin == "AGENTS_CLIENT_REPO_ROOT" else SimpleNamespace(
+        session=SimpleNamespace(check_client_capability=lambda _: False))
+    read = await tools.artifact_read(**reference(foreign), artifact_id=artifact["artifact_id"], ctx=ctx,
+                                     workspace=str(second))
+    assert read["status"] == "error" and read["error"]["code"] == "artifact_unavailable", read
+    _, own = await published(ctx, "own input")
+    receipt = (await server.get_subagent_context(**request(artifact_manifest=own), ctx=ctx,
+                                                 workspace=str(second))).model_dump(mode="json")
+    assert receipt["status"] == "prepared", receipt
+    [call] = printed_reads(receipt["context_path"])
+    assert call["workspace"] == str(second)
+    assert data(await tools.artifact_read(**call, ctx=ctx))["text"] == "own input"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", READERS)
+async def test_a_workspace_binds_no_unbound_connection_without_a_bridge(tmp_path, name):
+    """#1092 review: over HTTP only the bridge turns a named workspace into a registration; sent
+    straight to the daemon, the argument binds nothing and no artifact store is created."""
+    async with application(tmp_path, bound=False) as (http, artifacts, _app, root):
+        refused = value(await rpc(http, name, {**VALID[name], "workspace": str(root)}))
+        assert refused["status"] == "error" and refused["error"]["code"] == "workspace_required", refused
+        assert not artifacts.directory.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", READERS)
+async def test_a_reader_accepts_a_linked_worktree_the_owner_registered(tmp_path, name):
+    """#1092 review: a linked worktree outside the registered root is covered once the owner
+    registered it as a checkout of that workspace, as for the other workspace-scoped tools."""
+    async with application(tmp_path) as (http, _artifacts, app, root):
+        artifact, manifest = await pinned(http)
+        arguments = reference(manifest)
+        if name == "artifact_read":
+            arguments["artifact_id"] = artifact["artifact_id"]
+        worktree = linked_worktree(root, tmp_path / "worktree")
+        refused = value(await rpc(http, name, {**arguments, "workspace": str(worktree)}))
+        assert refused["status"] == "error" and refused["error"]["code"] == "workspace_mismatch", refused
+        app.state.service.registry.register(root, physical_root=worktree)
+        for named in (str(worktree), str(worktree / "src")):
+            answered = value(await rpc(http, name, {**arguments, "workspace": named}))
+            assert answered["status"] == "ok", (named, answered)
