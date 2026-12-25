@@ -25,6 +25,9 @@ from .workspaces import ClientContext, WorkspaceRegistry, WorkspaceError
 logger = logging.getLogger(__name__)
 
 MAX_INFLIGHT = 32
+# Cooperation lease renewals running at once, apart from MAX_INFLIGHT (`renew_lease`). An official
+# bridge sends one at a time and each is one short journal write, so a few are plenty.
+MAX_RENEWALS = 4
 MAX_STREAMS = 32
 COOPERATION_RETENTION_INTERVAL = 60 * 60
 # Where a bridge's `/workspaces` path came from (`register_workspace`).
@@ -92,6 +95,7 @@ class Service:
         # A GET /mcp is an idle notification stream that lives as long as its
         # client (#76); it is counted apart and closed on drain instead.
         self.inflight = 0
+        self.renewals = 0  # the lease renewals among them, which have a limit of their own
         self.streams = 0
         self.stream_closers = set()
         self.last_activity = time.monotonic()
@@ -450,9 +454,13 @@ class Service:
 
         A renewal writes to the journal, so it is admitted only while the service is
         ready and counted in `inflight`, which a drain waits for. It is not refused at
-        `MAX_INFLIGHT`: a bridge sends one renewal at a time, and refusing renewals while
-        the models' own calls fill the daemon would let their participants lapse under
-        load, which is what renewals prevent. It leaves `last_activity` alone, which an
+        `MAX_INFLIGHT`: refusing renewals while the models' own calls fill the daemon
+        would let their participants lapse under load, which is what renewals prevent.
+        It has a limit of its own instead, `MAX_RENEWALS` at once, because the route
+        takes any well-formed key and a key that matches no grant is refused only inside
+        a journal write: past that limit a renewal is answered 503 at once, so renewals
+        cannot crowd out the models' calls or the coordinator's own work either. An
+        official bridge sends one renewal at a time. It leaves `last_activity` alone, which an
         automatic update reads as the service's idle time, so a session that only renews
         does not keep the update away; an update check that meets a renewal in flight
         waits for its next interval, as it does for any request in flight.
@@ -463,15 +471,19 @@ class Service:
         longest-lived of them stays live with no further renewal. 409 says this process holds no live participant, and
         404 that this daemon runs no coordinator: the bridge stops until the next
         `cooperation_register` or `cooperation_apply` it forwards. 503 is a daemon that
-        is not ready or draining, or a busy journal, which the bridge retries for as long
-        as the last `live_for` it read leaves time.
+        is not ready or draining, `MAX_RENEWALS` renewals already running, or a busy
+        journal, which the bridge retries for as long as the last `live_for` it read
+        leaves time.
         """
         if self.state != "ready":
             return JSONResponse({"error": self.state}, 503)
         coordinator = self.cooperation
         if coordinator is None:
             return JSONResponse({"error": "store_unavailable"}, 404)
+        if self.renewals >= MAX_RENEWALS:
+            return JSONResponse({"error": "busy"}, 503, headers={"Retry-After": "1"})
         self.inflight += 1  # Admission occurs before the first await.
+        self.renewals += 1
         try:
             try:
                 lease = (await request.json()).get("lease")
@@ -484,6 +496,7 @@ class Service:
                 logger.warning("Cooperation lease renewal failed")
                 return JSONResponse({"error": "store_unavailable"}, 503)
         finally:
+            self.renewals -= 1
             self.inflight -= 1
         if result["status"] == "ok":
             return JSONResponse({key: result[key] for key in ("renewed", "renew_after", "renew_for", "live_for")})

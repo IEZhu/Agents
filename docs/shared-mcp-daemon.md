@@ -33,7 +33,9 @@ the bridge stops asking until the next of those two calls. A renewal writes to t
 cooperation journal, so the route admits it only while the daemon is ready (503 while
 it starts or drains, which the bridge retries) and counts it among the requests a drain
 waits for. It is not refused when the requests in flight reach their limit, which would
-let the participants of a busy daemon lapse. It does not reset
+let the participants of a busy daemon lapse; renewals have a limit of their own instead,
+four at once, past which the route answers 503 at once, so that they cannot crowd out the
+models' calls either. It does not reset
 the service's idle time, so a session that only renews does not keep an
 [automatic update](#automatic-updates-opt-in) waiting.
 

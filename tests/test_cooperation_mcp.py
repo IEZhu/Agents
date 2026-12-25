@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import json
 from types import SimpleNamespace
 import sys
+import threading
 
 import httpx
 import jsonschema
@@ -14,7 +15,7 @@ from mcp.types import Implementation
 
 import src.server as server
 from src.cooperation.models import PROTOCOL
-from src.daemon.app import MAX_INFLIGHT, create_app
+from src.daemon.app import MAX_INFLIGHT, MAX_RENEWALS, create_app
 from tests.test_cooperation_identity import checkouts
 from tests.test_cooperation_mailbox import RECENCY
 
@@ -351,6 +352,47 @@ async def test_the_lease_route_renews_through_the_coordinator(checkouts, coordin
             for body in (b"not json", b"[]", b'"text"', b"{}"):
                 await http.post("/cooperation/lease", headers=AUTHORIZED, content=body)
             assert (fake.renewals, service.inflight) == ([None] * 4, 0)
+
+
+@pytest.mark.asyncio
+async def test_renewals_have_a_limit_of_their_own(checkouts, coordinator, monkeypatch):
+    # Any well-formed key reaches a journal write before a refusal, so the renewals running at
+    # once are bounded apart from the models' calls, which they must not crowd out either.
+    _, _, directory = checkouts
+    monkeypatch.setenv("AGENTS_COOPERATION_ENABLED", "1")
+    app = create_app(directory, TOKEN, runtime_loader=runtime)
+    async with app.router.lifespan_context(app):
+        await ready(app)
+        service, fake = app.state.service, coordinator.instances[0]
+        release, entered = threading.Event(), []
+
+        def held():
+            entered.append(True)
+            release.wait(10)
+
+        fake.renewal_hook = held
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
+            def renew():
+                return http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+
+            running = [asyncio.create_task(renew()) for _ in range(MAX_RENEWALS)]
+            try:
+                for _ in range(500):
+                    if len(entered) == MAX_RENEWALS:
+                        break
+                    await asyncio.sleep(0.01)
+                assert len(entered) == MAX_RENEWALS
+                over = await renew()
+                assert (over.status_code, over.json(), over.headers["retry-after"]) == (503, {"error": "busy"}, "1")
+                # Turned away before the coordinator, and without taking a place a drain waits for.
+                assert (len(fake.renewals), service.renewals, service.inflight) == (MAX_RENEWALS,) * 3
+            finally:
+                release.set()
+                answers = await asyncio.gather(*running)
+            assert [answer.status_code for answer in answers] == [200] * MAX_RENEWALS
+            assert (service.renewals, service.inflight) == (0, 0)
+            fake.renewal_hook = None
+            assert (await renew()).status_code == 200
 
 
 @pytest.mark.asyncio
