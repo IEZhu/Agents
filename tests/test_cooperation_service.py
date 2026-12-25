@@ -3214,6 +3214,24 @@ def test_a_session_process_does_not_vouch_for_an_allowance_an_open_agreement_ass
     assert h.service.renew_lease(PROCESS)["renewed"] == 2
 
 
+def test_an_answer_names_the_time_of_the_longest_lived_participant(h):
+    # One process carries an allowance holder inside its unit, which it may not vouch for, and an
+    # idle participant it renews. Unanswered renewals can help as long as either is live, so the
+    # answer names whichever stays live longer.
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    with _through(h, PROCESS):
+        holder = h.register("holder", scope=[allowance])
+        due = h.acquire(holder, allowance)["claims"][0]["checkpoint_due"]
+        idle = h.register("idle")
+    h.now += LEASE_RENEW_SECONDS
+    answer = h.service.renew_lease(PROCESS)
+    assert (answer["renewed"], answer["live_for"]) == (1, due - h.now), answer
+    _renewed_until(h, due - 10)
+    answer = h.service.renew_lease(PROCESS)
+    assert (answer["renewed"], answer["live_for"]) == (1, HEARTBEAT_DEADLINE_SECONDS), answer
+    assert (_status(h, holder), _status(h, idle)) == (("active", None), ("active", None))
+
+
 def test_a_participant_a_proposal_stops_excluding_is_carried_again(h):
     # Not vouching for an assignee is a decision about now: a rejection lifts it while the
     # assignee is still live, and the process, which holds nothing else, must not have
