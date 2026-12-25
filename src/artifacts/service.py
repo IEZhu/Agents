@@ -63,8 +63,9 @@ class ManifestReference(Request):
 
 
 class ManifestRead(ManifestReference):
-    # The tool resolves the session's client with it (tools.resolve_service); the service reads
-    # only that client. A reader takes it because a package names it in its calls (#1092).
+    # Only the tool resolves the session's client with it (tools.resolve_service); the service
+    # reads that client and never resolves it again (ArtifactService.call). A reader takes it
+    # because a package names it in its calls (#1092).
     workspace: str | None = Field(default=None, max_length=MAX_WORKSPACE_CHARS)
 
 
@@ -142,7 +143,7 @@ class ArtifactService:
     def workspace(client):
         try:
             # A named workspace the session's grant does not cover is refused before any store is
-            # read, as get_subagent_context and the work-map tools refuse it (#576, #1092).
+            # read, as get_subagent_context and workmap_update refuse it (#576, #1092).
             client.require_workspace_match()
             return str(client.workspace_root())
         except WorkspaceMismatch as error:
@@ -154,6 +155,14 @@ class ArtifactService:
             raise ArtifactError(code, "A valid workspace is required.") from None
 
     async def call(self, name, client, arguments):
+        """Run artifact tool ``name`` for ``client``, a context its caller has already resolved.
+
+        A reader's ``workspace`` is validated here with the other arguments and never resolved:
+        tools.resolve_service resolves ``client`` with it, which selects the root over stdio and
+        records a path outside an HTTP grant as ``mismatch``, refused by ``workspace`` above. A
+        client resolved without that argument carries neither, so a direct caller passing a
+        workspace resolves the client with it first (#1092).
+        """
         request = validate_arguments(name, arguments)
         try:
             workspace = self.workspace(client)

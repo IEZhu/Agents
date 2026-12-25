@@ -19,8 +19,9 @@ async def resolve_service(ctx, client=None, workspace=None):
     """The session's client and its artifact service; ``client`` is one a caller already resolved
     and checked for an explicitly selected workspace, so a session with several roots keeps it.
 
-    ``workspace`` is a reader's argument, resolved as the work-map tools resolve theirs: it never
-    widens the session's grant, and the service refuses one the grant does not cover."""
+    ``workspace`` is a reader's argument, resolved as workmap_update resolves its own: it never
+    widens the session's grant, and the service refuses one the grant does not cover. This is the
+    only place it is resolved; ArtifactService.call reads the client it is given."""
     if client is None:
         client = await resolve_client_context(ctx, workspace, allow_install_fallback=False)
     try:
