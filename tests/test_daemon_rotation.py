@@ -6,7 +6,7 @@ import pytest
 from src.daemon.clients import ClientMigration
 from src.daemon.rotation import rotate_token
 from src.daemon.state import atomic_private, write_json
-from tests.test_daemon_update import installation
+from tests.test_daemon_update import fail_the_first_barrier_removal, installation
 
 
 @pytest.mark.parametrize("fail_ready", [False, True])
@@ -60,6 +60,46 @@ def test_a_rotation_interrupted_at_its_barrier_leaves_the_journal_for_recover(in
     assert (controller.directory / "token").read_text().strip() == old and controller.running
     assert not any((controller.directory / name).exists()
                    for name in ("transaction.json", "maintenance.json", "probation.json"))
+
+
+@pytest.mark.parametrize("failure", ["error", "crash"])
+@pytest.mark.parametrize("initial_state", ["ready", "stopped"])
+def test_a_rotation_interrupted_in_its_cleanup_after_the_commit_keeps_the_new_token(installation, tmp_path,
+                                                                                    monkeypatch, failure,
+                                                                                    initial_state):
+    """Review of #1077: with the journal removed last, an error or a killed controller inside the rotation's cleanup
+    left the journal behind, and the rotation's own handler, then recover, restored the old token over a rotation
+    that had completed. The journal says committed before the cleanup, which runs outside the restore, and recover
+    keeps a committed rotation."""
+    from src.daemon import rotation
+    from src.daemon.update import recover
+    controller, _, _, _ = installation
+    old = "old-private-token-" * 4
+    write_json(controller.directory / "service.json", controller.config)
+    atomic_private(controller.directory / "token", old + "\n")
+    client = tmp_path / "client.json"
+    ClientMigration(controller.directory).apply(
+        [(client, json.dumps({"headers": {"Authorization": "Bearer " + old}}), True)])
+    controller.running = initial_state == "ready"
+    phases = fail_the_first_barrier_removal(monkeypatch, controller.directory,
+                                            KeyboardInterrupt() if failure == "crash" else PermissionError("in use"))
+    restore = rotation.restore_rotation
+    if failure == "crash":
+        monkeypatch.setattr(rotation, "restore_rotation", lambda *args: None)  # a killed controller runs no handler
+    with pytest.raises(KeyboardInterrupt if failure == "crash" else PermissionError):
+        rotate_token(controller)
+    monkeypatch.setattr(rotation, "restore_rotation", restore)
+    token = (controller.directory / "token").read_text().strip()
+    assert token != old and (controller.directory / "maintenance.json").exists()
+
+    result = recover(controller)
+    assert (controller.directory / "token").read_text().strip() == token  # recover keeps the rotated token
+    assert json.loads(client.read_text())["headers"]["Authorization"] == "Bearer " + token
+    assert result["state"] == "recovered_committed"
+    assert (result["health"] is not None) == controller.running == (initial_state == "ready")
+    assert not any((controller.directory / name).exists()
+                   for name in ("transaction.json", "maintenance.json", "probation.json"))
+    assert phases == ["committed"]  # the cleanup failed after the journal said committed
 
 
 def test_repeated_rotation_updates_token_and_managed_client(installation, tmp_path):

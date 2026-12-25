@@ -1070,6 +1070,95 @@ def test_done_waits_for_the_update_to_commit_and_for_recover_to_remove_a_barrier
     assert maps.load("task").nodes["merged"]["status"] == "done"
 
 
+def fail_the_first_barrier_removal(monkeypatch, directory, error):
+    """Make the first removal of maintenance.json raise *error*; return the journal phases seen at that moment."""
+    unlink, phases = Path.unlink, []
+
+    def unlink_once(path, missing_ok=False):
+        if path.name == "maintenance.json" and not phases:
+            phases.append(read_json(directory / "transaction.json")["phase"])
+            raise error
+        return unlink(path, missing_ok=missing_ok)
+    monkeypatch.setattr(Path, "unlink", unlink_once)
+    return phases
+
+
+@pytest.mark.parametrize("failure", ["error", "crash"])
+def test_an_update_interrupted_in_its_cleanup_after_the_commit_is_kept_and_recover_finishes_it(installation,
+                                                                                                monkeypatch, failure):
+    """Review of #1077: with the journal removed last, an error or a killed controller inside the cleanup after the
+    journal said committed left it behind, and the update's own error handler, then recover, rolled the verified
+    update back. The cleanup runs outside the rollback now, the journal names the verified commit, and recover
+    finishes a committed journal: it verifies the service at that commit and removes the files."""
+    from src.daemon import update
+    controller, root, old, target = installation
+    phases = fail_the_first_barrier_removal(monkeypatch, controller.directory,
+                                            KeyboardInterrupt() if failure == "crash" else PermissionError("in use"))
+    rollback = update.rollback
+    if failure == "crash":
+        monkeypatch.setattr(update, "rollback", lambda *args: None)  # a killed controller runs no handler
+    with pytest.raises(KeyboardInterrupt if failure == "crash" else PermissionError):
+        offline_update(controller)
+    monkeypatch.setattr(update, "rollback", rollback)
+    assert phases == ["committed"]
+    assert git(root, "rev-parse", "HEAD") == target and controller.running
+    journal = read_json(controller.directory / "transaction.json")
+    assert (controller.directory / "maintenance.json").exists()
+
+    result = recover(controller)
+    assert git(root, "rev-parse", "HEAD") == target  # recover keeps the verified update
+    assert (root / "data/skills_store.npz").read_text() == "new-index"
+    assert result["state"] == "recovered_committed"
+    assert result["health"]["agents_core_commit"] == target and result["health"]["commit_verified"]
+    assert controller.running and controller.probes == 2 and controller.stops == 2
+    assert not any((controller.directory / name).exists() for name in MARKERS)
+    assert_service_safe(controller.directory)
+    assert (journal["phase"], journal["committed_sha"], journal["old_sha"]) == ("committed", target, old)
+
+
+def test_a_failed_cleanup_after_a_refused_activation_keeps_the_local_edit(installation, monkeypatch):
+    """Review of #1077: an activation that refuses a dirty tree still commits the unchanged runtime, and a failure in
+    that commit's cleanup rolled it back with git reset --hard, which destroyed the uncommitted edit."""
+    controller, root, old, target = installation
+    checks = []
+
+    def precheck():
+        checks.append(1)
+        if len(checks) == 2:  # after the build passed the activation gates
+            (root / "README.md").write_text("local edit")
+    phases = fail_the_first_barrier_removal(monkeypatch, controller.directory, PermissionError("in use"))
+    with pytest.raises(PermissionError):
+        offline_update(controller, expected_target=target, precheck=precheck)
+    assert phases == ["committed"]
+    assert (root / "README.md").read_text() == "local edit" and git(root, "rev-parse", "HEAD") == old
+    assert read_json(controller.directory / "transaction.json")["committed_sha"] == old
+
+    result = recover(controller)
+    assert (root / "README.md").read_text() == "local edit" and git(root, "rev-parse", "HEAD") == old
+    assert result["state"] == "recovered_committed" and result["health"]["agents_core_commit"] == old
+    assert not any((controller.directory / name).exists() for name in MARKERS)
+
+
+def test_a_committed_journal_stays_committed_when_the_probation_of_recover_fails(installation, monkeypatch):
+    """A recover whose probation fails stops the service and keeps the journal committed, so the next recover
+    finishes the update instead of rolling it back."""
+    controller, root, old, target = installation
+    fail_the_first_barrier_removal(monkeypatch, controller.directory, KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        offline_update(controller)
+    controller.fail_ready = 1
+    with pytest.raises(RuntimeError, match="warmup"):
+        recover(controller)
+    assert not controller.running
+    assert read_json(controller.directory / "transaction.json")["phase"] == "committed"
+    with pytest.raises(RuntimeError, match="maintenance"):
+        assert_service_safe(controller.directory)
+
+    assert recover(controller)["state"] == "recovered_committed"
+    assert git(root, "rev-parse", "HEAD") == target and controller.running
+    assert not any((controller.directory / name).exists() for name in MARKERS)
+
+
 def test_a_missing_manifest_fails_closed_before_build_or_stop(installation):
     """A requirements change whose revisions have no pyproject.toml cannot be verified."""
     controller, root, old, target = installation
