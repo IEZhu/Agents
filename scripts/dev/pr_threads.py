@@ -230,8 +230,12 @@ def thread_check():
 
 
 def as_thread(node: dict) -> dict:
-    """A thread of `threads` as the rule reads it: its first and its last comment, each once."""
+    """A thread of `threads` as the rule reads it: its first and its last comment, each once. They are told
+    apart by database ID, which GitHub declares nullable, so a comment without an integer one raises
+    ValueError rather than count as the other comment or be printed as `cNone`."""
     first, last = node["first"]["nodes"][0], node["last"]["nodes"][0]
+    if type(first.get("databaseId")) is not int or type(last.get("databaseId")) is not int:
+        raise ValueError(f"a comment of review thread {node['id']} came back without its database ID")
     comments = [first] if last["databaseId"] == first["databaseId"] else [first, last]
     return {"id": node["id"], "isResolved": node["isResolved"], "path": node.get("path"), "line": node.get("line"),
             "comments": comments}

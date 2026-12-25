@@ -587,6 +587,21 @@ def test_check_complete_in_autodev_mode_passes_the_agents_resolved_one_comment_t
     assert capsys.readouterr().out == "#7 head aaaaaaa: the thread check passes on 1 thread\n"
 
 
+@pytest.mark.parametrize("first_id, last_id", [(None, None), (101, None), (None, 102), (101, "102"), (True, True)])
+def test_check_complete_fails_closed_on_a_comment_without_its_database_id(monkeypatch, capsys, fake_gh,
+                                                                         first_id, last_id):
+    """#1021 review: GitHub declares a review comment's databaseId nullable, and the check tells a thread's
+    first and last comment apart by it. Two comments without one counted as one, so a bot's reply after the
+    account's comment was never read and the resolved thread passed; a comment the check cannot name by its
+    ID makes the check unable to run."""
+    monkeypatch.setitem(globals(), "THREADS", [
+        thread("T_null", 1, owner(first_id, "Why x?"), comment(last_id, BOT, "A new finding"), resolved=True)])
+    assert check(monkeypatch) == pr_threads.UNCHECKED
+    captured = capsys.readouterr()
+    assert "the thread check cannot run, so it does not pass: ValueError: " in captured.err
+    assert "database ID" in captured.err and captured.out == ""
+
+
 def refusing(monkeypatch, failure):
     """``gh`` that answers ``failure`` for the thread listing."""
     answer_recorded = pr_threads.gh
