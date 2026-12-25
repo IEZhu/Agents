@@ -115,6 +115,22 @@ async def ready(app):
     assert app.state.service.state == "ready"
 
 
+def renewals_in_io_pending(service):
+    """``io_pending`` less every queue but the renewals' own, read while those stood still.
+
+    Other work counts in io_pending too and may still be pending when a test reads it, user
+    sync's first engine calls and the diagnostics pass among it: one such item made an exact
+    total one higher on a Windows runner."""
+    def others():
+        return service.io.inflight, service.user_sync.pending, service.artifacts.pending
+    for _ in range(100):
+        before = others()
+        pending = service.health()["io_pending"]
+        if others() == before:
+            return pending - sum(before)
+    raise AssertionError("the daemon's other queues kept moving")
+
+
 async def call(http, name, arguments, workspace_id=None, lease=None):
     headers = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json, text/event-stream"}
     if workspace_id is not None:
@@ -437,7 +453,8 @@ async def test_a_renewal_does_not_wait_behind_the_models_calls(checkouts, coordi
                     with pytest.raises(asyncio.CancelledError):
                         await orphan
                 assert (service.renewals, service.inflight, service.renewal_io.inflight) == (0, 0, MAX_RENEWALS)
-                assert service.health()["io_pending"] == len(busy) + MAX_RENEWALS
+                assert service.io.inflight >= len(busy)
+                assert renewals_in_io_pending(service) == MAX_RENEWALS
                 fake.renewals.clear()
                 full = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
                 assert (full.status_code, full.json(), full.headers["retry-after"]) == (503, {"error": "busy"}, "1")
@@ -447,7 +464,7 @@ async def test_a_renewal_does_not_wait_behind_the_models_calls(checkouts, coordi
                     if not service.renewal_io.inflight:
                         break
                     await asyncio.sleep(0.01)
-                assert service.health()["io_pending"] == len(busy)
+                assert renewals_in_io_pending(service) == 0
         finally:
             writing.set()
             blocked.set()
