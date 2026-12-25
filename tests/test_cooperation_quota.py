@@ -202,13 +202,20 @@ def test_a_wait_the_reviewer_states_beats_a_fixed_reset():
     assert not {rule.rule_id for rule in quota._STATED_RULES} & {rule.rule_id for rule in quota._FIXED_RULES}
 
 
-def test_a_refusal_that_offers_a_lower_effort_is_not_an_exhausted_quota():
+@pytest.mark.parametrize("refusal", [
+    COPILOT_LOWER_EFFORT,
+    COPILOT_INSUFFICIENT + "\n\nTry requesting a review at a lower effort level.",
+    COPILOT_LIMIT_REACHED + " Try requesting a review at a lower effort level.",
+    COPILOT_LIMIT_REACHED + "\nTry requesting a review at a lower effort level.",
+])
+def test_a_refusal_that_offers_a_lower_effort_is_not_an_exhausted_quota(refusal):
     # On #1013 a Lite review started four minutes after this refusal, so a day's
     # pause would give up a reviewer that still answers. It states no wait and no
-    # rule knows one: the default pause, with the offer quoted for the next session.
-    pause = quota.observed_pause("copilot-pull-request-reviewer[bot]", COPILOT_LOWER_EFFORT, observed_at=0.0)
+    # rule knows one: the default pause, with the offer quoted for the next session,
+    # whichever quota wording comes first and wherever a line break puts the offer.
+    pause = quota.observed_pause("copilot-pull-request-reviewer[bot]", refusal, observed_at=0.0)
     assert (pause.rule_id, pause.wait_seconds, pause.source) == (None, quota.DEFAULT_BACKOFF_SECONDS, "default")
-    assert pause.quote == COPILOT_LOWER_EFFORT
+    assert pause.quote == refusal
 
 
 @pytest.mark.parametrize("review", [

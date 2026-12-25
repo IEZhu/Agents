@@ -167,9 +167,10 @@ WAIT_RULES: tuple[WaitRule, ...] = (
              pattern=r"next included review available in\s*(\d{1,9})\s*minutes?", unit_seconds=60.0),
     # Neither wording states a reset, so the day is the flow's re-request interval,
     # not a promised return. A refusal that offers a lower effort level is no
-    # exhausted quota (a Lite review can still run) and gets the default backoff.
+    # exhausted quota (a Lite review can still run) and gets the default backoff,
+    # with either wording and wherever a line break puts the offer.
     WaitRule("copilot_account_quota", reviewer="copilot",
-             pattern=r"reached their quota limit|insufficient remaining quota(?!.*lower effort)",
+             pattern=r"(?:reached their quota limit|insufficient remaining quota)(?![\s\S]*lower effort)",
              fixed_seconds=86400.0),
     WaitRule("stated_seconds", unit_seconds=1.0,
              pattern=r"(?:retry after|retry in|try again in|available in|wait)\s*(\d{1,9})\s*seconds?"),
