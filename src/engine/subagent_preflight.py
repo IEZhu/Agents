@@ -501,20 +501,35 @@ def _within(key: str, root: str) -> bool:
     return key == root or key.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def _covers(root: Path, requested: str) -> bool:
+    """Whether ``requested`` resolved is ``root``, which is resolved already, or lies inside it.
+
+    The rule ``_covers`` in src/daemon/workspaces.py applies to a named workspace, restated
+    here: the runner imports this module, every module it imports must be an autodev control
+    path (tests/test_schedules_paths.py), and that module imports others that are not.
+    tests/test_subagent_preflight.py holds the two to the same answers.
+    """
+    try:
+        target = Path(requested).expanduser()
+        if not target.is_absolute():
+            target = root / target
+        return target.resolve().is_relative_to(root)
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def _granted(checkout: str, roots: tuple[str, ...]) -> bool:
     """Whether one of ``roots``, the roots the caller is authorized for, covers ``checkout`` (CR #1056).
 
     The repository's list associates a checkout with the caller's workspace; it does not
     authorize the caller for that checkout, so none is inspected outside the caller's roots.
-    A root covers a checkout as it covers a named workspace (``_covers`` in
-    src/daemon/workspaces.py): the checkout resolved, inside the root, which is resolved
-    already. The keys are compared first, so a checkout outside every root is never looked up.
+    A root covers a checkout as it covers a named workspace (``_covers``). The keys are
+    compared first, so a checkout outside every root is never looked up.
     """
     key = _key(checkout)
     covering = [root for root in roots if _within(key, _key(root))]
     if not covering:
         return False
-    from src.daemon.workspaces import _covers  # the one rule for what an authorized root covers
     return any(_covers(Path(root), checkout) for root in covering)
 
 

@@ -1246,3 +1246,28 @@ def test_a_parent_ref_is_read_up_to_255_characters_so_a_run_of_keywords_stays_li
     assert parent.search("cut from " + "a" * 255 + ".").group("ref") == "a" * 255
     assert parent.search("cut from " + "a" * 256 + " and more") is None
     assert parent.search("Work in /repos/w1 (cut from feature+api).").group("ref") == "feature+api"
+
+
+def test_a_root_covers_a_checkout_exactly_as_it_covers_a_named_workspace(tmp_path, monkeypatch):
+    # The preflight restates the daemon's rule so the runner's imports stay control paths
+    # (tests/test_schedules_paths.py); both must give the same answer for every spelling.
+    from src.daemon.workspaces import _covers as daemon_covers
+
+    root = tmp_path / "root"
+    (root / "inside" / "deeper").mkdir(parents=True)
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "rootsibling").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "outside"))
+    monkeypatch.chdir(tmp_path / "outside")
+    root = root.resolve()
+    requested = [str(root), str(root / "inside"), str(root / "inside" / "deeper"), str(root / "missing"),
+                 str(root / "inside" / ".." / ".." / "outside"), str(tmp_path / "outside"),
+                 str(tmp_path / "rootsibling"), "inside", "../outside", "~", "~/inside", "", "bad\0path"]
+    if os.name == "posix":
+        (root / "escape").symlink_to(tmp_path / "outside", target_is_directory=True)
+        (root / "loop").symlink_to(root / "loop")
+        requested += [str(root / "escape"), str(root / "escape" / "x"), str(root / "loop")]
+    answers = {path: subagent_preflight._covers(root, path) for path in requested}
+    assert answers == {path: daemon_covers(root, path) for path in requested}
+    assert answers[str(root / "inside")] and answers["inside"] and not answers["~"]
+    assert not answers[str(tmp_path / "rootsibling")]
