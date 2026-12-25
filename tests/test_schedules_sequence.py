@@ -672,9 +672,10 @@ def test_pr_create_needs_the_accepted_premortem_in_a_new_run(world, tmp_path):
 
 
 def test_the_implement_session_cannot_push_or_open_a_pull_request(world):
-    """Security review #347: the implement session gets gh.read and gh.threads only. A push and a
-    pull request it asks for after a validated review are refused and logged with the stage, and
-    the runner's checks after the stage still decide (here: no pre-mortem)."""
+    """Security review #347: the implement session gets the reads gh.read, gh.threads and
+    gh.check_complete only. A push and a pull request it asks for after a validated review are
+    refused and logged with the stage, and the runner's checks after the stage still decide (here:
+    no pre-mortem)."""
     world.scenario(stages_plan(implement_script=COMMIT + REVIEW + [SUBMIT[0], SUBMIT[1]]))
     code, record = world.run("run")
     assert code == 1 and record["status"] == "blocked" and record["blockers"] == [sequence.NO_PREMORTEM]
