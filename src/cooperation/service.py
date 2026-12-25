@@ -1075,9 +1075,11 @@ class CooperationService:
           current generation, and renewing consent never waits on another
           party's recovery, or two recovered consenters would block each other.
         - ``commit``: every party is on the generation that consented, since a
-          recovery leaves earlier consent behind. Only the final
-          acknowledgement reaches it: a renewal by a party that has already
-          consented never completes the set.
+          recovery leaves earlier consent behind. Among acknowledgements only
+          the final one reaches it: a renewal by a party that has already
+          consented never completes the set. A checkpoint that names an
+          agreement checks its caller's own binding at this stage
+          (``_checkpoint``), because the parties' checkpoints complete it.
         - ``execute``: the same, and every party is live.
 
         Only execution needs the other participants live. Consent is each
@@ -1404,7 +1406,9 @@ class CooperationService:
             # and handoff do: a recovery leaves earlier consent behind, and a
             # committed agreement refuses a revision, so the new generation
             # works under a fresh agreement instead of completing this one.
-            binding = next(b for b in agreement["task_bindings"] if b["participant_id"] == subject["participant_id"])
+            binding = next((b for b in agreement["task_bindings"] if b["participant_id"] == subject["participant_id"]), None)
+            if binding is None:
+                raise CooperationError("scope_denied", "Bind every required task exactly once")
             self._check_bindings(db, subject, agreement, {subject["participant_id"]: binding}, "commit")
             agreement.update(state="checkpointed", revision=revision)
             self._save_agreement(db, repo, agreement)

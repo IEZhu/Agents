@@ -1987,14 +1987,46 @@ def test_a_party_that_recovers_after_the_commit_cannot_complete_the_agreement_on
     assert h.recover(writer)["status"] == "ok"
     assert [a["state"] for a in h.read()["agreements"]] == ["committed"]
     passed = [{"name": "checks", "status": "passed"}]
-    refused = h.checkpoint(writer, agreement_id="agreement", checks=passed)
+    request = h.request(writer, {"kind": "checkpoint", "checkpoint_id": "cp", "release_ready": True,
+                                 "agreement_id": "agreement", "checks": passed})
+    before = h.read()
+    refused = h.service.apply(request, writer["identity"])
     assert (refused.get("error"), refused.get("participant_id")) == ("stale_generation", writer["participant_id"]), refused
     assert "consent behind" in refused["message"]
-    assert _participant(h, writer).get("checkpoint") is None
+    assert h.read() == before
+    with h.service.store.transaction(write=False) as db:
+        assert db.execute("SELECT 1 FROM receipts WHERE operation_id=?", (request.operation_id,)).fetchone() is None
     # The reviewer, on the generation that consented, still checkpoints, and
     # the agreement waits for a writer checkpoint that cannot come.
     assert h.checkpoint(reviewer, agreement_id="agreement", checks=passed)["status"] == "ok"
     assert [a["state"] for a in h.read()["agreements"]] == ["checkpointed"]
+
+
+def test_a_relayed_checkpoint_needs_the_consent_of_the_child_it_is_recorded_for(h):
+    parent = h.register("parent")
+    child = h.register("child", parent=parent, scope=[resource()], communication_mode="parent_relay")
+    relay = {"subject_id": child["participant_id"], "expected_generation": child["generation"]}
+    proposal = h.apply(parent, h.proposal([parent, child]))["agreement"]
+    assert h.ack(parent, proposal)["status"] == "ok"
+    ack = {"kind": "acknowledge", "agreement_id": "agreement", "proposal_revision": 1,
+           "terms_digest": proposal["terms_digest"], "acceptance_mode": "parent_relay"}
+    assert h.apply(parent, ack, **relay)["agreement"]["state"] == "committed"
+    # The binding checked is the child's, the subject of the relayed call, not
+    # the relaying parent's.
+    checkpoint = {"kind": "checkpoint", "checkpoint_id": "cp", "release_ready": True, "agreement_id": "agreement",
+                  "checks": [{"name": "checks", "status": "passed"}]}
+    assert h.apply(parent, checkpoint, **relay)["status"] == "ok"
+    recovered = h.recover(parent, subject=child, reconciliation={"checkpoint_id": "cp", "inspected": True,
+                                                                 "summary": "dirty state inspected"})
+    assert recovered["status"] == "ok", recovered
+    relay["expected_generation"] = recovered["generation"]
+    request = h.request(parent, {**checkpoint, "checkpoint_id": "cp2"}, **relay)
+    before = h.read()
+    refused = h.service.apply(request, parent["identity"])
+    assert (refused.get("error"), refused.get("participant_id")) == ("stale_generation", child["participant_id"]), refused
+    assert h.read() == before
+    with h.service.store.transaction(write=False) as db:
+        assert db.execute("SELECT 1 FROM receipts WHERE operation_id=?", (request.operation_id,)).fetchone() is None
 
 
 def test_two_recovered_consenters_can_each_renew_their_consent(h):
