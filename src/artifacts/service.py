@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from src.daemon.workspaces import WorkspaceError, WorkspaceMismatch
-from src.schemas.artifacts import ArtifactManifest
+from src.schemas.artifacts import MAX_WORKSPACE_CHARS, ArtifactManifest
 from .store import ArtifactError, ArtifactStore
 
 SCHEMA = "agents-core/artifacts/1"
@@ -65,7 +65,7 @@ class ManifestReference(Request):
 class ManifestRead(ManifestReference):
     # The tool resolves the session's client with it (tools.resolve_service); the service reads
     # only that client. A reader takes it because a package names it in its calls (#1092).
-    workspace: str | None = Field(default=None, max_length=4096)
+    workspace: str | None = Field(default=None, max_length=MAX_WORKSPACE_CHARS)
 
 
 class Read(ManifestRead):

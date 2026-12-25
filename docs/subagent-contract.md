@@ -195,7 +195,9 @@ contract is no longer the node's current attempt. The result counts as recorded 
 `workmap_update` resolves it: over stdio against the client's MCP roots, so a session
 with several roots binds the map of the root it names, and over HTTP within the registered
 workspace, where a path outside it is refused with `workspace_mismatch` before anything is
-written.
+written. Since each `artifact_read` call the package prints names that `workspace`, it is
+checked first as the artifact readers check theirs: anything but text of at most 4096
+characters is refused with `workspace_invalid` before anything is resolved.
 
 ## Compact exchange
 

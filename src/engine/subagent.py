@@ -16,6 +16,7 @@ from src.engine.rules import get_rules
 from src.engine.subagent_text import render_assignment, render_result_format
 from src.engine.subagent_validation import (ContractError, bounded_object, canonical_json,
                                            contract_fingerprint, diagnostics, fingerprint)
+from src.schemas.artifacts import MAX_WORKSPACE_CHARS
 from src.schemas.subagent import (CONTEXT_BUDGET_REASON, Budgets, MAX_REQUEST_CHARS, PROTOCOL, RESULT_MODELS,
                                  ExecutionPlan, PreparationError, PreparationRequest, PreparedPackage,
                                  SelectionDecision, TaskContract, WorkerDescriptor)
@@ -229,19 +230,38 @@ def _assemble(request: PreparationRequest, task_id: str, body: str, rules: list[
     return context, contract, descriptor
 
 
+def checked_workspace(value) -> str | None:
+    """A workspace that each artifact_read call of a package may name, checked as a reader checks it.
+
+    A reader takes text of at most MAX_WORKSPACE_CHARS characters that encodes as UTF-8
+    (src/artifacts/service.py ManifestRead), so a package never prints a call its own reader
+    refuses (#1092). The value is read as resolve_client_context reads it: stripped, and blank is
+    none. Raises ContractError otherwise.
+    """
+    if value is None:
+        return None
+    try:
+        if type(value) is not str or len(value) > MAX_WORKSPACE_CHARS:
+            raise ValueError()
+        value.encode("utf-8")
+    except ValueError:  # UnicodeEncodeError included
+        raise ContractError("workspace_invalid", f"workspace must be text of at most {MAX_WORKSPACE_CHARS} "
+                                                 "characters.", "$.workspace") from None
+    return value.strip() or None
+
+
 def prepare_subagent(arguments: dict, *, workmap_root: str | None = None,
                      artifact_workspace: str | None = None) -> PreparedPackage | PreparationError:
     """All-or-nothing preparation with whole-component omissions; no global writes.
 
     ``artifact_workspace`` is the workspace argument the server resolved the manifest's
-    workspace with; every artifact_read call the package prints names it.
+    workspace with; every artifact_read call the package prints names it, and a value no reader
+    takes is refused (checked_workspace).
     """
     try:
         arguments = bounded_object(arguments, max_chars=MAX_REQUEST_CHARS)
         request = PreparationRequest.model_validate(arguments)
-        # Read as resolve_client_context reads the argument: stripped, and blank is none.
-        artifact_workspace = (artifact_workspace.strip() if isinstance(artifact_workspace, str)
-                              and artifact_workspace.strip() else None)
+        artifact_workspace = checked_workspace(artifact_workspace)
         workmap = None
         if request.workmap_node is not None:
             if workmap_root is None:

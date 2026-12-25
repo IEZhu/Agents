@@ -23,11 +23,13 @@ from src.daemon.app import create_app
 from src.daemon.workspaces import WorkspaceMismatch, WorkspaceRegistry
 from src.local_inference.config import OwnerConfig
 from src.local_inference.service import LocalInferenceService
+from src.schemas.artifacts import MAX_WORKSPACE_CHARS
 from src.schemas.subagent import PreparedPackage
 from src.workmap.store import WorkmapStore
 from tests.test_artifact_service import reference
 from tests.test_subagent import request, report, worker_tree, write_mdc
 from tests.test_subagent_artifacts import artifact_worker_tree  # noqa: F401  (fixture)
+from tests.test_subagent_artifacts import manifest as sealed_manifest
 from tests.test_workmap_binding import TASK, settle_map_code, two_roots  # noqa: F401  (fixture)
 
 TOKEN = "artifact-mcp-private-http-token" * 3
@@ -477,3 +479,20 @@ async def test_a_callers_manifest_over_stdio_is_read_in_the_root_named(artifact_
     [call] = printed_reads(receipt["context_path"])
     assert data(await tools.artifact_read(**call, ctx=ctx))["text"] == "caller input"
     assert call["workspace"] == str(second)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workspace", [7, True, "/" + "w" * MAX_WORKSPACE_CHARS])
+async def test_preparation_refuses_a_workspace_no_reader_takes_before_resolving_it(worker_tree, monkeypatch,
+                                                                                   workspace):
+    """#1092 review: the MCP dispatch keeps the argument as sent, and preparation checks it as the
+    readers check theirs before it finds a map, pins inputs or verifies a manifest."""
+    async def unexpected(*args, **kwargs):
+        pytest.fail("A workspace no reader takes reached resolution")
+    monkeypatch.setattr(server.workmap_binding, "prepare", unexpected)
+    monkeypatch.setattr(tools, "verify_preparation", unexpected)
+    for extra in ({}, {"workmap_node": "map-code"}, {"artifact_manifest": sealed_manifest(task_id=TASK)}):
+        content, structured = await server.mcp.call_tool("get_subagent_context", request(workspace=workspace, **extra))
+        assert json.loads(content[0].text) == structured
+        assert [(error["code"], error["path"]) for error in structured["errors"]] == [
+            ("workspace_invalid", "$.workspace")], (extra, structured)
