@@ -193,7 +193,9 @@ server-owned status is refused with `status_reserved`, `accepted` on a node that
 that holds a result, on one in a server status or on one that `verifies` others with
 `invalid_transition`, `done` without a reason or a valid `ref`, or a `ref` with any other
 status, with `invalid_request`, a `depends_on` cycle with `cycle`, a
-`depends_on` edge onto a goal or a `verifies` edge from a done node with `invalid_request`, and any write to a closed map with
+`depends_on` edge onto a goal or a `verifies` edge from a done node with `invalid_request`,
+`done` while the shared service's update has not committed with `update_in_progress` (see
+the rollout of `done` under Rollback), and any write to a closed map with
 `map_closed`. The parent sets level `V4` only together with `accepted` or `done`.
 
 **`workmap_view(task_id?, node?, since?, detail?, budget?, workspace?)`** renders text,
@@ -692,6 +694,14 @@ commit that marks a node done and, since the revisions no longer follow, every c
 it, so its view stops at the revision before. An older writer then loses commits: what it
 writes to that map, a worker's submission included, reuses a revision this version already
 holds, and this version skips it.
+
+The daemon's own update keeps to this rule. The new version serves from its probation on, but
+until the update commits, a failed probation or `recover` puts the previous version back over
+the same logs. So while the service's state directory holds `transaction.json` or
+`maintenance.json`, `workmap_update` refuses `done` with `update_in_progress`, and the parent
+marks the node done once the update has finished; every other write keeps the form the
+previous version reads. A downgrade, or a server of another checkout that runs an older
+version, is still the owner's to keep to the rule.
 
 ## Cost
 

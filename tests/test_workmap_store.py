@@ -1847,6 +1847,32 @@ def test_a_done_node_takes_no_package_until_it_is_planned_again(store):
     assert submit(store)["status"] == "validated"
 
 
+@pytest.mark.parametrize("marker", ["transaction.json", "maintenance.json"])
+def test_done_waits_until_the_shared_services_update_commits(store, service_state_dir, monkeypatch, marker):
+    """Until an update commits, a failed probation or recover puts the previous version back over these
+    logs (src/daemon/update.py), and a version before done cannot read a map that holds one."""
+    plan(store)
+    (service_state_dir / marker).write_text("{}")
+    for ops in ([DONE], [{"op": "update_node", "id": "map-code", "summary": "Merged"}, DONE]):
+        with pytest.raises(WorkmapError) as raised:
+            store.apply(TASK, ops)
+        assert raised.value.code == "update_in_progress" and str(raised.value).startswith(f"ops[{len(ops) - 1}]: ")
+    with pytest.raises(WorkmapError) as raised:  # nor does a new map open with a done node
+        store.apply("task-2", [{"op": "add_node", "id": "merged", "title": "Merged"}, {**DONE, "id": "merged"}])
+    assert raised.value.code == "update_in_progress" and store.load("task-2") is None
+    # Every other write keeps the form the previous version reads, so it is taken meanwhile.
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "blocked", "reason": "Merging"}])
+    assert (target(store)["status"], store.load(TASK).revision) == ("blocked", 6)
+    (service_state_dir / marker).unlink()
+    store.apply(TASK, [DONE])
+    assert target(store)["status"] == "done"
+    # Without AGENTS_SERVICE_DIR the process is no daemon, and no update runs beside a stdio server.
+    (service_state_dir / marker).write_text("{}")
+    monkeypatch.delenv("AGENTS_SERVICE_DIR")
+    store.apply(TASK, [{**DONE, "id": "write"}])
+    assert store.load(TASK).nodes["write"]["status"] == "done"
+
+
 DONE_EVENT = {"op": "update_node", "id": "a", "status": "done", "reason": "Merged", "ref": "a44964b1"}
 
 

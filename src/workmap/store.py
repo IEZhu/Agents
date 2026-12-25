@@ -65,6 +65,11 @@ REF = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*|[0-9a-f]{7,40}")
 # them, joined by dots, with a dot at the end allowed. An address in brackets is read by ipaddress.
 _LABEL = r"[^\W_](?:[\w-]*[^\W_])?"
 HOST = re.compile(rf"{_LABEL}(?:\.{_LABEL})*\.?")
+# The files the shared service's update keeps in its state directory until it commits
+# (src/daemon/update.py): written before the service stops, removed once the new version passed its
+# probation. That version serves meanwhile, and until the files go, a failed probation or recover
+# puts the previous version back over the same logs.
+UPDATE_FILES = ("maintenance.json", "transaction.json")
 # What a package's input may be: a settled node, or a disputed one, whose second verifier
 # needs the disputed result itself.
 INPUT_STATUSES = SETTLED + ("disputed",)
@@ -429,6 +434,24 @@ def _done_problem(workmap: WorkMap, node: dict) -> str | None:
     if node["status"] not in PARENT_STATUSES:
         return "a worker may still submit to the node: set it aside (blocked) first, once that worker stopped"
     return None
+
+
+def _refuse_done_during_update(where: str) -> None:
+    """Refuse done while the shared service's update has not committed (UPDATE_FILES).
+
+    A version before done cannot read a map that holds one: its fold stops at the revision before, and
+    what it writes to that map afterwards reuses revisions this version holds, so this version skips it
+    (docs/workmap-plan.md, "Rollout of done"). Every other write keeps the form that version reads. The
+    daemon names its state directory in AGENTS_SERVICE_DIR (src/daemon/bootstrap.py); no stdio server
+    of the installation serves beside an update, since one refuses to start while these files exist
+    (src/startup.py) and a running one holds the session lease the update takes exclusively."""
+    directory = os.environ.get("AGENTS_SERVICE_DIR")
+    if directory and any(os.path.lexists(os.path.join(directory, name)) for name in UPDATE_FILES):
+        raise WorkmapError("update_in_progress", f"{where}: the shared service is in an update that has not "
+                                                 "committed, and until it commits a failed update puts back a "
+                                                 "version that cannot read done; mark the node done once the "
+                                                 "update has finished (an interrupted one needs "
+                                                 "`python -m src.daemon recover`)")
 
 
 def _check_update(workmap: WorkMap, event: dict) -> None:
@@ -1233,6 +1256,8 @@ class WorkmapStore:
                 events.append({"op": "open", "by": "parent", "task_id": task_id, "rev": revision})
             for index, op in enumerate(ops):
                 event = _parent_event(draft, op, f"ops[{index}]")
+                if event.get("status") == "done":
+                    _refuse_done_during_update(f"ops[{index}]")
                 revision += 1
                 event["rev"] = revision
                 _apply_event(draft, event)

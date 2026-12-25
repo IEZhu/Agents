@@ -2928,7 +2928,8 @@ async def workmap_update(
 
     Returns JSON: {status: applied, task_id, revision, changed, workspace}. Errors: {status:
     error, code (invalid_request, unknown_node, status_reserved, invalid_transition, cycle,
-    revision_conflict, map_closed, key_collision, store_full, unsafe_store, workspace), error}.
+    revision_conflict, map_closed, key_collision, store_full, unsafe_store,
+    update_in_progress, workspace), error}.
     """
     debug_log("workmap_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
     return await _workmap_call("workmap_update", ctx, workspace, writing=True,

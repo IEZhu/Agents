@@ -178,3 +178,16 @@ async def test_done_through_the_tool_answers_as_any_update_and_its_description_f
     # stripped, so it is added back to hold an older interpreter to the same limit.
     stripped_indent = 4 * description.count("\n") if sys.version_info >= (3, 13) else 0
     assert len(description) + stripped_indent < 2_048
+
+
+@pytest.mark.asyncio
+async def test_done_during_the_services_update_is_refused_with_its_code(served, service_state_dir):
+    await server.workmap_update(task_id=TASK, ops=[{"op": "add_node", "id": "merged", "title": "Merged"}])
+    (service_state_dir / "transaction.json").write_text("{}")  # the update has not committed yet
+    done = {"op": "update_node", "id": "merged", "status": "done", "reason": "Merged by hand", "ref": "IEZhu/Agents#912"}
+    refused = json.loads(await server.workmap_update(task_id=TASK, ops=[done]))
+    assert (refused["status"], refused["code"]) == ("error", "update_in_progress")
+    assert "update_in_progress" in {tool.name: tool for tool in await server.mcp.list_tools()}[
+        "workmap_update"].description
+    (service_state_dir / "transaction.json").unlink()
+    assert json.loads(await server.workmap_update(task_id=TASK, ops=[done]))["status"] == "applied"
