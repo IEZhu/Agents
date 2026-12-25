@@ -14,7 +14,7 @@ from mcp.types import Implementation
 
 import src.server as server
 from src.cooperation.models import PROTOCOL
-from src.daemon.app import create_app
+from src.daemon.app import MAX_INFLIGHT, create_app
 from tests.test_cooperation_identity import checkouts
 from tests.test_cooperation_mailbox import RECENCY
 
@@ -53,6 +53,7 @@ def coordinator(monkeypatch):
             self.calls = []
             self.leases = []
             self.renewals = []
+            self.renewal_hook = None
             self.renewal = {"protocol": PROTOCOL, "status": "ok", "renewed": 1, "renew_after": 40, "live_for": 120}
             self.instances.append(self)
 
@@ -94,6 +95,8 @@ def coordinator(monkeypatch):
 
         def renew_lease(self, lease):
             self.renewals.append(lease)
+            if self.renewal_hook is not None:
+                self.renewal_hook()
             if isinstance(self.renewal, Exception):
                 raise self.renewal
             return self.renewal
@@ -310,6 +313,24 @@ async def test_the_lease_route_renews_through_the_coordinator(checkouts, coordin
             assert (renewed.status_code, renewed.json()) == (200, {"renewed": 1, "renew_after": 40, "live_for": 120})
             # A renewal is no client activity: an update waiting for an idle daemon is not held up.
             assert service.last_activity == idle_since and service.inflight == 0
+            # It is journal work all the same: a drain waits for it while it runs.
+            during = []
+            fake.renewal_hook = lambda: during.append(service.inflight)
+            await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+            fake.renewal_hook = None
+            assert (during, service.inflight, service.last_activity) == ([1], 0, idle_since)
+            # And it is not admitted while the daemon drains or has no room, so a drain
+            # that has finished never has a renewal still writing behind it.
+            fake.renewals.clear()
+            service.state = "draining"
+            draining = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+            assert (draining.status_code, draining.json()) == (503, {"error": "draining"})
+            service.state = "ready"
+            service.inflight = MAX_INFLIGHT
+            busy = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+            assert (busy.status_code, busy.json()) == (503, {"error": "busy"})
+            service.inflight = 0
+            assert fake.renewals == []
             for error, status in (("unauthorized_actor", 409), ("invalid_request", 409),
                                   ("busy", 503), ("store_unavailable", 503)):
                 fake.renewal = {"protocol": PROTOCOL, "status": "error", "error": error, "message": "private"}

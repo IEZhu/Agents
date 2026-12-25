@@ -446,8 +446,14 @@ class Service:
         calls came through that process. The bridge posts here on a timer while its
         client is alive, so a participant stays live while its model can make no call.
         The route takes the bearer token and is no MCP tool, so a model never reaches
-        it. It leaves the service's idle time alone, which an automatic update waits
-        for: a session that only renews does not keep the update away.
+        it.
+
+        A renewal writes to the journal, so it is admitted like the work of `/mcp`: only
+        while the service is ready, within `MAX_INFLIGHT`, and counted in `inflight`,
+        which a drain waits for. It leaves `last_activity` alone, which an automatic
+        update reads as the service's idle time, so a session that only renews does not
+        keep the update away; an update check that meets a renewal in flight waits for
+        its next interval, as it does for any request in flight.
 
         200 answers `{renewed, renew_after, live_for}`: how many participants were
         extended (0 while none of the live ones may be vouched for right now), the
@@ -455,24 +461,30 @@ class Service:
         with no further renewal. 409 says this process holds no live participant, and
         404 that this daemon runs no coordinator: the bridge stops until the next
         `cooperation_register` or `cooperation_apply` it forwards. 503 is a daemon that
-        is not ready or a busy journal, which the bridge retries for as long as the last
-        `live_for` it read leaves time.
+        is not ready, draining or busy, or a busy journal, which the bridge retries for
+        as long as the last `live_for` it read leaves time.
         """
+        if self.state != "ready":
+            return JSONResponse({"error": self.state}, 503)
         coordinator = self.cooperation
         if coordinator is None:
-            if self.state != "ready":
-                return JSONResponse({"error": self.state}, 503)
             return JSONResponse({"error": "store_unavailable"}, 404)
+        if self.inflight >= MAX_INFLIGHT:
+            return JSONResponse({"error": "busy"}, 503, headers={"Retry-After": "1"})
+        self.inflight += 1  # Admission occurs before the first await.
         try:
-            lease = (await request.json()).get("lease")
-        except (ValueError, AttributeError):
-            lease = None
-        try:
-            result = await asyncio.to_thread(coordinator.renew_lease, lease)
-        except Exception:
-            # As elsewhere, nothing from the private coordination store is logged.
-            logger.warning("Cooperation lease renewal failed")
-            return JSONResponse({"error": "store_unavailable"}, 503)
+            try:
+                lease = (await request.json()).get("lease")
+            except (ValueError, AttributeError):
+                lease = None
+            try:
+                result = await asyncio.to_thread(coordinator.renew_lease, lease)
+            except Exception:
+                # As elsewhere, nothing from the private coordination store is logged.
+                logger.warning("Cooperation lease renewal failed")
+                return JSONResponse({"error": "store_unavailable"}, 503)
+        finally:
+            self.inflight -= 1
         if result["status"] == "ok":
             return JSONResponse({key: result[key] for key in ("renewed", "renew_after", "live_for")})
         refused = result["error"] in ("unauthorized_actor", "invalid_request")
