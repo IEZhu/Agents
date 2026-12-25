@@ -52,9 +52,10 @@ test('stdio forwards concurrent IDs and notifications, suppresses callbacks, nev
 });
 
 // A fake daemon: /workspaces answers from `answer`, /mcp records each request's workspace header,
-// and /cooperation/lease records the lease key it is asked to renew and answers from `renewal`.
+// and /cooperation/lease records the lease key it is asked to renew and answers from `renewal`;
+// `closed` lists the renewals whose connection has closed.
 async function fakeDaemon(answer, onCall = undefined, renewal = () => [200, { renewed: 1, renew_after: 0.05 }]) {
-  const registrations = [], calls = [], renewals = [], order = [];
+  const registrations = [], calls = [], renewals = [], order = [], closed = [];
   const server = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
@@ -70,7 +71,9 @@ async function fakeDaemon(answer, onCall = undefined, renewal = () => [200, { re
     if (request.url === '/cooperation/lease') {
       renewals.push(message.lease);
       order.push('renewal');
-      const [status, reply] = await renewal(renewals.length);
+      const index = renewals.length;
+      response.on('close', () => closed.push(index));
+      const [status, reply] = await renewal(index);
       response.writeHead(status, { 'content-type': 'application/json' });
       response.end(JSON.stringify(reply));
       return;
@@ -85,7 +88,7 @@ async function fakeDaemon(answer, onCall = undefined, renewal = () => [200, { re
     response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }));
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  return { server, registrations, calls, renewals, order, url: `http://127.0.0.1:${server.address().port}/mcp` };
+  return { server, registrations, calls, renewals, order, closed, url: `http://127.0.0.1:${server.address().port}/mcp` };
 }
 
 // A client that declares roots and answers roots/list; nested message arrays run concurrently,
@@ -260,6 +263,20 @@ test('an answer that crosses a cooperation call cannot shorten what that call ga
     cooperation(2, 'cooperation_apply'), async () => cross(),
     // Well past the 0.3 seconds that answer named, the renewals still go on.
     async () => assert.ok(await renewed(daemon, 12), JSON.stringify(daemon.order)),
+  ], {}, undefined, {});
+});
+
+test('a renewal answer the bridge does not read frees its connection', async () => {
+  // Far more than any socket buffers: unread, this answer would hold its connection until exit.
+  const daemon = await fakeDaemon(unbound, undefined, count => count === 1
+    ? [200, { renewed: 1, renew_after: 0.05, live_for: 0.2 }] : [503, { error: 'x'.repeat(32 * 1024 * 1024) }]);
+  await session(daemon, {}, [
+    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 2)),
+    async () => {
+      const deadline = Date.now() + 5_000;
+      while (!daemon.closed.includes(2) && Date.now() < deadline) await pause(20);
+      assert.ok(daemon.closed.includes(2), JSON.stringify(daemon.closed));
+    },
   ], {}, undefined, {});
 });
 

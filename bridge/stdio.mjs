@@ -109,6 +109,8 @@ async function renew(interval) {
         // such a call cannot speak for what that call may have bound.
         leaseUntil = seen === armed ? until : Math.max(leaseUntil, until);
       }
+    } else {
+      await response.body?.cancel().catch(() => {}); // free the connection: nothing in it is read
     }
   } catch {
     status = 0;
