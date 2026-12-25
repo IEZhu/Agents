@@ -2024,6 +2024,7 @@ def test_a_relayed_checkpoint_needs_the_consent_of_the_child_it_is_recorded_for(
     before = h.read()
     refused = h.service.apply(request, parent["identity"])
     assert (refused.get("error"), refused.get("participant_id")) == ("stale_generation", child["participant_id"]), refused
+    assert "consent behind" in refused["message"]
     assert h.read() == before
     with h.service.store.transaction(write=False) as db:
         assert db.execute("SELECT 1 FROM receipts WHERE operation_id=?", (request.operation_id,)).fetchone() is None

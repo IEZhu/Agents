@@ -1078,8 +1078,9 @@ class CooperationService:
           recovery leaves earlier consent behind. Among acknowledgements only
           the final one reaches it: a renewal by a party that has already
           consented never completes the set. A checkpoint that names an
-          agreement checks its caller's own binding at this stage
-          (``_checkpoint``), because the parties' checkpoints complete it.
+          agreement checks at this stage the binding of the participant it
+          is recorded for, the child for a relayed call (``_checkpoint``),
+          because the parties' checkpoints complete it.
         - ``execute``: the same, and every party is live.
 
         Only execution needs the other participants live. Consent is each
@@ -1402,8 +1403,8 @@ class CooperationService:
             if agreement["state"] not in ("active", "checkpointed", "committed"):
                 raise CooperationError("scope_denied")
             # A checkpoint toward an agreement counts toward its completion, so
-            # it needs the consent of the execution that records it, as acquire
-            # and handoff do: a recovery leaves earlier consent behind, and a
+            # it needs the consent of the participant it is recorded for (the
+            # child, for a relayed call), as acquire and handoff do: a recovery leaves earlier consent behind, and a
             # committed agreement refuses a revision, so the new generation
             # works under a fresh agreement instead of completing this one.
             binding = next((b for b in agreement["task_bindings"] if b["participant_id"] == subject["participant_id"]), None)
