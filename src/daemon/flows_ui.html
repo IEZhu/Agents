@@ -6569,10 +6569,10 @@ function workmapReadyVerifiers(item, index) {
 }
 
 // Who acts on a node, derived (the map records no actor): "you" for a decision or question that is
-// ready, or a critical node below V3 with no live verifier; "checking" for a node below its need or
-// disputed while a verifier checks the result it holds, so nobody acts until it returns; "orchestrator"
-// for any other node that needs action (a verifier ready to start is its step). Nobody on a closed map:
-// the store takes no package, result or change there.
+// ready, or a critical node below V3 without a live verifier or marked done, which no verifier checks;
+// "checking" for a node below its need or disputed while a verifier checks the result it holds, so
+// nobody acts until it returns; "orchestrator" for any other node that needs action (a verifier ready
+// to start is its step). Nobody on a closed map: the store takes no package, result or change there.
 function workmapWho(item, index, closed = false) {
   if (closed) return null;
   if ((item.kind === "decision" || item.kind === "question") && item.ready) return "you";
@@ -6580,7 +6580,7 @@ function workmapWho(item, index, closed = false) {
   if (wmBelow(item) || item.status === "disputed") {
     if (workmapCheckers(item, index).length) return "checking";
     const verifiers = index.sources(item.id, "verifies").map((id) => index.byId.get(id));
-    if (wmBelow(item) && item.risk === "critical" && !verifiers.some(wmLive)) return "you";
+    if (wmBelow(item) && item.risk === "critical" && (item.status === "done" || !verifiers.some(wmLive))) return "you";
   }
   return "orchestrator";
 }
@@ -6615,7 +6615,8 @@ function workmapReason(item, view, brief = false) {
   if (item.invalid) parts.push(wmInvalid(item.invalid) + " submissions" + (item.invalid_codes.length ? ` (${item.invalid_codes.join(", ")})` : ""));
   if (wmBelow(item) || item.status === "disputed") {
     const checking = workmapCheckers(item, index), ready = workmapReadyVerifiers(item, index);
-    const older = index.sources(item.id, "verifies").filter((id) => index.byId.get(id).status === "prepared" && !checking.includes(id));
+    // A done node holds no result, so a verifier running beside it checks none of its results.
+    const older = item.status === "done" ? [] : index.sources(item.id, "verifies").filter((id) => index.byId.get(id).status === "prepared" && !checking.includes(id));
     let text = wmBelow(item) ? `${item.level} of ${item.needs} needed` : "";
     const join = (words) => { text += (text ? (checking.length ? ", " : ": ") : "") + words; };
     if (checking.length) join("checked by " + wmIds(checking));

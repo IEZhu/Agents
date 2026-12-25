@@ -2316,6 +2316,13 @@ def test_a_node_done_outside_the_map_says_so_and_who_acts_on_it(workmap_layout):
     assert done["next"] == ("Who acts: you: a critical node done outside the map settles only when it is marked done "
                             "again with the owner's V4.")
     assert done["reason"] == "V0 of V3 needed: done again with your V4"
+    # Review of #1077: a verifier of a done node is never ready and gives it no verdict, so neither a planned
+    # one nor one running on an older result sends it to the orchestrator or names that result.
+    assert done["verifiers"] == [["you", "V0 of V3 needed: done again with your V4"]] * 2
+    # Needing V3 for its complexity, not its risk: the orchestrator's step, with the owner's V4.
+    assert done["high"] == ["orchestrator", "V0 of V3 needed: done again with your V4",
+                            "Who acts: the orchestrator: mark it done again with the owner's V4, or set it back to "
+                            "planned for a new attempt."]
     assert done["settles"] == [" Done outside the map, which settles a routine node at any level.",
                                " Done outside the map, which settles a load-bearing node at any level.", "", "",
                                " Accepted, which settles a routine node at any level."]

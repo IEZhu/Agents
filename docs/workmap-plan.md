@@ -560,12 +560,12 @@ model tokens; the page calls no model.
   only by **Show full result** and shown as text, never as markup, in a dialog a room can
   read, whose scroll a live update leaves alone.
 - **Who acts and verdicts.** The page derives who acts: you for a ready decision or
-  question, or a critical node below V3 without a live verifier; nobody while a verifier
-  that was given the result the node holds runs on it; the orchestrator otherwise, and a
-  verifier that is ready to start is its step. A verdict is the one the store recorded
-  for the verifier's current attempt (`verdicts` in the map route): the page never
-  derives one from findings. On a closed map nobody acts: the summary lists what was
-  left unfinished, and no card is ready or running.
+  question, or a critical node below V3 without a live verifier or marked done, which no
+  verifier checks; nobody while a verifier that was given the result the node holds runs
+  on it; the orchestrator otherwise, and a verifier that is ready to start is its step.
+  A verdict is the one the store recorded for the verifier's current attempt (`verdicts`
+  in the map route): the page never derives one from findings. On a closed map nobody
+  acts: the summary lists what was left unfinished, and no card is ready or running.
 - **Present** hides the page header, the slots, the ids and the map select and refits the
   graph into the room they leave, for a projector, but never below a readable zoom: 110 %
   on a viewport 1920 pixels wide, scaled with the width and never under the automatic

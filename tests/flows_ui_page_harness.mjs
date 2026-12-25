@@ -3870,7 +3870,14 @@ if (scenario === "workmap_layout") {
     ref: "IEZhu/Agents#912", settled: true, attention: false, result_sha256: null, result_status: null, inputs: {},
     since: null };
   const doneBelow = { ...doneNode, risk: "critical", needs: "V3", settled: false, attention: true };
+  // Needing V3 for the complexity it was once prepared with, not for its risk.
+  const doneHigh = { ...doneNode, complexity: "high", needs: "V3", settled: false, attention: true };
   out.done = { state: context.workmapStateSentence(alone(doneNode), doneNode),
+    // No verifier checks a done node: a planned one, never ready, or one running on an older result changes
+    // neither who acts nor why.
+    verifiers: [{ ...running, status: "planned", ready: false, inputs: {} }, running].map((verifier) => scene(doneBelow, verifier)),
+    high: [alone(doneHigh).who.get("t") || null, context.workmapReason(doneHigh, alone(doneHigh)),
+      context.workmapNextSentence(alone(doneHigh), doneHigh)],
     below: context.workmapStateSentence(alone(doneBelow), doneBelow),
     who: alone(doneBelow).who.get("t") || null, next: context.workmapNextSentence(alone(doneBelow), doneBelow),
     reason: context.workmapReason(doneBelow, alone(doneBelow)), word: context.workmapStatusWord(doneNode, { closed: false }),
