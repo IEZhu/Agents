@@ -1107,14 +1107,19 @@ def fail_the_first_barrier_removal(monkeypatch, directory, error):
 
 
 @pytest.mark.parametrize("failure", ["error", "crash"])
+@pytest.mark.parametrize("was_running", [True, False], ids=["running", "stopped"])
 def test_an_update_interrupted_in_its_cleanup_after_the_commit_is_kept_and_recover_finishes_it(installation,
-                                                                                                monkeypatch, failure):
+                                                                                                monkeypatch, failure,
+                                                                                                was_running):
     """Review of #1077: with the journal removed last, an error or a killed controller inside the cleanup after the
     journal said committed left it behind, and the update's own error handler, then recover, rolled the verified
     update back. The cleanup runs outside the rollback now, the journal names the verified commit, and recover
-    finishes a committed journal: it verifies the service at that commit and removes the files."""
+    finishes a committed journal: it verifies the service at that commit, which the update leaves running even when
+    it found it stopped, and removes the files."""
     from src.daemon import update
     controller, root, old, target = installation
+    if not was_running:  # as the update reads it; the build itself asserts a serving service
+        monkeypatch.setattr(controller, "status", lambda: {"state": "stopped"})
     phases = fail_the_first_barrier_removal(monkeypatch, controller.directory,
                                             KeyboardInterrupt() if failure == "crash" else PermissionError("in use"))
     rollback = update.rollback
@@ -1136,12 +1141,15 @@ def test_an_update_interrupted_in_its_cleanup_after_the_commit_is_kept_and_recov
     assert controller.running and controller.probes == 2 and controller.stops == 2
     assert not any((controller.directory / name).exists() for name in MARKERS)
     assert_service_safe(controller.directory)
-    assert (journal["phase"], journal["committed_sha"], journal["old_sha"]) == ("committed", target, old)
+    assert (journal["phase"], journal["committed_sha"], journal["old_sha"], journal["was_running"]) == \
+        ("committed", target, old, was_running)
 
 
-def test_a_failed_cleanup_after_a_refused_activation_keeps_the_local_edit(installation, monkeypatch):
+@pytest.mark.parametrize("identity", [True, False], ids=["commit", "legacy health"])
+def test_a_failed_cleanup_after_a_refused_activation_keeps_the_local_edit(installation, monkeypatch, identity):
     """Review of #1077: an activation that refuses a dirty tree still commits the unchanged runtime, and a failure in
-    that commit's cleanup rolled it back with git reset --hard, which destroyed the uncommitted edit."""
+    that commit's cleanup rolled it back with git reset --hard, which destroyed the uncommitted edit. recover
+    finishes it and, as the update did for its unchanged code, accepts a health that names no commit."""
     controller, root, old, target = installation
     checks = []
 
@@ -1155,23 +1163,34 @@ def test_a_failed_cleanup_after_a_refused_activation_keeps_the_local_edit(instal
     assert phases == ["committed"]
     assert (root / "README.md").read_text() == "local edit" and git(root, "rev-parse", "HEAD") == old
     assert read_json(controller.directory / "transaction.json")["committed_sha"] == old
+    if not identity:  # a runtime from before commit health
+        controller.wait_ready = lambda: {"state": "ready", "pid": 123}
 
     result = recover(controller)
     assert (root / "README.md").read_text() == "local edit" and git(root, "rev-parse", "HEAD") == old
-    assert result["state"] == "recovered_committed" and result["health"]["agents_core_commit"] == old
+    assert result["state"] == "recovered_committed" and result["health"]["commit_verified"] is identity
+    assert result["health"].get("agents_core_commit") == (old if identity else None)
     assert not any((controller.directory / name).exists() for name in MARKERS)
 
 
-def test_a_committed_journal_stays_committed_when_the_probation_of_recover_fails(installation, monkeypatch):
+@pytest.mark.parametrize("failure", ["warmup", "no identity"])
+def test_a_committed_journal_stays_committed_when_the_probation_of_recover_fails(installation, monkeypatch,
+                                                                                 failure):
     """A recover whose probation fails stops the service and keeps the journal committed, so the next recover
-    finishes the update instead of rolling it back."""
+    finishes the update instead of rolling it back. A service that names no commit fails it, as it would have failed
+    the update's own probation: a candidate without identity never counts as the applied update."""
     controller, root, old, target = installation
     fail_the_first_barrier_removal(monkeypatch, controller.directory, KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
         offline_update(controller)
-    controller.fail_ready = 1
-    with pytest.raises(RuntimeError, match="warmup"):
+    wait_ready = controller.wait_ready
+    if failure == "warmup":
+        controller.fail_ready = 1
+    else:
+        controller.wait_ready = lambda: {"state": "ready", "pid": 123}
+    with pytest.raises(RuntimeError, match="warmup" if failure == "warmup" else "source commit unknown"):
         recover(controller)
+    controller.wait_ready = wait_ready
     assert not controller.running
     assert read_json(controller.directory / "transaction.json")["phase"] == "committed"
     with pytest.raises(RuntimeError, match="maintenance"):
@@ -1179,6 +1198,29 @@ def test_a_committed_journal_stays_committed_when_the_probation_of_recover_fails
 
     assert recover(controller)["state"] == "recovered_committed"
     assert git(root, "rev-parse", "HEAD") == target and controller.running
+    assert not any((controller.directory / name).exists() for name in MARKERS)
+
+
+def test_an_update_whose_committed_write_fails_is_left_to_recover(installation, monkeypatch):
+    """The rollback handler does not cover the committed write either: one that raised may have landed, so only the
+    journal on disk says which way recover goes, and the tree allows both. One that did not land leaves the journal
+    at probation, which recover rolls back."""
+    from src.daemon import update
+    controller, root, old, target = installation
+    write = update.write_json
+
+    def refuse_the_commit(path, value):
+        if Path(path).name == "transaction.json" and value.get("phase") == "committed":
+            raise OSError("disk full")
+        return write(path, value)
+    monkeypatch.setattr(update, "write_json", refuse_the_commit)
+    with pytest.raises(OSError, match="disk full"):
+        offline_update(controller)
+    monkeypatch.setattr(update, "write_json", write)
+    assert git(root, "rev-parse", "HEAD") == target and controller.running  # the controller undid nothing
+    assert read_json(controller.directory / "transaction.json")["phase"] == "probation"
+    assert recover(controller)["state"] == "rolled_back"
+    assert git(root, "rev-parse", "HEAD") == old
     assert not any((controller.directory / name).exists() for name in MARKERS)
 
 

@@ -102,6 +102,32 @@ def test_a_rotation_interrupted_in_its_cleanup_after_the_commit_keeps_the_new_to
     assert phases == ["committed"]  # the cleanup failed after the journal said committed
 
 
+def test_a_rotation_whose_committed_write_fails_is_left_to_recover(installation, monkeypatch):
+    """As for an update, the restore handler does not cover the committed write: recover goes the way the journal on
+    disk says, and restores a rotation whose committed write did not land."""
+    from src.daemon import update
+    from src.daemon.update import recover
+    controller, _, _, _ = installation
+    old = "old-private-token-" * 4
+    write_json(controller.directory / "service.json", controller.config)
+    atomic_private(controller.directory / "token", old + "\n")
+    write = update.write_json
+
+    def refuse_the_commit(path, value):
+        if Path(path).name == "transaction.json" and value.get("phase") == "committed":
+            raise OSError("disk full")
+        return write(path, value)
+    monkeypatch.setattr(update, "write_json", refuse_the_commit)
+    with pytest.raises(OSError, match="disk full"):
+        rotate_token(controller)
+    monkeypatch.setattr(update, "write_json", write)
+    assert (controller.directory / "token").read_text().strip() != old and controller.running
+    assert recover(controller) == {"state": "token_rotation_rolled_back"}
+    assert (controller.directory / "token").read_text().strip() == old and controller.running
+    assert not any((controller.directory / name).exists()
+                   for name in ("transaction.json", "maintenance.json", "probation.json"))
+
+
 def test_repeated_rotation_updates_token_and_managed_client(installation, tmp_path):
     controller, _, _, _ = installation
     old = "old-private-token-" * 4
