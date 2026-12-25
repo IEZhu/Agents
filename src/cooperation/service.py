@@ -1399,6 +1399,13 @@ class CooperationService:
                 raise CooperationError("unauthorized_actor")
             if agreement["state"] not in ("active", "checkpointed", "committed"):
                 raise CooperationError("scope_denied")
+            # A checkpoint toward an agreement counts toward its completion, so
+            # it needs the consent of the execution that records it, as acquire
+            # and handoff do: a recovery leaves earlier consent behind, and a
+            # committed agreement refuses a revision, so the new generation
+            # works under a fresh agreement instead of completing this one.
+            binding = next(b for b in agreement["task_bindings"] if b["participant_id"] == subject["participant_id"])
+            self._check_bindings(db, subject, agreement, {subject["participant_id"]: binding}, "commit")
             agreement.update(state="checkpointed", revision=revision)
             self._save_agreement(db, repo, agreement)
         return {"checkpoint_id": action["checkpoint_id"]}

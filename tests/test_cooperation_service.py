@@ -1969,6 +1969,34 @@ def test_a_party_that_recovers_after_the_commit_cannot_execute_on_its_old_consen
     assert (refused.get("error"), refused.get("participant_id")) == ("stale_generation", writer["participant_id"]), refused
 
 
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_party_that_recovers_after_the_commit_cannot_complete_the_agreement_on_its_old_consent(h, restart):
+    # An agreement with no claims and no artifact contracts completes on the
+    # parties' release-ready checkpoints alone, so a checkpoint is the one way
+    # the new generation could use the consent its stopped execution gave.
+    writer, reviewer = h.register("writer"), h.register("reviewer")
+    proposed = h.apply(writer, h.proposal([writer, reviewer]))["agreement"]
+    assert h.ack(writer, proposed)["status"] == "ok"
+    assert h.ack(reviewer, proposed)["agreement"]["state"] == "committed"
+    if restart:
+        # Both parties confirm themselves in the new epoch first, so the
+        # recover is an ordinary one of the current epoch and suspends nothing.
+        _restart(h, down=600)
+        for party in (writer, reviewer):
+            assert h.apply(party, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.recover(writer)["status"] == "ok"
+    assert [a["state"] for a in h.read()["agreements"]] == ["committed"]
+    passed = [{"name": "checks", "status": "passed"}]
+    refused = h.checkpoint(writer, agreement_id="agreement", checks=passed)
+    assert (refused.get("error"), refused.get("participant_id")) == ("stale_generation", writer["participant_id"]), refused
+    assert "consent behind" in refused["message"]
+    assert _participant(h, writer).get("checkpoint") is None
+    # The reviewer, on the generation that consented, still checkpoints, and
+    # the agreement waits for a writer checkpoint that cannot come.
+    assert h.checkpoint(reviewer, agreement_id="agreement", checks=passed)["status"] == "ok"
+    assert [a["state"] for a in h.read()["agreements"]] == ["checkpointed"]
+
+
 def test_two_recovered_consenters_can_each_renew_their_consent(h):
     # Renewing consent never waits on another party's recovery; only the final
     # acknowledgement needs every earlier consent current.
