@@ -792,7 +792,7 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert "for the tally's check of that role's ballot, leaves that role out of the vote" in flat
     assert ("the replacement merges and tally depend on only the nodes of the roles that remain and, "
             "beside the brief or the timeline, pin only those, so no `depends_on` edge reaches") in flat
-    assert "a role, merge or tally result whose record shows a `not run` check" in flat
+    assert "or a `not run` check, to match each to its mark" in flat
     assert "marks the reports stale in the same call" in flat
     # An independent review of 3c41f96: no depends_on edge marks a verifier stale, so a redo sets the
     # replaced timeline's open verifiers aside, at once and after a context loss; a kept chaos node
@@ -867,11 +867,11 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     # log before the next package, and after a context loss the bounds count from those lines.
     packages = flat.split("**Every package**", 1)[1].split("## Stages", 1)[0]
     assert "A new attempt clears the last one's checks from the node's record" in packages
-    assert ("So before you prepare a node again because a check failed, was left unrun without its mark, or "
-            "is missing or repeated, append one more line to that log") in packages
+    assert ("So when a result holds a check that failed, was left unrun without its mark, or is missing or "
+            "repeated, append one more line to that log before you prepare any node again") in packages
     assert "That line records no launch, though the attempt it names ran." in packages
-    assert ("After a context loss, take each bound's count from these lines, a merge's or the tally's line "
-            "counting for the role it names too") in packages
+    assert ("After a context loss, take each bound's count from these lines, and from a node's own result while "
+            "no line names its current attempt") in packages
     # The same review: a ballot the user leaves out is set aside in one call, and stays aside through a
     # timeline without hot spots, both when the ballots are blocked and when they are replaced.
     assert ("A ballot that a `mark-<n>` already set aside is not blocked again: it keeps the mark as its "
@@ -889,6 +889,20 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert "before stage 8 or the report uses the timeline at all, its hot spot count included" in verify
     assert "before launching a ballot" not in flat
     assert "(none when the user already accepted the replacement at V4, as stage 7 says)" in item2
+    # The same review: a record names no failed check, so the parent reads a result whose summary does not
+    # name its failed check, the tally names a rejected ballot's rule, and each shortfall is logged once, for
+    # the node whose own result fell short, and counted only for the live nodes of its own stage.
+    assert ("a role, merge or tally result whose record shows a `failed` check its summary does not name, to "
+            "name it in the log and the next package") in rules
+    assert "Its summary names each rejected ballot as `<slug>: <rule>`, shortest first" in stage8
+    assert "or by its role alone for a tally check left unrun, missing or repeated" in packages
+    assert ("Write one line per node and attempt, for the node whose own result fell short: when a merge or the "
+            "tally fails a role's check, the line names the merge or the tally, not the role.") in packages
+    assert ("Count only the lines and result of the node at hand and, for a role, of its stage's merge or tally, "
+            "none of them set aside: a superseded node or one of another stage keeps its own count.") in packages
+    assert ("A role's count also takes each failed check of that merge or tally on one of the role's rules, "
+            "`preserved` aside; every other check of a merge or the tally counts for that node alone.") in packages
+    assert "the missing or repeated checks in `context`" in stage4
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
     assert ("a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that "

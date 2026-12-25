@@ -106,16 +106,23 @@ report is: the node, the attempt and what the worker is for. That log, and for a
 unlogged attempt a result on its node, give the workers that ran, after a context loss
 too, not the numbers. A new attempt clears the last one's checks from the node's record,
 and an attempt number does not say which checks fell short, which is what the bounds in
-[Stages](#stages) count. So before you prepare a node again because a check failed, was
-left unrun without its mark, or is missing or repeated, append one more line to that log:
-the node, the attempt that fell short and each such check as `<slug>: <rule>`, with how it
-fell short. That line records no launch, though the attempt it names ran. After a context
-loss, take each bound's count from these lines, a merge's or the tally's line counting for
-the role it names too, and from the node's own result while no line names its current
-attempt. Role and research workers report their own rule checks as checks of their result,
-so a passing result reaches V2 and settles without the parent's acceptance. A `generic`
-result holds at most 50 `items` of at most 4000 characters, so the packages of the merges
-and the timeline say that an item carries several stickies or events and never splits one.
+[Stages](#stages) count. So when a result holds a check that failed, was left unrun
+without its mark, or is missing or repeated, append one more line to that log before you
+prepare any node again because of it: the result's node, its attempt and each such check
+as `<slug>: <rule>`, or by its role alone for a tally check left unrun, missing or
+repeated, with how it fell short. Write one line per node and attempt, for the node whose
+own result fell short: when a merge or the tally fails a role's check, the line names the
+merge or the tally, not the role. That line records no launch, though the attempt it
+names ran. After a context loss, take each bound's count from these lines, and from a
+node's own result while no line names its current attempt. Count only the lines and
+result of the node at hand and, for a role, of its stage's merge or tally, none of them
+set aside: a superseded node or one of another stage keeps its own count. A role's count
+also takes each failed check of that merge or tally on one of the role's rules,
+`preserved` aside; every other check of a merge or the tally counts for that node alone.
+Role and research workers report their own rule checks as checks of their result, so a
+passing result reaches V2 and settles without the parent's acceptance. A `generic` result
+holds at most 50 `items` of at most 4000 characters, so the packages of the merges and the
+timeline say that an item carries several stickies or events and never splits one.
 
 ## Stages
 
@@ -232,9 +239,9 @@ Each stage names its goal, input, output and redo condition. A redo follows
   check for each role whose result it pins and each rule its package lists, `preserved`
   included; for the tally, exactly one for each ballot it pins and one `not_run` citing
   its mark for each role a mark leaves out of the vote. A check missing or repeated counts
-  as an unrun check without its mark: prepare the node again as for one, the missing
-  checks in `context`, under the same bound. A `not_run` check of the set is matched to
-  its mark as above.
+  as an unrun check without its mark: prepare the node again as for one, the missing or
+  repeated checks in `context`, under the same bound. A `not_run` check of the set is
+  matched to its mark as above.
 - **When it passes,** accept the round's nodes.
 - **Redo:** a role's result changes, or the brief or a report a role pinned is replaced.
 
@@ -330,7 +337,8 @@ Each stage names its goal, input, output and redo condition. A redo follows
 - **Tally:** `tally` pins the timeline and every ballot, checks each ballot in one check
   named by its role, rejects a ballot that breaks a rule as a failed check and leaves it
   out of the count, and counts the votes of each hot spot with the roles that cast them
-  and the sentence of each counted vote. Its summary names each rejected ballot.
+  and the sentence of each counted vote. Its summary names each rejected ballot as
+  `<slug>: <rule>`, shortest first, as a merge's does.
 - **On a rejected ballot,** prepare that role's `vote-<role>` again as in stage 4, with
   the rule it broke, then `tally` again, keeping its complexity; the bound of stage 4
   applies to a ballot too. When the user leaves that role out of the vote, record it as a
@@ -427,8 +435,9 @@ attempt that stage 4 describes.
   and the tally for the report, the timeline also for its hot spot count when its summary
   does not give one, the timeline's verifier, each merge and the tally before their use,
   to match their checks to the checks they owe, a role, merge or tally result whose record
-  shows a `not run` check, to match each to its mark, and a merged round for any other
-  reason only when you state it. Everything else stays on the map.
+  shows a `failed` check its summary does not name, to name it in the log and the next
+  package, or a `not run` check, to match each to its mark, and a merged round for any
+  other reason only when you state it. Everything else stays on the map.
 
 ## Report
 
