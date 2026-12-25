@@ -150,7 +150,7 @@ WRITE_DEADLINE = 60.0
 PUSH_DEADLINE = 120.0
 MAX_OUTGOING_BYTES = 4_000_000  # diff and commit messages of one push, at most what the scan takes
 MAX_THREAD_PAGES = 5
-MAX_THREAD_COMMENTS = 100  # the comments of one thread the check reads; a longer thread refuses it
+MAX_THREAD_COMMENTS = 100  # the comments of one thread the check reads; a longer one that could gate refuses it
 TITLE_MAX = 256
 COMMENT_ID_MAX = 2 ** 53  # GitHub's numeric IDs exceed the socket's default integer range
 
