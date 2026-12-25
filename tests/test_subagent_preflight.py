@@ -709,6 +709,13 @@ def test_a_listed_path_that_holds_another_checkout_now_is_not_inspected(worker_t
     assert not [command for command in queried if "-C" in command]
 
 
+# Windows folds a parent component before it follows a symlink (ntpath.realpath, as the system's own path
+# parsing does), so there a symlink followed by ".." leads where the normalized spelling does (CR #1056).
+POSIX_TRAVERSAL = pytest.mark.skipif(os.name != "posix", reason="a symlink and a parent component part ways on "
+                                     "POSIX only")
+
+
+@POSIX_TRAVERSAL
 @pytest.mark.parametrize("workspace,listed", [("main", "main"), ("on_feature", "main"), ("main", "on_default")],
                          ids=["the-workspace", "the-main-checkout", "a-linked-worktree"])
 def test_a_symlink_and_a_parent_component_never_lead_the_inspection_into_another_repository(
@@ -724,7 +731,7 @@ def test_a_symlink_and_a_parent_component_never_lead_the_inspection_into_another
     try:
         (checkout / "jump").symlink_to(other / "child", target_is_directory=True)
     except OSError:
-        pytest.skip("no symlinks without the privilege on Windows")
+        pytest.skip("this file system holds no symlinks")
     traversing = os.path.join(str(checkout), "jump", "..")
     real = os.path.realpath
     assert real(traversing) == real(other)  # where the system's own traversal of the brief's path leads
@@ -739,6 +746,7 @@ def test_a_symlink_and_a_parent_component_never_lead_the_inspection_into_another
     assert found(response) == [("$.scope[0]", "worktree_base_mismatch")]
 
 
+@POSIX_TRAVERSAL
 def test_the_checkouts_are_those_of_the_repository_git_uses_in_the_workspace(worker_tree, trees, tmp_path,
                                                                             monkeypatch):
     """The main checkout is the directory above the common directory as normalized, and a symlink in the
@@ -752,7 +760,7 @@ def test_the_checkouts_are_those_of_the_repository_git_uses_in_the_workspace(wor
     try:
         (decoy / ".git" / "sub").symlink_to(trees.main / ".git" / "worktrees", target_is_directory=True)
     except OSError:
-        pytest.skip("no symlinks without the privilege on Windows")
+        pytest.skip("this file system holds no symlinks")
     # The workspace names its own entry through the symlink: <decoy>/.git/sub/on-feature, whose commondir
     # ../.. normalizes to <decoy>/.git while the system arrives at the .git of trees.
     entry = Path((trees.on_feature / ".git").read_text(encoding="utf-8").split(":", 1)[1].strip())
