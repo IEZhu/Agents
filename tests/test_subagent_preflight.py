@@ -1224,6 +1224,31 @@ async def test_over_stdio_only_the_clients_own_mcp_roots_authorize(worker_tree, 
     assert asked == [trees.on_feature, trees.on_feature, trees.on_default]
 
 
+
+@pytest.mark.asyncio
+async def test_a_unc_or_device_mcp_root_never_reaches_the_resolution(worker_tree, trees, monkeypatch):
+    """A stdio client's UNC or device MCP root is dropped from its answer before the resolution reads it,
+    so nothing looks it up (on Windows that contacts another machine), while its local root still
+    authorizes the inspection there (CR #1056)."""
+    for name in ("AGENTS_CLIENT_REPO_ROOT", "CLAUDE_PROJECT_DIR", "AGENTS_TRANSPORT"):
+        monkeypatch.delenv(name, raising=False)
+    engine_config._reset_client_repo_root_cache()
+    remote = ("file:////server/share/repo", "file:////?/C:/repo", "file:////./C:/repo")
+
+    async def list_roots():
+        return SimpleNamespace(roots=[*(SimpleNamespace(uri=uri) for uri in remote),
+                                      SimpleNamespace(uri=trees.on_default.as_uri())])
+
+    ctx = SimpleNamespace(session=SimpleNamespace(check_client_capability=lambda capability: True,
+                                                  list_roots=list_roots))
+    touched = spy_on_lookups(monkeypatch)
+    try:
+        answer = await answered(ctx, trees.on_default)
+    finally:
+        engine_config._reset_client_repo_root_cache()
+    assert [path for path in touched if subagent_preflight.is_remote(path)] == []
+    assert [error["code"] for error in answer["errors"]] == ["worktree_base_mismatch"]
+
 # --- the codes are documented ---------------------------------------------------------------------
 
 @pytest.mark.asyncio

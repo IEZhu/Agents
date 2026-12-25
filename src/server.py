@@ -16,6 +16,7 @@ import uuid
 import re
 import json
 import asyncio
+import copy
 import hashlib
 import datetime
 import queue
@@ -1486,10 +1487,33 @@ async def _with_drift_warnings(response: str) -> str:
         return response
 
 
+def _remote_root(item) -> bool:
+    """Whether an MCP root names a UNC share or a Windows device path, which a lookup can reach on another machine."""
+    from src.engine.config import _root_uri_path
+    path = _root_uri_path(str(getattr(item, "uri", "")))
+    return path is not None and subagent_preflight.is_remote(str(path))
+
+
+def _local_roots(answer):
+    """``answer`` without its UNC and device roots, so the resolution never looks one up (CR #1056).
+
+    No checkout the preflight inspects lies on another machine; a client whose roots are all
+    remote leaves the resolution nothing to find, and the worktrees go unchecked.
+    """
+    roots = list(getattr(answer, "roots", None) or ())
+    local = [item for item in roots if not _remote_root(item)]
+    if len(local) == len(roots):
+        return answer
+    answer = copy.copy(answer)
+    answer.roots = local
+    return answer
+
+
 class _ServerLoopSession:
     """An MCP session for a resolution that runs in another thread: roots/list is sent from the server's loop.
 
-    ``listed`` keeps the client's answer, the roots the resolution checked the workspace against.
+    ``listed`` keeps the client's answer without its UNC and device roots (``_local_roots``), the
+    roots the resolution checked the workspace against.
     """
 
     def __init__(self, session, loop):
@@ -1501,8 +1525,8 @@ class _ServerLoopSession:
         return getattr(self._session, name)
 
     async def list_roots(self):
-        self.listed = await asyncio.wrap_future(
-            asyncio.run_coroutine_threadsafe(self._session.list_roots(), self._loop))
+        self.listed = _local_roots(await asyncio.wrap_future(
+            asyncio.run_coroutine_threadsafe(self._session.list_roots(), self._loop)))
         return self.listed
 
 
