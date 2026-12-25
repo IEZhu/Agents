@@ -281,6 +281,11 @@ Each stage names its goal, input, output and redo condition. A redo follows
   valid ballot exists. The vote and tally packages state the same two numbers. A
   timeline with no hot spots leaves nothing to vote on: set every `vote-<role>` and the
   `tally` `blocked` with that reason, launch none of them, and say so in the report.
+  That block holds only while the timeline in use has no hot spots: once a replacement
+  timeline has some, each `vote-<role>` and `tally` node blocked only because an earlier
+  timeline had no hot spots is set `superseded` with the reason and replaced, as
+  [Redo](#redo) says; left `blocked`, it would let the map reach [Done](#done) without
+  the vote.
 - **Output:** a ballot. A role votes for the pain of its own role, not for general
   importance or ease of fixing: exactly the stated number of votes, at most the stated
   maximum on one hot spot, existing hot spot IDs only, and one sentence per vote.
@@ -315,7 +320,13 @@ stale one. Never prepare again a node that later stages built on:
    node with its own `verifies` edge, and each verifier of the old timeline that is not
    settled or set aside is set `superseded` with the reason. A verifier has no
    `depends_on` edge, so the view never marks it stale, and one left `planned`,
-   `prepared` or `needs_attention` would keep the map from [Done](#done).
+   `prepared` or `needs_attention` would keep the map from [Done](#done). A stale node
+   `blocked` for a reason that still holds, such as a `mark-<n>` that leaves a role out of
+   the vote, stays set aside. A `vote-<role>` or `tally` node blocked only because an
+   earlier timeline had no hot spots loses its reason once the replacement timeline's
+   summary shows hot spots: set it `superseded` with the reason and replace it too, the
+   ballots before the tally. That tally shows no stale mark until its ballots are set
+   `superseded`, since `blocked` marks no dependant stale.
 3. A stale node that did not pin the replaced node, such as a `chaos-<role>` that a
    replaced report did not serve, keeps its result: move its `depends_on` edge from the
    old node to the replacement with `remove_edge` and `add_edge`. Move it off a report
@@ -334,10 +345,13 @@ stale one. Never prepare again a node that later stages built on:
    changed since a revision; when it still holds its note on more nodes, read the nodes
    after the replaced one with `node`. A node is stale when a node in its `after` list is
    `superseded`, `refuted` or `disputed`; continue from the earliest stale node that is
-   not itself `superseded`, `refuted` or `blocked`, since a node already set aside has its
-   replacement or its reason. A verifier has no `after` list: one that verifies a node set
-   aside, and is neither settled nor set aside itself, was left behind by a replaced
-   timeline, so set it `superseded` as item 2 says.
+   not itself `superseded` or `refuted`, nor `blocked` for a reason that still holds,
+   since a node already set aside has its replacement or its reason. A `blocked` node's
+   record, read with `node`, gives its reason: a `vote-<role>` or `tally` node blocked
+   only because an earlier timeline had no hot spots has lost it once the current
+   timeline's summary shows hot spots, so replace it as item 2 says. A verifier has no
+   `after` list: one that verifies a node set aside, and is neither settled nor set aside
+   itself, was left behind by a replaced timeline, so set it `superseded` as item 2 says.
 
 The fix of a failed merge or tally check before acceptance is not a redo: it is the new
 attempt that stage 4 describes.

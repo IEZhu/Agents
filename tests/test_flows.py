@@ -810,6 +810,23 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
             "`tally` `blocked` with that reason") in flat
     assert "which also forbid web search and any other request to the internet" in flat
     assert "`standard` for the research, role, merge, timeline and verifier nodes" in flat
+    # The second review of 7468527: `blocked` marks no dependant stale, so a vote or tally blocked
+    # only because an earlier timeline had no hot spots is replaced once a replacement timeline has
+    # some, in stage 8, at once (Redo item 2) and after a context loss (Redo item 5), where only a
+    # block whose reason still holds is skipped.
+    stage8 = flat.split("### 8. Hot spot vote", 1)[1].split("## Redo", 1)[0]
+    redo = flat.split("## Redo", 1)[1].split("## Rules", 1)[0]
+    item2 = redo.split("2. Replace each stale node", 1)[1].split("3. A stale node that did not pin", 1)[0]
+    item5 = redo.split("5. Launch nothing that depends on a stale node", 1)[1].split("The fix of a failed", 1)[0]
+    for name, part in (("stage 8", stage8), ("redo item 2", item2), ("redo item 5", item5)):
+        assert "blocked only because an earlier timeline had no hot spots" in part, name
+    assert "is set `superseded` with the reason and replaced, as [Redo](#redo) says" in stage8
+    assert "A stale node `blocked` for a reason that still holds" in item2
+    assert "set it `superseded` with the reason and replace it too, the ballots before the tally" in item2
+    assert ("That tally shows no stale mark until its ballots are set `superseded`, since `blocked` marks no "
+            "dependant stale") in item2
+    assert "not itself `superseded` or `refuted`, nor `blocked` for a reason that still holds" in item5
+    assert "has lost it once the current timeline's summary shows hot spots, so replace it" in item5
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
     assert ("a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that "
