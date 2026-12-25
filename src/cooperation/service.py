@@ -416,17 +416,20 @@ class CooperationService:
         ``LEASE_TTL_SECONDS`` after the participant's own last refreshing call
         (#900). ``_live_until`` reads it; the two places that store a unit's
         window read ``_unit_windows`` instead, so a renewal is never written
-        down as a work unit's time. A grant for an earlier generation needs no
-        check here, unlike a unit's window: only ``renew_lease`` moves its time,
-        and only for the generation it names, and the call that started the
-        participant's current generation set its ``last_seen`` after that time,
-        so such a row never gives longer than the participant's own deadline.
+        down as a work unit's time. A grant counts only for the generation it
+        names, as a unit's window does: ``renew_lease`` extends no other, but it
+        reads the clock before it waits for the journal's lock, so a renewal can
+        commit a time later than the ``last_seen`` of a recovery that started the
+        next generation meanwhile.
         """
         windows = cls._unit_windows(db, repo)
-        rows = db.execute("SELECT l.participant_id, l.renewed_at, p.body FROM participant_leases l "
+        rows = db.execute("SELECT l.participant_id, l.renewed_at, l.generation, p.body FROM participant_leases l "
                           "JOIN participants p ON p.id = l.participant_id WHERE p.repository_id=?", (repo,)).fetchall()
-        for participant_id, renewed_at, body in rows:
-            due = min(renewed_at + HEARTBEAT_DEADLINE_SECONDS, json.loads(body)["last_seen"] + LEASE_TTL_SECONDS)
+        for participant_id, renewed_at, generation, body in rows:
+            participant = json.loads(body)
+            if participant["generation"] != generation:
+                continue  # granted to an execution that has since ended (store.LEASES_TABLE)
+            due = min(renewed_at + HEARTBEAT_DEADLINE_SECONDS, participant["last_seen"] + LEASE_TTL_SECONDS)
             windows[participant_id] = max(due, windows.get(participant_id, due))
         return windows
 

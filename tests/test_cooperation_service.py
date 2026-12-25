@@ -3392,6 +3392,21 @@ def test_a_journal_from_before_the_lease_table_gains_it_on_start(h):
     assert _status(h, holder) == ("active", None)
 
 
+def test_a_grant_of_an_earlier_generation_gives_no_time_whatever_the_clock_order(h):
+    # A renewal reads the clock before it waits for the journal's lock, so it can commit a time
+    # later than the last_seen of a recovery, through a client without the process, that read
+    # the clock earlier and committed after it. That grant names the ended generation.
+    holder, start = _held_through(h)
+    h.now = start + 10
+    assert h.service.renew_lease(PROCESS)["renewed"] == 1
+    h.now = start + 5
+    assert h.recover(holder)["status"] == "ok"
+    h.now = start + 5 + HEARTBEAT_DEADLINE_SECONDS
+    assert _status(h, holder) == ("active", None)
+    h.now += 1
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
+
+
 def test_a_lease_table_whose_grants_name_no_generation_is_replaced_on_start(h):
     holder, _ = _held_through(h)
     h.service.close()
