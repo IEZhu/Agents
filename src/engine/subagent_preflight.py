@@ -18,10 +18,11 @@ There are two answers, chosen by what the finding leaves open:
 
 Everything here is deterministic: patterns over the brief's own English words first, then
 read-only git queries about a worktree the brief names, when the caller's workspace
-repository lists it as a checkout. No model reads the brief, so a pattern can miss a
-paraphrase and can match a sentence that only mentions the rule. An entry that names the
-result format is therefore taken to have settled its relation to it and is not refused;
-that is also the sentence a worker needs to read next to the ban.
+repository lists it as a checkout and a root the caller is authorized for covers that
+checkout. No model reads the brief, so a pattern can miss a paraphrase and can match a
+sentence that only mentions the rule. An entry that names the result format is therefore
+taken to have settled its relation to it and is not refused; that is also the sentence a
+worker needs to read next to the ban.
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ from dataclasses import dataclass, replace
 from itertools import islice
 import logging
 import os
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import subprocess
 import threading
@@ -376,6 +377,23 @@ def named_paths(request: PreparationRequest) -> tuple[list[Diagnostic], list[Nam
 
 # --- the workspace a named worktree belongs to ---------------------------------------------------
 
+@dataclass(frozen=True)
+class Workspace:
+    """The caller's workspace: ``root``, whose repository is inspected, and the roots it is ``granted``.
+
+    ``granted`` are the directories the caller's existing authorization covers: over HTTP the
+    registered memory root and the owner-registered physical checkouts beside it, over stdio
+    the client's own MCP roots, else the root alone. A workspace given by its root alone, as a
+    string, is granted that root only.
+    """
+    root: str
+    granted: tuple[str, ...]
+
+
+def _workspace(value: str | Workspace) -> Workspace:
+    return Workspace(value, (value,)) if isinstance(value, str) else value
+
+
 def _pointer(path: str) -> str | None:
     """The path that ``path``, a .git file, a gitdir or a commondir, holds; None when it holds none."""
     try:
@@ -478,7 +496,29 @@ def _checkouts(common: str, workspace: str) -> dict[str, tuple[str, str | None]]
     return listed
 
 
-def _checkout(path: str, checkouts: dict[str, tuple[str, str | None]]) -> str | None:
+def _within(key: str, root: str) -> bool:
+    """Whether ``key`` is ``root`` or lies inside it, both keys (``_key``), compared as strings."""
+    return key == root or key.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _granted(checkout: str, roots: tuple[str, ...]) -> bool:
+    """Whether one of ``roots``, the roots the caller is authorized for, covers ``checkout`` (CR #1056).
+
+    The repository's list associates a checkout with the caller's workspace; it does not
+    authorize the caller for that checkout, so none is inspected outside the caller's roots.
+    A root covers a checkout as it covers a named workspace (``_covers`` in
+    src/daemon/workspaces.py): the checkout resolved, inside the root, which is resolved
+    already. The keys are compared first, so a checkout outside every root is never looked up.
+    """
+    key = _key(checkout)
+    covering = [root for root in roots if _within(key, _key(root))]
+    if not covering:
+        return False
+    from src.daemon.workspaces import _covers  # the one rule for what an authorized root covers
+    return any(_covers(Path(root), checkout) for root in covering)
+
+
+def _checkout(path: str, checkouts: dict[str, tuple[str, str | None]], granted: tuple[str, ...]) -> str | None:
     """The checkout to inspect for ``path``, a path a brief names; None when it is none of ``checkouts``.
 
     ``path`` is compared with them as a string and never touched itself: a UNC or device path,
@@ -487,12 +527,15 @@ def _checkout(path: str, checkouts: dict[str, tuple[str, str | None]]) -> str | 
     directory. A match answers with the checkout as recorded, which alone is looked up and
     given to git from then on: the brief's own spelling has the same key but can lead
     elsewhere, as ``/repos/main/link/..`` does when ``link`` is a symlink (CR #1056). A recorded
-    checkout is first confirmed from its own side: a linked worktree has to use the entry that
-    lists it, the main checkout the common directory.
+    checkout that no root of ``granted`` covers is skipped too, before it is looked up
+    (``_granted``). A recorded checkout is then confirmed from its own side: a linked worktree
+    has to use the entry that lists it, the main checkout the common directory.
     """
     if is_remote(path) or (key := _key(path)) not in checkouts:
         return None
     checkout, git_dir = checkouts[key]
+    if not _granted(checkout, granted):
+        return None
     if git_dir is None:
         return checkout
     used = _own_git_dir(checkout)
@@ -602,29 +645,31 @@ def base_mismatch(named: NamedWorktree, deadline: float = float("inf")) -> Diagn
                       "after the ref, then prepare again.")
 
 
-def _inspected(worktrees: tuple[NamedWorktree, ...], workspace: str, deadline: float) -> list[Diagnostic]:
-    """The refusals for those of ``worktrees`` that are checkouts of the workspace's repository."""
-    common = _common_dir(workspace)
-    checkouts = _checkouts(common, workspace) if common is not None else {}
+def _inspected(worktrees: tuple[NamedWorktree, ...], workspace: Workspace, deadline: float) -> list[Diagnostic]:
+    """The refusals for those of ``worktrees`` that are checkouts of the workspace's repository it is granted."""
+    common = _common_dir(workspace.root)
+    checkouts = _checkouts(common, workspace.root) if common is not None else {}
     found = []
     for named in worktrees if checkouts else ():
         if time.monotonic() >= deadline:
             break
-        checkout = _checkout(named.path, checkouts)
+        checkout = _checkout(named.path, checkouts, workspace.granted)
         if checkout is not None and (refusal := base_mismatch(replace(named, path=checkout), deadline)) is not None:
             found.append(refusal)
     return found
 
 
-def inspect_worktrees(preflight: Preflight, workspace: str | Callable[[], str | None] | None) -> Preflight:
+def inspect_worktrees(preflight: Preflight,
+                      workspace: str | Workspace | Callable[[], str | Workspace | None] | None) -> Preflight:
     """``preflight`` with the base of its worktrees checked, of those in the workspace's repository.
 
-    ``workspace`` is the directory the caller is granted, or a function that finds it, which
-    is then called in the inspection's own thread and under its deadline: the MCP endpoint
-    resolves its caller's workspace there, so that a path lookup that stalls holds neither the
-    server's loop nor a shared worker. A named worktree is inspected only when the workspace's
-    repository lists it as a checkout, and then at the path the listing records (``_checkout``);
-    any other is skipped without a diagnostic, and so is every worktree when there is no
+    ``workspace`` is the caller's workspace (``Workspace``, or its root alone), or a function
+    that finds it, which is then called in the inspection's own thread and under its deadline:
+    the MCP endpoint resolves its caller's workspace there, so that a path lookup that stalls
+    holds neither the server's loop nor a shared worker. A named worktree is inspected only
+    when the workspace's repository lists it as a checkout and one of the roots the caller is
+    granted covers that checkout, and then at the path the listing records (``_checkout``); any
+    other is skipped without a diagnostic, and so is every worktree when there is no
     workspace. The inspection reads the disk and asks git about checkouts a brief chose, so it
     runs in a thread of its own and is given up after DEADLINE seconds in all, finding the
     workspace included: a stalled filesystem then holds that thread and no shared worker, and
@@ -638,9 +683,9 @@ def inspect_worktrees(preflight: Preflight, workspace: str | Callable[[], str | 
 
     def run() -> None:
         try:
-            root = workspace() if callable(workspace) else workspace
-            if root is not None:
-                found.extend(_inspected(preflight.worktrees, root, deadline))
+            caller = workspace() if callable(workspace) else workspace
+            if caller is not None:
+                found.extend(_inspected(preflight.worktrees, _workspace(caller), deadline))
         except Exception:  # advisory: whatever goes wrong leaves the worktrees unchecked
             logger.warning("The brief preflight could not inspect the named worktrees", exc_info=True)
         finally:
@@ -661,13 +706,14 @@ def inspect_worktrees(preflight: Preflight, workspace: str | Callable[[], str | 
 
 # --- the whole preflight -------------------------------------------------------------------------
 
-def check(request: PreparationRequest, workspace: str | None = None) -> Preflight:
+def check(request: PreparationRequest, workspace: str | Workspace | None = None) -> Preflight:
     """Every finding for one valid request, the cheap checks first.
 
     The patterns over the brief run before anything touches the disk, and a brief they refuse
     is answered without asking git: a worktree is inspected only for a brief whose words
-    already pass, and only for a caller that names its ``workspace`` (``inspect_worktrees``).
-    Without one the worktrees to check are returned in ``worktrees``, unchecked.
+    already pass, and only for a caller that names its ``workspace`` (``inspect_worktrees``),
+    within the roots that workspace is granted. Without one the worktrees to check are
+    returned in ``worktrees``, unchecked.
     """
     refusals = format_conflicts(request)
     warnings, worktrees = named_paths(request)

@@ -205,6 +205,22 @@ diagnostic: it is never looked up and git never runs in it, so no answer tells a
 about another repository's refs. A caller whose workspace does not resolve, or is no
 checkout, gets no worktree inspected.
 
+**Only where the caller is authorized.** The repository's list associates a checkout with
+the workspace; it does not authorize the caller for that checkout. A listed checkout is
+therefore inspected only where a root the session is already authorized for covers it:
+over HTTP the registered memory root or a physical checkout its owner registered beside
+it, the roots that also decide whether a call may name a `workspace`; over stdio the
+client's own MCP roots, from the very answer the resolution checked the root against;
+otherwise the root alone (an `AGENTS_CLIENT_REPO_ROOT` override, a hook's proof, the
+server's start directory). A root covers a checkout as it covers a named workspace: the
+checkout, resolved, lies inside it. The recorded checkout is compared with the roots as a
+string first, before it is confirmed, so a checkout outside every root is never looked up,
+git never runs in it and no answer tells anything about its `HEAD`; the check runs in the
+inspection's thread, within its deadline. A linked worktree outside the registered
+checkout that no owner registration names, such as one a parent cut for a worker under a
+cache directory, is therefore not checked, and neither is the main checkout of a stdio
+client whose only MCP root is a linked worktree of it.
+
 **Order and effect.** The patterns run first: a brief they refuse is answered without
 touching the disk, and git is asked only for a brief whose words pass. The MCP endpoint
 preflights before it resolves the work map, publishes `workmap_inputs` or verifies an
@@ -218,7 +234,8 @@ field. Warnings are advice to the parent and appear in neither the contract nor
 `worker_context`. `prepare_subagent` runs the same patterns for a caller that does not go
 through the MCP endpoint, such as the autodev runner; having no workspace, it inspects no
 worktree unless that caller passes the preflight of one
-(`subagent_preflight.check(request, workspace)`).
+(`subagent_preflight.check(request, workspace)`, with a `Workspace` that names the roots
+the caller is granted, or with the root alone, which grants that root only).
 
 ## Prepared package
 

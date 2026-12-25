@@ -67,14 +67,20 @@ def relative_paths(text, field="scope"):
     return [warning.message.split("'")[1] for warning in warnings]
 
 
-def prepare_in(workspace, arguments):
-    """prepare_subagent with the preflight the MCP endpoint gives a caller whose workspace is ``workspace``."""
-    preflight = subagent_preflight.check(PreparationRequest.model_validate(arguments), str(workspace))
+def prepare_in(workspace, arguments, granted=None):
+    """prepare_subagent with the preflight the MCP endpoint gives a caller whose workspace is ``workspace``.
+
+    The caller is authorized for its workspace and for ``granted``, by default the directory around the
+    workspace, which holds every checkout of the fixture: as if its owner had registered that directory.
+    """
+    roots = (workspace, *(granted if granted is not None else (Path(workspace).parent,)))
+    preflight = subagent_preflight.check(PreparationRequest.model_validate(arguments), subagent_preflight.Workspace(
+        str(workspace), tuple(str(root) for root in roots)))
     return prepare_subagent(arguments, preflight=preflight)
 
 
-def prepared_in(workspace, arguments):
-    result = prepare_in(workspace, arguments)
+def prepared_in(workspace, arguments, granted=None):
+    result = prepare_in(workspace, arguments, granted)
     assert isinstance(result, PreparedPackage), result
     return result
 
@@ -760,6 +766,39 @@ def test_the_checkouts_are_those_of_the_repository_git_uses_in_the_workspace(wor
         "worktree_base_mismatch"}
 
 
+def inspected_checkouts(queried):
+    """The checkouts the recorded git queries ran in."""
+    return {command[command.index("-C") + 1] for command in queried if "-C" in command}
+
+
+def test_a_checkout_no_authorized_root_covers_is_never_looked_up(worker_tree, trees, monkeypatch):
+    """The repository's list associates a checkout with the workspace; it does not authorize the caller for
+    it (CR #1056). on-default is listed, names its entry back and git can read it, yet a caller authorized
+    for the memory root and on-feature alone learns nothing about it: it is never looked up, git never runs
+    there and no diagnostic answers about its HEAD. A checkout one of the caller's roots covers is still
+    inspected: one inside the memory root, and one its owner registered."""
+    inner = trees.main / "inner"  # a linked worktree inside the memory root, as .claude/worktrees are
+    git(trees.main, "worktree", "add", "-q", "-b", "work-6", str(inner), "main")
+    queried, _ = spy_on_the_inspection(monkeypatch)
+    touched = spy_on_lookups(monkeypatch)
+    response = prepare_in(trees.main, request(scope=[named(trees.on_default, "cut from feature")]),
+                          granted=(trees.on_feature,))
+    assert isinstance(response, PreparedPackage) and response.warnings is None
+    assert under(touched, trees.on_default) == [] and inspected_checkouts(queried) == set()
+    for path, granted in ((inner, (trees.on_feature,)), (trees.on_default, (trees.on_default,))):
+        assert codes(prepare_in(trees.main, request(scope=[named(path, "cut from feature")]), granted)) == {
+            "worktree_base_mismatch"}, path
+    assert under(touched, inner) and under(touched, trees.on_default)
+    assert inspected_checkouts(queried) == {str(inner), str(trees.on_default)}
+
+
+def test_a_workspace_given_by_its_root_alone_is_granted_that_root_only(trees):
+    model = PreparationRequest.model_validate(request(scope=[named(trees.on_default, "cut from feature")]))
+    assert subagent_preflight.check(model, str(trees.main)).refusals == ()
+    assert [refusal.code for refusal in subagent_preflight.check(model, str(trees.on_default)).refusals] == [
+        "worktree_base_mismatch"]
+
+
 def test_a_stalled_filesystem_is_given_up_after_the_deadline(worker_tree, trees, monkeypatch):
     """A lookup that never returns costs the caller DEADLINE seconds and leaves the worktree unchecked."""
     release = threading.Event()
@@ -898,7 +937,7 @@ async def test_a_refused_brief_publishes_no_package_and_stores_no_contract(worke
 @pytest.mark.asyncio
 async def test_a_refused_worktree_publishes_no_package_and_stores_no_contract(worker_tree, trees, monkeypatch,
                                                                               workspace_of):
-    workspace_of(trees.main)
+    workspace_of(trees.on_default)
     await refused(monkeypatch, request(scope=[named(trees.on_default, "cut from feature")]),
                   "worktree_base_mismatch")
 
@@ -936,7 +975,7 @@ async def test_the_endpoint_inspects_only_worktrees_of_the_callers_workspace(wor
     commit(elsewhere, "other.txt")
     workspace_of(elsewhere)
     assert (await call("get_subagent_context", arguments))["status"] == "prepared"
-    workspace_of(trees.main)
+    workspace_of(trees.on_default)
     response = await call("get_subagent_context", arguments)
     assert {error["code"] for error in response["errors"]} == {"worktree_base_mismatch"}
 
@@ -976,7 +1015,7 @@ async def test_the_endpoint_checks_a_brief_once(worker_tree, trees, monkeypatch,
 
     monkeypatch.setattr(subagent_preflight, "check", counted)
     monkeypatch.setattr(subagent_preflight, "base_mismatch", mismatch)
-    workspace_of(trees.main)
+    workspace_of(trees.on_feature)
     scope = [named(trees.on_feature, "cut from feature")]
     assert (await call("get_subagent_context", request(scope=scope)))["status"] == "prepared"
     assert checks == [scope] and inspected == [str(trees.on_feature)]
@@ -1041,7 +1080,8 @@ async def test_a_stalled_workspace_resolution_holds_neither_the_loop_nor_the_pre
 @pytest.mark.asyncio
 async def test_a_client_with_roots_is_asked_for_them_on_the_servers_loop(worker_tree, trees, monkeypatch):
     """Resolved in the inspection's thread, the workspace of a stdio client that declares MCP roots still
-    comes from those roots, which the server asks for on its own loop, where the session lives."""
+    comes from those roots, which the server asks for on its own loop, where the session lives, and once:
+    the same answer names the checkouts the client authorizes (CR #1056)."""
     for name in ("AGENTS_CLIENT_REPO_ROOT", "CLAUDE_PROJECT_DIR", "AGENTS_TRANSPORT"):
         monkeypatch.delenv(name, raising=False)
     engine_config._reset_client_repo_root_cache()
@@ -1049,7 +1089,7 @@ async def test_a_client_with_roots_is_asked_for_them_on_the_servers_loop(worker_
 
     async def list_roots():
         asked.append(asyncio.get_running_loop() is loop)
-        return SimpleNamespace(roots=[SimpleNamespace(uri=trees.main.as_uri())])
+        return SimpleNamespace(roots=[SimpleNamespace(uri=trees.on_default.as_uri())])
 
     ctx = SimpleNamespace(session=SimpleNamespace(check_client_capability=lambda capability: True,
                                                   list_roots=list_roots))
@@ -1070,7 +1110,7 @@ async def test_a_workspace_bound_to_the_request_reaches_the_inspection_thread(wo
     for name in ("AGENTS_CLIENT_REPO_ROOT", "CLAUDE_PROJECT_DIR", "AGENTS_TRANSPORT"):
         monkeypatch.delenv(name, raising=False)
     engine_config._reset_client_repo_root_cache()
-    token = stdio_workspace.request_workspace.set(stdio_workspace.RequestWorkspace(root=trees.main))
+    token = stdio_workspace.request_workspace.set(stdio_workspace.RequestWorkspace(root=trees.on_default))
     try:
         response = await server.get_subagent_context(**request(scope=[named(trees.on_default, "cut from feature")]))
     finally:
@@ -1097,7 +1137,8 @@ async def test_the_workspace_argument_is_never_looked_up_for_the_preflight(worke
         return await real(ctx, workspace, **options)
 
     monkeypatch.setattr(server, "resolve_client_context", counted)
-    ctx = http_context(trees.main)  # a session registered for the repository of trees
+    # A session registered for the repository of trees, whose owner registered on-default beside it.
+    ctx = http_context(trees.main, grants=(trees.main, trees.on_default))
     scope = [named(trees.on_default, "cut from feature")]
     elsewhere = tmp_path / "elsewhere"  # a directory the registration does not cover
     elsewhere.mkdir()
@@ -1116,6 +1157,63 @@ async def test_the_workspace_argument_is_never_looked_up_for_the_preflight(worke
         assert [error["code"] for error in answer["errors"]] == ["worktree_base_mismatch"], workspace
     assert under(touched, elsewhere) == []
     assert resolved == [None, None]
+
+
+async def answered(ctx, path):
+    """The endpoint's answer, as JSON, to a brief that names ``path`` as a worktree cut from feature."""
+    response = await server.get_subagent_context(**request(scope=[named(path, "cut from feature")]), ctx=ctx)
+    join_inspections()
+    return response.model_dump(mode="json")
+
+
+@pytest.mark.asyncio
+async def test_over_http_only_the_registered_root_and_its_owners_checkouts_authorize(worker_tree, trees,
+                                                                                      monkeypatch):
+    """A registered HTTP caller is authorized for its memory root and the checkouts the owner registered beside
+    it, the roots that authorize a named workspace (CR #1056). A sibling worktree of the registered repository
+    that none of them covers is never looked up and git never runs there, whatever the repository lists."""
+    queried, _ = spy_on_the_inspection(monkeypatch)
+    touched = spy_on_lookups(monkeypatch)
+    for grants in ((), (trees.main, trees.on_feature)):
+        answer = await answered(http_context(trees.main, grants=grants), trees.on_default)
+        assert answer["status"] == "prepared" and "warnings" not in answer, grants
+    assert under(touched, trees.on_default) == [] and inspected_checkouts(queried) == set()
+    answer = await answered(http_context(trees.main, grants=(trees.main, trees.on_default)), trees.on_default)
+    assert [error["code"] for error in answer["errors"]] == ["worktree_base_mismatch"]
+    assert under(touched, trees.on_default) and inspected_checkouts(queried) == {str(trees.on_default)}
+
+
+@pytest.mark.asyncio
+async def test_over_stdio_only_the_clients_own_mcp_roots_authorize(worker_tree, trees, monkeypatch):
+    """A stdio client whose one MCP root is on-feature has the main checkout as its root, as history
+    normalizes a linked worktree, and is authorized for its MCP root alone (CR #1056): on-default and the
+    main checkout get no git query and no diagnostic, and on-default is never looked up. A client whose
+    root is on-default is inspected there. Each call asks for the roots once."""
+    for name in ("AGENTS_CLIENT_REPO_ROOT", "CLAUDE_PROJECT_DIR", "AGENTS_TRANSPORT"):
+        monkeypatch.delenv(name, raising=False)
+    engine_config._reset_client_repo_root_cache()
+    asked = []
+
+    def client(root):
+        async def list_roots():
+            asked.append(root)
+            return SimpleNamespace(roots=[SimpleNamespace(uri=root.as_uri())])
+        return SimpleNamespace(session=SimpleNamespace(check_client_capability=lambda capability: True,
+                                                       list_roots=list_roots))
+
+    queried, _ = spy_on_the_inspection(monkeypatch)
+    touched = spy_on_lookups(monkeypatch)
+    try:
+        for path in (trees.on_default, trees.main):
+            answer = await answered(client(trees.on_feature), path)
+            assert answer["status"] == "prepared" and "warnings" not in answer, path
+        assert under(touched, trees.on_default) == [] and inspected_checkouts(queried) == set()
+        answer = await answered(client(trees.on_default), trees.on_default)
+    finally:
+        engine_config._reset_client_repo_root_cache()
+    assert [error["code"] for error in answer["errors"]] == ["worktree_base_mismatch"]
+    assert inspected_checkouts(queried) == {str(trees.on_default)}
+    assert asked == [trees.on_feature, trees.on_feature, trees.on_default]
 
 
 # --- the codes are documented ---------------------------------------------------------------------

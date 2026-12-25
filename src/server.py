@@ -1487,10 +1487,13 @@ async def _with_drift_warnings(response: str) -> str:
 
 
 class _ServerLoopSession:
-    """An MCP session for a resolution that runs in another thread: roots/list is sent from the server's loop."""
+    """An MCP session for a resolution that runs in another thread: roots/list is sent from the server's loop.
+
+    ``listed`` keeps the client's answer, the roots the resolution checked the workspace against.
+    """
 
     def __init__(self, session, loop):
-        self._session, self._loop = session, loop
+        self._session, self._loop, self.listed = session, loop, None
 
     def __getattr__(self, name):
         if name.startswith("_"):
@@ -1498,14 +1501,16 @@ class _ServerLoopSession:
         return getattr(self._session, name)
 
     async def list_roots(self):
-        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(self._session.list_roots(), self._loop))
+        self.listed = await asyncio.wrap_future(
+            asyncio.run_coroutine_threadsafe(self._session.list_roots(), self._loop))
+        return self.listed
 
 
 class _ServerLoopContext:
     """``ctx`` for a resolution that runs in another thread, whose session is used from the server's loop."""
 
     def __init__(self, ctx, loop):
-        self._ctx, self._loop = ctx, loop
+        self._ctx, self._loop, self._session = ctx, loop, None
 
     def __getattr__(self, name):
         if name.startswith("_"):
@@ -1514,11 +1519,32 @@ class _ServerLoopContext:
 
     @property
     def session(self):
-        return _ServerLoopSession(self._ctx.session, self._loop)
+        if self._session is None:
+            self._session = _ServerLoopSession(self._ctx.session, self._loop)
+        return self._session
+
+    def listed_roots(self) -> tuple[Path, ...]:
+        """The local directories of the MCP roots the client listed for the resolution, resolved as it resolves them.
+
+        A UNC or device root is left out unresolved: a lookup there can contact another machine,
+        and no checkout the preflight inspects lies on one.
+        """
+        from src.engine.config import _root_uri_path
+        answer = self._session.listed if self._session is not None else None
+        found = []
+        for item in getattr(answer, "roots", None) or ():
+            path = _root_uri_path(str(item.uri))
+            if path is None or subagent_preflight.is_remote(str(path)):
+                continue
+            try:
+                found.append(path.resolve())
+            except (OSError, RuntimeError):
+                continue
+        return tuple(found)
 
 
-def _preflight_workspace(ctx, workspace, loop) -> str | None:
-    """The session's own workspace root, whose repository alone the brief preflight inspects; None when none resolves.
+def _preflight_workspace(ctx, workspace, loop) -> subagent_preflight.Workspace | None:
+    """The session's own workspace and its authorized roots, which bound the brief preflight; None when none resolves.
 
     Called in the preflight's inspection thread, under its deadline (CR #1056): the path lookups
     of the resolution then block that thread instead of ``loop``, the server's, while the one
@@ -1530,15 +1556,31 @@ def _preflight_workspace(ctx, workspace, loop) -> str | None:
     there is one, and an argument that starts with two separators skips the inspection before
     anything is resolved. A stdio client with several MCP roots, where the argument alone
     would pick one, gets no inspection: the preflight fails open.
+
+    The repository lists every checkout of it, but a listing associates a checkout with the
+    workspace and does not authorize the caller for it (CR #1056). The preflight therefore
+    inspects only checkouts that a root the caller is already authorized for covers: over HTTP
+    the registered memory root and the owner-registered physical checkouts beside it, which
+    authorize a named workspace as well (``_workspace_argument``); over stdio the client's own
+    MCP roots, from the very answer the resolution checked the root against; and the root
+    alone where it came from no MCP roots: an override, a hook's proof or the server's start
+    directory.
     """
     if isinstance(workspace, str) and subagent_preflight.is_remote(workspace.strip()):
         return None
+    resolving = _ServerLoopContext(ctx, loop)
     try:
-        client = asyncio.run(resolve_client_context(_ServerLoopContext(ctx, loop), None,
-                                                    allow_install_fallback=False))
-        return str(client.workspace_root())
+        client = asyncio.run(resolve_client_context(resolving, None, allow_install_fallback=False))
+        root = client.workspace_root()
     except (WorkspaceError, OSError, RuntimeError):
         return None
+    if client.transport == "http":
+        granted = (root, *client.cooperation_roots)
+    elif client.source == "workspace":  # the root was found in the client's MCP roots
+        granted = resolving.listed_roots()
+    else:
+        granted = (root,)
+    return subagent_preflight.Workspace(str(root), tuple(str(path) for path in granted))
 
 
 @protocol_tool("get_subagent_context")
@@ -1586,15 +1628,17 @@ async def get_subagent_context(
     `cut from <ref> <commit>`, or `cut from <ref>` alone: a worktree that git shows lacks
     that commit, or without a commit holds nothing of that ref beyond the default branch, is
     refused (worktree_base_mismatch); one that the workspace's repository does not list as a
-    checkout under that path, a UNC or device path, or one that the server cannot read is not
-    checked. A write path that is not absolute still prepares, and the receipt's warnings name
-    it (relative_write_path).
+    checkout under that path, one outside the session's authorized roots, a UNC or device
+    path, or one that the server cannot read is not checked. A write path that is not
+    absolute still prepares, and the receipt's warnings name it (relative_write_path).
 
     That repository is the session's own workspace, the registered root where there is one,
     found without resolving the workspace argument; a UNC or device path there leaves the
-    worktrees unchecked. With workmap_node, workspace finds the map as workmap_update does:
-    there a workspace outside the registered root is refused with workspace_mismatch, and
-    nothing is written.
+    worktrees unchecked. The authorized roots are those that already authorize the session:
+    over HTTP the registered root and the checkouts its owner registered beside it, over
+    stdio the client's MCP roots, else the root alone. With workmap_node, workspace finds the
+    map as workmap_update does: there a workspace outside the registered root is refused with
+    workspace_mismatch, and nothing is written.
     """
     if delivery not in ("file", "inline"):
         return PreparationResponse(PreparationError(errors=diagnostics(
