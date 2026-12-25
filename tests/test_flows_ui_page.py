@@ -2461,11 +2461,11 @@ def test_a_tile_dims_the_other_categories_and_the_theme_switch_is_remembered(wor
     assert workmap_page["theme"] == ["dark", "dark", "true", None]  # Auto removes the override again
 
 
-def test_present_hides_the_header_and_refits_and_fit_may_go_below_the_automatic_floor(workmap_page):
+def test_present_hides_the_header_and_refits_and_whole_map_may_go_below_the_automatic_floor(workmap_page):
     present = workmap_page["present"]
     # Present refits down to the readable floor, 110 % on a 1920-px viewport, never to the automatic 75 %.
     assert present == {"page": True, "root": True, "pressed": "true", "fits": [110], "off": [False, False]}
-    # Fit refits down to WM_ZOOM.min, now 20 % (it was 50 %).
+    # Whole map, in Fit's place, refits down to WM_ZOOM.min, 20 % (50 % was Fit's floor).
     assert workmap_page["fit"] == [20]
 
 
@@ -2482,7 +2482,7 @@ def test_a_status_change_repaints_in_place_without_a_refit(workmap_page):
 
 
 def test_a_new_node_refits_and_is_ringed_and_so_does_a_window_resize(workmap_page):
-    # Fit is still on, so both refit down to its floor.
+    # Whole map is still on, so both refit down to its floor.
     assert workmap_page["grown"]["fits"] == [20] and workmap_page["grown"]["extra"]["changed"]
     assert workmap_page["resized"] == [20]
 
@@ -2565,7 +2565,7 @@ def workmap_refit():
 
 def test_a_status_change_refits_only_a_fitted_map_it_left_larger_than_the_canvas(workmap_refit):
     # A repaint that still fits keeps the zoom; one that left the layers taller than the canvas, as a card's
-    # second state row does, refits at once, so the goal never slips under the fold with Fit pressed.
+    # second state row does, refits at once, so the goal never slips under the fold of a fitted map.
     assert workmap_refit["fits"] == [] and workmap_refit["outgrown"] == [75]
     # The open panel keeps the zoom, and closing it refits; a zoom of the viewer's own stands.
     assert workmap_refit["panel"] == [] and workmap_refit["panel_closed"] == [75] and workmap_refit["manual"] == []
@@ -2580,9 +2580,30 @@ def test_fit_takes_the_gaps_the_edges_want_only_where_the_map_still_shows_whole(
 
 
 def test_fit_climbs_to_the_largest_step_that_fits_however_far_the_estimate_lands_below(workmap_refit):
-    # 200 px of the map's height do not scale, so from 50 % the estimate lands at 95 %: Fit climbs step
-    # by step until the next one no longer fits, not four steps and no further.
+    # 200 px of the map's height do not scale, so from 50 % the estimate lands at 95 %: the fit climbs
+    # step by step until the next one no longer fits, not four steps and no further.
     assert workmap_refit["climb"] == 140
+
+
+def test_whole_map_fits_a_wide_map_below_half_size_with_its_bands_hidden(workmap_refit):
+    # One Whole map button in Fit's place: same icon and place, its label and title say Whole map, and
+    # pressed only while it fits the view. Around the layers a world box holds the two bands where the
+    # links to other maps will stand, hidden: no links are drawn yet.
+    html, script, _ = page_parts()
+    assert 'id="wm-fit"' not in html and "Fit</button>" not in html
+    assert re.search(r'<button type="button" id="wm-whole" aria-pressed="false" title="Whole map: [^"]+">'
+                     r'<svg class="wm-i"[^>]*><use href="#wm-i-fit"/></svg>Whole map</button>', html)
+    assert re.search(r'<div class="wm-world" id="wm-world">\s*<div class="wm-ext" id="wm-ext-in" hidden></div>\s*'
+                     r'<ol class="wm-layers" id="wm-layers"></ol>\s*<div class="wm-ext" id="wm-ext-out" hidden></div>\s*</div>', html)
+    assert 'world = $("wm-world")' in script and 'layers.offsetWidth' not in script  # the fit measures the world
+    whole = workmap_refit["whole"]
+    # 5,600 px wide at 100 % in a 1,896-px canvas: the width decides, 30 % (1,680 px; 35 % would take 1,960
+    # of the 1,864), in the overview; at 12,000 px the floor, 20 %, where "N more" says what is left out.
+    assert whole["wide"] == {"fits": [20], "zoom": 30, "lod": "overview", "pressed": "true", "bands": [True, True]}
+    assert whole["wider"] == {"fits": [20], "zoom": 20, "lod": "overview", "pressed": "true", "bands": [True, True]}
+    # Pressed again it leaves for the automatic fit and its floor, 75 %, where the cards keep their text.
+    assert whole["left"] == {"fits": [75], "zoom": 75, "lod": None, "pressed": "false", "bands": [True, True]}
+    assert whole["band"] == [False, True]  # a band that holds something shows in Whole map
 
 
 def test_a_zoom_out_follows_the_whole_map_and_keeps_the_card_nearest_the_middle(workmap_refit):
@@ -2594,7 +2615,7 @@ def test_a_zoom_out_follows_the_whole_map_and_keeps_the_card_nearest_the_middle(
     assert zoom_out["wide"] == [90, 80, 70, 60, 50, 40, 30, 30]
     assert zoom_out["small"] == [90, 80, 70, 60, 50, 50]
     assert zoom_out["wider"] == [40, 30, 20, 20]
-    assert zoom_out["fits"] == [] and zoom_out["pressed"] == "false"
+    assert zoom_out["fits"] == [] and zoom_out["pressed"] == "false" and zoom_out["bands"] == [True, True]
     # The card whose middle lies nearest the middle of the canvas stays where it was on the screen through
     # a zoom out and two zooms in, though 40 px of the height do not scale: keeping the middle by the
     # zoom ratio would have moved it about 12 px on the zoom out.
@@ -2628,10 +2649,11 @@ def test_every_zoom_step_has_its_row_and_the_overview_keeps_the_status_shape():
 
 
 def test_every_card_is_watched_so_a_change_of_its_size_draws_the_edges_again(workmap_refit):
-    assert workmap_refit["observed"] == {"canvas": True, "cards": 11, "drawn": 11}
+    # The world's two bands are watched too, for the links that will fill them.
+    assert workmap_refit["observed"] == {"canvas": True, "bands": [True, True], "cards": 11, "drawn": 11}
     # A card that grew draws the edges again; one that made the fitted map too large refits as well.
     assert workmap_refit["resized"] == {"draws": 1, "fits": []}
-    assert workmap_refit["resized_outgrown"] == {"draws": 1, "fits": [20]}  # after Fit, down to its floor
+    assert workmap_refit["resized_outgrown"] == {"draws": 1, "fits": [20]}  # after Whole map, down to its floor
 
 
 def test_the_elapsed_time_of_a_running_card_keeps_one_width(workmap_layout, workmap_refit):

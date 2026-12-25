@@ -4049,7 +4049,7 @@ if (scenario === "workmap" || scenario === "workmap_signout" || scenario === "wo
   out.theme = [context.document.documentElement.attrs["data-theme"] || null, storage.get("agents-core.theme"), dark.attrs["aria-pressed"]];
   fire(auto, "click");
   out.theme.push(context.document.documentElement.attrs["data-theme"] || null);
-  // Present hides the header and the slots and refits; Fit may go below the automatic floor.
+  // Present hides the header and the slots and refits; Whole map may go below the automatic floor.
   fits.length = 0;
   fire(byId("wm-present"), "click");
   await sleep(40);
@@ -4059,7 +4059,7 @@ if (scenario === "workmap" || scenario === "workmap_signout" || scenario === "wo
   await sleep(40);
   out.present.off = ["present" in byId("workmap-page").dataset, "data-wm-present" in context.document.documentElement.attrs];
   fits.length = 0;
-  fire(byId("wm-fit"), "click");
+  fire(byId("wm-whole"), "click");
   await sleep(40);
   out.fit = [...fits];
   // A status change repaints in place: no fit, a ring on the changed card, the open result untouched.
@@ -4154,18 +4154,18 @@ if (scenario === "workmap_present") {
   await finish({ opened, escaped: state() });
 }
 
-// workmap_refit: when a repaint refits, read from canvas and layer sizes the scenario sets, as a
+// workmap_refit: when a repaint refits, read from canvas and world sizes the scenario sets, as a
 // browser's layout would give them: a status change refits only a fitted map it left larger than the
 // canvas (a card took a second state row), never with the panel open or after a manual zoom; the
 // observer that watches the canvas and every card draws the edges again and refits the same way;
 // a refresh rewrites only a running card's age, in its own box; Present's floor is the readable zoom
-// for the viewport's width, and its own theme switch changes colours without a refit; the overview
-// below 50 %, how far a zoom out goes and the card a zoom keeps in place.
+// for the viewport's width, and its own theme switch changes colours without a refit; Whole map on a
+// wide map, the overview below 50 %, how far a zoom out goes and the card a zoom keeps in place.
 if (scenario === "workmap_refit") {
   await sleep(40);
-  const canvas = byId("wm-canvas"), layers = byId("wm-layers");
+  const canvas = byId("wm-canvas"), layers = byId("wm-layers"), world = byId("wm-world");
   Object.assign(canvas, { clientWidth: 1600, clientHeight: 800 });
-  Object.assign(layers, { offsetWidth: 1000, offsetHeight: 600 });
+  Object.assign(world, { offsetWidth: 1000, offsetHeight: 600 });
   const nodes = (element, found = []) => {
     for (const child of element.children || []) {
       if (child.nodeType === 3) continue;
@@ -4189,7 +4189,7 @@ if (scenario === "workmap_refit") {
   context.refreshWorkmapAges();
   out.age.after = meta("build");
   const poll = async (revision, height) => {
-    layers.offsetHeight = height;
+    world.offsetHeight = height;
     workmapRevision = revision;
     fits.length = 0;
     await fireTimers(5000);
@@ -4208,20 +4208,21 @@ if (scenario === "workmap_refit") {
   fire(byId("wm-zoom-in"), "click");  // the viewer's own zoom stands
   await sleep(40);
   out.manual = await poll(13, 1200);
-  fire(byId("wm-fit"), "click");
+  fire(byId("wm-whole"), "click");
   await sleep(40);
-  const observer = resizeObservers[0];
-  out.observed = { canvas: observer.observed.has(canvas), cards: [...observer.observed].filter((element) => element !== canvas).length,
+  const observer = resizeObservers[0], banded = [byId("wm-ext-in"), byId("wm-ext-out")];
+  out.observed = { canvas: observer.observed.has(canvas), bands: banded.map((band) => observer.observed.has(band)),
+                   cards: [...observer.observed].filter((element) => element !== canvas && !banded.includes(element)).length,
                    drawn: nodes(layers).length };
   for (const [name, height] of [["resized", 600], ["resized_outgrown", 900]]) {
-    layers.offsetHeight = height;
+    world.offsetHeight = height;
     fits.length = 0;
     draws.length = 0;
     observer.callback([]);
     await sleep(40);
     out[name] = { draws: draws.length, fits: [...fits] };
   }
-  layers.offsetHeight = 600;
+  world.offsetHeight = 600;
   fits.length = 0;
   fire(byId("wm-present"), "click");
   await sleep(40);
@@ -4243,25 +4244,25 @@ if (scenario === "workmap_refit") {
   fire(byId("wm-present"), "click");
   await sleep(40);
   out.present_off = session.has("agents-core.workmap-present");
-  // Fit takes the largest step at which the map shows whole with the gaps within the height budget
+  // A fit takes the largest step at which the map shows whole with the gaps within the height budget
   // (the stage's data-tight), then the gaps the edges want only where the map's height still fits with
   // them at that step: here 600 px at 100 % with the budget's gaps, 700 or 620 with the wanted ones; and
   // a map wider than the canvas at the floor takes them too while its height fits.
   const stage = byId("wm-stage"), zoom = () => vm.runInContext("wm.zoom", context);
   out.gaps = {};
   for (const [name, wanted] of [["tight", 700], ["wanted", 620]]) {
-    Object.defineProperty(layers, "offsetHeight", { configurable: true, get: () => Math.round(("tight" in stage.dataset ? 600 : wanted) * zoom() / 100) });
-    Object.defineProperty(layers, "offsetWidth", { configurable: true, get: () => Math.round(1000 * zoom() / 100) });
+    Object.defineProperty(world, "offsetHeight", { configurable: true, get: () => Math.round(("tight" in stage.dataset ? 600 : wanted) * zoom() / 100) });
+    Object.defineProperty(world, "offsetWidth", { configurable: true, get: () => Math.round(1000 * zoom() / 100) });
     context.fitWorkmap();
     out.gaps[name] = [zoom(), "tight" in stage.dataset];
   }
-  Object.defineProperty(layers, "offsetWidth", { configurable: true, get: () => Math.round(4000 * zoom() / 100) });
+  Object.defineProperty(world, "offsetWidth", { configurable: true, get: () => Math.round(4000 * zoom() / 100) });
   context.fitWorkmap();
   out.gaps.wide = [zoom(), "tight" in stage.dataset];
-  // From 50 %, with 200 px of the height not scaling: the estimate lands nine steps low, and Fit
+  // From 50 %, with 200 px of the height not scaling: the estimate lands nine steps low, and the fit
   // climbs on until the next step no longer fits (140 %: 200 + 400 x 1.4 = 760 of 776 px).
-  Object.defineProperty(layers, "offsetHeight", { configurable: true, get: () => Math.round(200 + 400 * zoom() / 100) });
-  Object.defineProperty(layers, "offsetWidth", { configurable: true, get: () => Math.round(1000 * zoom() / 100) });
+  Object.defineProperty(world, "offsetHeight", { configurable: true, get: () => Math.round(200 + 400 * zoom() / 100) });
+  Object.defineProperty(world, "offsetWidth", { configurable: true, get: () => Math.round(1000 * zoom() / 100) });
   context.setWorkmapZoom(50);
   context.fitWorkmap();
   out.climb = zoom();
@@ -4270,16 +4271,42 @@ if (scenario === "workmap_refit") {
   out.lod = [stage.dataset.lod || null];
   context.setWorkmapZoom(50);
   out.lod.push(stage.dataset.lod || null);
-  // A zoom out follows the whole map: two steps a click, past 50 % only while the map does not fit, never
-  // past the step at which it does and never under 20 %; a map that fits at 50 % stops there. A zoom of
-  // the viewer's own never refits, and Fit no longer reads pressed. The canvas is 1,896 px wide, a
-  // 1,920-px viewport's; the map 5,600 px wide at 100 % (the release map is 5,564), then 1,000 and 12,000.
+  // Whole map on a map 5,600 px wide at 100 % (the release map is 5,564) in a 1,896-px canvas, a 1,920-px
+  // viewport's: the width decides, 30 % (1,680 px; 35 % would take 1,960 of the 1,864), in the overview.
+  // At 12,000 px it stops at its floor, 20 %. Pressed again, it leaves for the automatic fit and its floor.
+  // The bands stay hidden while they hold nothing, as they do with no links drawn; one that held
+  // something would show.
   let wide = 5600;
   Object.assign(canvas, { clientWidth: 1896, clientHeight: 800 });
-  Object.defineProperty(layers, "offsetWidth", { configurable: true, get: () => Math.round(wide * zoom() / 100) });
-  Object.defineProperty(layers, "offsetHeight", { configurable: true, get: () => Math.round(150 + 350 * zoom() / 100) });
+  Object.defineProperty(world, "offsetWidth", { configurable: true, get: () => Math.round(wide * zoom() / 100) });
+  Object.defineProperty(world, "offsetHeight", { configurable: true, get: () => Math.round(150 + 350 * zoom() / 100) });
+  const bands = [byId("wm-ext-in"), byId("wm-ext-out")];
+  const whole = () => ({ fits: [...fits], zoom: zoom(), lod: stage.dataset.lod || null, pressed: byId("wm-whole").attrs["aria-pressed"],
+                         bands: bands.map((band) => band.hidden) });
+  fits.length = 0;
+  fire(byId("wm-whole"), "click");
+  await sleep(40);
+  out.whole = { wide: whole() };
+  wide = 12000;
+  fits.length = 0;
+  for (const handler of windowHandlers.resize || []) handler({});
+  await sleep(40);
+  out.whole.wider = whole();
+  fits.length = 0;
+  fire(byId("wm-whole"), "click");
+  await sleep(40);
+  out.whole.left = whole();
+  bands[0].appendChild(element("", "div"));  // what the links will put there
+  fire(byId("wm-whole"), "click");
+  await sleep(40);
+  out.whole.band = whole().bands;
+  bands[0].replaceChildren();
+  // A zoom out follows the whole map: two steps a click, past 50 % only while the map does not fit, never
+  // past the step at which it does and never under 20 %; a map that fits at 50 % stops there. A zoom of
+  // the viewer's own never refits, and Whole map no longer reads pressed.
   const zoomOut = (count) => Array.from({ length: count }, () => { fire(byId("wm-zoom-out"), "click"); return zoom(); });
   fits.length = 0;
+  wide = 5600;
   context.setWorkmapZoom(100);
   out.zoom_out = { wide: zoomOut(8) };
   wide = 1000;
@@ -4289,7 +4316,7 @@ if (scenario === "workmap_refit") {
   context.setWorkmapZoom(50);
   out.zoom_out.wider = zoomOut(4);
   await sleep(40);
-  Object.assign(out.zoom_out, { fits: [...fits], pressed: byId("wm-fit").attrs["aria-pressed"] });
+  Object.assign(out.zoom_out, { fits: [...fits], pressed: byId("wm-whole").attrs["aria-pressed"], bands: bands.map((band) => band.hidden) });
   // A zoom keeps the card nearest the middle of the canvas where it was on the screen: the canvas's frame
   // at (100, 50), each card where the zoom puts it, with 40 px of its height from the top not scaling.
   const frame = { left: 100, top: 50 }, centre = [frame.left + 500, frame.top + 300];

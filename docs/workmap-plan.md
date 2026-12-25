@@ -386,8 +386,8 @@ model tokens; the page calls no model.
   **critical path** (the longest chain of stages still to settle, with a sample of the
   bar that underlines the cards the goal waits on now), a tile per category (waiting for
   you, needs attention, running, ready, waiting, done, blocked, set aside), each dimming
-  the other categories on the graph, and the view's tools: zoom, **Fit**, **Present**
-  and **Legend**. Then one row of four slots, always drawn: **Waiting for you**,
+  the other categories on the graph, and the view's tools: zoom, **Whole map**,
+  **Present** and **Legend**. Then one row of four slots, always drawn: **Waiting for you**,
   **Needs attention** (orchestrator first, then what a verifier is checking), **Running
   now** with each stage's elapsed time and **Next**. A slot names nodes by id, ends in
   "and N more" when they do not fit, and says "nothing" when it is empty; a tile and its
@@ -485,8 +485,8 @@ model tokens; the page calls no model.
   and fewer in 2). A map whose
   least takes more than the budget, many levels of curves in its gaps, is taller by that
   excess: a map of 78 nodes takes 495 px of gaps at 100 % where the budget gives 312 and
-  is 12 % taller. Fit and Present use the taller gaps the edges want only where the map's
-  height still fits the canvas with them at the zoom the budget reaches.
+  is 12 % taller. Whole map and Present use the taller gaps the edges want only where the
+  map's height still fits the canvas with them at the zoom the budget reaches.
   An edge leaves the foot of its group, under the tray (an edge from a docked verifier
   too), and enters the top of a card; the ends on one side are spread in the order of
   their other ends, each aimed at its lane, then at the end it runs to, so the edges
@@ -561,18 +561,22 @@ model tokens; the page calls no model.
   Present, 95 % and 110 % at 1920 x 960, the whole map at 90 % on 1440 x 900 and at 75 %
   on 1280 x 800; with one more layer 100 % and 110 %, with two more 90 % and 110 % (the
   goal below the fold).
-- **Fit** shows the whole map however small, down to 20 %. A map's width scales exactly
-  with the zoom, so the release map, 5,564 px wide at 100 %, fits across at 30 % on a
-  viewport 1920 pixels wide and at 20 % on one 1280 wide, with the panel closed
-  (computed from the layout's width; the height was not measured). The zoom buttons move
-  10 points a click and keep the card nearest the middle of the canvas where it was on
-  the screen. Below 50 % a title would be under 8 px, so the cards switch to an
-  overview: a card keeps its box, its borders and its status disc, at least 10 px, and
-  drops its title and state row (its tooltip still names it); a pill keeps its verdict
-  disc and gives up the 24 px it keeps at every other zoom, so a tray shrinks with its
-  card; nothing turns or breathes. A zoom out goes below 50 % only as far as the map
-  needs: a map that fits at 50 % stops there, a larger one at the step where it fits,
-  and none goes under 20 %.
+- **Whole map**, in the place Fit had, fits the whole map however small, down to 20 %,
+  and reads pressed while it does; pressed again it goes back to the automatic fit, as
+  opening another map and Present do. A map's width scales exactly with the zoom, so the
+  release map, 5,564 px wide at 100 %, fits across at 30 % on a viewport 1920 pixels wide
+  and at 20 % on one 1280 wide, with the panel closed (computed from the layout's width;
+  the height was not measured). The layers stand in a world box between two bands, above
+  and below, where the links to other maps will be drawn: Whole map fits the whole box,
+  and a band shows in Whole map only once it holds something, so for now both stay
+  hidden. The zoom buttons move 10 points a click and keep the card nearest the middle of
+  the canvas where it was on the screen. Below 50 % a title would be under 8 px, so the
+  cards switch to an overview: a card keeps its box, its borders and its status disc, at
+  least 10 px, and drops its title and state row (its tooltip still names it); a pill
+  keeps its verdict disc and gives up the 24 px it keeps at every other zoom, so a tray
+  shrinks with its card; nothing turns or breathes. A zoom out goes below 50 % only as
+  far as the map needs: a map that fits at 50 % stops there, a larger one at the step
+  where it fits, and none goes under 20 %.
 - Light, dark or the system's theme from the header's switch (remembered in the browser),
   and in Present from the **Dark** switch that closes the summary's first row, since the
   header is hidden; the running disc turns and its halo breathes unless the reader asked
@@ -582,10 +586,10 @@ model tokens; the page calls no model.
 The page polls the open map every five seconds and redraws when its revision changes; a
 status change repaints the cards in place and rings the changed ones briefly, a new node
 is ringed too, and only a change of nodes or edges lays the graph out again. The graph is
-fitted only on the first load, a change of nodes or edges, a window resize, **Fit**,
+fitted only on the first load, a change of nodes or edges, a window resize, **Whole map**,
 **Present**, and a repaint that left a fitted map larger than its canvas, as a card that
-takes a second state row does, so the goal never slips under the fold with **Fit**
-pressed. Opening the panel keeps the zoom and scrolls the selected card back under the
+takes a second state row does, so the goal never slips under the fold of a map that refits
+by itself. Opening the panel keeps the zoom and scrolls the selected card back under the
 pointer; a card that changes size between repaints has its edges drawn again; the legend
 opens over the canvas and the refresh alert stands in the summary's first row, in the
 place of the revision line, so neither rescales the graph.
