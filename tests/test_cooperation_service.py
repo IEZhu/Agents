@@ -414,9 +414,14 @@ def test_a_recover_inside_the_reconnection_window_suspends_the_agreements_a_star
         refused = h.checkpoint(party, agreement_id="agreement", checks=passed)
         assert refused["error"] == "scope_denied", refused
     assert [a["state"] for a in h.read()["agreements"]] == ["suspended"]
-    # As after any suspension, a revision with fresh bindings restores it.
+    # As after any suspension, a revision with fresh bindings and fresh
+    # acknowledgements commits again, on the writer's new generation.
     revised = h.apply(writer, {**h.proposal([writer, reviewer]), "supersedes": 1, "proposal_revision": 2})
     assert revised["status"] == "ok", revised
+    assert h.ack(writer, revised["agreement"])["status"] == "ok"
+    recommitted = h.ack(reviewer, revised["agreement"])["agreement"]
+    assert recommitted["state"] == "committed", recommitted
+    assert {b["participant_id"]: b["generation"] for b in recommitted["task_bindings"]}[writer["participant_id"]] == 2
 
 
 def _pending_handoff(h):
