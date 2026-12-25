@@ -61,21 +61,27 @@ def test_an_unknown_reviewer_that_states_its_wait_is_believed():
     assert pause.quote == "try again in 7 minutes"
 
 
-@pytest.mark.parametrize("reviewer,evidence,rule,seconds,source", [
+@pytest.mark.parametrize("reviewer,evidence,rule,seconds,source,quote", [
     ("coderabbitai[bot]", "Review limit reached. Next included review available in 23 minutes.",
-     "coderabbit_included_review", 1380.0, "stated"),
+     "coderabbit_included_review", 1380.0, "stated", "Next included review available in 23 minutes"),
     ("copilot-pull-request-reviewer[bot]", "Copilot: the user who requested the review has reached their quota limit.",
-     "copilot_account_quota", 86400.0, "rule"),
-    ("Copilot", "...has reached their quota limit.", "copilot_account_quota", 86400.0, "rule"),
-    ("copilot-pull-request-reviewer[bot]", COPILOT_LIMIT_REACHED, "copilot_account_quota", 86400.0, "rule"),
-    ("copilot-pull-request-reviewer[bot]", COPILOT_INSUFFICIENT, "copilot_account_quota", 86400.0, "rule"),
-    (UNKNOWN, "Rate limited: retry after 90 seconds.", "stated_seconds", 90.0, "stated"),
-    (UNKNOWN, "Out of budget, available in 2 hours.", "stated_hours", 7200.0, "stated"),
+     "copilot_account_quota", 86400.0, "rule", "reached their quota limit"),
+    ("Copilot", "...has reached their quota limit.", "copilot_account_quota", 86400.0, "rule",
+     "reached their quota limit"),
+    ("copilot-pull-request-reviewer[bot]", COPILOT_LIMIT_REACHED, "copilot_account_quota", 86400.0, "rule",
+     "reached their quota limit"),
+    ("copilot-pull-request-reviewer[bot]", COPILOT_INSUFFICIENT, "copilot_account_quota", 86400.0, "rule",
+     "insufficient remaining quota"),
+    ("copilot-pull-request-reviewer[bot]", _COPILOT_REFUSAL + "Insufficient Remaining Quota.",
+     "copilot_account_quota", 86400.0, "rule", "Insufficient Remaining Quota"),
+    (UNKNOWN, "Rate limited: retry after 90 seconds.", "stated_seconds", 90.0, "stated", "retry after 90 seconds"),
+    (UNKNOWN, "Out of budget, available in 2 hours.", "stated_hours", 7200.0, "stated", "available in 2 hours"),
 ])
-def test_the_matcher_is_data_and_the_wait_comes_from_the_evidence(reviewer, evidence, rule, seconds, source):
+def test_the_matcher_is_data_and_the_wait_comes_from_the_evidence(reviewer, evidence, rule, seconds, source, quote):
     pause = quota.observed_pause(reviewer, evidence, observed_at=100.0)
     assert (pause.rule_id, pause.wait_seconds, pause.source) == (rule, seconds, source)
-    assert pause.quote in evidence
+    # The verbatim span the rule matched, not the evidence around it.
+    assert pause.quote == quote
 
 
 def test_the_wait_is_measured_from_the_evidence_not_from_reading_it_later():
@@ -188,10 +194,12 @@ def test_one_budget_behind_two_platform_slugs_produces_one_key():
     assert quota.quota_key("github.com", "iezhu", UNKNOWN) == "github.com/iezhu:nebula-reviewer"
 
 
-def test_a_wait_the_reviewer_states_beats_a_fixed_reset():
-    stated = quota.observed_pause("copilot", "Copilot has reached their quota limit. Try again in 2 hours.",
-                                  observed_at=0.0)
+@pytest.mark.parametrize("refusal", [COPILOT_LIMIT_REACHED, COPILOT_INSUFFICIENT, COPILOT_LOWER_EFFORT])
+def test_a_wait_the_reviewer_states_beats_a_fixed_reset(refusal):
+    # Either wording, with the offer of a lower effort or without it.
+    stated = quota.observed_pause("copilot", refusal + " Try again in 2 hours.", observed_at=0.0)
     assert (stated.rule_id, stated.wait_seconds, stated.source) == ("stated_hours", 7200.0, "stated")
+    assert stated.quote == "Try again in 2 hours"
     silent = quota.observed_pause("copilot-pull-request-reviewer[bot]",
                                   "Copilot: the user who requested the review has reached their quota limit.",
                                   observed_at=0.0)
