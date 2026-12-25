@@ -309,10 +309,12 @@ class CooperationService:
                 # the participants. Each one it finds active keeps its claims
                 # and agreements and gets a reconnection deadline, written as
                 # its liveness window so that every reader of liveness honours
-                # it and never cutting a window it already has. Its next
-                # refreshing call confirms it in this epoch (``_refresh``); if
-                # the deadline passes first, ``_reconcile`` suspects it as a
-                # start used to suspect everyone. A participant that was
+                # it and never cutting a window it already has. Its next new
+                # refreshing call confirms it in this epoch (``_refresh``; a
+                # mailbox retry answered from its receipt refreshes liveness
+                # but confirms nobody); if it is still unconfirmed when its
+                # liveness ends, ``_reconcile`` suspects it as a start used to
+                # suspect everyone. A participant that was
                 # already suspect stays so, with its own reason. Every start
                 # gives the deadline anew, also to a participant that left an
                 # earlier start unanswered: the journal cannot tell one that
@@ -523,8 +525,10 @@ class CooperationService:
 
         An active participant from an earlier epoch is one a coordinator start
         left waiting to reconnect (#901). It stays live until its reconnection
-        deadline, and ``_reconcile`` has already suspected it when that passed,
-        so the epoch is not compared here.
+        deadline, or 120 seconds after a later mailbox retry answered from its
+        receipt, which refreshes liveness without confirming it, and
+        ``_reconcile`` has already suspected it when that passed, so the epoch
+        is not compared here.
         """
         return participant["status"] == "active"
 
@@ -1476,13 +1480,15 @@ class CooperationService:
         self._live(new)
         if new["service_epoch"] != self.epoch:
             # Inside its reconnection window a participant is live on the
-            # strength of calls it made before the coordinator stopped (#901).
+            # strength of calls it made before the coordinator stopped, or of
+            # mailbox retries answered from their receipts (#901).
             # That keeps what it holds; it is not enough to be handed a claim,
             # since a session that ended while the coordinator was away would
             # take the claim into quarantine with it, out of the old owner's
             # reach.
             raise CooperationError("stale_generation",
-                                   "New owner has not called since the coordinator restarted; hand off after its next call",
+                                   "New owner has made no new call since the coordinator restarted (a mailbox retry answered "
+                                   "from its stored receipt does not count); hand off after its next new call",
                                    generation=new["generation"], service_epoch=self.epoch,
                                    participant_id=new["participant_id"])
         if new["running"] or any(c["participant_id"] == new["participant_id"] for c in bodies(db, "claims", repo)):

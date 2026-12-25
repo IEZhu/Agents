@@ -445,7 +445,7 @@ def test_a_handoff_waits_for_a_new_owner_that_has_not_called_since_the_start(h):
     refused = h.apply(old, action)
     assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
     assert (refused["generation"], refused["service_epoch"]) == (1, h.service.epoch)
-    assert "has not called since the coordinator restarted" in refused["message"]
+    assert "has made no new call since the coordinator restarted" in refused["message"]
     assert [c["participant_id"] for c in h.read()["claims"]] == [old["participant_id"]]
     # One call of the new owner's own, and the same handoff goes through.
     assert h.apply(new, {"kind": "heartbeat"})["status"] == "ok"
@@ -2051,6 +2051,24 @@ def test_a_checkpoint_an_older_coordinator_took_on_left_behind_consent_never_com
     assert h.checkpoint(reviewer, agreement_id="agreement", checks=passed)["status"] == "ok"
     (agreement,) = h.read()["agreements"]
     assert (agreement["state"], agreement.get("terminal_at")) == ("checkpointed", None)
+
+
+def test_an_agreement_completes_on_consent_renewed_after_a_recovery(h):
+    """Completion compares each party with its binding, not with its first generation."""
+    writer, reviewer = h.register("writer"), h.register("reviewer")
+    proposed = h.apply(writer, h.proposal([writer, reviewer]))["agreement"]
+    assert h.ack(writer, proposed)["status"] == "ok"
+    # The reviewer recovers while the agreement is still proposed and consents
+    # from its new generation, so its binding is generation 2.
+    assert h.recover(reviewer)["status"] == "ok"
+    assert reviewer["generation"] == 2
+    assert h.ack(reviewer, proposed)["agreement"]["state"] == "committed"
+    passed = [{"name": "checks", "status": "passed"}]
+    assert h.checkpoint(writer, agreement_id="agreement", checks=passed)["status"] == "ok"
+    assert h.checkpoint(reviewer, agreement_id="agreement", checks=passed)["status"] == "ok"
+    (agreement,) = h.read()["agreements"]
+    assert agreement["state"] == "completed"
+    assert {b["participant_id"]: b["generation"] for b in agreement["task_bindings"]}[reviewer["participant_id"]] == 2
 
 def test_two_recovered_consenters_can_each_renew_their_consent(h):
     # Renewing consent never waits on another party's recovery; only the final

@@ -564,14 +564,21 @@ def test_a_refused_late_call_records_nothing_so_a_later_send_still_confirms_its_
 
 
 
-@pytest.mark.parametrize("operation", ["send", "ack"])
+@pytest.mark.parametrize("operation", ["send", "ack", "request_update"])
 def test_a_mailbox_retry_after_a_restart_confirms_nobody_so_a_handoff_still_waits(h, operation):
     """A retry answered from its stored receipt refreshes liveness as the original did, but it is no new act (#901)."""
+    from src.cooperation.models import parse_request_update
+
     old, new, handoff = _pending_handoff(h)
     if operation == "send":
         request, call = send_request(new, old), h.service.send
-    else:
+    elif operation == "ack":
         request, call = ack_request(new, send(h, old, new)["message"]), h.service.ack
+    else:
+        asked = send(h, old, new, kind="request")["message"]
+        request = parse_request_update(auth(new, operation_id=str(uuid.uuid4()), message_id=asked["message_id"],
+                                            expected_revision=1, state="accepted"))
+        call = h.service.request_update
     original = call(request, h.identity)
     assert original["status"] == "ok", original
     _restart(h, down=7200)
