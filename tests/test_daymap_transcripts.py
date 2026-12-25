@@ -350,23 +350,28 @@ def test_open_repo_remove_takes_off_every_name_a_clone_url_was_saved_under(tmp_p
     state, other = tmp_path / "state", "host.example:2222/owner/name"
     settings_module.update(state, lambda s: Settings(open_repositories=(*saved, other)))
     assert cli.main(["--state", str(state), "open-repo", "remove", given]) == 0
-    assert capsys.readouterr().out.splitlines() == ["removed " + name for name in removed]
+    shown = capsys.readouterr()
+    assert shown.out.splitlines() == ["removed " + name for name in removed]
+    assert "state directory:" in shown.err  # it writes, so it names the state directory
     assert settings_module.load(state).open_repositories == (other,)
 
 
 @pytest.mark.parametrize("given", ["github.com/owner/other", "https://host.example:8443/owner/name.git"])
 def test_open_repo_remove_of_names_not_on_the_list_fails_and_writes_nothing(tmp_path, capsys, given):
     """Removing a repository none of whose names is on the list is an error, not a report of a removal,
-    and it neither replaces the file nor creates the directory (#1008)."""
+    and it neither replaces the file nor creates the directory, nor names the state directory as the
+    commands that write do (#1008)."""
     state = tmp_path / "state"
     assert cli.main(["--state", str(state), "open-repo", "remove", given]) == 2
-    assert "not on the open list" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "not on the open list" in error and "state directory" not in error
     assert not (state / "daymap").exists()
     settings_module.update(state, lambda s: Settings(open_repositories=("host.example:2222/owner/name",)))
     path = state / "daymap" / "settings.json"
     saved = (path.read_bytes(), path.stat().st_ino)
     assert cli.main(["--state", str(state), "open-repo", "remove", given]) == 2
-    assert "nothing was removed" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "nothing was removed" in error and "state directory" not in error
     assert (path.read_bytes(), path.stat().st_ino) == saved
 
 

@@ -119,7 +119,6 @@ def _removed(text: str) -> list[str]:
 
 def _remove(state: Path, names: list[str]) -> int:
     """Takes each of ``names`` that is listed off the list; when none is, an error, and nothing is written."""
-    _note_write(state)
 
     def listed(current: settings_module.Settings) -> list[str]:
         found = [name for name in names if name in current.open_repositories]
@@ -128,6 +127,7 @@ def _remove(state: Path, names: list[str]) -> int:
         return found
 
     listed(settings_module.load(state))  # before the lock, so a refused remove creates no directory
+    _note_write(state)  # after that check, so a refused remove prints only its error
     removed: list[str] = []
 
     def change(current: settings_module.Settings) -> settings_module.Settings:
