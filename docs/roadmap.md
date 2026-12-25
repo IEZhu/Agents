@@ -2,7 +2,7 @@
 
 **Status:** plan, 2026-12-04, re-planned on 2026-12-22 from the throughput measured that day. The first date is the snapshot the [roadmap map](roadmap-map.md) reads closed issues from: the 263 issues open on it keep their themes, and the 117 issues filed since then are added. W0 has ended and W1 is under way; every later wave is a plan, not a commitment. The counts go stale as issues are filed and closed, so re-run the roadmap workflow at the end of each wave rather than editing the numbers in place. Current behaviour of everything named here is documented in the [documentation map](README.md).
 
-Issues are filed about seven times as fast as they are closed: 32 to 35 work items a week against 4.6 to 5.0 closed, so the open backlog grows by about 28 to 30 a week, and in the 18 days since the snapshot it grew by 93 work items, about 36 a week. No date below means that the backlog will be finished, which makes the order of the themes, not their completeness, the decision worth making.
+Issues are filed about seven times as fast as they are closed: 32 to 35 work items a week against 4.6 to 5.0 closed, so the open backlog grows by about 28 to 30 a week, and in the 18 days since the snapshot it grew by 95 work items, about 37 a week. No date below means that the backlog will be finished, which makes the order of the themes, not their completeness, the decision worth making.
 
 Every open issue of this repository that is not a close report has a theme, a wave and a priority level. Nothing is deferred out of the plan: a low level is a place in the queue and a date, not a refusal. The dates follow the measured throughput, so they say when work would start at the current rate, not how much each theme matters.
 
@@ -13,7 +13,7 @@ Every open issue of this repository that is not a close report has a theme, a wa
 | Open issues | 263 on 2026-12-04; 372 on 2026-12-22 | `gh issue list --state open --limit 1000`, not counting the 28 open close reports, which the map never places; 14 of the 372 are risk issues |
 | Closed per week | 4.6 to 5.0 | 37 closed in the 8 weeks from 2026-10-27 to 2026-12-22, 20 of them in the last 4; closures come in bursts, because GitHub closes an issue by keyword only when its change reaches `main` |
 | Delivered into `dev` per week | 4.6 to 6.0 | issues that a pull request merged into `dev` closes by keyword or branch, by the map's own link rules: 37 in the 8 weeks, 24 in the last 4 |
-| Filed per week | 32 to 35 work items | 257 in the 8 weeks and 140 in the last 4, not counting the 28 close reports and 14 risk issues filed in the same weeks |
+| Filed per week | 32 to 35 work items | 257 in the 8 weeks and 140 in the last 4, counted before #1029 and #1031 were filed on 2026-12-22, not counting the 28 close reports and 14 risk issues filed in the same weeks |
 | Pull requests merged into `dev` per week | 21.8 to 24.5 | 174 in the 8 weeks, 98 in the last 4 |
 | Release cadence | 1 to 17 days | promotions to `main` on 2026-10-27, 10-28, 11-11, 11-14, 11-15, 12-02, 12-06 and 12-08; none in the 14 days since |
 | Delivered work the map had planned | 6 of 14 | of the 14 issues delivered into `dev` since the snapshot, 6 were in the map and 8 were filed after it |
