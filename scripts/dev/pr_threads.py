@@ -31,7 +31,8 @@ numeric account ID (`gate.trusted_bot`), is a trusted source of findings (design
 
 `--check-complete` makes the thread check of flows/pr-review.md (step 5, and autodev items 8
 and 10) and exits 0 when the threads allow completion, 1 when a thread blocks, each printed with
-its reason, and 2 when the check cannot run: a listing `gh` or the broker refuses does not pass.
+its reason, and 2 when the check cannot run: a listing `gh` or the broker refuses, or one it
+cannot read whole, such as a page without a new cursor, does not pass.
 The rule is `src.schedules.thread_check`, which the broker's `gh.check_complete` shares: a thread
 blocks while it is unresolved, or while a comment in it has no answer of yours after it, with
 "yours" as above for the mode. `--exempt c123@c130` names a thread the owner said does not block
@@ -78,8 +79,10 @@ def gh(*args: str) -> str:
 
 
 def threads(owner: str, name: str, number: int, query: str = QUERY) -> tuple[str, list[dict], dict | None]:
-    """The head, every review thread, and the pull request's author node when the query asks for it."""
-    nodes, after = [], None
+    """The head, every review thread, and the pull request's author node when the query asks for it. A page
+    that does not say whether another follows, or names no cursor for it that GitHub has not given before,
+    is a listing the helper cannot read whole: it raises ValueError rather than loop or stop early."""
+    nodes, after, cursors = [], None, set()
     while True:
         args = ["api", "graphql", "-f", f"query={query}", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"n={number}"]
         if after:
@@ -90,9 +93,15 @@ def threads(owner: str, name: str, number: int, query: str = QUERY) -> tuple[str
         data = answer["data"]["repository"]["pullRequest"]
         page = data["reviewThreads"]
         nodes += page["nodes"]
-        if not page["pageInfo"]["hasNextPage"]:
+        more = page["pageInfo"]["hasNextPage"]
+        if not isinstance(more, bool):
+            raise ValueError("GitHub gave a page of review threads without saying whether another follows")
+        if not more:
             return data["headRefOid"], nodes, data.get("author")
         after = page["pageInfo"]["endCursor"]
+        if not isinstance(after, str) or not after or after in cursors:
+            raise ValueError("GitHub gave a next page of review threads without a new cursor")
+        cursors.add(after)
 
 
 def login(node: dict | None) -> str:

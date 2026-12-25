@@ -618,6 +618,58 @@ def test_check_complete_fails_closed_when_the_listing_is_refused(monkeypatch, ca
     assert "passes" not in captured.out
 
 
+def paged(monkeypatch, *pages):
+    """``gh`` that answers the thread listing page by page, each page ``(threads, pageInfo)``. A request
+    past the last page fails the test, so a listing that would loop stops."""
+    answer_recorded, left = pr_threads.gh, list(pages)
+
+    def gh(*args):
+        if args[:2] != ("api", "graphql") or args[3].startswith("query=mutation"):
+            return answer_recorded(*args)
+        if not left:
+            pytest.fail("the listing asked for a page past the last one")
+        threads_, page_info = left.pop(0)
+        monkeypatch.setitem(globals(), "THREADS", threads_)
+        answer = json.loads(answer_recorded(*args))
+        answer["data"]["repository"]["pullRequest"]["reviewThreads"]["pageInfo"] = page_info
+        return json.dumps(answer)
+
+    monkeypatch.setattr(pr_threads, "gh", gh)
+
+
+def test_check_complete_reads_each_page_by_its_cursor(monkeypatch, capsys, fake_gh):
+    paged(monkeypatch, ([THREADS[3]], {"hasNextPage": True, "endCursor": "c1"}),
+          ([THREADS[2]], {"hasNextPage": False, "endCursor": None}))
+    assert check(monkeypatch) == pr_threads.BLOCKED
+    assert "the thread check fails: 1 of 2 threads blocks\n" in capsys.readouterr().out
+    reads = [args for args in fake_gh if args[:2] == ("api", "graphql")]
+    assert ["after=c1" in args for args in reads] == [False, True]
+
+
+@pytest.mark.parametrize("pages", [
+    # A next page without its cursor asked for the first page again, without end.
+    [([THREADS[3]], {"hasNextPage": True, "endCursor": None})],
+    [([THREADS[3]], {"hasNextPage": True, "endCursor": ""})],
+    # A cursor GitHub gave before asked for a page already read, without end.
+    [([THREADS[3]], {"hasNextPage": True, "endCursor": "c1"}),
+     ([THREADS[0]], {"hasNextPage": True, "endCursor": "c1"})],
+    [([THREADS[3]], {"hasNextPage": True, "endCursor": "c1"}), ([THREADS[0]], {"hasNextPage": True, "endCursor": "c2"}),
+     ([THREADS[1]], {"hasNextPage": True, "endCursor": "c1"})],
+    # A page that did not say whether another follows ended the listing before a thread that blocks.
+    [([THREADS[3]], {"hasNextPage": None, "endCursor": "c1"}),
+     ([THREADS[2]], {"hasNextPage": False, "endCursor": None})],
+], ids=["no-cursor", "empty-cursor", "repeated-cursor", "cursor-cycle", "null-has-next-page"])
+def test_check_complete_fails_closed_on_a_page_it_cannot_follow(monkeypatch, capsys, fake_gh, pages):
+    """#1021 review: the listing pages by GitHub's cursor, so a page that names no new cursor for the next
+    one, or does not say whether one follows, is a listing the helper cannot read whole: the check cannot
+    run, rather than loop or pass on the threads it read."""
+    paged(monkeypatch, *pages)
+    assert check(monkeypatch) == pr_threads.UNCHECKED
+    captured = capsys.readouterr()
+    assert "#7: the thread check cannot run, so it does not pass: ValueError: " in captured.err
+    assert captured.out == ""
+
+
 def test_check_complete_fails_closed_without_gh(monkeypatch, capsys):
     def missing(*args):
         raise FileNotFoundError(2, "No such file or directory", "gh")
