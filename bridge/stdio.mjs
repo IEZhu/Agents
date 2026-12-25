@@ -76,7 +76,7 @@ const LEASE_ARMED_MS = 300_000;
 const LEASE_LIVE_MAX = 3600; // the most seconds an answer's live_for may say
 const leaving = new AbortController(); // the client closed this bridge: stop vouching at once
 let armed = 0, renewing = false, renewTimer, leaseUntil = 0;
-let intervalUntil = Infinity; // the interval the daemon named holds for the time its answer named
+let intervalUntil = Infinity; // the interval the daemon named holds for the time its answer named (renew_for)
 // The model's own calls used to be the only proof of life, and a model makes none while one of its
 // tools runs or waits for an approval. This process lives exactly as long as its client keeps it,
 // so it vouches instead; the daemon bounds how long that counts without a call of the model.
@@ -115,6 +115,8 @@ async function renew(interval) {
       } else {
         intervalUntil = Infinity;
       }
+      const held = answer?.renew_for;
+      if (typeof held === 'number' && held >= 0 && held <= LEASE_LIVE_MAX) intervalUntil = performance.now() + held * 1000;
     } else {
       await response.body?.cancel().catch(() => {}); // free the connection: nothing in it is read
     }

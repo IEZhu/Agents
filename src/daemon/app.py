@@ -457,10 +457,10 @@ class Service:
         does not keep the update away; an update check that meets a renewal in flight
         waits for its next interval, as it does for any request in flight.
 
-        200 answers `{renewed, renew_after, live_for}`: how many participants were
-        extended (0 while none of the live ones may be vouched for right now), the
-        seconds to the next renewal, and how long the longest-lived of them stays live
-        with no further renewal. 409 says this process holds no live participant, and
+        200 answers `{renewed, renew_after, renew_for, live_for}`: how many participants
+        were extended (0 while none of the live ones may be vouched for right now), the
+        seconds to the next renewal, how long that wait holds, and how long the
+        longest-lived of them stays live with no further renewal. 409 says this process holds no live participant, and
         404 that this daemon runs no coordinator: the bridge stops until the next
         `cooperation_register` or `cooperation_apply` it forwards. 503 is a daemon that
         is not ready or draining, or a busy journal, which the bridge retries for as long
@@ -486,7 +486,7 @@ class Service:
         finally:
             self.inflight -= 1
         if result["status"] == "ok":
-            return JSONResponse({key: result[key] for key in ("renewed", "renew_after", "live_for")})
+            return JSONResponse({key: result[key] for key in ("renewed", "renew_after", "renew_for", "live_for")})
         refused = result["error"] in ("unauthorized_actor", "invalid_request")
         return JSONResponse({"error": result["error"]}, 409 if refused else 503)
 

@@ -347,6 +347,20 @@ class PythonStdioBridgeTests(unittest.TestCase):
             client.request(call(3, name="cooperation_apply"))
             self.assertFalse(daemon.renewed(quiet + 1, timeout=0.5), daemon.order)
 
+    def test_a_short_interval_lasts_only_for_the_renew_for_its_answer_names(self):
+        # Beside a longer-lived participant, an answer names a short wait for a held-out one near
+        # its end and a long live_for: once that wait's renew_for is over, unanswered renewals go
+        # at the default pace although live_for is not.
+        renewal = lambda count: ((200, {"renewed": 1, "renew_after": 0.05, "renew_for": 0.15, "live_for": 3})
+                                 if count == 1 else (503, {"error": "draining"}))
+        with self.session(renewal=renewal) as (daemon, client):
+            client.request(call(1, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(2))
+            quiet = daemon.settled()
+            self.assertLess(quiet, 8, daemon.order)
+            client.request(call(2, name="cooperation_apply"))
+            self.assertFalse(daemon.renewed(quiet + 1, timeout=0.5), daemon.order)
+
     def test_renewals_go_on_while_forwarded_calls_hold_every_worker(self):
         # Forwarded calls share the loop's default executor; a renewal queued behind them would
         # wait while the lease runs out, so renewals have a thread of their own.

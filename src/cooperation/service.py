@@ -1648,7 +1648,9 @@ class CooperationService:
         coordinator, so a process whose renewals go unanswered knows how long
         another attempt can still help. ``renew_after`` shrinks to half the time
         left of the soonest to lapse of the participants it did not extend, once
-        that is under two intervals (``LEASE_RENEW_MIN_SECONDS``).
+        that is under two intervals (``LEASE_RENEW_MIN_SECONDS``), and
+        ``renew_for`` names how long that wait holds: that participant's time
+        left, or ``live_for`` when every live participant was extended.
         """
         try:
             self._available()
@@ -1687,8 +1689,10 @@ class CooperationService:
                 soonest = min((left[participant["participant_id"]] for participant in held_out), default=None)
                 renew_after = (LEASE_RENEW_SECONDS if soonest is None
                                else min(LEASE_RENEW_SECONDS, max(soonest / 2, LEASE_RENEW_MIN_SECONDS)))
+                # How long that wait holds: past the time it was named for, it has no reason to be short.
+                renew_for = live_for if soonest is None else soonest
                 return {"protocol": PROTOCOL, "status": "ok", "renewed": renewed, "renew_after": round(renew_after, 3),
-                        "live_for": round(live_for, 3)}
+                        "renew_for": round(renew_for, 3), "live_for": round(live_for, 3)}
         except CooperationError as error:
             return _error(error)
 

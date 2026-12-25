@@ -3143,7 +3143,7 @@ def test_a_renewal_is_no_act_of_the_model(h):
     # The unit's window outlasts the 120 seconds this renewal gives, so it decides how long
     # the holder stays live if no further renewal arrives.
     assert renewed == {"protocol": PROTOCOL, "status": "ok", "renewed": 1, "renew_after": LEASE_RENEW_SECONDS,
-                       "live_for": WINDOW - 100}
+                       "renew_for": WINDOW - 100, "live_for": WINDOW - 100}
     after = h.read()
     # No revision, event, status or last_seen moves, so peers keep their decisions
     # and the bound keeps counting from the model's own last call.
@@ -3174,7 +3174,8 @@ def test_a_session_process_never_vouches_for_an_external_allowance(h):
     while h.now + LEASE_RENEW_SECONDS <= due:
         h.now += LEASE_RENEW_SECONDS
         renewed = h.service.renew_lease(PROCESS)
-        assert (renewed["status"], renewed["renewed"], renewed["live_for"]) == ("ok", 0, due - h.now), renewed
+        assert (renewed["status"], renewed["renewed"], renewed["renew_for"], renewed["live_for"]) == (
+            "ok", 0, due - h.now, due - h.now), renewed
         assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
         assert h.acquire(other, allowance)["error"] == "claim_conflict"
     h.now = due + 1
@@ -3240,10 +3241,12 @@ def test_an_answer_names_the_time_of_the_longest_lived_participant(h):
         idle = h.register("idle")
     h.now += LEASE_RENEW_SECONDS
     answer = h.service.renew_lease(PROCESS)
-    assert (answer["renewed"], answer["live_for"]) == (1, due - h.now), answer
+    assert (answer["renewed"], answer["live_for"], answer["renew_for"]) == (1, due - h.now, due - h.now), answer
     _renewed_until(h, due - 10)
+    h.now = due - 10
     answer = h.service.renew_lease(PROCESS)
-    assert (answer["renewed"], answer["live_for"]) == (1, HEARTBEAT_DEADLINE_SECONDS), answer
+    # The wait it names holds for the time the held-out holder has left, not for the idle one's.
+    assert (answer["renewed"], answer["live_for"], answer["renew_for"]) == (1, HEARTBEAT_DEADLINE_SECONDS, 10), answer
     assert (_status(h, holder), _status(h, idle)) == (("active", None), ("active", None))
 
 
@@ -3272,7 +3275,7 @@ def test_a_participant_a_proposal_stops_excluding_is_carried_again(h):
     assert _status(h, owner) == ("active", None)
 
 
-@pytest.mark.parametrize("companion", [False, True])
+@pytest.mark.parametrize("companion", [None, "idle"])
 def test_a_lift_late_in_the_window_still_finds_the_process_asking(h, companion):
     # The process follows the waits the answers name, each answer arriving half a second
     # after its wait. A rejection 20 seconds before the owner's deadline, inside the last
@@ -3282,13 +3285,13 @@ def test_a_lift_late_in_the_window_still_finds_the_process_asking(h, companion):
     proposer, reviewer = h.register("proposer", scope=[allowance]), h.register("reviewer", scope=[allowance])
     with _through(h, PROCESS):
         owner = h.register("owner", scope=[allowance])
-        if companion:
+        if companion == "idle":
             h.register("idle")
     registered = h.now
     proposal = h.apply(proposer, h.proposal([proposer, owner, reviewer], owner=owner,
                                             resources=[{**allowance, "owner": owner["participant_id"]}]))["agreement"]
     h.ack(proposer, proposal)
-    lift_at, lifted, carried = registered + HEARTBEAT_DEADLINE_SECONDS - 20, False, 1 + companion
+    lift_at, lifted, carried = registered + HEARTBEAT_DEADLINE_SECONDS - 20, False, 1 + (companion == "idle")
     for _ in range(20):
         answer = h.service.renew_lease(PROCESS)
         assert answer["status"] == "ok", (h.now - registered, answer)
@@ -3318,7 +3321,7 @@ def test_the_wait_an_answer_names_stays_inside_what_the_bridges_take(h):
     for left, wait in ((WINDOW - 1, LEASE_RENEW_SECONDS), (50, 25), (1.5, LEASE_RENEW_MIN_SECONDS), (0, LEASE_RENEW_MIN_SECONDS)):
         h.now = due - left
         answer = h.service.renew_lease(PROCESS)
-        assert (answer["renewed"], answer["renew_after"]) == (0, wait), (left, answer)
+        assert (answer["renewed"], answer["renew_after"], answer["renew_for"]) == (0, wait, left), (left, answer)
     for bridge, (low, high) in _bridge_interval_bounds().items():
         assert low <= LEASE_RENEW_MIN_SECONDS and LEASE_RENEW_SECONDS <= high, bridge
 

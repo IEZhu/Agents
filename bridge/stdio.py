@@ -357,7 +357,7 @@ class Bridge:
         answer, has run out.
         """
         loop = asyncio.get_running_loop()
-        # The interval the daemon named holds for the time its answer named.
+        # The interval the daemon named holds for the time its answer named (renew_for).
         interval, interval_until = LEASE_INTERVAL, float("inf")
         headers = {"Authorization": self.config["headers"]["Authorization"], "Content-Type": "application/json"}
         while True:
@@ -384,6 +384,8 @@ class Bridge:
                     interval_until = until
                 else:
                     interval_until = float("inf")
+                if seconds_within(answer.get("renew_for"), LEASE_LIVE_BOUNDS):
+                    interval_until = time.monotonic() + answer["renew_for"]
             if 400 <= status < 500 or (not answered and time.monotonic() >= self.lease_until):
                 # Nothing of this process's is live, or no longer can be: end here, with no
                 # further wait, so that the next cooperation call starts over at once. One that

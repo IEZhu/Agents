@@ -286,6 +286,21 @@ test('a short interval lasts only for the time its answer named', async () => {
   ], {}, undefined, {});
 });
 
+test('a short interval lasts only for the renew_for its answer names', async () => {
+  // Beside a longer-lived participant, an answer names a short wait for a held-out one near its end
+  // and a long live_for: once that wait's renew_for is over, unanswered renewals go at the default
+  // pace although live_for is not.
+  const daemon = await fakeDaemon(unbound, undefined, count => count === 1
+    ? [200, { renewed: 1, renew_after: 0.05, renew_for: 0.15, live_for: 3 }] : [503, { error: 'draining' }]);
+  let quiet;
+  await session(daemon, {}, [
+    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 2)),
+    async () => { quiet = await settled(daemon); assert.ok(quiet < 8, JSON.stringify(daemon.order)); },
+    cooperation(2, 'cooperation_apply'),
+    async () => assert.equal(await renewed(daemon, quiet + 1, 500), false, JSON.stringify(daemon.order)),
+  ], {}, undefined, {});
+});
+
 test('a renewal answer the bridge does not read frees its connection', async () => {
   // Far more than any socket buffers: unread, this answer would hold its connection until exit.
   const daemon = await fakeDaemon(unbound, undefined, count => count === 1
