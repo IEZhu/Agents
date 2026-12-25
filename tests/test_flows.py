@@ -598,6 +598,41 @@ def test_delegated_step_flows_defer_to_the_prepared_package():
     assert "role activation do not apply" in delegated
 
 
+def test_orchestrate_omits_known_claims_when_no_key_passes_the_risk_filter():
+    """A stage's risk can leave no key to pass, and get_subagent_context refuses an empty known_claims."""
+    orchestrate = " ".join(FlowCatalog().load("orchestrate").content.split())
+    start = orchestrate.index("**Launch the ready stages.**")
+    launch = orchestrate[start:orchestrate.index("**Read the node, not the result.**", start)]
+    for phrase in ("keep the keys whose `usable_for` covers the stage's risk",
+                   "When no key covers the stage's risk, or none is left, omit `known_claims`: an empty list "
+                   "is refused with `invalid_request`"):
+        assert phrase in launch, phrase
+
+
+def test_orchestrate_records_a_contradiction_through_the_servers_check():
+    """The key in a worker's summary is the worker's word: the flow names what the server checks."""
+    orchestrate = " ".join(FlowCatalog().load("orchestrate").content.split())
+    start = orchestrate.index("**Launch the ready stages.**")
+    launch = orchestrate[start:orchestrate.index("**Read the node, not the result.**", start)]
+    assert ("does not cover the node's risk when the server reads it" in launch
+            and "is refused with `invalid_request` naming it" in launch)
+    start = orchestrate.index("**Read the node, not the result.**")
+    read = orchestrate[start:orchestrate.index("**Handle what needs you.**", start)]
+    for phrase in ("citing the node's `contract_revision` and `result_sha256`",
+                   "the claim must be one of those the node's package pinned, and the node must still hold "
+                   "that contract's result under that hash",
+                   "(`not_pinned`)", "(`stale_contract`, `no_result`, `result_mismatch`)",
+                   "A refused contradiction is a report to check, not a verdict to record without the "
+                   "references",
+                   "repeat it: a claim takes one result's refutation once, and the repeat answers `duplicate`"):
+        assert phrase in read, phrase
+    assert "stale_evidence" not in orchestrate  # the server compares no result time with the claim's verdicts
+    start = orchestrate.index("**Accept.**")
+    accept = orchestrate[start:orchestrate.index("**Repeat until settled.**", start)]
+    assert ("A `refuted` verdict cites a node only as the contradiction of a fact its package pinned (step 3): "
+            "record the refutation of any other claim without those references") in accept
+
+
 def test_readme_catalog_lists_every_builtin_flow():
     catalog = FlowCatalog()
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")

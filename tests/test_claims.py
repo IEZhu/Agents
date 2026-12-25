@@ -1,4 +1,5 @@
 """The validated-claims store: the filter's states, contradictions, decay, storage and the two tools."""
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import sys
 import pytest
 
 import src.server as server
+from src import safe_store
 from src.claims import model
 from src.claims.store import (CLAIM_MAX, EVIDENCE_MAX_ITEMS, ClaimError, ClaimStore, claim_key, normalize)
 from src.engine import config as engine_config
@@ -464,6 +466,88 @@ def test_attestation_is_kept_with_the_verdict(store):
     assert event["attestation"] == {"contract_revision": revision, "result_sha256": digest}
 
 
+# --- a verdict that cites a worker result ------------------------------------------------------------
+
+CITED = {"contract_revision": "a" * 64, "result_sha256": "b" * 64}
+
+
+def test_the_same_result_gives_a_claim_one_verdict_of_a_kind(store, clock):
+    first = record(store, verdict="refuted", **CITED)
+    clock.advance(1)
+    record(store)  # a check of its own confirms the claim in between
+    clock.advance(1)
+    written = store.path.read_bytes()
+    again = record(store, verdict="refuted", level="V1", evidence=["sent again"], **CITED)
+    assert again == {"status": "duplicate", "event_id": first["event_id"], "claim": again["claim"]}
+    assert store.path.read_bytes() == written
+    # The confirmation recorded in between stays the newest verdict, and counts for reuse.
+    assert again["claim"]["last_verdict"] == "confirmed" and again["claim"]["level"] == "V2"
+    assert again["claim"]["checks"] == 2
+
+
+def test_another_result_or_another_verdict_is_a_verdict_of_its_own(store):
+    key = record(store, verdict="refuted", **CITED)["claim"]["key"]
+    for change in ({"verdict": "confirmed"}, {"result_sha256": "c" * 64}, {"contract_revision": "d" * 64},
+                   {"result_sha256": None}, {"result_sha256": None},  # a contract alone names no result
+                   {"contract_revision": None, "result_sha256": None}):
+        assert record(store, **{"verdict": "refuted", **CITED, **change})["status"] == "recorded", change
+    assert len(store.get(key).events) == 7
+    claim = store.get(key)
+    assert claim.attested("refuted", **CITED) == claim.events[0]
+    assert claim.attested("refuted", "e" * 64, "b" * 64) is None
+
+
+def test_a_checked_refutation_in_the_second_of_a_confirmation_is_recorded_and_a_replay_writes_nothing(store):
+    key = record(store)["claim"]["key"]
+    checks = []
+    # The store's clock stands still, so the refutation shares the confirmation's second. No evidence time
+    # is compared: the refutation is written and filed when it is recorded, as every verdict is.
+    first = record(store, verdict="refuted", check=lambda: checks.append(True), **CITED)
+    assert first["status"] == "recorded" and first["claim"]["last_verdict"] == "refuted" and checks == [True]
+    events = store.get(key).events
+    assert [event["verdict"] for event in events] == ["confirmed", "refuted"] and events[0]["at"] == events[1]["at"]
+    written = store.path.read_bytes()
+    again = record(store, verdict="refuted", check=lambda: checks.append(True), **CITED)
+    assert again["status"] == "duplicate" and again["event_id"] == first["event_id"] and checks == [True]
+    assert store.path.read_bytes() == written
+
+
+def test_the_check_runs_under_the_lock_after_the_duplicate_check_and_before_the_append(store, monkeypatch):
+    held, exclusive = [], safe_store.exclusive
+
+    @contextlib.contextmanager
+    def tracked(handle, path, **options):
+        with exclusive(handle, path, **options):
+            held.append(path)
+            try:
+                yield
+            finally:
+                held.remove(path)
+
+    monkeypatch.setattr(safe_store, "exclusive", tracked)
+    seen = []
+
+    def check():
+        assert held == [store.path]  # under the store's lock: no other writer is between it and the append
+        seen.append(store.path.read_bytes() if store.path.exists() else b"")
+
+    first = record(store, verdict="refuted", check=check, **CITED)
+    assert first["status"] == "recorded" and len(seen) == 1
+    assert first["event_id"].encode() not in seen[0] and first["event_id"].encode() in store.path.read_bytes()
+    # A refutation the claim already holds is answered as one before the check runs, whatever it would say.
+    again = record(store, verdict="refuted", check=check, **CITED)
+    assert again["status"] == "duplicate" and len(seen) == 1
+    written = store.path.read_bytes()
+
+    def refusing():
+        raise ClaimError("stale_contract", "the node was prepared again")
+
+    with pytest.raises(ClaimError) as raised:
+        record(store, verdict="refuted", check=refusing, contract_revision="c" * 64,
+               result_sha256="b" * 64)
+    assert raised.value.code == "stale_contract" and store.path.read_bytes() == written
+
+
 # --- the tools ---------------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -520,6 +604,26 @@ async def test_a_plain_evidence_string_stays_one_item(served):
                                                     evidence=output))
     found = json.loads(await server.claim_lookup(key=recorded["claim"]["key"]))
     assert found["verdicts"][0]["evidence"] == [output]
+
+
+@pytest.mark.asyncio
+async def test_the_record_tool_answers_duplicate_for_a_result_the_claim_already_holds(served):
+    arguments = {"subject": "s", "claim": "c", "verdict": "confirmed", "level": "V2", **CITED}
+    first = json.loads(await server.claim_record(**arguments))
+    again = json.loads(await server.claim_record(**arguments))
+    assert first["status"] == "recorded" and again["status"] == "duplicate", (first, again)
+    assert again["event_id"] == first["event_id"] and again["claim"]["checks"] == 1
+    assert again["workspace"]["root"] == str(served)
+
+
+@pytest.mark.asyncio
+async def test_the_record_tool_refuses_unusable_text_before_it_reads_a_contract(served, monkeypatch):
+    def unread(revision):
+        raise AssertionError("a contract was loaded for a claim the store refuses")
+
+    monkeypatch.setattr(server.subagent_exchange, "load_contract", unread)
+    payload = json.loads(await server.claim_record(subject=" ", claim="c", verdict="refuted", level="V2", **CITED))
+    assert payload["status"] == "error" and payload["code"] == "invalid_request" and "subject" in payload["error"]
 
 
 @pytest.mark.asyncio

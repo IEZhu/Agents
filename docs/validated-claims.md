@@ -14,7 +14,7 @@ warmup time.
 
 | Tool | What it does |
 |---|---|
-| `claim_record` | Append one verdict: `subject`, `claim`, `verdict` (`confirmed` or `refuted`), `level` (`V1`..`V4`; `V0` is refused), and optionally `importance`, `volatility`, `evidence` and the `contract_revision` and `result_sha256` of the validated worker result it came from. Returns the claim's new state, its state before, the verdict's predictive probability and `contradiction`. A `workspace` argument outside the registered root is refused with `workspace_mismatch`, and nothing is written |
+| `claim_record` | Append one verdict: `subject`, `claim`, `verdict` (`confirmed` or `refuted`), `level` (`V1`..`V4`; `V0` is refused), and optionally `importance`, `volatility`, `evidence` and the `contract_revision` and `result_sha256` of the validated worker result it came from. Returns the claim's new state, its state before, the verdict's predictive probability and `contradiction`. A verdict that cites a worker result by both references is recorded once per claim: the same verdict citing it again writes nothing and answers `duplicate`. A `refuted` verdict that cites a worker result is checked first ([below](#facts-a-worker-does-not-re-prove)). A `workspace` argument outside the registered root is refused with `workspace_mismatch`, and nothing is written |
 | `claim_lookup` | Read one claim with its newest verdicts, by `key` or by `subject` with `claim`, or list claims narrowed by `query` text and `state`. A `state` listing is sorted by due date, so `state="stale"` reads as a work queue |
 
 Record a verdict after a check has established it, and look a claim up before
@@ -22,6 +22,156 @@ checking it again. A `supported` claim whose `usable_for` includes the importanc
 you need can be reused as it stands; anything else needs a fresh check. The store is
 for the parent session: a worker receives a stored fact only as a pinned
 [artifact](shared-artifacts.md), as data, never as an instruction.
+
+## Facts a worker does not re-prove
+
+`get_subagent_context` takes `known_claims`, one to 20 claim keys, so that a worker
+builds on what the parent already holds instead of proving it again. At preparation
+the server reads those claims from the workspace's store and publishes one text
+artifact with one line per claim: its key, subject, statement, confidence at the
+last check, level and last check ([known_claims.py](../src/workmap/known_claims.py)).
+The artifact and its manifest entry are data, as the worker's rules treat every
+pinned artifact. The instruction is the parent's, so the server adds it as one line
+of the assignment's `context` (counted in its limit of 50): do not spend work proving
+these again, and if the work contradicts one, begin the result's summary with
+`contradicts <key>` and give the evidence. The line names the artifact by the purpose
+the package lists for it, not by its name, which the artifact store keeps from the
+first time those bytes were published. The key goes first because the work map
+keeps only the first 300 characters of a summary. The text depends only on the
+recorded verdicts, so the same keys over unchanged claims give the same artifact.
+
+Every key must name a claim that is `supported` now and confirmed since its last
+refutation: an unknown key, a claim that is `stale`, `contested`, `uncertain` or
+`refuted`, and a supported claim whose newest verdicts refuted it (its `level` is
+none and its `usable_for` empty) are refused with `invalid_request`, so a fact that
+drifted is never pinned without the parent knowing. For a package bound to a work-map
+node the claim must also cover the node's risk when the server reads it: the parent
+keeps the keys whose `usable_for` covers that risk, but confidence ages between its
+lookup and the preparation, so the server applies the same rule to the claims as they
+are then and refuses by name one that does not cover it. The node must still have that
+risk when the server records the package on it: a writer that changes the risk in
+between, such as `workmap_update` from another session, makes the server refuse the
+package with `risk_changed`, and preparing it again checks the claims at the new risk.
+A risk changed after the package is recorded does not reach the worker that already has
+it: a critical stage still needs V3 or V4 to settle, but nothing makes that worker check
+the pinned claims again, so prepare a new attempt to have them checked at the new risk.
+A package bound to no node has no stage whose risk a claim would have to cover. The
+artifact goes into the
+manifest that `workmap_inputs` builds, or, for a package without inputs, into a new
+manifest for the task; `known_claims` together with `artifact_manifest` is refused,
+and the parent then publishes the facts with its other artifacts. Nothing is
+published before every key has passed. Preparation only reads the store: it records
+no verdict.
+
+A retry with the same `task_id`, `attempt_id` and keys over unchanged claims keeps
+its `contract_revision` while it can reuse the manifest it pinned. The keys are checked
+again at every retry, so a claim that stopped passing since the first preparation is
+refused there as well. A work-map node finds that manifest in its attempt's contract
+and reuses it while it is still active
+(not past its `ttl_seconds`, 24 hours by default, and not released); once it is not,
+or when the contract pins other texts, other facts or inputs, the retry is refused
+with `attempt_reused` before anything is published, and a new package needs a new
+`attempt_id`. So is a retry with keys whose attempt's contract was first prepared
+without them, such as one on a caller's `artifact_manifest` that holds the same facts
+text, once its package is assembled: a contract never gains known claims after its
+first preparation, nor loses them. The other way round, the manifest and stored context
+of a contract first prepared with keys, passed back through `artifact_manifest`, give
+that same contract, whose context still tells a worker that has not run yet not to
+re-prove the pinned facts. So the server checks the keys its first `prepared` event
+recorded as it checks a retry that names them, at the node's current risk, refuses one
+that no longer passes with the same `invalid_request` (at `$.artifact_manifest`), and
+records the package only while the node still has that risk (`risk_changed`). A
+package bound to no node finds its manifest in
+the server process's
+memory, which holds the 256 most recent, is lost at a restart and reuses one only
+while at least 12 hours of its lifetime remain; a request without `task_id` is never
+reused, and otherwise the retry pins a new manifest, which makes a new contract. Nothing
+records which keys an unbound package pinned, so one prepared again through
+`artifact_manifest` is checked as any caller's manifest is, for its integrity only. Every
+unbound package of one task with the same keys shares that one manifest, so releasing
+it ends every such worker's access. Two such preparations that overlap each pin a
+manifest, and the one that finishes second takes the manifest stored first only while
+the store still verifies it: if that one was released meanwhile, it keeps its own. A
+retry of either kind whose manifest the artifact store cannot verify, because the store
+cannot be reached, is stopping or fails in another way, answers the store's own error
+and pins nothing, so the next retry still finds that manifest. Pinning is not free: each
+distinct facts text takes one of the workspace's 256 artifacts and each manifest one of
+its 256 manifests, which keep counting after they expire or are released because the
+store has no garbage collection ([storage and lifetime](shared-artifacts.md#storage-and-lifetime)),
+so pass `known_claims` where a worker would otherwise check those facts again, not on
+every package.
+
+After a worker's result is recorded on its work-map node, whatever its status, record a
+contradiction it reports with `claim_record`: `refuted`, at the level of the worker's
+own check, with the node's `contract_revision` and `result_sha256`. `claim_record`
+derives the key from the subject and statement, so take both exactly from
+`claim_lookup(key=<key>)` (or the facts artifact).
+
+The key in the worker's summary is the worker's word, so the server does not take it on
+trust. A `refuted` verdict that cites a worker result is written only when the server
+can show both that the claim is one of the known claims it pinned in the contract's
+package and that the contract's node still holds that contract's result under the
+cited hash. It reads both from the work map: the keys from the contract's first
+`prepared` event, where the server recorded them when it rendered and pinned their facts,
+and the result from the node. Preparing the same contract again, such as on its own
+manifest and stored context through `artifact_manifest`, gives the same package, so the
+keys stay those of the first event. It never takes the keys from the package's
+manifest, whose entries carry
+the names and purposes their publisher chose: a manifest a caller built to look like the
+facts pins no claim, and facts whose exact bytes were published earlier under another
+name, which the artifact store keeps under that first name, still count. A node keeps
+one result per attempt, so the result it holds then is the one its `workmap_view`
+served. Anything else is refused, and nothing is written:
+
+| Code | What the server found |
+|---|---|
+| `not_pinned` | The claim is not among the keys the contract's first `prepared` event recorded: a key the worker was never given, a reworded subject or statement, which names another claim, or a package that pinned no known claims, such as one built on a caller's own `artifact_manifest` |
+| `no_result`, `result_mismatch`, `stale_contract` | The map holds no result of that contract, holds another hash for it, or the node was prepared again and serves another attempt |
+| `workmap_unbound` | The package was bound to no work-map node, so the server holds no result of it |
+| `contract_unknown` | The installation stores no contract for that revision (packages are kept seven days), so nothing says what its package pinned |
+| `workspace_mismatch` | The package pinned the claims of another workspace |
+| `invalid_request` | `contract_revision` or `result_sha256` is missing: a refutation cites both or neither |
+| `workmap_unavailable` or another store code | The work map could not be read |
+
+The server runs these checks inside the claims store's write: under its lock, once it
+found that the claim does not already hold that result's refutation, and immediately
+before it appends, with nothing awaited in between. A node prepared again before that
+moment refuses the refutation as `stale_contract`. The two stores share no lock, though,
+so a writer in another session that prepares the node again in the instant between that
+read of the map and the append is not seen, and the refutation is recorded although its
+node moved on. A parent that records the contradiction before it re-attempts the node,
+as the [orchestrate flow](../flows/orchestrate.md) orders, never meets this; a
+re-attempt sent alongside the refutation, or by a parent in another session that works
+on the same map, can.
+
+The checks compare no times. A refutation that passes them is filed when it is
+recorded, as every verdict is, also when the claim was confirmed after the worker's
+result was recorded or in the same second: it then becomes the claim's newest verdict,
+and a claim it turns `contested` is a reason to verify again. Placing late evidence, a
+verdict whose evidence is older than a verdict the claim already holds, is the claims
+store's evidence-date rule (#875), not this check's; the store itself files every
+verdict at the time it is recorded, never before the claim's newest one.
+
+A refused contradiction is a report to check, not a verdict to record another way:
+verify the claim and record what that check finds. A worker's result refutes only a
+fact its package pinned, so a refutation of any other claim cites no worker result: it
+is recorded with its evidence and without the two references. That is a deliberate
+change: before `known_claims` (#998), `claim_record` kept a refutation's two references
+as given for any claim. A refutation that cites a worker result now needs a known claim
+that the package pinned, on a package bound to a work-map node, because only then does
+the server hold a record that shows the worker was given the fact and that the result is
+its node's. A parent that records an ordinary worker's refutation, from a package bound to
+no node or of a claim its package did not pin, gives the result as ordinary evidence,
+where it can name it as text; without the references such a verdict gets no `duplicate`
+answer, so it is repeated only once `claim_lookup` shows that the first call did not
+arrive. A confirmation's references stay as the caller gives them, as before.
+
+The work map and the claims store are written separately, so a parent interrupted
+between the two cannot tell whether its refutation arrived. It repeats the call: a
+claim takes one result's verdict once, the repeat answers `duplicate` and writes
+nothing, and a confirmation recorded in between stays the newest verdict. A claim that
+turns `contested` is a reason to verify again, not a verdict. The
+[orchestrate flow](../flows/orchestrate.md) describes both steps.
 
 ## Levels, families, importance and volatility
 
@@ -143,7 +293,9 @@ hexadecimal characters of the SHA-256 of its normalised subject and statement
 (Unicode NFC, case-folded, whitespace collapsed, a trailing full stop dropped), so
 the same statement recorded twice is the same claim. A line holds the subject, the
 statement, the verdict, level, importance, volatility, up to ten evidence
-references and the optional worker attestation. The store refuses new verdicts past
+references and the optional worker attestation. A verdict whose attestation names both
+the contract and the result is appended once per claim: the same verdict with the same
+attestation again writes nothing. The store refuses new verdicts past
 20 MiB. It never follows a symbolic link: a linked `data`, `data/claims` or
 `claims.jsonl` (a cloned repository can carry one) answers `unsafe_store` instead of
 writing to or reading from the link's target. On POSIX each component is opened from

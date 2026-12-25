@@ -7,8 +7,9 @@ filtered after them, and the earlier ones stay readable, which is what makes a
 contradiction over time visible.
 
 A claim is identified by a key derived from its normalised subject and text, so the
-same statement recorded twice lands on the same claim. The filtered state is not
-stored; it is recomputed from the verdicts on every read with the current
+same statement recorded twice lands on the same claim. A verdict that cites a worker
+result is appended once per claim, so repeating that write adds nothing. The filtered
+state is not stored; it is recomputed from the verdicts on every read with the current
 parameters of ``src.claims.model``, so changing a parameter re-reads the whole
 history consistently instead of mixing two calibrations.
 """
@@ -85,6 +86,11 @@ def _text(name: str, value: object, limit: int) -> str:
     if len(value) > limit:
         raise ClaimError("invalid_request", f"{name} is {len(value)} characters; at most {limit}")
     return value
+
+
+def checked_key(subject: object, claim: object) -> str:
+    """The key ``record`` files a verdict under; text it refuses is refused here the same way."""
+    return claim_key(_text("subject", subject, SUBJECT_MAX), _text("claim", claim, CLAIM_MAX))
 
 
 def _choice(name: str, value: object, allowed: Iterable[str]) -> str:
@@ -186,6 +192,12 @@ class Claim:
 
     def assess(self, now: float) -> model.Assessment:
         return model.assess(self.verdicts(), now)
+
+    def attested(self, verdict: str, contract_revision: str, result_sha256: str) -> dict | None:
+        """The verdict of that kind this claim already holds from that worker result, if any."""
+        cited = {"contract_revision": contract_revision, "result_sha256": result_sha256}
+        return next((event for event in self.events
+                     if event["verdict"] == verdict and event["attestation"] == cited), None)
 
 
 def view(claim: Claim, assessment: model.Assessment) -> dict:
@@ -291,8 +303,21 @@ class ClaimStore:
     def record(self, *, subject: object, claim: object, verdict: object, level: object,
                importance: object = "load_bearing", volatility: object = "normal",
                evidence: object = None, contract_revision: object = None,
-               result_sha256: object = None) -> dict:
-        """Append one verdict and return the claim's state before and after it."""
+               result_sha256: object = None, check: Callable[[], None] | None = None) -> dict:
+        """Append one verdict and return the claim's state before and after it.
+
+        A verdict that cites a worker result, by both ``contract_revision`` and ``result_sha256``,
+        is that result's finding and not a new check, so a claim takes it once: the same verdict
+        citing the same result again writes nothing and answers ``duplicate`` with the claim as it
+        stands. A caller that cannot tell whether its write arrived repeats it.
+
+        ``check`` checks the cited evidence, for a caller whose evidence can stop holding while the
+        verdict waits (a worker's result, whose node another session may prepare again:
+        binding.contradiction). It is called under the store's lock, after the duplicate check and
+        immediately before the append, so nothing is awaited between what it reads and the write,
+        and it raises to refuse the verdict. It does not place the verdict by when its evidence came
+        to exist: a verdict that passes is filed at the time it is recorded, as every verdict is.
+        """
         subject = _text("subject", subject, SUBJECT_MAX)
         claim = _text("claim", claim, CLAIM_MAX)
         verdict = _choice("verdict", verdict, model.VERDICTS)
@@ -316,6 +341,12 @@ class ClaimStore:
             if existing is not None:
                 now = max(now, _seconds(existing.events[-1]["at"]))
             before = existing.assess(now) if existing is not None else None
+            if existing is not None and attestation is not None and None not in attestation.values():
+                held = existing.attested(verdict, contract_revision, result_sha256)
+                if held is not None:
+                    return {"status": "duplicate", "event_id": held["id"], "claim": view(existing, before)}
+            if check is not None:
+                check()
             event = {"v": FORMAT_VERSION, "id": uuid.uuid4().hex[:12], "key": key, "at": _iso(now),
                      "subject": subject, "claim": claim, "verdict": verdict, "level": level,
                      "importance": importance, "volatility": volatility, "evidence": evidence,

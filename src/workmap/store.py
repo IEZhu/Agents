@@ -23,6 +23,7 @@ import time
 from typing import Callable
 
 from src import safe_store
+from src.claims.store import KEY as CLAIM_KEY
 from src.safe_store import StoreError
 
 FORMAT_VERSION = 1
@@ -291,10 +292,11 @@ def _is_identifier(value: object) -> bool:
     return isinstance(value, str) and TASK_ID.fullmatch(value) is not None
 
 
-def _package_problem(contract_revision: object, attempt_id: object, inputs: object) -> str | None:
+def _package_problem(contract_revision: object, attempt_id: object, inputs: object,
+                     known_claims: object = None) -> str | None:
     """Why a prepared package's references are not what get_subagent_context gives, or None: a
-    contract revision of 64 hex digits, an attempt id of a task id's form, and inputs that pin
-    node ids to result hashes."""
+    contract revision of 64 hex digits, an attempt id of a task id's form, inputs that pin
+    node ids to result hashes, and known claims as a nonempty list of distinct claim keys."""
     if not _is_revision(contract_revision):
         return "a contract revision is 64 lowercase hex digits"
     if not _is_identifier(attempt_id):
@@ -302,6 +304,11 @@ def _package_problem(contract_revision: object, attempt_id: object, inputs: obje
     if inputs is not None and not (isinstance(inputs, dict) and all(
             isinstance(key, str) and NODE_ID.fullmatch(key) and _is_revision(value) for key, value in inputs.items())):
         return "inputs pin node ids to 64-hex result hashes"
+    if known_claims is not None and not (
+            isinstance(known_claims, list) and known_claims
+            and all(isinstance(key, str) and CLAIM_KEY.fullmatch(key) for key in known_claims)
+            and len(set(known_claims)) == len(known_claims)):
+        return "known claims are distinct claim keys"
     return None
 
 
@@ -426,7 +433,7 @@ def _check_event(workmap: WorkMap, event: dict) -> None:
         if node["kind"] == "goal" or node["status"] not in PREPARABLE:
             raise ValueError("prepared event for a node that takes no package")
         contract, attempt = event.get("contract_revision"), event.get("attempt_id")
-        problem = _package_problem(contract, attempt, event.get("inputs"))
+        problem = _package_problem(contract, attempt, event.get("inputs"), event.get("known_claims"))
         if problem is not None:
             raise ValueError(problem)
         # record_prepared's refusals: a spent contract, another contract for the attempt the node holds.
@@ -859,6 +866,22 @@ def _result_of(records: list, contract_revision: str) -> dict | None:
     return found
 
 
+def _pinned_claims(records: list, contract_revision: str) -> list[str] | None:
+    """The claim keys a contract's package pinned, as the contract's first committed prepared event
+    recorded them: [] when it recorded none, None when the map holds no prepared event of the contract.
+
+    A revision fixes the package, so a later prepared event of the same contract, such as a retry on
+    the contract's own manifest and context through artifact_manifest, describes that same package: it
+    neither erases the keys of a package the server pinned nor adds keys to one it did not pin
+    (record_prepared refuses that write, and this reading ignores such an event all the same).
+    """
+    for _, commit in _applied(records):
+        for event in commit:
+            if event.get("op") == "prepared" and event.get("contract_revision") == contract_revision:
+                return list(event.get("known_claims") or [])
+    return None
+
+
 def _require_open(workmap: WorkMap, node: dict, contract_revision: str) -> None:
     """Refuse a submission the node no longer takes: a prepared node, or one sent to
     needs_attention by this contract's own invalid results, and only from its current contract."""
@@ -1103,6 +1126,35 @@ class WorkmapStore:
         workmap = self._existing_map(self._read(f"{map_key(task_id)}.jsonl"), task_id)
         return self._result(task_id, _existing(workmap, node_id, "node"))
 
+    def result_record(self, task_id: object, contract_revision: object) -> dict | None:
+        """What the map recorded as a contract's result, or None when it has none.
+
+        {node, result_sha256, current, known_claims}: ``current`` says whether the node still runs
+        that contract, which is when the result is the one the node holds and serves;
+        ``known_claims`` are the claim keys whose facts the server pinned in the contract's package,
+        as the contract's first prepared event recorded them (_pinned_claims), and empty when it
+        pinned none.
+        """
+        task_id = _task_id(task_id)
+        records = self._read(f"{map_key(task_id)}.jsonl")
+        workmap = self._existing_map(records, task_id)
+        event = _result_of(records, contract_revision)
+        if event is None:
+            return None
+        node = workmap.nodes[event["id"]]
+        return {"node": node["id"], "result_sha256": event["result_sha256"],
+                "current": node["refs"].get("contract_revision") == contract_revision,
+                "known_claims": _pinned_claims(records, contract_revision) or []}
+
+    def pinned_claims(self, task_id: object, contract_revision: object) -> list[str]:
+        """The claim keys whose facts the server pinned in a contract's package, as the contract's first
+        prepared event recorded them (_pinned_claims); empty when it pinned none or the map holds no
+        prepared event of it."""
+        task_id = _task_id(task_id)
+        records = self._read(f"{map_key(task_id)}.jsonl")
+        self._existing_map(records, task_id)
+        return _pinned_claims(records, contract_revision) or []
+
     # --- parent writes -------------------------------------------------------------
 
     def apply(self, task_id: object, ops: object, expected_revision: object = None) -> dict:
@@ -1186,10 +1238,21 @@ class WorkmapStore:
         return texts
 
     def record_prepared(self, task_id: object, node_id: object, *, contract_revision: str,
-                        attempt_id: str, complexity: str | None, inputs: dict[str, str] | None = None) -> int:
-        """Mark the node prepared; ``inputs`` are the pinned {node: result sha256} the worker was given."""
+                        attempt_id: str, complexity: str | None, inputs: dict[str, str] | None = None,
+                        known_claims: list[str] | None = None, risk: str | None = None) -> int:
+        """Mark the node prepared; ``inputs`` are the pinned {node: result sha256} the worker was given.
+
+        ``known_claims`` are the keys of the claims whose facts the server rendered and pinned in the
+        package (#998). The event is the server's own record of them, which a refutation citing the
+        contract's result is checked against (result_record), so that no manifest entry a caller
+        named or described like those facts can stand in for them. ``risk`` is the node's risk the
+        server checked those claims at. Under the map's lock, a package with known claims is refused
+        when the node's risk changed since, as the claims were not checked at the risk it has now, and
+        when its contract was first prepared without them, as the server did not pin that package's
+        facts (_pinned_claims).
+        """
         task_id = _task_id(task_id)
-        problem = _package_problem(contract_revision, attempt_id, inputs or None)
+        problem = _package_problem(contract_revision, attempt_id, inputs or None, known_claims or None)
         if problem is not None:  # the fold would skip such an event, so it is never written
             raise WorkmapError("invalid_request", problem)
         name = f"{map_key(task_id)}.jsonl"
@@ -1204,11 +1267,21 @@ class WorkmapStore:
                     None, contract_revision):
                 raise WorkmapError("attempt_reused", f"node {node['id']} already holds another contract for "
                                                      f"attempt {attempt_id}; a changed package needs a new attempt_id")
+            if known_claims and node["risk"] != risk:
+                raise WorkmapError("risk_changed", f"node {node['id']}'s risk is {node['risk']} now, not the {risk} "
+                                                   "its known claims were checked at; prepare it again, which "
+                                                   "checks them at its risk")
+            if known_claims and _pinned_claims(records, contract_revision) == []:
+                raise WorkmapError("attempt_reused", f"this contract was first prepared on node {node['id']} "
+                                                     "without known claims, so its package pins none; a package "
+                                                     "that pins them needs a new attempt_id")
             event = {"op": "prepared", "by": "server", "id": node["id"], "rev": workmap.revision + 1,
                      "contract_revision": contract_revision, "attempt_id": attempt_id,
                      "complexity": complexity}
             if inputs:
                 event["inputs"] = dict(inputs)
+            if known_claims:
+                event["known_claims"] = list(known_claims)
             _would_apply(workmap, [event])
             return self._commit(handle, name, [event])
 

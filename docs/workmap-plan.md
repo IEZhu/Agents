@@ -221,7 +221,13 @@ the map, and a bound package uses `result_format` text.
   the session, never a caller's value. The node becomes `prepared`, keeping the highest
   complexity it was ever prepared with (a new attempt after an escalation passes the
   escalation's complexity, which the node record shows), and a bound package states the full
-  `contract_revision` and the submission instruction below. A map that cannot be read or
+  `contract_revision` and the submission instruction below. With `known_claims`, the node's
+  `prepared` event also records the keys of the claims whose facts the server pinned. The
+  contract's first `prepared` event holds the record `claim_record` checks a refutation
+  citing the node's result against
+  ([validated claims](validated-claims.md#facts-a-worker-does-not-re-prove)), which the
+  node's record does not show, and a node whose risk changed after the server checked those
+  claims at it is refused with `risk_changed`. A map that cannot be read or
   written answers `workmap_unavailable`. A bound package needs its stored contract, so
   when the exchange directory cannot store it the request is refused with
   `exchange_unwritable` for either delivery, before the node is marked.
@@ -234,9 +240,14 @@ the map, and a bound package uses `result_format` text.
   `{node: result_sha256}`. The request's fields, the node and its inputs are checked
   first, before anything is published; the agent profile, the request's size and the
   context budget are checked after the inputs are published, so a request refused there
-  can leave published input artifacts behind. `attempt_reused` needs the contract's
-  revision, which exists only once the package is assembled, so it is found after that and
-  before the node is marked.
+  can leave published input artifacts behind. A retry whose attempt already holds a
+  contract that pins other inputs or facts, that the node no longer reuses, or whose
+  manifest the artifact store reports as expired or released, is refused with
+  `attempt_reused` before anything is published; one whose manifest the store cannot
+  verify, because the store cannot be reached, is stopping or fails in another way,
+  answers the store's own error, and nothing is published either. Otherwise
+  `attempt_reused` needs the contract's revision, which exists only once the package is
+  assembled, so it is found after that and before the node is marked.
 
 **`workmap_submit(contract_revision, result | result_ref)`** validates exactly as
 `validate_subagent_result` does, which keeps its arguments, its structural checks and its

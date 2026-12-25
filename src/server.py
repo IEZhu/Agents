@@ -70,9 +70,10 @@ from src.memory import record as turn_record
 from src.memory.history import ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected
 from src.memory.history_results import listing, to_json
 from src.memory import shared as shared_memory
-from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as claim_history_view,
-                               view as claim_view)
+from src.claims.store import (ClaimError, ClaimStore, checked_key, claim_key,
+                               history_view as claim_history_view, view as claim_view)
 from src.workmap import binding as workmap_binding
+from src.workmap import known_claims as workmap_known_claims
 from src.workmap import view as workmap_text
 from src.workmap.store import WorkmapError, WorkmapStore
 from src.decisions import fold as decisions_fold
@@ -296,10 +297,12 @@ class _WorkerInputMCP(ProxyToolsMixin, FastMCP):
         try:
             if name == "get_subagent_context":
                 bounded_object(arguments, max_chars=MAX_REQUEST_CHARS)
-                fields = {*PreparationRequest.model_fields, "delivery", "workspace"}
+                # The tool's own arguments besides the request's: known_claims becomes the request's
+                # artifact_manifest at preparation, so the closed request model never holds it.
+                fields = {*PreparationRequest.model_fields, "delivery", "workspace", "known_claims"}
                 wrapped = wrapped_arguments(arguments, {
                     **{field_name: field.is_required() for field_name, field in PreparationRequest.model_fields.items()},
-                    "delivery": False, "workspace": False})
+                    "delivery": False, "workspace": False, "known_claims": False})
                 if wrapped is not None:
                     response = PreparationError(errors=wrapped).model_dump(mode="json")
                     return [TextContent(type="text", text=json.dumps(response))], response
@@ -1507,6 +1510,7 @@ async def get_subagent_context(
     result_format: ta.unparsed_arg("string", "text (default): plain-text assignment and result. json: JSON contract, result schema and result, for structured-output runners.") = "text",
     workmap_node: ta.unparsed_arg("string", "Optional work-map node this package serves; needs task_id, the map's task ID. The node becomes prepared, and the worker submits its result to the map with workmap_submit. The map is the one in workspace, resolved as workmap_update resolves it.") = None,
     workmap_inputs: ta.unparsed_arg("array", "Optional 1..10 work-map nodes whose stored results the worker needs, pinned as artifacts by the server. Needs workmap_node; not with artifact_manifest.", items={"type": "string"}) = None,
+    known_claims: ta.unparsed_arg("array", "Optional 1..20 keys of claims the parent already holds, as claim_record or claim_lookup returned them. Each must be supported now in the workspace's claims store and confirmed since its last refutation (usable_for not empty), and with workmap_node usable for the node's risk; the server pins them as one facts artifact and adds one context line telling the worker not to re-prove them and to begin its summary with 'contradicts <key>' for one it disproves. Pinned in workmap_inputs' manifest, else in a new one; not with artifact_manifest. Writes no verdict.", items={"type": "string"}) = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> PreparationResponse:
@@ -1521,9 +1525,9 @@ async def get_subagent_context(
     model of that tier for the client, and spawn, the arguments for the host's launching tool.
     Floors may raise a tier, never lower it.
 
-    workspace is used only with workmap_node, to find the map as workmap_update does: a
-    workspace outside the registered root is refused with workspace_mismatch, and nothing is
-    written.
+    workspace is used only with workmap_node, to find the map as workmap_update does, and with
+    known_claims, to find the claims store: a workspace outside the registered root is refused
+    with workspace_mismatch, and nothing is written.
     """
     if delivery not in ("file", "inline"):
         return PreparationResponse(PreparationError(errors=diagnostics(
@@ -1538,22 +1542,45 @@ async def get_subagent_context(
     workmap_root = None
     inputs_manifest = None
     pinned_inputs = None
-    if workmap_node is not None or workmap_inputs is not None:
-        try:
-            workmap_root, inputs_manifest, pinned_inputs = await workmap_binding.prepare(
-                ctx, arguments, workmap_node, workmap_inputs, artifact_manifest, workspace=workspace)
-        except (WorkmapError, ArtifactError) as error:
-            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
-                error.code, getattr(error, "message", None) or str(error), "$.workmap_node"))))
-        except ValidationError as error:
-            return PreparationResponse(PreparationError(errors=diagnostics(error)))
-        except WorkspaceError as error:
-            code = "workspace_mismatch" if isinstance(error, WorkspaceMismatch) else "workspace"
-            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
-                code, str(error), "$.workspace"))))
+    checked_risk = None
+    bound = workmap_node is not None or workmap_inputs is not None
+    try:
+        if known_claims is not None:
+            known_claims = workmap_known_claims.checked_keys(known_claims)
+            if artifact_manifest is not None:
+                raise workmap_known_claims.KnownClaimsError(
+                    "invalid_request", "known_claims builds the facts artifact itself; publish the facts "
+                                       "with your other artifacts instead of passing artifact_manifest too")
+            if isinstance(context, list):  # any other value is refused when the request is validated
+                if len(context) >= workmap_known_claims.MAX_CONTEXT_LINES:
+                    raise workmap_known_claims.KnownClaimsError(
+                        "invalid_request", "known_claims adds one context line, and context already holds "
+                                           f"{workmap_known_claims.MAX_CONTEXT_LINES}")
+                arguments["context"] = [*context, workmap_known_claims.CONTEXT_RULE]
+        if bound:
+            workmap_root, inputs_manifest, pinned_inputs, checked_risk = await workmap_binding.prepare(
+                ctx, arguments, workmap_node, workmap_inputs, artifact_manifest, workspace=workspace,
+                known_claims=known_claims)
+        elif known_claims is not None:
+            inputs_manifest = await workmap_binding.prepare_known_claims(ctx, arguments, known_claims,
+                                                                         workspace=workspace)
+    except workmap_known_claims.KnownClaimsError as error:  # before WorkmapError, the class it extends
+        return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+            error.code, str(error), "$.known_claims"))))
+    except (WorkmapError, ArtifactError) as error:
+        return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+            error.code, getattr(error, "message", None) or str(error),
+            "$.workmap_node" if bound else "$.known_claims"))))
+    except ValidationError as error:
+        return PreparationResponse(PreparationError(errors=diagnostics(error)))
+    except WorkspaceError as error:
+        code = "workspace_mismatch" if isinstance(error, WorkspaceMismatch) else "workspace"
+        return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+            code, str(error), "$.workspace"))))
+    if bound:
         arguments["workmap_node"] = workmap_node
-        if inputs_manifest is not None:
-            arguments["artifact_manifest"] = inputs_manifest
+    if inputs_manifest is not None:
+        arguments["artifact_manifest"] = inputs_manifest
     if inputs_manifest is None and artifact_manifest is not None:
         try:
             arguments["artifact_manifest"] = await artifact_tools.verify_preparation(ctx, artifact_manifest)
@@ -1563,6 +1590,18 @@ async def get_subagent_context(
     result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root)
     if not isinstance(result, PreparedPackage):
         return PreparationResponse(result)
+    if workmap_root is not None and artifact_manifest is not None:
+        # The caller's manifest may be a contract's own, prepared again with its stored context: that
+        # contract's known claims are checked again at the node's risk, and recorded with it below.
+        try:
+            known_claims, checked_risk = await workmap_binding.recheck_known_claims(
+                workmap_root, task_id, workmap_node, result.contract_revision)
+        except workmap_known_claims.KnownClaimsError as error:  # before WorkmapError, the class it extends
+            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+                error.code, str(error), "$.artifact_manifest"))))
+        except WorkmapError as error:
+            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+                error.code, str(error), "$.workmap_node"))))
     await asyncio.to_thread(subagent_ledger.record_prepared, result)
     try:
         receipt = await asyncio.to_thread(subagent_exchange.store, result)
@@ -1581,9 +1620,13 @@ async def get_subagent_context(
         receipt = None
     if workmap_root is not None:
         try:
+            # known_claims are the keys whose facts the manifest prepare returned pins: the prepared
+            # event is the server's record of them, which claim_record checks a cited refutation against.
+            # checked_risk is the node's risk they were checked at, which the node must still have.
             await asyncio.to_thread(WorkmapStore(workmap_root).record_prepared, task_id, workmap_node,
                                     contract_revision=result.contract_revision, attempt_id=result.attempt_id,
-                                    complexity=complexity, inputs=pinned_inputs)
+                                    complexity=complexity, inputs=pinned_inputs, known_claims=known_claims,
+                                    risk=checked_risk)
         except WorkmapError as error:
             return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
                 error.code, str(error), "$.workmap_node"))))
@@ -2715,7 +2758,8 @@ async def claim_record(
                                 "is one item.") = None,
     contract_revision: ta.opt_str("Optional contract_revision of the validated worker result the "
                                   "verdict comes from.") = None,
-    result_sha256: ta.opt_str("Optional result_sha256 that validate_subagent_result returned for it.") = None,
+    result_sha256: ta.opt_str("Optional result_sha256 of that result, as validate_subagent_result or "
+                              "workmap_submit returned it or its work-map node shows it.") = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> str:
@@ -2739,24 +2783,51 @@ async def claim_record(
     ``workspace_mismatch`` and both roots, and nothing is written: a verdict checked in one
     repository never lands in another's store.
 
+    A verdict that cites a worker result, by contract_revision and result_sha256, is that
+    result's finding and is recorded once per claim: the same verdict citing it again writes
+    nothing and answers ``status: duplicate``. Repeat a call whose answer you did not get.
+
+    A refuted verdict that cites a worker result is a worker's contradiction of a fact its
+    package pinned through known_claims, under a key the worker named, so the server checks
+    it. It is written only when the claim is one of those the contract's package pinned and
+    the contract's work-map node still holds that contract's result under result_sha256.
+    Otherwise it is refused: not_pinned (also for a reworded statement, which is another
+    claim, and for a package without known claims), no_result, result_mismatch,
+    stale_contract (the node was prepared again), workmap_unbound (the package served no
+    node), contract_unknown (this installation stores no such contract), invalid_request (one
+    of the two references is missing), or the code of a store that could not be read. Check
+    a refused claim yourself and record what you find without the references. A
+    confirmation's references are kept as given.
+
     Returns JSON: {status: recorded, event_id, contradiction, predictive (the verdict's
     probability before it arrived), previous: {state, confidence} | null, claim,
-    workspace}. ``claim`` is the state claim_lookup returns.
+    workspace}, or {status: duplicate, event_id (the verdict the claim already holds),
+    claim, workspace}. ``claim`` is the state claim_lookup returns.
     Errors: {status: error, code (invalid_request, store_full, unsafe_store, workspace,
-    workspace_mismatch), error}.
+    workspace_mismatch, or one of the refusals above), error}.
     """
     try:
         store, workspace_report = await _claim_store(ctx, workspace, writing=True)
         debug_log("claim_record", "req", {"verdict": verdict, "level": level, "importance": importance,
                                           "volatility": volatility})
+        contract_revision = (contract_revision or "").strip() or None
+        result_sha256 = (result_sha256 or "").strip() or None
+        check = None
+        if verdict == "refuted" and (contract_revision is not None or result_sha256 is not None):
+            # The check runs inside record, under the store's lock and right before the append, so that
+            # nothing is awaited between its read of the node and the write.
+            check = workmap_binding.contradiction(
+                store.root, key=checked_key(subject, claim), contract_revision=contract_revision,
+                result_sha256=result_sha256)
         result = await asyncio.get_running_loop().run_in_executor(None, lambda: store.record(
             subject=subject, claim=claim, verdict=verdict, level=level,
             importance=(importance or "load_bearing").strip(), volatility=(volatility or "normal").strip(),
-            evidence=evidence, contract_revision=(contract_revision or "").strip() or None,
-            result_sha256=(result_sha256 or "").strip() or None))
+            evidence=evidence, contract_revision=contract_revision, result_sha256=result_sha256,
+            check=check))
         result.update(workspace_report)
-        debug_log("claim_record", "res", {"key": result["claim"]["key"], "state": result["claim"]["state"],
-                                          "contradiction": result["contradiction"]})
+        debug_log("claim_record", "res", {"status": result["status"], "key": result["claim"]["key"],
+                                          "state": result["claim"]["state"],
+                                          "contradiction": result.get("contradiction")})
         return to_json(result)
     except ClaimError as error:
         payload = {"status": "error", "code": error.code, "error": str(error)}
