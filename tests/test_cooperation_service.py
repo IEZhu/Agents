@@ -18,8 +18,9 @@ from src.cooperation.identity import CooperationIdentity
 from src.cooperation import quota
 from src.cooperation.models import (PROTOCOL, ApplyResponse, CheckpointSpec, Participant, ReadResponse, RegisterSuccess, parse_apply,
                                     parse_read, parse_register)
-from src.cooperation.service import (HEARTBEAT_DEADLINE_SECONDS, LEASE_RENEW_SECONDS, LEASE_TTL_SECONDS, REGISTER_GUIDANCE,
-                                     STALE_REVISION_RETRY, CooperationService, _published_next_free)
+from src.cooperation.service import (HEARTBEAT_DEADLINE_SECONDS, LEASE_RENEW_MIN_SECONDS, LEASE_RENEW_SECONDS,
+                                     LEASE_TTL_SECONDS, REGISTER_GUIDANCE, STALE_REVISION_RETRY, CooperationService,
+                                     _published_next_free)
 from src.cooperation.store import CooperationError, Store, canonical
 
 #: The default and largest checkpoint interval: a holder that makes no further
@@ -3235,6 +3236,39 @@ def test_a_participant_a_proposal_stops_excluding_is_carried_again(h):
     h.now = registered + 2 * LEASE_RENEW_SECONDS
     assert h.service.renew_lease(PROCESS)["renewed"] == 1
     _renewed_until(h, registered + 1200)
+    assert _status(h, owner) == ("active", None)
+
+
+def test_a_lift_late_in_the_window_still_finds_the_process_asking(h):
+    # The process follows the waits the answers name, each answer arriving half a second
+    # after its wait. A rejection 20 seconds before the owner's deadline, inside the last
+    # 30-second interval, is in time only because the answers name shorter waits near the end.
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    proposer, reviewer = h.register("proposer", scope=[allowance]), h.register("reviewer", scope=[allowance])
+    with _through(h, PROCESS):
+        owner = h.register("owner", scope=[allowance])
+    registered = h.now
+    proposal = h.apply(proposer, h.proposal([proposer, owner, reviewer], owner=owner,
+                                            resources=[{**allowance, "owner": owner["participant_id"]}]))["agreement"]
+    h.ack(proposer, proposal)
+    lift_at, lifted = registered + HEARTBEAT_DEADLINE_SECONDS - 20, False
+    for _ in range(20):
+        answer = h.service.renew_lease(PROCESS)
+        assert answer["status"] == "ok", (h.now - registered, answer)
+        if answer["renewed"]:
+            break
+        assert answer["renew_after"] == min(LEASE_RENEW_SECONDS, max(answer["live_for"] / 2, LEASE_RENEW_MIN_SECONDS)), answer
+        arrival = h.now + answer["renew_after"] + 0.5
+        if not lifted and arrival >= lift_at:
+            h.now = lift_at
+            rejected = h.apply(reviewer, {"kind": "reject", "agreement_id": "agreement",
+                                          "proposal_revision": proposal["proposal_revision"], "reason": "not now"})
+            assert rejected["agreement"]["state"] == "rejected", rejected
+            lifted = True
+        h.now = arrival
+    assert lifted and answer["renewed"] == 1, answer
+    assert h.now <= registered + HEARTBEAT_DEADLINE_SECONDS
+    _renewed_until(h, h.now + 600)
     assert _status(h, owner) == ("active", None)
 
 

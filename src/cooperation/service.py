@@ -36,6 +36,11 @@ LEASE_TTL_SECONDS = 3600
 #: A bridge waits that long after each answer and up to 10 seconds for one, so
 #: two renewals in a row can be lost and the third still arrives in time.
 LEASE_RENEW_SECONDS = HEARTBEAT_DEADLINE_SECONDS // 4
+#: The shortest time to the next renewal an answer names. An answer whose
+#: ``live_for`` is under two intervals names half of it instead, so a process
+#: that renews nothing at the moment asks again before its participants' time
+#: is over, also when what kept them from being vouched for ends late in it.
+LEASE_RENEW_MIN_SECONDS = 1
 #: A lease key as a session process sends it: URL-safe text of at least 32
 #: characters, which 24 random bytes encode to; the bridges send 43.
 LEASE_KEY = re.compile(r"[A-Za-z0-9_-]{32,128}")
@@ -1638,7 +1643,8 @@ class CooperationService:
         is live any more. ``live_for`` says for how many more seconds the
         longest-lived of them stays live with no further renewal reaching this
         coordinator, so a process whose renewals go unanswered knows how long
-        another attempt can still help.
+        another attempt can still help, and ``renew_after`` shrinks to half of it
+        once it is under two intervals (``LEASE_RENEW_MIN_SECONDS``).
         """
         try:
             self._available()
@@ -1667,9 +1673,10 @@ class CooperationService:
                 if not live:
                     raise CooperationError("unauthorized_actor", "This session process holds no live participant to renew")
                 windows = {repo: self._windows(db, repo) for repo in windows}
-                until = max(_live_until(participant, windows[participant["repository_id"]]) for participant in live)
-                return {"protocol": PROTOCOL, "status": "ok", "renewed": renewed, "renew_after": LEASE_RENEW_SECONDS,
-                        "live_for": round(until - now, 3)}
+                live_for = max(_live_until(participant, windows[participant["repository_id"]]) for participant in live) - now
+                renew_after = min(LEASE_RENEW_SECONDS, max(live_for / 2, LEASE_RENEW_MIN_SECONDS))
+                return {"protocol": PROTOCOL, "status": "ok", "renewed": renewed, "renew_after": round(renew_after, 3),
+                        "live_for": round(live_for, 3)}
         except CooperationError as error:
             return _error(error)
 
