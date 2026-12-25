@@ -1521,10 +1521,11 @@ async def get_subagent_context(
     model of that tier for the client, and spawn, the arguments for the host's launching tool.
     Floors may raise a tier, never lower it.
 
-    workspace is used only with workmap_node, to find the map as workmap_update does: a
-    workspace outside the registered root is refused with workspace_mismatch, and nothing is
-    written. With workmap_inputs, each artifact_read call the package prints names it too, so
-    the worker reads the inputs in the workspace they were pinned in.
+    workspace finds the map of workmap_node as workmap_update finds it, and it is where the
+    server pins workmap_inputs or verifies artifact_manifest: a workspace outside the
+    registered root is refused with workspace_mismatch, and nothing is written. Each
+    artifact_read call the package prints names it, so the worker reads the manifest in the
+    workspace it was checked in.
     """
     if delivery not in ("file", "inline"):
         return PreparationResponse(PreparationError(errors=diagnostics(
@@ -1557,13 +1558,16 @@ async def get_subagent_context(
             arguments["artifact_manifest"] = inputs_manifest
     if inputs_manifest is None and artifact_manifest is not None:
         try:
-            arguments["artifact_manifest"] = await artifact_tools.verify_preparation(ctx, artifact_manifest)
+            arguments["artifact_manifest"] = await artifact_tools.verify_preparation(
+                ctx, artifact_manifest, workspace=workspace)
         except ArtifactError as error:
+            # A workspace outside the grant is reported at $.workspace, as the map's own check reports it.
+            path = "$.workspace" if error.code == "workspace_mismatch" else "$.artifact_manifest"
             return PreparationResponse(PreparationError(errors=diagnostics(
-                ContractError(error.code, error.message, "$.artifact_manifest"))))
-    # Only the inputs' manifest was resolved with workspace; a caller's manifest was not (#1092).
+                ContractError(error.code, error.message, path))))
+    # Either manifest was resolved with workspace, so each read the package prints names it (#1092).
     result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root,
-                                     artifact_workspace=workspace if inputs_manifest is not None else None)
+                                     artifact_workspace=workspace)
     if not isinstance(result, PreparedPackage):
         return PreparationResponse(result)
     await asyncio.to_thread(subagent_ledger.record_prepared, result)

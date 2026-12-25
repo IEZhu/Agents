@@ -35,8 +35,10 @@ These tools do not launch models, manage execution sessions, follow arbitrary
 task references or artifact URLs, install instructions or restart the daemon.
 When `artifact_manifest` is supplied, the MCP preparation endpoint verifies its
 active workspace binding and all selected stored bytes before preparing the
-package. It does not inline those bytes; the native worker reads them through
-`artifact_read`. Without a manifest, preparation does not resolve artifact storage.
+package, in the `workspace` the request names if it names one, which each
+`artifact_read` call the package prints then names too. It does not inline those
+bytes; the native worker reads them through `artifact_read`. Without a manifest,
+preparation does not resolve artifact storage.
 The pure builder and result validator perform no artifact I/O. See
 [shared artifacts](shared-artifacts.md) for publication, required reads and the
 parent's separate integrity check before acceptance.

@@ -48,10 +48,15 @@ async def _call(name, ctx, arguments):
             await service.close()
 
 
-async def verify_preparation(ctx, manifest):
+async def verify_preparation(ctx, manifest, workspace=None):
+    """A caller's manifest as the store holds it, checked in the session's workspace.
+
+    ``workspace`` is get_subagent_context's argument, resolved as a reader resolves its own: the
+    package names it in each artifact_read call it prints, so the manifest is verified where
+    those calls read it (#1092)."""
     service, owned = None, False
     try:
-        client, service, owned = await resolve_service(ctx)
+        client, service, owned = await resolve_service(ctx, workspace=workspace)
         return await service.verify_snapshot(client, manifest)
     except (OSError, ValidationError):
         raise ArtifactError("artifact_unavailable", "The artifact manifest is unavailable.") from None

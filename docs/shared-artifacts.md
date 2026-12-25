@@ -108,9 +108,10 @@ before anything is read, as `get_subagent_context` refuses it. A connection
 with no project bound of its own, such as a bridge serving several sessions,
 binds a call only to the workspace the call names
 ([memory and errors](shared-mcp-daemon.md#memory-and-errors)). A package
-prepared with `workmap_inputs` and a `workspace` therefore names that workspace
-in each `artifact_read` call it prints, and its worker reads the inputs in the
-workspace they were pinned in. `artifact_publish`, `artifact_manifest_create`
+prepared with a `workspace` therefore names it in each `artifact_read` call it
+prints, whether the server pinned `workmap_inputs` there or verified the
+caller's own `artifact_manifest` there, and its worker reads the manifest in
+the workspace it was checked in. `artifact_publish`, `artifact_manifest_create`
 and `artifact_manifest_release` take no `workspace`.
 
 `artifact_publish(source_path=...)` captures a regular UTF-8 file relative to

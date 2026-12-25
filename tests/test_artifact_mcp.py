@@ -8,6 +8,8 @@ from pathlib import Path
 import logging
 import os
 import re
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -26,7 +28,7 @@ from src.workmap.store import WorkmapStore
 from tests.test_artifact_service import reference
 from tests.test_subagent import request, report, worker_tree, write_mdc
 from tests.test_subagent_artifacts import artifact_worker_tree  # noqa: F401  (fixture)
-from tests.test_workmap_binding import TASK, settle_map_code
+from tests.test_workmap_binding import TASK, settle_map_code, two_roots  # noqa: F401  (fixture)
 
 TOKEN = "artifact-mcp-private-http-token" * 3
 # The readers that take a workspace (#1092); the writers resolve the connection's alone.
@@ -99,18 +101,45 @@ async def pinned(http, body="sentinel-exact-shared-artifact-body"):
 
 
 async def bridged(http, name, arguments, roots):
-    """A tools/call as bridge/stdio.mjs forwards it for a client with several MCP roots.
+    """A tools/call as bridge/stdio.mjs forwards it for a client that declares MCP roots.
 
-    That bridge serves several sessions and has no project of its own: a call naming its workspace is
-    registered with the client's roots and bound to it for that one request, any other goes unbound.
+    That bridge serves several sessions and has no project of its own: a call naming its workspace,
+    or any call while the client has a single root, is registered with the client's roots and bound
+    to it for that one request; with several roots any other call goes unbound.
     """
     options = {}
-    if arguments.get("workspace"):
-        registered = await http.post("/workspaces", json={"path": arguments["workspace"],
+    selected = arguments.get("workspace") or (str(roots[0]) if len(roots) == 1 else None)
+    if selected:
+        registered = await http.post("/workspaces", json={"path": selected,
                                                           "roots": [root.as_uri() for root in roots]})
         assert registered.status_code == 200, registered.text
         options["headers"] = {"X-Agents-Workspace": registered.json()["workspace_id"]}
     return await rpc(http, name, arguments, **options)
+
+
+def projects(tree):
+    """Two projects, each marked by its own CLAUDE.md, as the MCP roots of one client."""
+    roots = []
+    for name in ("project-a", "project-b"):
+        root = tree / name
+        root.mkdir()
+        (root / "CLAUDE.md").write_text("# Project\n", encoding="utf-8")
+        roots.append(root.resolve())
+    return roots
+
+
+def stdio_roots(*roots):
+    """A stdio MCP context whose client declares ``roots`` as its MCP roots."""
+    return SimpleNamespace(session=SimpleNamespace(
+        check_client_capability=lambda _: True,
+        list_roots=AsyncMock(return_value=SimpleNamespace(roots=[SimpleNamespace(uri=root.as_uri())
+                                                                 for root in roots]))))
+
+
+def data(answer):
+    """The data of an artifact tool's answer, which must be ok."""
+    assert answer["status"] == "ok", answer
+    return answer["data"]
 
 
 def printed_reads(context_path):
@@ -322,12 +351,7 @@ async def test_a_package_prepared_with_a_workspace_is_read_over_an_unbound_conne
     A bridge serving several sessions binds only a call that names its workspace. Its worker,
     reading with the exact call the package prints, must reach the inputs the call pinned.
     """
-    roots = []
-    for name in ("project-a", "project-b"):
-        root = artifact_worker_tree / name
-        root.mkdir()
-        (root / "CLAUDE.md").write_text("# Project\n", encoding="utf-8")
-        roots.append(root.resolve())
+    roots = projects(artifact_worker_tree)
     project = roots[1]
     WorkmapStore(project).apply(TASK, [
         {"op": "add_node", "id": "goal", "kind": "goal", "title": "Ship it"},
@@ -378,3 +402,78 @@ async def test_a_reader_refuses_a_workspace_outside_the_registered_root(name, wo
         for named in (str(root), str(inside), None):
             answered = value(await rpc(http, name, {**arguments, **({"workspace": named} if named else {})}))
             assert answered["status"] == "ok", (named, answered)
+
+
+@pytest.mark.asyncio
+async def test_a_callers_manifest_is_read_over_an_unbound_connection(artifact_worker_tree):
+    """#1092 review: a caller's own manifest is verified in the workspace the call names, and each
+    read the package prints names it, as it does for the inputs the server pins.
+
+    The manifest was made while the client had one root, which the bridge binds by itself. With a
+    second root the bridge binds only a call that names its workspace, so the read must name it.
+    """
+    roots = projects(artifact_worker_tree)
+    project = roots[1]
+    async with application(artifact_worker_tree, bound=False) as (http, _artifacts, _app, _repo):
+        artifact = value(await bridged(http, "artifact_publish",
+                                       {"name": "data.txt", "content": "caller input"}, [project]))["data"]
+        manifest = value(await bridged(http, "artifact_manifest_create", {"task_id": "task-1", "entries": [
+            {"artifact_id": artifact["artifact_id"], "sha256": artifact["sha256"], "purpose": "Caller input"}]},
+            [project]))["data"]
+        receipt = value(await bridged(http, "get_subagent_context",
+                                      request(artifact_manifest=manifest, workspace=str(project)), roots))
+        assert receipt["status"] == "prepared", receipt
+        [call] = printed_reads(receipt["context_path"])
+        read = value(await bridged(http, "artifact_read", call, roots))
+        assert read["status"] == "ok", read
+        assert read["data"]["text"] == "caller input" and read["data"]["eof"] is True
+        assert call["workspace"] == str(project)
+
+
+@pytest.mark.asyncio
+async def test_a_callers_manifest_meets_the_workspace_check_of_its_reads(artifact_worker_tree):
+    """#1092 review: over a bound connection a workspace outside the registered root is refused for
+    a caller's manifest as for a read, and a workspace inside it is named in each printed read."""
+    async with application(artifact_worker_tree) as (http, _artifacts, _app, root):
+        _, manifest = await pinned(http, "caller input")
+        other = artifact_worker_tree / "other"
+        other.mkdir()
+        refused = value(await rpc(http, "get_subagent_context",
+                                  request(artifact_manifest=manifest, workspace=str(other))))
+        assert refused["status"] == "error", refused
+        assert [(error["code"], error["path"]) for error in refused["errors"]] == [
+            ("workspace_mismatch", "$.workspace")], refused
+        inside = root / "nested"
+        inside.mkdir()
+        for named in (str(root), str(inside)):
+            receipt = value(await rpc(http, "get_subagent_context",
+                                      request(artifact_manifest=manifest, workspace=named)))
+            assert receipt["status"] == "prepared", (named, receipt)
+            [call] = printed_reads(receipt["context_path"])
+            assert call["workspace"] == named
+            assert value(await rpc(http, "artifact_read", call))["data"]["text"] == "caller input"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [False, True], ids=["manifest", "manifest-and-node"])
+async def test_a_callers_manifest_over_stdio_is_read_in_the_root_named(artifact_worker_tree, two_roots, bound):
+    """#1092 review: over stdio with several MCP roots a caller's manifest is verified in the root
+    the call names, with or without workmap_node, and each read the package prints names it."""
+    ctx, (_, second) = two_roots
+    alone = stdio_roots(second)  # the client while it had this one root, which it selects by itself
+    artifact = data(await tools.artifact_publish(name="data.txt", content="caller input", ctx=alone))
+    manifest = data(await tools.artifact_manifest_create(task_id=TASK, entries=[
+        {"artifact_id": artifact["artifact_id"], "sha256": artifact["sha256"], "purpose": "Caller input"}],
+        ctx=alone))
+    extra = {}
+    if bound:
+        applied = json.loads(await server.workmap_update(task_id=TASK, ops=[
+            {"op": "add_node", "id": "map-code", "title": "Map the code"}], ctx=ctx, workspace=str(second)))
+        assert applied["status"] == "applied", applied
+        extra["workmap_node"] = "map-code"
+    receipt = (await server.get_subagent_context(**request(artifact_manifest=manifest, **extra), ctx=ctx,
+                                                 workspace=str(second))).model_dump(mode="json")
+    assert receipt["status"] == "prepared", receipt
+    [call] = printed_reads(receipt["context_path"])
+    assert data(await tools.artifact_read(**call, ctx=ctx))["text"] == "caller input"
+    assert call["workspace"] == str(second)
