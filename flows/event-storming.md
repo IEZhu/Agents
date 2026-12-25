@@ -251,9 +251,11 @@ Each stage names its goal, input, output and redo condition. A redo follows
   starts with `hot spots: <n>`, their number, so the parent sets the vote count of stage
   8 from the node record without reading the timeline.
 - **Verify:** `verify-timeline` checks that every sticky ID appears exactly once, that
-  each merged event joins real duplicates, and that every hot spot names existing
-  stickies. It reports each violation as a `high` finding and marks a check failed only
-  when it could not run that check: only a review without a failed check gives a verdict.
+  each merged event joins real duplicates, and that the hot spots are sound: each names
+  existing stickies, and the result's summary starts with `hot spots: <n>` giving their
+  number, which stage 8 reads from the node record. It reports each violation as a `high`
+  finding and marks a check failed only when it could not run that check: only a review
+  without a failed check gives a verdict.
   Without a `critical` or `high` finding the timeline is `verified`; with one it is
   `disputed`, and you decide as orchestrate's step 5 says. The verdict is bound to the
   timeline's result, not to the checks, so its package names the three checks in
@@ -278,14 +280,17 @@ Each stage names its goal, input, output and redo condition. A redo follows
 - **Input:** for `vote-<role>`, the role's brief, the brief, the timeline, the maximum of
   votes on one hot spot, and the vote count: the configured number, or the number of hot
   spots in the timeline's summary times that maximum when that is smaller, so that a
-  valid ballot exists. The vote and tally packages state the same two numbers. A
-  timeline with no hot spots leaves nothing to vote on: set every `vote-<role>` and the
-  `tally` `blocked` with that reason, launch none of them, and say so in the report.
-  That block holds only while the timeline in use has no hot spots: once a replacement
-  timeline has some, each `vote-<role>` and `tally` node blocked only because an earlier
-  timeline had no hot spots is set `superseded` with the reason and replaced, as
-  [Redo](#redo) says; left `blocked`, it would let the map reach [Done](#done) without
-  the vote.
+  valid ballot exists. The vote and tally packages state the same two numbers. When the
+  summary does not start with `hot spots: <n>`, or its `<n>` is not a number, read the
+  timeline's result with `workmap_view`, `node` and `detail="result"`, the reason being
+  the hot spot count, and count its hot spots before you launch or block a ballot: a
+  missing count is never zero. A timeline with no hot spots leaves nothing to vote on:
+  set every `vote-<role>` and the `tally` `blocked` with that reason, launch none of
+  them, and say so in the report. That block holds only while the timeline in use has no
+  hot spots: once a replacement timeline has some, each `vote-<role>` and `tally` node
+  blocked only because an earlier timeline had no hot spots is set `superseded` with the
+  reason and replaced, as [Redo](#redo) says; left `blocked`, it would let the map reach
+  [Done](#done) without the vote.
 - **Output:** a ballot. A role votes for the pain of its own role, not for general
   importance or ease of fixing: exactly the stated number of votes, at most the stated
   maximum on one hot spot, existing hot spot IDs only, and one sentence per vote.
@@ -380,9 +385,10 @@ attempt that stage 4 describes.
   a worker reads only the source paths and its pinned results, so no query carries a
   private source's names or text out.
 - **Results read by the parent:** the `actors-*` results for the role list, the timeline
-  and the tally for the report, a role, merge or tally result whose record shows a
-  `not run` check, to match each to its mark, and a merged round only for a stated reason.
-  Everything else stays on the map.
+  and the tally for the report, the timeline also for its hot spot count when its summary
+  does not give one, a role, merge or tally result whose record shows a `not run` check,
+  to match each to its mark, and a merged round only for a stated reason. Everything else
+  stays on the map.
 
 ## Report
 

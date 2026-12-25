@@ -827,6 +827,17 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
             "dependant stale") in item2
     assert "not itself `superseded` or `refuted`, nor `blocked` for a reason that still holds" in item5
     assert "has lost it once the current timeline's summary shows hot spots, so replace it" in item5
+    # The same review: the verifier's third check also covers the hot spot count that stage 8 reads
+    # from the timeline's summary, so the checks stay three, and a count the summary does not give is
+    # read from the timeline's result, never taken as zero.
+    verify = flat.split("- **Verify:** `verify-timeline`", 1)[1].split("- **Redo:**", 1)[0]
+    assert ("and that the hot spots are sound: each names existing stickies, and the result's summary "
+            "starts with `hot spots: <n>` giving their number") in verify
+    assert "its package names the three checks in `acceptance_criteria`" in verify
+    assert ("When the summary does not start with `hot spots: <n>`, or its `<n>` is not a number, read the "
+            "timeline's result") in stage8
+    assert "count its hot spots before you launch or block a ballot: a missing count is never zero" in stage8
+    assert "the timeline also for its hot spot count when its summary does not give one" in flat
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
     assert ("a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that "
