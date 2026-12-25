@@ -3154,7 +3154,7 @@ def test_a_renewal_reads_the_clock_once_it_holds_the_journal(h, monkeypatch):
     monkeypatch.setattr(h.service.store, "transaction", after_a_wait)
     refused = h.service.renew_lease(PROCESS)
     assert waited == [start + WINDOW]
-    assert (refused["status"], refused["error"]) == ("error", "unauthorized_actor"), refused
+    assert (refused["status"], refused.get("error")) == ("error", "unauthorized_actor"), refused
     monkeypatch.undo()
     assert _status(h, holder) == ("suspect", "heartbeat_overdue")
 
