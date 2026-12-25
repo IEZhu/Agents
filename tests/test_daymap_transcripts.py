@@ -945,8 +945,9 @@ def _lstat_as_on_windows(monkeypatch, *, file_ids: bool = True) -> None:
 
 @pytest.mark.parametrize("by_handle", [True, False], ids=["by-descriptor", "by-path"])
 def test_a_project_swapped_for_a_link_after_its_check_is_not_read(tmp_path, monkeypatch, by_handle):
-    """Listed through a descriptor, the swapped project is refused as it is listed; listed by path, its
-    file is refused as it is opened. Either way nothing in the link's target is read."""
+    """Listed through a descriptor or by path, the swapped project is refused as it is listed, so nothing
+    in the link's target is listed or read. A directory swapped only after its listing is refused as its
+    file is opened (``test_a_subagent_file_read_through_a_directory_swapped_after_listing_is_refused``)."""
     from src.environments import is_link
     _list_by(monkeypatch, by_handle)
     _symlinks_or_skip(tmp_path)
