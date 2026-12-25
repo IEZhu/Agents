@@ -685,6 +685,25 @@ def test_check_complete_fails_closed_on_a_page_it_cannot_follow(monkeypatch, cap
     assert captured.out == ""
 
 
+@pytest.mark.parametrize("first, second, argv", [
+    # The same copy twice passed "on 2 threads".
+    (THREADS[3], THREADS[3], []),
+    # Two copies that differ: each verdict got the hint of the copy listed last, so the one blocking on
+    # c82 offered to exempt the thread up to c83.
+    (thread("T_dup", 8, owner(81, "Please rename x."), comment(82, BOT, "A finding.")),
+     thread("T_dup", 8, owner(81, "Please rename x."), comment(83, BOT, "Another finding.")), ["--mode", "autodev"]),
+], ids=["same-copy", "differing-copies"])
+def test_check_complete_fails_closed_on_a_thread_listed_twice(monkeypatch, capsys, fake_gh, first, second, argv):
+    """#1021 review: a thread GitHub lists on two pages means the pages are not one listing, which the
+    check counted twice and paired by thread ID with the copy listed last; it cannot run instead."""
+    paged(monkeypatch, ([first], {"hasNextPage": True, "endCursor": "c1"}),
+          ([second], {"hasNextPage": False, "endCursor": None}))
+    assert check(monkeypatch, *argv) == pr_threads.UNCHECKED
+    captured = capsys.readouterr()
+    assert f"ValueError: GitHub listed review thread {first['id']} twice" in captured.err
+    assert captured.out == ""
+
+
 def test_check_complete_fails_closed_without_gh(monkeypatch, capsys):
     def missing(*args):
         raise FileNotFoundError(2, "No such file or directory", "gh")

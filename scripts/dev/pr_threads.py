@@ -81,7 +81,8 @@ def gh(*args: str) -> str:
 def threads(owner: str, name: str, number: int, query: str = QUERY) -> tuple[str, list[dict], dict | None]:
     """The head, every review thread, and the pull request's author node when the query asks for it. A page
     that does not say whether another follows, or names no cursor for it that GitHub has not given before,
-    is a listing the helper cannot read whole: it raises ValueError rather than loop or stop early."""
+    is a listing the helper cannot read whole: it raises ValueError rather than loop or stop early. So does
+    a thread listed twice, since the pages are then not one listing."""
     nodes, after, cursors = [], None, set()
     while True:
         args = ["api", "graphql", "-f", f"query={query}", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"n={number}"]
@@ -97,6 +98,11 @@ def threads(owner: str, name: str, number: int, query: str = QUERY) -> tuple[str
         if not isinstance(more, bool):
             raise ValueError("GitHub gave a page of review threads without saying whether another follows")
         if not more:
+            listed = set()
+            for node in nodes:
+                if node["id"] in listed:
+                    raise ValueError(f"GitHub listed review thread {node['id']} twice")
+                listed.add(node["id"])
             return data["headRefOid"], nodes, data.get("author")
         after = page["pageInfo"]["endCursor"]
         if not isinstance(after, str) or not after or after in cursors:
