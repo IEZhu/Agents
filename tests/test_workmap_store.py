@@ -1821,6 +1821,17 @@ def test_a_node_that_leaves_done_leaves_the_users_v4_behind(store, leave):
     assert f"\n[{leave['status']} V0] map-code: " in render_map(workmap)
 
 
+@pytest.mark.parametrize("kind", ["decision", "question"])
+def test_a_decision_or_a_question_settled_outside_the_map_is_marked_done(store, kind):
+    plan(store)
+    store.apply(TASK, [{"op": "add_node", "id": "ask", "kind": kind, "title": "Which store?"},
+                       {"op": "add_edge", "from": "map-code", "to": "ask", "type": "depends_on"}])
+    store.apply(TASK, [{**DONE, "id": "ask", "reason": "Settled in the issue"}])
+    workmap = store.load(TASK)
+    assert (workmap.nodes["ask"]["status"], workmap.nodes["ask"]["ref"]) == ("done", "IEZhu/Agents#912")
+    assert settled(workmap.nodes["ask"]) and is_ready(workmap, workmap.nodes["map-code"])
+
+
 def test_a_node_that_verifies_others_is_never_marked_done_nor_a_done_node_a_verifier(store):
     plan(store)
     store.apply(TASK, [{"op": "add_node", "id": "check", "title": "Check the map"},
