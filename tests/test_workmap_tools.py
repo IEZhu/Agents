@@ -1,6 +1,7 @@
 """The work-map tools over the registered workspace."""
 import hashlib
 import json
+import sys
 
 import pytest
 
@@ -36,6 +37,33 @@ async def test_the_tools_write_and_read_a_map(served):
     assert node["mode"] == "node" and node["view"].startswith("node map-code")
     listed = json.loads(await server.workmap_view())
     assert listed["mode"] == "list" and listed["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_carry_starts_a_map_from_another_one_and_answers_with_counts(served):
+    await server.workmap_update(task_id=TASK, ops=[
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Ship it"},
+        {"op": "add_node", "id": "map-code", "title": "Map the code"},
+        {"op": "add_node", "id": "old-plan", "title": "The first plan"},
+        {"op": "add_edge", "from": "map-code", "to": "old-plan", "type": "depends_on"},
+        {"op": "update_node", "id": "old-plan", "status": "superseded", "reason": "Replaced"}])
+    carried = json.loads(await server.workmap_update(task_id="task-2", ops=[{"op": "carry", "from": TASK}]))
+    # map-code lost its unsettled dependency, so it arrives blocked: one more event than the two nodes.
+    assert carried["status"] == "applied" and carried["changed"] == [] and carried["revision"] == 4
+    assert carried["workspace"]["root"] == str(served)
+    assert carried["carried"] == {
+        "from": TASK, "revision": 6, "closed": False, "nodes": 2, "edges": 0, "edges_left_out": 1,
+        "left_out": {"except": {"count": 0, "ids": []}, "settled": {"count": 0, "ids": []},
+                     "refuted": {"count": 0, "ids": []}, "superseded": {"count": 1, "ids": ["old-plan"]}},
+        "replan": {"count": 1, "ids": ["map-code"]}, "was": {}}
+    node = json.loads(await server.workmap_view(task_id="task-2", node="map-code"))
+    assert "carried from task-1 at revision 6, where it was planned" in node["view"].splitlines()
+    assert ("reason: Carried from task-1 at revision 6 without old-plan, which it needed there: plan it again, "
+            "then set it to planned") in node["view"].splitlines()
+    # The map it came from still reads as it did.
+    assert "[superseded V0] old-plan" in json.loads(await server.workmap_view(task_id=TASK))["view"]
+    missing = json.loads(await server.workmap_update(task_id="task-3", ops=[{"op": "carry", "from": "task-9"}]))
+    assert missing == {"status": "error", "code": "unknown_map", "error": "ops[0]: no work map for task task-9"}
 
 
 @pytest.mark.asyncio
@@ -82,8 +110,23 @@ def test_the_tool_texts_state_the_goal_dependency_refusal_and_the_registered_wor
 
     docstring = " ".join(server.workmap_update.__doc__.split())
     assert "and so is a depends_on edge onto a goal" in docstring
+    assert "carry {from, except?}" in docstring and "which is only read" in docstring
+    assert "without contract or result" in docstring and "One carry per call" in docstring
+    assert "Close `from` with expected_revision=carried.revision." in docstring
+    assert "in replan and was, the copied nodes to look at before they run" in docstring
+    assert "unknown_map" in docstring
     tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
     assert "workspace" in tools["get_subagent_context"].inputSchema["properties"]
+
+
+@pytest.mark.asyncio
+async def test_the_update_description_fits_claude_codes_limit():
+    """The bound of tests/test_read_history_size.py: Claude Code cuts a description at 2,048 characters,
+    and the last sentence of this one names the error codes."""
+    description = {tool.name: tool for tool in await server.mcp.list_tools()}["workmap_update"].description
+    stripped_indent = 4 * description.count("\n") if sys.version_info >= (3, 13) else 0
+    assert len(description) + stripped_indent < 2_048
+    assert description.rstrip().endswith("unsafe_store, workspace), error}.")
 
 
 @pytest.mark.asyncio
