@@ -918,6 +918,14 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
             "`superseded` with the reason each verifier of it that is not settled or set aside") in verify
     assert "such as the `verify-timeline` written with the map; [Done](#done) then waits for none of them." in verify
     assert "so is each such verifier of the replacement once the user accepts it at V4, as stage 7 says" in item2
+    # CodeRabbit's review of df9f25e: a partial, failed or input_required review gives no verdict, so the
+    # timeline kept an earlier verifier's V3 while three matching checks let stage 8 start; the timeline is
+    # now used only after a completed review with no critical or high finding, and an incomplete one counts
+    # under the verifier bound as a review that did not cover it.
+    assert ("and use the timeline once a verifier's checks match its three criteria in a completed result that "
+            "holds no `critical` or `high` finding") in verify
+    assert ("A partial, failed or input_required result does not cover it either, whatever its checks: it gives "
+            "no verdict, so the timeline keeps any verdict an earlier verifier gave it") in verify
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
     assert ("a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that "

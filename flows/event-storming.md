@@ -303,7 +303,10 @@ Each stage names its goal, input, output and redo condition. A redo follows
   check passed, the review did not cover the timeline, whatever its verdict, so set that
   verifier node `superseded` with the reason, add a new verifier node such as
   `verify-timeline-2` with its own `verifies` edge, and use the timeline once a verifier's
-  checks match its three criteria.
+  checks match its three criteria in a completed result that holds no `critical` or `high`
+  finding. A partial, failed or input_required result does not cover it either, whatever
+  its checks: it gives no verdict, so the timeline keeps any verdict an earlier verifier
+  gave it.
   The second verifier of the same timeline result that does not cover it
   ends the retries: set it `superseded` too, keep stage 8 unstarted and the report
   unwritten, and report the timeline's verification to the user as a blocker, adding
