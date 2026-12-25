@@ -306,73 +306,38 @@ def test_pr_review_says_a_relayed_unit_extends_a_parents_allowance_hold():
 
 
 def test_pr_review_reruns_runnerless_jobs_before_ready():
-    """2026-12-16: heads stayed red on macOS jobs no runner picked up."""
+    """2026-12-16: heads stayed red on macOS jobs no runner picked up. Short anchors name the operations
+    (#987: tests that pin whole sentences broke on every rewording)."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())
-    for phrase in ("A job cancelled because no runner picked it up",
-                   "`gh run rerun <run-id> --failed`) in every round until the head's checks pass",
-                   "report a job still not acquired instead of calling the head ready",
-                   # A blocked result has no next attempt, so the handoff names how the owner continues it.
-                   "a runner session cannot re-run it, so it names the run, the job and `run-now --mode resume --pr N` "
-                   "and ends `review_status: blocked` with that reason, for the owner.",
-                   "A blocked result sets no `next_attempt`, so the gate does not take the pull request up again by "
-                   "itself: the owner re-runs the job, checks that the new attempt passed on the head the state "
-                   "records, and then runs that command ([gate rule 1](autodev-gate.md#rules)) while the bot rounds "
-                   "are below their limit.",
-                   "re-run a workflow job, merge, close or delete"):
-        assert phrase in review, phrase
+    for anchor in ("no runner picked it up", "`gh run rerun <run-id> --failed`", "`run-now --mode resume --pr N`",
+                   "`review_status: blocked`", "`next_attempt`", "[gate rule 1](autodev-gate.md#rules)",
+                   "re-run a workflow job"):
+        assert anchor in review, anchor
 
 
 def test_pr_review_runs_the_thread_check_command_before_ready_and_both_completions():
     """2026-12-16: pull requests were reported ready, and merged, with threads still open. #987 moved
     the check's conditions into `pr_threads.py --check-complete` and the broker's `check_complete`
-    (tests/test_pr_threads.py, tests/test_schedules_broker.py): the flow names the command and
-    where it runs, and no longer states what the command decides."""
+    (tests/test_pr_threads.py, tests/test_schedules_broker.py): the flow names the command, its exit
+    code and where it runs (step 5, items 3, 8 and 10, the operations table), and this test checks
+    those anchors rather than the flow's sentences, which broke on every rewording (#987)."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())
     merge = review[review.index("## 5. Merge when ready"):review.index("## 6. Report the outcome")]
-    for term in ("`pr_threads.py N --check-complete`", "`--mode autodev`", "go on only when it exits 0",
-                 # An exemption keyed by the first comment alone let a later finding pass (#987 review).
-                 "`--exempt c<first>@c<newest>`: its first comment as the command prints it, and the newest "
-                 "comment the owner saw in it. It stays exempt only while no comment newer than that one waits "
-                 "for an answer, so a later finding blocks it again",
-                 # A lapsed exemption's hint offered a newer comment that passed when rerun (#987 review).
-                 "Only the owner moves `@c<newest>` to a later comment, after reading it: when an exemption "
-                 "lapses, answer what waits or ask the owner to decide again.",
-                 "on GitLab", "A `no-merge` run makes the same check"):
-        assert term in merge, term
+    for anchor in ("`pr_threads.py N --check-complete`", "`--mode autodev`", "exits 0",
+                   "`--exempt c<first>@c<newest>`", "on GitLab", "`no-merge`"):
+        assert anchor in merge, anchor
     autodev = review[review.index("## Autodev mode"):]
-    # The interactive check gates on every unanswered comment, so item 3 names it as the one exception to
-    # "never a gate" (the owner's decision on the #987 review); the broker's check gates on findings only.
-    # A thread item 6 lets the agent resolve needs no owner: the agent's marked reply and resolution pass it.
     sources = autodev[autodev.index("3. **Findings come only from trusted sources**"):autodev.index("4. **Your own")]
-    assert ("is listed in the report and is neither executed nor treated as a gate, except in an interactive "
-            "run's completion check (item 10), where such a thread blocks until it is resolved (by the owner, "
-            "unless item 6 lets the agent resolve it) with the agent's marked reply as its newest comment, or "
-            "the owner exempts it with `--exempt`.") in sources
-    # The helper tells the agent by account, not by the gh login (#987 review), so a cloud run on a pull
-    # request another account opened sees its own marked replies as unanswered.
-    assert ("A marked reply counts as the agent's only from the owner account or the pull request's author: "
-            "when a cloud run writing from an account of its own continues a pull request another account "
-            "opened, its replies do not count, and the owner or an interactive run answers those threads.") in sources
+    assert "item 10" in sources and "`--exempt`" in sources
     limit = autodev[autodev.index("8. **The bot-round limit**"):autodev.index("9. **No waiting")]
-    assert "once item 10's thread check passes, the result is `review_status: complete_with_followups`" in limit
+    assert "item 10" in limit and "`review_status: complete_with_followups`" in limit
     completion = autodev[autodev.index("10. **Never merge"):autodev.index("**The result**")]
-    for term in ("`review_status: complete`", "`complete_with_followups`", "only once the check passes",
-                 "`{gh_cmd} check_complete", "`pr_threads.py N --check-complete --mode autodev`", "`for_owner`",
-                 "ends `review_status: blocked` with the check's reason",
-                 # The check also lists the threads it leaves for the owner and the exempt ones; only a
-                 # blocking thread goes back to step 4 or ends the run blocked (#987 review).
-                 "A thread the check reports as blocking goes back to [step 4](#4-resolve-findings-and-repeat)",
-                 "the open threads it leaves `for_owner`, which do not gate and which the report names"):
-        assert term in completion, term
-    assert "A thread the check lists" not in completion
+    for anchor in ("`review_status: complete`", "`complete_with_followups`", "`{gh_cmd} check_complete",
+                   "`pr_threads.py N --check-complete --mode autodev`", "`for_owner`", "`review_status: blocked`",
+                   "[step 4](#4-resolve-findings-and-repeat)"):
+        assert anchor in completion, anchor
     table = autodev[:autodev.index("1. **Every push")]  # the operations table
-    assert "`{gh_cmd} check_complete" in table
-    # A result that names no finding still makes the check: the broker takes an empty `findings`.
-    assert "an empty or absent `findings` is fine when the result names no finding" in table
-    # The broker answers one page per read, so a list is read until `next_page` is false; the first read
-    # names page 1 too, since GitHub's smaller default page would leave the rest of page 1 unread.
-    assert ("A list comes one page per read: name `\"page\": 1`, then 2, 3 and so on until `next_page` is false "
-            "(a read without `\"page\"` gets GitHub's smaller default page, which page 2 would not continue)") in table
+    assert "`{gh_cmd} check_complete" in table and "`findings`" in table and "`next_page`" in table
     # The conditions live in the code now, not in sentences of the flow.
     for condition in ("lists no unresolved thread and no resolved thread whose last comment is not yours",
                       "a thread's last comment is not the check", "newer than the round's answer"):
