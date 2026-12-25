@@ -16,6 +16,7 @@ import uuid
 import re
 import json
 import asyncio
+import copy
 import hashlib
 import datetime
 import queue
@@ -100,7 +101,7 @@ from src.local_inference import tools as local_inference_tools
 from src.artifacts import tools as artifact_tools
 from src.artifacts.store import ArtifactError
 from src.engine import protocol_text, readiness
-from src.engine import model_tiers, subagent_exchange, subagent_ledger
+from src.engine import model_tiers, subagent_exchange, subagent_ledger, subagent_preflight
 from src.engine.subagent import prepare_subagent
 from src.engine.subagent_validation import (ContractError, assess_result, bounded_object, diagnostics,
                                               wrapped_arguments)
@@ -1486,6 +1487,126 @@ async def _with_drift_warnings(response: str) -> str:
         return response
 
 
+def _remote_root(item) -> bool:
+    """Whether an MCP root names a UNC share or a Windows device path, which a lookup can reach on another machine."""
+    from src.engine.config import _root_uri_path
+    path = _root_uri_path(str(getattr(item, "uri", "")))
+    return path is not None and subagent_preflight.is_remote(str(path))
+
+
+def _local_roots(answer):
+    """``answer`` without its UNC and device roots, so the resolution never looks one up (CR #1056).
+
+    No checkout the preflight inspects lies on another machine; a client whose roots are all
+    remote leaves the resolution nothing to find, and the worktrees go unchecked.
+    """
+    roots = list(getattr(answer, "roots", None) or ())
+    local = [item for item in roots if not _remote_root(item)]
+    if len(local) == len(roots):
+        return answer
+    answer = copy.copy(answer)
+    answer.roots = local
+    return answer
+
+
+class _ServerLoopSession:
+    """An MCP session for a resolution that runs in another thread: roots/list is sent from the server's loop.
+
+    ``listed`` keeps the client's answer without its UNC and device roots (``_local_roots``), the
+    roots the resolution checked the workspace against.
+    """
+
+    def __init__(self, session, loop):
+        self._session, self._loop, self.listed = session, loop, None
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._session, name)
+
+    async def list_roots(self):
+        self.listed = _local_roots(await asyncio.wrap_future(
+            asyncio.run_coroutine_threadsafe(self._session.list_roots(), self._loop)))
+        return self.listed
+
+
+class _ServerLoopContext:
+    """``ctx`` for a resolution that runs in another thread, whose session is used from the server's loop."""
+
+    def __init__(self, ctx, loop):
+        self._ctx, self._loop, self._session = ctx, loop, None
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._ctx, name)
+
+    @property
+    def session(self):
+        if self._session is None:
+            self._session = _ServerLoopSession(self._ctx.session, self._loop)
+        return self._session
+
+    def listed_roots(self) -> tuple[Path, ...]:
+        """The local directories of the MCP roots the client listed for the resolution, resolved as it resolves them.
+
+        A UNC or device root is left out unresolved: a lookup there can contact another machine,
+        and no checkout the preflight inspects lies on one.
+        """
+        from src.engine.config import _root_uri_path
+        answer = self._session.listed if self._session is not None else None
+        found = []
+        for item in getattr(answer, "roots", None) or ():
+            path = _root_uri_path(str(item.uri))
+            if path is None or subagent_preflight.is_remote(str(path)):
+                continue
+            try:
+                found.append(path.resolve())
+            except (OSError, RuntimeError):
+                continue
+        return tuple(found)
+
+
+def _preflight_workspace(ctx, workspace, loop) -> subagent_preflight.Workspace | None:
+    """The session's own workspace and its authorized roots, which bound the brief preflight; None when none resolves.
+
+    Called in the preflight's inspection thread, under its deadline (CR #1056): the path lookups
+    of the resolution then block that thread instead of ``loop``, the server's, while the one
+    request the resolution may make of the client, roots/list, is still sent from ``loop``,
+    where the session lives. The ``workspace`` argument is never resolved (CR #1056): the
+    resolution looks a named workspace up before it checks that the HTTP registration or the
+    client's MCP roots cover it, which on Windows can contact the share a UNC path names. The
+    root is therefore resolved as for a call without the argument, the registered one where
+    there is one, and an argument that starts with two separators skips the inspection before
+    anything is resolved. A stdio client with several MCP roots, where the argument alone
+    would pick one, gets no inspection: the preflight fails open.
+
+    The repository lists every checkout of it, but a listing associates a checkout with the
+    workspace and does not authorize the caller for it (CR #1056). The preflight therefore
+    inspects only checkouts that a root the caller is already authorized for covers: over HTTP
+    the registered memory root and the owner-registered physical checkouts beside it, which
+    authorize a named workspace as well (``_workspace_argument``); over stdio the client's own
+    MCP roots, from the very answer the resolution checked the root against; and the root
+    alone where it came from no MCP roots: an override, a hook's proof or the server's start
+    directory.
+    """
+    if isinstance(workspace, str) and subagent_preflight.is_remote(workspace.strip()):
+        return None
+    resolving = _ServerLoopContext(ctx, loop)
+    try:
+        client = asyncio.run(resolve_client_context(resolving, None, allow_install_fallback=False))
+        root = client.workspace_root()
+    except (WorkspaceError, OSError, RuntimeError):
+        return None
+    if client.transport == "http":
+        granted = (root, *client.cooperation_roots)
+    elif client.source == "workspace":  # the root was found in the client's MCP roots
+        granted = resolving.listed_roots()
+    else:
+        granted = (root,)
+    return subagent_preflight.Workspace(str(root), tuple(str(path) for path in granted))
+
+
 @protocol_tool("get_subagent_context")
 async def get_subagent_context(
     agent_name: ta.unparsed_arg("string", "Required canonical existing persona name; at most 80 characters."),
@@ -1521,9 +1642,27 @@ async def get_subagent_context(
     model of that tier for the client, and spawn, the arguments for the host's launching tool.
     Floors may raise a tier, never lower it.
 
-    workspace is used only with workmap_node, to find the map as workmap_update does: a
-    workspace outside the registered root is refused with workspace_mismatch, and nothing is
-    written.
+    The brief is preflighted first, by fixed English patterns and read-only git, and a refusal
+    prepares nothing. With result_format text, an entry of task, acceptance_criteria, scope
+    or non_goals that bans the em dash (brief_forbids_separator), bans headings
+    (brief_forbids_headings) or demands a JSON reply (brief_demands_json) contradicts the
+    fixed result format: say in that entry that the result format is unchanged, which
+    settles it, or drop the rule. In task and scope, name a worktree as
+    `worktree <absolute path>` and its required parent in the same sentence as
+    `cut from <ref> <commit>`, or `cut from <ref>` alone: a worktree that git shows lacks
+    that commit, or without a commit holds nothing of that ref beyond the default branch, is
+    refused (worktree_base_mismatch); one that the workspace's repository does not list as a
+    checkout under that path, one outside the session's authorized roots, a UNC or device
+    path, or one that the server cannot read is not checked. A write path that is not
+    absolute still prepares, and the receipt's warnings name it (relative_write_path).
+
+    That repository is the session's own workspace, the registered root where there is one,
+    found without resolving the workspace argument; a UNC or device path there leaves the
+    worktrees unchecked. The authorized roots are those that already authorize the session:
+    over HTTP the registered root and the checkouts its owner registered beside it, over
+    stdio the client's MCP roots, else the root alone. With workmap_node, workspace finds the
+    map as workmap_update does: there a workspace outside the registered root is refused with
+    workspace_mismatch, and nothing is written.
     """
     if delivery not in ("file", "inline"):
         return PreparationResponse(PreparationError(errors=diagnostics(
@@ -1535,6 +1674,18 @@ async def get_subagent_context(
                      non_goals=non_goals, result_type=result_type, max_skills=max_skills,
                      max_implants=max_implants, max_context_chars=max_context_chars,
                      complexity=complexity, client=client, result_format=result_format)
+    # Before the work map and the artifact store: a brief the preflight refuses publishes nothing.
+    # The request is validated whole, so one that is invalid keeps its own diagnostics.
+    supplied = {name: value for name, value in (("workmap_node", workmap_node), ("workmap_inputs", workmap_inputs),
+                                                ("artifact_manifest", artifact_manifest)) if value is not None}
+    preflight = await asyncio.to_thread(subagent_preflight.check_arguments, {**arguments, **supplied})
+    if preflight is not None and preflight.worktrees:
+        # The workspace is found in the inspection's thread, under its deadline, never on this loop.
+        loop = asyncio.get_running_loop()
+        preflight = await asyncio.to_thread(subagent_preflight.inspect_worktrees, preflight,
+                                            lambda: _preflight_workspace(ctx, workspace, loop))
+    if preflight is not None and preflight.refusals:
+        return PreparationResponse(PreparationError(errors=list(preflight.refusals)))
     workmap_root = None
     inputs_manifest = None
     pinned_inputs = None
@@ -1560,7 +1711,7 @@ async def get_subagent_context(
         except ArtifactError as error:
             return PreparationResponse(PreparationError(errors=diagnostics(
                 ContractError(error.code, error.message, "$.artifact_manifest"))))
-    result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root)
+    result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root, preflight=preflight)
     if not isinstance(result, PreparedPackage):
         return PreparationResponse(result)
     await asyncio.to_thread(subagent_ledger.record_prepared, result)

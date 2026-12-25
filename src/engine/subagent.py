@@ -10,7 +10,7 @@ from pydantic import ValidationError
 import yaml
 
 from src import component_toggles
-from src.engine import model_tiers
+from src.engine import model_tiers, subagent_preflight
 from src.engine.persona_bundle import _declared_ids, _fresh_component, read_agent
 from src.engine.rules import get_rules
 from src.engine.subagent_text import render_assignment, render_result_format
@@ -226,11 +226,21 @@ def _assemble(request: PreparationRequest, task_id: str, body: str, rules: list[
     return context, contract, descriptor
 
 
-def prepare_subagent(arguments: dict, *, workmap_root: str | None = None) -> PreparedPackage | PreparationError:
-    """All-or-nothing preparation with whole-component omissions; no global writes."""
+def prepare_subagent(arguments: dict, *, workmap_root: str | None = None,
+                     preflight: subagent_preflight.Preflight | None = None) -> PreparedPackage | PreparationError:
+    """All-or-nothing preparation with whole-component omissions; no global writes.
+
+    The brief is preflighted before any source is read (#895): a refusal returns its own codes
+    and no package, a warning travels on the package. ``preflight`` is the finding of a caller
+    that already ran the check for this request, as the MCP endpoint does before it publishes
+    anything, so that git is not asked twice.
+    """
     try:
         arguments = bounded_object(arguments, max_chars=MAX_REQUEST_CHARS)
         request = PreparationRequest.model_validate(arguments)
+        checked = preflight if preflight is not None else subagent_preflight.check(request)
+        if checked.refusals:
+            return PreparationError(errors=list(checked.refusals))
         workmap = None
         if request.workmap_node is not None:
             if workmap_root is None:
@@ -277,7 +287,7 @@ def prepare_subagent(arguments: dict, *, workmap_root: str | None = None) -> Pre
                     task_id=task_id, attempt_id=request.attempt_id, bundle_id=str(uuid.uuid4()),
                     descriptor=descriptor, contract=contract, contract_revision=contract.contract_revision,
                     worker_context=context, result_schema=schema, context_chars=len(context), selection=decisions,
-                    execution=execution,
+                    execution=execution, warnings=list(checked.warnings) or None,
                 )
             omitted = max(components, key=lambda component: component.priority)
             components.remove(omitted)
