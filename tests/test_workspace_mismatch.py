@@ -466,9 +466,12 @@ DECISION_READ_TOOLS = frozenset({"decision_view"})
 # Reads the registered workspace's project and notes an argument outside it like history; the
 # behaviour is checked in tests/test_shared_memory.py, which fakes the clients' memory stores.
 SHARED_MEMORY_TOOLS = frozenset({"read_shared_memory"})
+# Read what get_subagent_context pinned in the workspace it names, so they refuse as it does
+# (#1092); the behaviour is checked in tests/test_artifact_mcp.py.
+ARTIFACT_READ_TOOLS = frozenset({"artifact_manifest_get", "artifact_read", "artifact_manifest_verify"})
 WORKSPACE_TOOLS = (COOPERATION_TOOLS | REPOSITORY_TOOLS | FLOW_TOOLS | ACTIVATION_TOOLS
                    | HISTORY_TOOLS | CLAIM_TOOLS | SHARED_MEMORY_TOOLS | WORKMAP_WRITE_TOOLS | WORKMAP_READ_TOOLS
-                   | DECISION_WRITE_TOOLS | DECISION_READ_TOOLS)
+                   | DECISION_WRITE_TOOLS | DECISION_READ_TOOLS | ARTIFACT_READ_TOOLS)
 
 
 @pytest.mark.asyncio
@@ -493,7 +496,8 @@ async def test_the_workspace_parameter_is_true_for_every_tool_that_shares_it():
         assert "never followed" not in description, name
     for name in COOPERATION_TOOLS:
         assert "checkout grant" in docstrings[name], name
-    for name in REPOSITORY_TOOLS | FLOW_TOOLS | CLAIM_WRITE_TOOLS | WORKMAP_WRITE_TOOLS | DECISION_WRITE_TOOLS:
+    for name in (REPOSITORY_TOOLS | FLOW_TOOLS | CLAIM_WRITE_TOOLS | WORKMAP_WRITE_TOOLS | DECISION_WRITE_TOOLS
+                 | ARTIFACT_READ_TOOLS):
         assert "workspace_mismatch" in docstrings[name], name
     for name in ACTIVATION_TOOLS:
         assert "repo_context" in docstrings[name], name

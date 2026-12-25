@@ -247,14 +247,16 @@ async def test_a_bound_package_keeps_the_callers_own_manifest(artifact_worker_tr
     from tests.test_subagent_artifacts import manifest
     seen = []
 
-    async def verified(ctx, value):
-        seen.append(value)
+    async def verified(ctx, value, workspace=None):
+        seen.append((value, workspace))
         return value
 
     monkeypatch.setattr(server.artifact_tools, "verify_preparation", verified)
     pinned = manifest(task_id=TASK)
-    receipt = await call("get_subagent_context", request(workmap_node="map-code", artifact_manifest=pinned))
-    assert receipt["status"] == "prepared" and seen == [pinned]
+    receipt = await call("get_subagent_context", request(workmap_node="map-code", artifact_manifest=pinned,
+                                                         workspace=str(served)))
+    # The caller's manifest is verified in the workspace the map was found in (#1092).
+    assert receipt["status"] == "prepared" and seen == [(pinned, str(served))]
     package = open(receipt["context_path"], encoding="utf-8").read()
     assert "### Pinned artifacts" in package
     stored = server.subagent_exchange.load_contract(receipt["contract_revision"])

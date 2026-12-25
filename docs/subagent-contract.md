@@ -35,8 +35,10 @@ These tools do not launch models, manage execution sessions, follow arbitrary
 task references or artifact URLs, install instructions or restart the daemon.
 When `artifact_manifest` is supplied, the MCP preparation endpoint verifies its
 active workspace binding and all selected stored bytes before preparing the
-package. It does not inline those bytes; the native worker reads them through
-`artifact_read`. Without a manifest, preparation does not resolve artifact storage.
+package, in the `workspace` the request names if it names one, which each
+`artifact_read` call the package prints then names too. It does not inline those
+bytes; the native worker reads them through `artifact_read`. Without a manifest,
+preparation does not resolve artifact storage.
 The pure builder and result validator perform no artifact I/O. See
 [shared artifacts](shared-artifacts.md) for publication, required reads and the
 parent's separate integrity check before acceptance.
@@ -137,7 +139,10 @@ invalid submissions (`attempt_reused`: prepare a new attempt with a new `attempt
 map it cannot read or write answers `workmap_unavailable`. `workmap_inputs` names up to
 ten nodes, each `validated`, `verified`, `accepted` or `disputed` with a stored result
 (`input_not_ready` otherwise), whose results the server publishes and pins as artifacts
-for the worker. The request's fields, the node and its inputs are checked first, before
+for the worker. Each `artifact_read` call the package prints names the `workspace` the
+request named, so a worker on a connection with no project bound of its own reads the
+inputs in the workspace they were pinned in; the call is an instruction, not part of the
+contract. The request's fields, the node and its inputs are checked first, before
 anything is published; the agent profile, the request's size and the context budget are
 checked after the inputs are published, so a request refused there can leave published
 input artifacts behind. `attempt_reused` needs the contract's revision, so it is found
@@ -190,7 +195,9 @@ contract is no longer the node's current attempt. The result counts as recorded 
 `workmap_update` resolves it: over stdio against the client's MCP roots, so a session
 with several roots binds the map of the root it names, and over HTTP within the registered
 workspace, where a path outside it is refused with `workspace_mismatch` before anything is
-written.
+written. Since each `artifact_read` call the package prints names that `workspace`, it is
+checked first as the artifact readers check theirs: anything but text of at most 4096
+characters is refused with `workspace_invalid` before anything is resolved.
 
 ## Compact exchange
 
