@@ -884,11 +884,9 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
             "together or not at all") in stage8
     assert "the tally's next package pins the timeline and only the ballots its `after` list names" in stage8
     # The fourth independent review of cdc040a: a summary saying "hot spots: 0" skipped the match of the
-    # verifier's checks, which now comes before stage 8 or the report uses the timeline at all; and, for
-    # CodeRabbit's review of 2523804, a V4 acceptance adds no verifier in stage 7 and in Redo item 2 alike.
+    # verifier's checks, which now comes before stage 8 or the report uses the timeline at all.
     assert "before stage 8 or the report uses the timeline at all, its hot spot count included" in verify
     assert "before launching a ballot" not in flat
-    assert "(none when the user already accepted the replacement at V4, as stage 7 says)" in item2
     # The same review: a record names no failed check, so the parent reads a result whose summary does not
     # name its failed check, the tally names a rejected ballot's rule, and each shortfall is logged once, for
     # the node whose own result fell short, and counted only for the live nodes of its own stage.
@@ -911,6 +909,13 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     for sentence in re.split(r"(?<=\.)\s+", flat):
         if "blocked" in sentence and re.search(r"\b(?:vote|ballot|tally)", sentence):
             assert not re.search(r"\b(?:never|not) (?:be )?(?:replaced|revived)\b", sentence), sentence
+    # The fifth review of ab9623b: the map writes `verify-timeline` with the rest and a replaced timeline gets
+    # its verifier at once, so the call that accepts a timeline at V4, which takes no verdict, sets each open
+    # verifier of it aside, in stage 7 and in Redo item 2 alike, and Done waits for none of them.
+    assert ("An accepted timeline takes no verdict, so in the `workmap_update` call that accepts it, set "
+            "`superseded` with the reason each verifier of it that is not settled or set aside") in verify
+    assert "such as the `verify-timeline` written with the map; [Done](#done) then waits for none of them." in verify
+    assert "so is each such verifier of the replacement once the user accepts it at V4, as stage 7 says" in item2
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
     assert ("a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that "

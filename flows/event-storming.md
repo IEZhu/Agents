@@ -289,7 +289,11 @@ Each stage names its goal, input, output and redo condition. A redo follows
   `acceptance_criteria` and it reports each as one check of its result, named by that
   criterion's ID. Once the user accepted the timeline at V4, as orchestrate's step 6
   allows, stage 8 and the report use it without reading a verifier's result, and no
-  verifier is added for it. Otherwise, before stage 8 or the report uses the timeline at
+  verifier is added for it. An accepted timeline takes no verdict, so in the
+  `workmap_update` call that accepts it, set `superseded` with the reason each verifier
+  of it that is not settled or set aside, such as the `verify-timeline` written with the
+  map; [Done](#done) then waits for none of them.
+  Otherwise, before stage 8 or the report uses the timeline at
   all, its hot spot count included, read the result of the verifier that pins the
   timeline's current result and is not set aside, with `workmap_view`, `node` and
   `detail="result"`, the reason being to match its checks: a record counts checks and
@@ -367,9 +371,10 @@ stale one. Never prepare again a node that later stages built on:
 2. Replace each stale node the same way, from the earliest, its edges and pins pointing
    at the replacements. A merge, the timeline or the tally is stale as soon as one of its
    inputs is replaced, and is replaced whole. A replaced timeline gets a new verifier
-   node with its own `verifies` edge (none when the user already accepted the replacement
-   at V4, as stage 7 says), and each verifier of the old timeline that is not settled or
-   set aside is set `superseded` with the reason. A verifier has no `depends_on` edge, so
+   node with its own `verifies` edge, and each verifier of the old timeline that is not
+   settled or set aside is set `superseded` with the reason; so is each such verifier of
+   the replacement once the user accepts it at V4, as stage 7 says. A verifier has no
+   `depends_on` edge, so
    the view never marks it stale, and one left `planned`, `prepared` or `needs_attention`
    would keep the map from [Done](#done). A stale node `blocked` for a reason that still
    holds, such as a `mark-<n>` that leaves a role out of the vote, stays set aside. A
