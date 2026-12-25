@@ -655,7 +655,12 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert flow_persona.declared(text)["agent"] == "system_architect"
     agents = catalog.directory.parent / "agents"
 
-    # Every backticked snake_case name is a registered tool, one of its parameters, an agent, a
+    # Every agent the flow names runs a worker, and get_subagent_context reads both its system prompt
+    # and its compact profile (read_agent, then read_profile), so a worker agent needs both files.
+    workers = {path.name for path in agents.iterdir()
+               if (path / "system_prompt.mdc").is_file() and (path / "subagent.mdc").is_file()}
+
+    # Every backticked snake_case name is a registered tool, one of its parameters, a worker agent, a
     # worker check status, or a work-map operation, edge type, risk or status: nothing is invented.
     # One-word names are checked where the flow calls them an edge.
     tools = await server.mcp.list_tools()
@@ -663,8 +668,7 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     parameters = {name for tool in tools for name in tool.inputSchema.get("properties", {})}
     known = (registered | parameters | set(store.OPERATIONS) | set(store.EDGE_TYPES) | set(store.RISKS)
              | set(store.PARENT_STATUSES) | set(store.SERVER_STATUSES)
-             | set(get_args(Check.model_fields["status"].annotation))
-             | {path.name for path in agents.iterdir() if (path / "system_prompt.mdc").is_file()})
+             | set(get_args(Check.model_fields["status"].annotation)) | workers)
     named = set(re.findall(r"`([a-z][a-z0-9]*_[a-z0-9_]+)", text))
     assert {"workmap_update", "workmap_view", "get_subagent_context"} <= named & registered
     assert sorted(named - known) == []
@@ -722,7 +726,7 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
         names = re.findall(r"`([a-z_]+)`", worker)
         if names:
             agent, result_type = names if len(names) == 2 else (None, names[0])
-            assert agent is None or (agents / agent / "system_prompt.mdc").is_file(), (stage, agent)
+            assert agent is None or agent in workers, (stage, agent)
             assert result_type in {"generic", "review", "implementation", "research"}, (stage, result_type)
         if "`verifies`" in nodes:
             assert worker.endswith("`review`"), nodes
@@ -738,7 +742,7 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
             assert numbers[re.search(r"at most (\w+)", nodes).group(1)] <= limit - 1, nodes
     examples = flat.split("**The closest canonical agent per role,**", 1)[1].split("with the role's brief", 1)[0]
     for agent in re.findall(r"`([a-z_]+)`", examples):
-        assert (agents / agent / "system_prompt.mdc").is_file(), agent
+        assert agent in workers, agent
 
     # The tally pins the timeline and one ballot per role, so the role cap is one below the pin limit.
     assert roles <= limit - 1 and cap(r"Propose at most (\w+) roles") == roles
