@@ -508,13 +508,24 @@ model tokens; the page calls no model.
   Fewer lanes cost a crossing now and then: on a map of trays at five depths feeding one
   card, trunks take 19 lanes where single edges took 35, and one trunk crosses a lane
   that jogs there, one crossing more than b855b17f. Every edge ends in a straight piece
-  12 px long at every zoom, so
+  12 px long at every zoom from 50 %, so
   its arrowhead lies along it with no turn within it: vertical, or level side to side and
   between two pills of a tray (round the tray's right edge, its reach and bulge scaled
   with the zoom; the 36 px kept right of a tray keep the next card clear of both at
   every zoom from 50 %).
   Only a gap planned lower than its least, which the budget never sets, would shorten
-  one. With one goal and no edge into it, a dotted connector marked derived leads to it
+  one. Below 50 % the vertical ends keep their 12 px, since that part of a gap does not
+  scale, but the room between neighbours and right of a tray does: between two cards it
+  is 3.6 px at 20 %. An edge side to side then keeps within that room, its straight end
+  taking two thirds of it after a turn, and an edge inside a tray takes the reach its
+  room leaves, the same for every edge of that tray so they nest; none runs back into
+  the box it leaves or into the next card, and one whose straight end is shorter than its
+  arrowhead (11 px) is drawn without one. The route checks at 20 and 30 % hold on every
+  map they cover: no edge through a card, a pill or a tray, and crossings only where the
+  order counts them. Ends along one side are spread by a gap that scales too, 5.6 px at
+  20 % where the side has room, so the arrowheads of several edges into one card, about
+  8 to 10 px wide, can overlap there.
+  With one goal and no edge into it, a dotted connector marked derived leads to it
   from the live nodes nothing follows. The edges
   of the critical path are drawn at double weight and the stages the goal waits on are
   underlined: what runs, can start or needs someone on it, the verifier checking a node
@@ -549,7 +560,19 @@ model tokens; the page calls no model.
   Measured on the release map at revision 80: 115 % at 1920 x 1080 and 125 % with
   Present, 95 % and 110 % at 1920 x 960, the whole map at 90 % on 1440 x 900 and at 75 %
   on 1280 x 800; with one more layer 100 % and 110 %, with two more 90 % and 110 % (the
-  goal below the fold). **Fit** shows the whole map however small, down to 50 %.
+  goal below the fold).
+- **Fit** shows the whole map however small, down to 20 %. A map's width scales exactly
+  with the zoom, so the release map, 5,564 px wide at 100 %, fits across at 30 % on a
+  viewport 1920 pixels wide and at 20 % on one 1280 wide, with the panel closed
+  (computed from the layout's width; the height was not measured). The zoom buttons move
+  10 points a click and keep the card nearest the middle of the canvas where it was on
+  the screen. Below 50 % a title would be under 8 px, so the cards switch to an
+  overview: a card keeps its box, its borders and its status disc, at least 10 px, and
+  drops its title and state row (its tooltip still names it); a pill keeps its verdict
+  disc and gives up the 24 px it keeps at every other zoom, so a tray shrinks with its
+  card; nothing turns or breathes. A zoom out goes below 50 % only as far as the map
+  needs: a map that fits at 50 % stops there, a larger one at the step where it fits,
+  and none goes under 20 %.
 - Light, dark or the system's theme from the header's switch (remembered in the browser),
   and in Present from the **Dark** switch that closes the summary's first row, since the
   header is hidden; the running disc turns and its halo breathes unless the reader asked
