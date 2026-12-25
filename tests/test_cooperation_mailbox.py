@@ -545,6 +545,23 @@ def test_a_late_send_that_no_reconciliation_preceded_still_confirms_its_sender(h
                       b["participant_id"]: ("suspect", "coordinator_restart", h.service.epoch - 1)}
 
 
+def test_a_refused_late_call_records_nothing_so_a_later_send_still_confirms_its_sender(h):
+    """A refusal rolls its own reconciliation back, as past the heartbeat deadline (runtime.md, #901)."""
+    a, b = h.register("a"), h.register("b")
+    h.service.close()
+    h.service.start()
+    # Prepared inside the window: a snapshot read past it would record the suspicion itself.
+    heartbeat = h.request(a, {"kind": "heartbeat"})
+    h.now += RECONNECT_WINDOW_SECONDS + 1
+    refused = h.service.apply(heartbeat, h.identity)
+    assert (refused["error"], refused["participant_id"]) == ("stale_generation", a["participant_id"]), refused
+    assert "(coordinator_restart)" in refused["message"]
+    assert send(h, a, b)["status"] == "ok"
+    states = {p["participant_id"]: (p["status"], p.get("reason"), p["service_epoch"]) for p in h.read()["participants"]}
+    assert states == {a["participant_id"]: ("active", None, h.service.epoch),
+                      b["participant_id"]: ("suspect", "coordinator_restart", h.service.epoch - 1)}
+
+
 def test_v2_migration_preserves_participants_claims_receipts_and_adds_mail(h):
     a, b = h.register("a"), h.register("b")
     acquired = h.acquire(a)

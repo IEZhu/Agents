@@ -1562,6 +1562,13 @@ class CooperationService:
                 message += ("; this participant has no checkpoint and holds no claim, so once its execution "
                             "has stopped and its state is inspected, report execution_evidence kind stopped")
             raise CooperationError("scope_denied", message)
+        if subject["status"] == "active" and subject["service_epoch"] != self.epoch:
+            # No call has confirmed this participant since the coordinator
+            # started (#901). A start used to suspect it before any recovery,
+            # so the recovery leaves its agreements as that suspicion did:
+            # suspended, to be revised with fresh bindings, never completed
+            # by the new generation on the consent the stopped execution gave.
+            self._suspect(db, subject, "coordinator_restart")
         # Reconciliation releases enumerated claims. Fresh generation must acquire anew.
         for claim in claims:
             db.execute("DELETE FROM claims WHERE id=?", (claim["claim_id"],))

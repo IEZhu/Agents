@@ -396,6 +396,29 @@ def test_a_party_inside_its_reconnection_window_counts_as_live_for_its_peers(h):
     assert _state(h, proposer) == ("active", None, h.service.epoch - 1)
 
 
+def test_a_recover_inside_the_reconnection_window_suspends_the_agreements_a_start_used_to(h):
+    writer, reviewer = h.register("writer"), h.register("reviewer")
+    agreement = h.apply(writer, h.proposal([writer, reviewer]))["agreement"]
+    assert h.ack(writer, agreement)["status"] == "ok"
+    assert h.ack(reviewer, agreement)["agreement"]["state"] == "committed"
+    _restart(h, down=600)
+    assert h.apply(reviewer, {"kind": "heartbeat"})["status"] == "ok"
+    # The writer stops and recovers before any call has confirmed it. A start
+    # used to suspend its agreement first; the recover now does, so the new
+    # generation cannot complete the consent the stopped execution gave.
+    assert h.recover(writer)["status"] == "ok"
+    assert (writer["generation"], _state(h, writer)) == (2, ("active", None, h.service.epoch))
+    assert [(a["state"], a.get("reason")) for a in h.read()["agreements"]] == [("suspended", "coordinator_restart")]
+    passed = [{"name": "checks", "status": "passed"}]
+    for party in (writer, reviewer):
+        refused = h.checkpoint(party, agreement_id="agreement", checks=passed)
+        assert refused["error"] == "scope_denied", refused
+    assert [a["state"] for a in h.read()["agreements"]] == ["suspended"]
+    # As after any suspension, a revision with fresh bindings restores it.
+    revised = h.apply(writer, {**h.proposal([writer, reviewer]), "supersedes": 1, "proposal_revision": 2})
+    assert revised["status"] == "ok", revised
+
+
 def _pending_handoff(h):
     """A committed handoff whose old owner holds the claim and has recorded the checkpoint the new owner accepted."""
     old, new = h.register("old"), h.register("new")
