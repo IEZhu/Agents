@@ -1,7 +1,7 @@
 """Text views of a work map: what the parent reads instead of the event log or the results."""
 from __future__ import annotations
 
-from src.workmap.store import (SETTLED, EdgeIndex, WorkMap, WorkmapError, is_ready, is_stale, required_level,
+from src.workmap.store import (BUILDS_ON, EdgeIndex, WorkMap, WorkmapError, is_ready, is_stale, required_level,
                                 settled)
 
 DEFAULT_BUDGET = 3_000
@@ -13,6 +13,13 @@ LIST_MAX = 10
 ATTENTION = ("needs_attention", "disputed")
 MORE = "more nodes: read them with since or node"
 MORE_MAPS = "more maps: name a task_id to read one"
+# How a status reads where its name alone would mislead: done is work done before the map or outside
+# it, which no worker of the map checked, so it never reads as a checked result.
+WORDS = {"done": "done outside"}
+
+
+def word(status: str) -> str:
+    return WORDS.get(status, status)
 
 
 def _ids(values: list[str]) -> str:
@@ -43,10 +50,10 @@ def _footer(ready: list[str], attention: list[str], room: int) -> list[str]:
 
 
 def needs_attention(node: dict) -> bool:
-    """A node the parent must act on: needs_attention, disputed, or validated, verified or
-    accepted below the level its dependants need (an accepted critical node below V3 without
-    V4), which neither readies them nor changes on its own."""
-    return node["status"] in ATTENTION or (node["status"] in SETTLED and not settled(node))
+    """A node the parent must act on: needs_attention, disputed, or validated, verified, accepted
+    or done below the level its dependants need (an accepted critical node below V3 without V4, or
+    a done one that needs V3 without it), which neither readies them nor changes on its own."""
+    return node["status"] in ATTENTION or (node["status"] in BUILDS_ON and not settled(node))
 
 
 def ordered(workmap: WorkMap, edges: EdgeIndex | None = None) -> list[dict]:
@@ -79,7 +86,7 @@ def ordered(workmap: WorkMap, edges: EdgeIndex | None = None) -> list[dict]:
 
 
 def _line(workmap: WorkMap, node: dict, edges: EdgeIndex, *, summary: bool) -> str:
-    marks = f"{node['status']} {node['level']}" + (" stale" if is_stale(workmap, node, edges) else "")
+    marks = f"{word(node['status'])} {node['level']}" + (" stale" if is_stale(workmap, node, edges) else "")
     line = f"[{marks}] {node['id']}: {node['title']}"
     after = edges.targets(node["id"], "depends_on")
     if after:
@@ -148,12 +155,14 @@ def render_node(workmap: WorkMap, node_id: str) -> str:
     if node is None:
         raise WorkmapError("unknown_node", f"the map has no node {node_id}")
     lines = [f"node {node['id']} ({node['kind']}, risk {node['risk']}, needs {required_level(node)}) "
-             f"[{node['status']} {node['level']}]",
+             f"[{word(node['status'])} {node['level']}]",
              f"title: {node['title']}"]
     if node["summary"]:
         lines.append(f"summary: {node['summary']}")
     if node["reason"]:
         lines.append(f"reason: {node['reason']}")
+    if node["ref"]:
+        lines.append(f"ref: {node['ref']}")
     relations = [("after", workmap.targets(node_id, "depends_on")),
                  ("needed by", workmap.sources(node_id, "depends_on")),
                  ("verifies", workmap.targets(node_id, "verifies")),
@@ -201,7 +210,7 @@ def render_list(maps: list[WorkMap], *, budget: int = DEFAULT_BUDGET, total: int
         goals = [node["title"] for node in workmap.nodes.values() if node["kind"] == "goal"]
         counts: dict[str, int] = {}
         for node in workmap.nodes.values():
-            counts[node["status"]] = counts.get(node["status"], 0) + 1
+            counts[word(node["status"])] = counts.get(word(node["status"]), 0) + 1
         tally = ", ".join(f"{status} {count}" for status, count in sorted(counts.items())) or "empty"
         lines.append(f"{workmap.task_id} · revision {workmap.revision}" + (" · closed" if workmap.closed else "")
                      + f" · {goals[0] if goals else 'no goal'} · {tally}")

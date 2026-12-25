@@ -223,3 +223,28 @@ def test_a_node_view_shows_each_input_pin_with_its_result():
               {"op": "prepared", "id": "check", "contract_revision": "a" * 64, "attempt_id": "1",
                "complexity": None, "inputs": {"map-code": "b" * 64}, "rev": 3}]
     assert "inputs map-code=" + "b" * 12 in render_node(fold(events), "check")
+
+
+DONE = {"op": "update_node", "id": "map-code", "status": "done", "reason": "Merged before the map",
+        "ref": "IEZhu/Agents#912"}
+
+
+def test_a_node_done_outside_the_map_reads_so_in_every_view(store):
+    store.apply(TASK, [DONE])
+    workmap = store.load(TASK)
+    lines = render_map(workmap).splitlines()
+    assert lines[1:3] == ["[planned V0] goal: Ship the feature", "[done outside V0] map-code: Map the code"]
+    assert lines[-2:] == ["ready: write", "needs attention: none"]
+    record = render_node(workmap, "map-code").splitlines()
+    assert record[:4] == ["node map-code (stage, risk routine, needs V2) [done outside V0]", "title: Map the code",
+                          "reason: Merged before the map", "ref: IEZhu/Agents#912"]
+    assert render_list([workmap]) == "task-1 · revision 6 · Ship the feature · done outside 1, planned 2"
+
+
+def test_a_done_node_raised_to_critical_needs_attention_until_the_users_v4(store):
+    store.apply(TASK, [DONE, {"op": "update_node", "id": "map-code", "risk": "critical"}])
+    assert render_map(store.load(TASK)).splitlines()[-2:] == ["ready: none", "needs attention: map-code"]
+    store.apply(TASK, [{**DONE, "level": "V4"}])
+    lines = render_map(store.load(TASK)).splitlines()
+    assert "[done outside V4] map-code: Map the code" in lines
+    assert lines[-2:] == ["ready: write", "needs attention: none"]

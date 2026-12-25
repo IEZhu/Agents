@@ -1614,3 +1614,278 @@ def test_a_node_changed_twice_in_one_commit_keeps_each_step(tmp_path):
     assert [(step["status"], step["op"], step["rev"]) for step in steps] == [
         ("planned", "add_node", 3), ("blocked", "update_node", 4), ("superseded", "update_node", 5),
         ("blocked", "update_node", 6), ("planned", "update_node", 7)]
+
+
+# Work done before the map or outside it (#808): the parent marks it done with a reason and a reference.
+DONE = {"op": "update_node", "id": "map-code", "status": "done", "reason": "Merged before the map",
+        "ref": "IEZhu/Agents#912"}
+
+
+def test_done_settles_its_node_and_readies_its_dependant_without_making_it_stale(store):
+    plan(store)
+    store.apply(TASK, [{"op": "add_node", "id": "docs", "title": "Document it"},
+                       {"op": "add_edge", "from": "docs", "to": "write", "type": "depends_on"}])
+    store.apply(TASK, [DONE])
+    workmap = store.load(TASK)
+    node, write = workmap.nodes["map-code"], workmap.nodes["write"]
+    assert (node["status"], node["level"], node["reason"], node["ref"]) == (
+        "done", "V0", "Merged before the map", "IEZhu/Agents#912")
+    assert settled(node) and is_ready(workmap, write) and not is_stale(workmap, write)
+    # write is load_bearing, the default risk: done settles it at V0 as well.
+    store.apply(TASK, [{**DONE, "id": "write"}])
+    workmap = store.load(TASK)
+    assert workmap.nodes["write"]["risk"] == "load_bearing" and settled(workmap.nodes["write"])
+    assert is_ready(workmap, workmap.nodes["docs"]) and not is_stale(workmap, workmap.nodes["docs"])
+
+
+@pytest.mark.parametrize("change, field", [
+    ({"ref": None}, "ref"),
+    ({"ref": " "}, "ref"),
+    ({"ref": "PR 912"}, "ref"),  # words: the reason carries them
+    ({"ref": "chat"}, "ref"),
+    ({"ref": "n/a"}, "ref"),
+    ({"ref": "#912"}, "ref"),  # which repository's?
+    ({"ref": "IEZhu/Agents#0"}, "ref"),
+    ({"ref": "group/sub/repo!45"}, "ref"),
+    ({"ref": "IEZhu/Agents@50ec1523"}, "ref"),
+    ({"ref": "abc123"}, "ref"),  # six hex digits: too short for a commit
+    ({"ref": "a" * 41}, "ref"),
+    ({"ref": "F" * 40}, "ref"),  # git prints a commit in lowercase
+    ({"ref": "http://example.com/pr/912"}, "ref"),
+    ({"ref": "ftp://example.com/pr/912"}, "ref"),
+    ({"ref": "https://example.com/" + "x" * 290}, "ref"),  # longer than REF_MAX
+    ({"ref": "https://example.com/\u202epr"}, "ref"),  # a right-to-left override is not printable
+    ({"ref": ["IEZhu/Agents#912"]}, "ref"),
+    ({"reason": None}, "reason"),
+])
+def test_done_is_refused_without_a_reason_and_one_valid_ref(store, change, field):
+    plan(store)
+    operation = {key: value for key, value in {**DONE, **change}.items() if value is not None}
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(TASK, [operation])
+    assert raised.value.code == "invalid_request" and f"ops[0].{field} " in str(raised.value)
+    assert target(store)["status"] == "planned"
+    store.apply(TASK, [DONE])  # the same node, with both
+    assert target(store)["status"] == "done"
+
+
+@pytest.mark.parametrize("ref", ["https://github.com/IEZhu/Agents/pull/912", "https://github.com/IEZhu/Agents/issues/808",
+                                 "https://ci.example/runs/7?attempt=2", "IEZhu/Agents#912", "50ec152", "a44964b1",
+                                 "3afab3fea63f", "f" * 40])  # 3afab3fea63f: a journal entry id
+def test_done_takes_a_commit_an_entry_id_an_issue_or_an_https_link_as_its_ref(store, ref):
+    plan(store)
+    store.apply(TASK, [{**DONE, "ref": f" {ref}  "}])  # trimmed as every text is
+    assert target(store)["ref"] == ref
+
+
+@pytest.mark.parametrize("operation", [
+    {"op": "update_node", "id": "map-code", "status": "blocked", "reason": "Waiting", "ref": "a44964b1"},
+    {"op": "update_node", "id": "map-code", "status": "planned", "ref": "a44964b1"},
+    {"op": "update_node", "id": "map-code", "ref": "a44964b1"},
+])
+def test_a_ref_goes_only_with_done_and_leaves_with_it(store, operation):
+    plan(store)
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(TASK, [operation])
+    assert raised.value.code == "invalid_request" and "a ref goes with status done" in str(raised.value)
+    store.apply(TASK, [DONE, {"op": "update_node", "id": "map-code", "status": "blocked", "reason": "Reopened"}])
+    assert (target(store)["status"], target(store)["ref"]) == ("blocked", None)
+
+
+def test_a_goal_or_a_running_node_is_not_marked_done_and_a_set_aside_one_is(store):
+    plan(store)
+    prepare(store)  # map-code's worker may still submit
+    for node, words in (("goal", "close the map"), ("map-code", "set it aside")):
+        with pytest.raises(WorkmapError) as raised:
+            store.apply(TASK, [{**DONE, "id": node}])
+        assert raised.value.code == "invalid_transition" and words in str(raised.value)
+    assert target(store)["status"] == "prepared"
+    # Set aside, then done in the same call: the work was finished by hand.
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "blocked", "reason": "Worker stopped"},
+                       DONE])
+    assert target(store)["status"] == "done"
+    # The stopped worker's late submissions are refused, valid or not, and leave the node as it is.
+    for late in (lambda: submit(store),
+                 lambda: store.record_invalid(TASK, "map-code", contract_revision=FIRST, codes=["format"])):
+        with pytest.raises(WorkmapError) as raised:
+            late()
+        assert raised.value.code == "node_not_open"
+    assert target(store)["status"] == "done" and store.result_text(TASK, "map-code") is None
+
+
+@pytest.mark.parametrize("held", ["validated", "needs_attention", "accepted", "planned"])
+def test_a_node_that_holds_a_workers_result_is_not_marked_done(store, held):
+    plan(store)
+    prepare(store)
+    store.record_result(TASK, "map-code", contract_revision=FIRST, attempt_id="1", text="mapped code",
+                        sha256=MAPPED, outcome=ATTENTION if held == "needs_attention" else OUTCOME, handback="line")
+    if held in ("accepted", "planned"):  # planned again, it still holds the result until a new package
+        store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": held}])
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(TASK, [DONE])
+    assert raised.value.code == "invalid_transition" and "holds a worker's result" in str(raised.value)
+    assert target(store)["status"] == held and target(store)["ref"] is None
+
+
+def test_done_replaces_the_superseded_workaround_and_is_marked_again_to_correct_its_ref(store):
+    plan(store)
+    # The workaround the issue saw: finished work marked superseded, which leaves its dependant stale.
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "superseded", "reason": "Done before the map"}])
+    workmap = store.load(TASK)
+    assert is_stale(workmap, workmap.nodes["write"]) and not is_ready(workmap, workmap.nodes["write"])
+    store.apply(TASK, [DONE])
+    store.apply(TASK, [{**DONE, "ref": "https://github.com/IEZhu/Agents/pull/912"}])
+    workmap = store.load(TASK)
+    assert workmap.nodes["map-code"]["ref"] == "https://github.com/IEZhu/Agents/pull/912"
+    assert is_ready(workmap, workmap.nodes["write"]) and not is_stale(workmap, workmap.nodes["write"])
+
+
+@pytest.mark.parametrize("needs", ["critical", "complexity_high"])
+def test_a_node_that_needs_v3_settles_as_done_only_with_the_users_v4(store, needs):
+    plan(store)
+    if needs == "critical":
+        store.apply(TASK, [{"op": "update_node", "id": "map-code", "risk": "critical"}])
+    else:  # a routine node once prepared with complexity high, whose worker was stopped
+        store.record_prepared(TASK, "map-code", contract_revision=FIRST, attempt_id="1", complexity="high")
+        store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "blocked", "reason": "Stopped"}])
+    store.apply(TASK, [DONE])  # recorded, but no verdict ever raises a node without a result to V3
+    workmap = store.load(TASK)
+    node = workmap.nodes["map-code"]
+    assert (node["status"], node["level"], required_level(node)) == ("done", "V0", "V3")
+    assert not settled(node) and not is_ready(workmap, workmap.nodes["write"])
+    assert render_map(workmap).splitlines()[-2:] == ["ready: none", "needs attention: map-code"]
+    store.apply(TASK, [{**DONE, "level": "V4"}])
+    workmap = store.load(TASK)
+    assert workmap.nodes["map-code"]["level"] == "V4" and settled(workmap.nodes["map-code"])
+    assert render_map(workmap).splitlines()[-2:] == ["ready: write", "needs attention: none"]
+
+
+def test_done_never_keeps_a_v4_given_to_earlier_work(store):
+    plan(store)
+    store.apply(TASK, [{**DONE, "level": "V4"}])
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "planned"},
+                       {**DONE, "ref": "IEZhu/Agents#913"}])
+    assert target(store)["level"] == "V0" and settled(target(store))  # routine: settled at V0
+    # Raised to critical afterwards, it waits for the user's V4 on this work, not the earlier one.
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "risk": "critical"}])
+    workmap = store.load(TASK)
+    assert not settled(workmap.nodes["map-code"]) and not is_ready(workmap, workmap.nodes["write"])
+    store.apply(TASK, [{**DONE, "ref": "IEZhu/Agents#913", "level": "V4"}])
+    workmap = store.load(TASK)
+    assert settled(workmap.nodes["map-code"]) and is_ready(workmap, workmap.nodes["write"])
+
+
+def test_a_node_that_verifies_others_is_never_marked_done_nor_a_done_node_a_verifier(store):
+    plan(store)
+    store.apply(TASK, [{"op": "add_node", "id": "check", "title": "Check the map"},
+                       {"op": "add_edge", "from": "check", "to": "map-code", "type": "verifies"}])
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(TASK, [{**DONE, "id": "check"}])
+    assert raised.value.code == "invalid_transition" and "verifies others" in str(raised.value)
+    # A check that never ran is set aside instead.
+    store.apply(TASK, [{"op": "update_node", "id": "check", "status": "superseded", "reason": "Never ran"}])
+    # Nor does a done node take a verifies edge afterwards, which would make it a check.
+    store.apply(TASK, [{**DONE, "id": "write"}])
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(TASK, [{"op": "add_edge", "from": "write", "to": "map-code", "type": "verifies"}])
+    assert raised.value.code == "invalid_request" and "checks nothing" in str(raised.value)
+    workmap = store.load(TASK)
+    assert workmap.nodes["check"]["status"] == "superseded" and workmap.targets("write", "verifies") == []
+
+
+@pytest.mark.parametrize("status", ["validated", "verified", "disputed"])
+def test_a_done_node_never_becomes_validated_verified_or_accepted(store, status):
+    plan(store)
+    store.apply(TASK, [DONE])
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": status}])
+    assert raised.value.code == "status_reserved"
+    with pytest.raises(WorkmapError) as raised:  # accepted names a worker's result, which a done node lacks
+        store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "accepted", "level": "V4"}])
+    assert raised.value.code == "invalid_transition"
+    assert (target(store)["status"], target(store)["level"]) == ("done", "V0")
+
+
+def test_a_done_node_is_no_input_and_takes_no_verdict(store):
+    plan(store)
+    store.apply(TASK, [DONE, {"op": "add_node", "id": "check", "title": "Check the map"},
+                       {"op": "add_edge", "from": "check", "to": "map-code", "type": "verifies"}])
+    workmap = store.load(TASK)
+    # The dependant builds on it; a verifier has no result to check, so it is never ready.
+    assert is_ready(workmap, workmap.nodes["write"]) and not is_ready(workmap, workmap.nodes["check"])
+    for node in ("write", "check"):
+        with pytest.raises(WorkmapError) as raised:
+            store.check_preparable(TASK, node, ["map-code"])
+        assert raised.value.code == "input_not_ready" and "ref (IEZhu/Agents#912)" in str(raised.value)
+    # A review prepared without that input gives the done node no verdict, whatever it found.
+    store.record_prepared(TASK, "check", contract_revision=SECOND, attempt_id="1", complexity=None)
+    store.record_result(TASK, "check", contract_revision=SECOND, attempt_id="1", text="review",
+                        sha256=digest("review"), handback="line",
+                        outcome={**OUTCOME, "summary": "Reviewed", "findings": {"high": 1}})
+    assert (target(store)["status"], target(store)["level"]) == ("done", "V0")
+    assert store.load(TASK).nodes["check"]["status"] == "validated"
+
+
+def test_a_done_node_takes_no_package_until_it_is_planned_again(store):
+    plan(store)
+    store.apply(TASK, [DONE])
+    for call in (lambda: store.check_preparable(TASK, "map-code", []),
+                 lambda: store.record_prepared(TASK, "map-code", contract_revision=FIRST, attempt_id="1",
+                                               complexity=None)):
+        with pytest.raises(WorkmapError) as raised:
+            call()
+        assert raised.value.code == "node_not_preparable"
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "planned"}])
+    assert target(store)["ref"] is None
+    prepare(store)
+    assert submit(store)["status"] == "validated"
+
+
+DONE_EVENT = {"op": "update_node", "id": "a", "status": "done", "reason": "Merged", "ref": "a44964b1"}
+
+
+@pytest.mark.parametrize("damaged", [
+    {key: value for key, value in DONE_EVENT.items() if key != "ref"},
+    {**DONE_EVENT, "ref": "two words"},
+    {**DONE_EVENT, "ref": "chat"},
+    {**DONE_EVENT, "ref": "#912"},
+    {**DONE_EVENT, "ref": "http://example.com/pr/912"},
+    {**DONE_EVENT, "ref": "https://example.com/\u202e"},
+    {**DONE_EVENT, "ref": 912},
+    {**DONE_EVENT, "reason": None},
+    {**DONE_EVENT, "level": "V3"},
+    {**DONE_EVENT, "id": "g"},  # a goal
+    {"op": "update_node", "id": "a", "status": "blocked", "reason": "Waiting", "ref": "a44964b1"},
+    {"op": "update_node", "id": "a", "ref": "a44964b1"},
+])
+def test_the_fold_takes_done_only_as_the_writer_writes_it(damaged):
+    goal = {"op": "add_node", "id": "g", "kind": "goal", "title": "G", "summary": "", "risk": "routine", "rev": 3}
+    applied = store_module.fold(OPENED + [goal, {**DONE_EVENT, "rev": 4}])
+    assert (applied.revision, applied.nodes["a"]["status"], applied.nodes["a"]["ref"]) == (4, "done", "a44964b1")
+    workmap = store_module.fold(OPENED + [goal, {**damaged, "rev": 4}])
+    assert workmap.revision == 3 and workmap.nodes["a"]["status"] == "planned" and workmap.nodes["a"]["ref"] is None
+    assert workmap.nodes["g"]["status"] == "planned" and render_map(workmap)
+
+
+def test_the_fold_skips_done_on_a_running_node_or_one_that_holds_a_result():
+    prepared = {"op": "prepared", "id": "a", "contract_revision": FIRST, "attempt_id": "1", "complexity": None}
+    running = store_module.fold(OPENED + [{**prepared, "rev": 3}, {**DONE_EVENT, "rev": 4}])
+    assert running.revision == 3 and running.nodes["a"]["status"] == "prepared"
+    planned = {"op": "update_node", "id": "a", "status": "planned", "reason": None}
+    holding = store_module.fold(OPENED + [{**prepared, "rev": 3}, {**RESULT, "rev": 4}, {**planned, "rev": 5},
+                                          {**DONE_EVENT, "rev": 6}])
+    assert holding.revision == 5 and holding.nodes["a"]["status"] == "planned"
+    set_aside = store_module.fold(OPENED + [{**prepared, "rev": 3}, {**planned, "rev": 4}, {**DONE_EVENT, "rev": 5}])
+    assert set_aside.revision == 5 and set_aside.nodes["a"]["status"] == "done"
+
+
+def test_the_fold_keeps_a_check_from_being_done_in_either_order():
+    verifies = {"op": "add_edge", "from": "a", "to": "b", "type": "verifies"}
+    base = OPENED + [{**NODE_B, "rev": 3}]
+    checking = store_module.fold(base + [{**verifies, "rev": 4}, {**DONE_EVENT, "rev": 5}])
+    assert checking.revision == 4 and checking.nodes["a"]["status"] == "planned"
+    done_first = store_module.fold(base + [{**DONE_EVENT, "rev": 4}, {**verifies, "rev": 5}])
+    assert done_first.revision == 4 and done_first.targets("a", "verifies") == []
+    # A critical node done without the user's V4 applies and stays unsettled, as the writer leaves it.
+    critical = store_module.fold(base + [{**DONE_EVENT, "risk": "critical", "rev": 4}])
+    assert critical.nodes["a"]["status"] == "done" and not settled(critical.nodes["a"])

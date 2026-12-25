@@ -3864,6 +3864,21 @@ if (scenario === "workmap_layout") {
     disputed: scene({ ...t, status: "disputed", level: "V2" }, running),
     closed: context.workmapView({ ...data, closed: true }, layout).who.size,
   };
+  // A node done outside the map: settled, and raised to critical afterwards without the owner's V4.
+  const alone = (item) => context.workmapView({ nodes: [item], edges: [], closed: false }, context.workmapLayers([item], []));
+  const doneNode = { ...t, status: "done", level: "V0", needs: "V2", risk: "routine", reason: "Merged by hand",
+    ref: "IEZhu/Agents#912", settled: true, attention: false, result_sha256: null, result_status: null, inputs: {},
+    since: null };
+  const doneBelow = { ...doneNode, risk: "critical", needs: "V3", settled: false, attention: true };
+  out.done = { state: context.workmapStateSentence(alone(doneNode), doneNode),
+    below: context.workmapStateSentence(alone(doneBelow), doneBelow),
+    who: alone(doneBelow).who.get("t") || null, next: context.workmapNextSentence(alone(doneBelow), doneBelow),
+    reason: context.workmapReason(doneBelow, alone(doneBelow)), word: context.workmapStatusWord(doneNode, { closed: false }),
+    category: alone(doneNode).categories.get("t"), settled_who: alone(doneNode).who.get("t") || null,
+    // The level note: done settles a node that needs V2 at any level; one that needs V3 only at the owner's V4.
+    settles: [doneNode, { ...doneNode, risk: "load_bearing" }, doneBelow,
+      { ...doneBelow, level: "V4", settled: true, attention: false },
+      { ...doneNode, status: "accepted", level: "V1" }].map((item) => context.workmapSettledBelow(item)) };
   out.words = ["goal", "build", "audit", "old"].map((id) => context.workmapStatusWord(index.byId.get(id), data));
   out.closed_goal = context.workmapStatusWord(index.byId.get("goal"), { closed: true });
   out.closed_prepared = context.workmapStatusWord(index.byId.get("build"), { closed: true });

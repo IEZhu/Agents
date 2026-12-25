@@ -2909,10 +2909,15 @@ async def workmap_update(
 
     Operations: add_node {id, kind (goal, stage, decision, question), title, summary?, risk?
     (routine, load_bearing, critical)}; update_node {id, title?, summary?, risk?, status?,
-    reason?, level?}; add_edge and remove_edge {from, to, type (depends_on, verifies,
-    supersedes, contradicts)}; close {}. The parent sets only planned, accepted, refuted,
-    superseded and blocked (the last three with a reason), and level V4 only with accepted,
-    when the user accepted the node; a critical node below V3 is accepted only with that V4.
+    reason?, ref?, level?}; add_edge and remove_edge {from, to, type (depends_on, verifies,
+    supersedes, contradicts)}; close {}. The parent sets only planned, accepted, done, refuted,
+    superseded and blocked (the last four with a reason), and level V4 only with accepted or
+    done, when the user accepted the node; a critical node below V3 is accepted only with that
+    V4. done records work finished before the map or outside it, with a ref to check it by (a
+    commit or journal entry id in hex, owner/repo#12 or an https link). It goes only on a node
+    in a parent status that holds no result, never on a goal or a node that verifies others. It
+    settles dependants as accepted does, a node needing V3 only with that V4, and is never an
+    input or a verifier's target.
     prepared, validated, needs_attention, verified and
     disputed come from get_subagent_context and workmap_submit and are refused here
     with status_reserved. A depends_on cycle is refused, and so is a depends_on edge onto a

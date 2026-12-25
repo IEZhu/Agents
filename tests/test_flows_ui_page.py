@@ -2305,6 +2305,22 @@ def test_who_acts_counts_only_a_verifier_given_the_result_the_node_holds(workmap
     assert scenes["closed"] == 0  # a closed map asks nobody: the store takes nothing more on it
 
 
+def test_a_node_done_outside_the_map_says_so_and_who_acts_on_it(workmap_layout):
+    done = workmap_layout["done"]
+    assert done["word"] == "done outside" and done["category"] == "done" and done["settled_who"] is None
+    assert done["state"] == ("Done outside the map: Merged by hand (IEZhu/Agents#912). No worker's result backs it; "
+                             "its dependants build on it.")
+    # Raised to critical afterwards: no verifier can check it, so only the owner's V4 settles it.
+    assert done["below"].endswith("No worker's result backs it; its dependants wait for V3.")
+    assert done["who"] == "you"
+    assert done["next"] == ("Who acts: you: a critical node done outside the map settles only when it is marked done "
+                            "again with the owner's V4.")
+    assert done["reason"] == "V0 of V3 needed: done again with your V4"
+    assert done["settles"] == [" Done outside the map, which settles a routine node at any level.",
+                               " Done outside the map, which settles a load-bearing node at any level.", "", "",
+                               " Accepted, which settles a routine node at any level."]
+
+
 def test_status_words_level_badges_and_links(workmap_layout):
     layout = workmap_layout
     assert layout["words"] == ["open", "running", "needs attention", "superseded"] and layout["closed_goal"] == "closed"
