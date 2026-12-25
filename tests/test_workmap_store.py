@@ -1806,6 +1806,21 @@ def test_done_never_keeps_a_v4_given_to_earlier_work(store):
     assert settled(workmap.nodes["map-code"]) and is_ready(workmap, workmap.nodes["write"])
 
 
+@pytest.mark.parametrize("leave", [{"status": "planned"}, {"status": "blocked", "reason": "Reopened"},
+                                   {"status": "refuted", "reason": "Not merged after all"},
+                                   {"status": "superseded", "reason": "Replaced"}])
+def test_a_node_that_leaves_done_leaves_the_users_v4_behind(store, leave):
+    """A done node holds no result, so its V4 was the user's word on the done record alone: a node set back
+    or aside shows V0, not a level no result of it ever reached."""
+    plan(store)
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "risk": "critical"}, {**DONE, "level": "V4"}])
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", **leave}])
+    workmap = store.load(TASK)
+    node = workmap.nodes["map-code"]
+    assert (node["status"], node["level"], node["ref"]) == (leave["status"], "V0", None)
+    assert f"\n[{leave['status']} V0] map-code: " in render_map(workmap)
+
+
 def test_a_node_that_verifies_others_is_never_marked_done_nor_a_done_node_a_verifier(store):
     plan(store)
     store.apply(TASK, [{"op": "add_node", "id": "check", "title": "Check the map"},

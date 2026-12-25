@@ -648,14 +648,16 @@ def _apply_event(workmap: WorkMap, event: dict) -> None:
             return
     node = workmap.nodes[event["id"]]
     if op == "update_node":
+        was_done = node["status"] == "done"  # read before the node changes
         for key in ("title", "summary", "risk", "status", "reason", "level"):
             if key in event:
                 node[key] = event[key]
         if "status" in event:
             # A reference goes with done and leaves with it. A done node is at V0, or at the user's V4
-            # when this call carries it: a V4 given to earlier work never passes to new work.
+            # when this call carries it: a V4 given to earlier work never passes to new work. Nor does it
+            # stay when the node leaves done: no result of the node ever reached it.
             node["ref"] = event.get("ref")
-            if event["status"] == "done" and "level" not in event:
+            if (event["status"] == "done" or was_done) and "level" not in event:
                 node["level"] = "V0"
         if "summary" in event:
             node["planned_summary"] = event["summary"]
