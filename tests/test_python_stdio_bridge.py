@@ -26,6 +26,21 @@ from types import SimpleNamespace
 
 BRIDGE = Path(__file__).resolve().parents[1] / "bridge" / "stdio.py"
 TOKEN = "bridge-test-secret"
+# The bridge's default renewal wait, read from its source, and what a paced test shortens it to.
+DEFAULT_WAIT = float(next(line.split("=")[1].split("#")[0] for line in BRIDGE.read_text().splitlines()
+                          if line.startswith("LEASE_INTERVAL = ")))
+PACE = 1.0
+# Runs the bridge with that one wait shortened to the pace given as its first argument and every
+# other wait as it is, so a test sees renewals go on at the default pace without a 30-second wait.
+PACED_BRIDGE = (
+    "import asyncio, runpy, sys\n"
+    "sleep, pace = asyncio.sleep, float(sys.argv.pop(1))\n"
+    "async def paced(delay, *args, **kwargs):\n"
+    f"    return await sleep(pace if delay == {DEFAULT_WAIT!r} else delay, *args, **kwargs)\n"
+    "asyncio.sleep = paced\n"
+    "sys.argv.pop(0)\n"
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+)
 
 
 def call(identity, workspace=None, signature=None, name="describe_repo"):
@@ -123,6 +138,26 @@ class Daemon:
             time.sleep(0.01)
         return len(self.renewals) >= count
 
+    def paced(self, paced=2, gap=0.9 * PACE, timeout=8.0):
+        """Wait until `paced` renewals have come at the default pace; how many came before it began.
+
+        The pace begins at the first renewal that came `gap` seconds or more after the one before,
+        and every later renewal has to keep it: one that comes sooner fails, and so does a loop
+        that stops before `paced` renewals have kept it.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            times = list(self.times)
+            gaps = [after - before for before, after in zip(times, times[1:])]
+            first = next((index for index, value in enumerate(gaps) if value >= gap), None)
+            if first is not None and any(value < gap for value in gaps[first:]):
+                raise AssertionError(f"a renewal came before the default pace: {gaps} {self.order}")
+            if first is not None and len(gaps) - first >= paced:
+                return first + 1
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"renewals did not go on at the default pace: {gaps} {self.order}")
+            time.sleep(0.01)
+
     def settled(self, quiet=0.5, timeout=8.0):
         """Wait until the renewals stop; how many there were. Fails if they do not stop."""
         deadline, seen = time.monotonic() + timeout, -1
@@ -140,7 +175,8 @@ class Daemon:
 
 
 class Client:
-    def __init__(self, directory, daemon, settings=None, env=None, cwd=None, roots=None, capabilities=None, answer_roots=True):
+    def __init__(self, directory, daemon, settings=None, env=None, cwd=None, roots=None, capabilities=None, answer_roots=True,
+                 pace=None):
         self.roots = roots if roots is not None else []
         self.roots_asked = 0
         self.messages = queue.Queue()
@@ -154,7 +190,10 @@ class Client:
         environment.update({key: value for key, value in (env or {}).items() if value is not None})
         # No PATH or PYTHONPATH lookup is needed by the installed fallback.
         environment["PATH"] = ""
-        self.process = subprocess.Popen([sys.executable, str(BRIDGE), str(config)], cwd=cwd or directory,
+        command = [sys.executable, str(BRIDGE), str(config)]
+        if pace is not None:
+            command[1:1] = ["-c", PACED_BRIDGE, str(pace)]
+        self.process = subprocess.Popen(command, cwd=cwd or directory,
             env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", bufsize=1)
 
@@ -305,15 +344,15 @@ class PythonStdioBridgeTests(unittest.TestCase):
                 crossed.wait(8)
             return (200, {"renewed": 1, "renew_after": 0.05, "live_for": 0.3}) if count == 1 else (503, {"error": "draining"})
 
-        with self.session(renewal=renewal) as (daemon, client):
+        with self.session(renewal=renewal, pace=PACE) as (daemon, client):
             client.request(call(1, name="cooperation_apply"))
             self.assertTrue(daemon.renewed(2))
             time.sleep(0.4)
             client.request(call(2, name="cooperation_apply"))
             crossed.set()
-            self.assertEqual(daemon.settled(), 2, daemon.order)
+            self.assertEqual(daemon.paced(), 2, daemon.order)
             client.request(call(3, name="cooperation_apply"))
-            self.assertFalse(daemon.renewed(3, timeout=0.5), daemon.order)
+            self.assertEqual(daemon.paced(len(daemon.renewals)), 2, daemon.order)
 
     def test_an_answer_that_crosses_a_cooperation_call_cannot_shorten_what_that_call_gave(self):
         # Decided before the second call bound a participant, the first answer cannot speak for it:
@@ -326,28 +365,28 @@ class PythonStdioBridgeTests(unittest.TestCase):
                 return 200, {"renewed": 1, "renew_after": 0.05, "live_for": 0.3}
             return 503, {"error": "busy"}
 
-        with self.session(renewal=renewal) as (daemon, client):
+        with self.session(renewal=renewal, pace=PACE) as (daemon, client):
             client.request(call(1, name="cooperation_register"))
             self.assertTrue(daemon.renewed(1))
             client.request(call(2, name="cooperation_apply"))
             crossed.set()
-            quiet = daemon.settled()
-            self.assertGreaterEqual(quiet, 3, daemon.order)
+            quick = daemon.paced()
+            self.assertGreaterEqual(quick, 3, daemon.order)
             client.request(call(3, name="cooperation_apply"))
-            self.assertFalse(daemon.renewed(quiet + 1, timeout=0.5), daemon.order)
+            self.assertEqual(daemon.paced(len(daemon.renewals) - quick + 2), quick, daemon.order)
 
     def test_a_short_interval_lasts_only_for_the_time_its_answer_named(self):
         # An answer names a short interval for a participant near its end; a later cooperation call
         # carries the renewals on against a daemon that has stopped answering, at the default pace.
         renewal = lambda count: (200, {"renewed": 0, "renew_after": 0.05, "live_for": 0.3}) if count == 1 else (503, {"error": "draining"})
-        with self.session(renewal=renewal) as (daemon, client):
+        with self.session(renewal=renewal, pace=PACE) as (daemon, client):
             client.request(call(1, name="cooperation_apply"))
             self.assertTrue(daemon.renewed(2))
             client.request(call(2, name="cooperation_apply"))
-            quiet = daemon.settled()
-            self.assertLess(quiet, 20, daemon.order)
+            quick = daemon.paced()
+            self.assertLess(quick, 20, daemon.order)
             client.request(call(3, name="cooperation_apply"))
-            self.assertFalse(daemon.renewed(quiet + 1, timeout=0.5), daemon.order)
+            self.assertEqual(daemon.paced(len(daemon.renewals) - quick + 2), quick, daemon.order)
 
     def test_a_short_interval_lasts_only_for_the_renew_for_its_answer_names(self):
         # Beside a longer-lived participant, an answer names a short wait for a held-out one near
@@ -355,13 +394,13 @@ class PythonStdioBridgeTests(unittest.TestCase):
         # at the default pace although live_for is not.
         renewal = lambda count: ((200, {"renewed": 1, "renew_after": 0.05, "renew_for": 0.15, "live_for": 3})
                                  if count == 1 else (503, {"error": "draining"}))
-        with self.session(renewal=renewal) as (daemon, client):
+        with self.session(renewal=renewal, pace=PACE) as (daemon, client):
             client.request(call(1, name="cooperation_apply"))
             self.assertTrue(daemon.renewed(2))
-            quiet = daemon.settled()
-            self.assertLess(quiet, 8, daemon.order)
+            quick = daemon.paced(1)
+            self.assertLess(quick, 8, daemon.order)
             client.request(call(2, name="cooperation_apply"))
-            self.assertFalse(daemon.renewed(quiet + 1, timeout=0.5), daemon.order)
+            self.assertEqual(daemon.paced(len(daemon.renewals) - quick + 2), quick, daemon.order)
 
     def test_a_slow_answer_does_not_put_off_the_next_renewal(self):
         # The daemon decides renew_after on the answer's way: counted from when the answer arrives,
