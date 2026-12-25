@@ -4,7 +4,8 @@
 and keeps the contract here, keyed by its revision; ``validate_subagent_result`` loads that
 contract by revision and can read the worker's result from a file or a client transcript
 (#453). The parent then holds a short receipt instead of the package, never retypes the
-contract or the result, and cannot alter what is validated.
+contract or the result, and cannot alter what is validated. A transcript read this way can
+also be counted: ``WorkerOutput.usage`` gives its usage counters and nothing else of it (#893).
 
 Files live in the installation's ``data/subagent-exchange`` (0700 directory, 0600 files) and
 are removed after `RETENTION_SECONDS`. They hold task text, so they stay on this machine.
@@ -20,6 +21,7 @@ import re
 import tempfile
 import time
 
+from src import transcript_usage
 from src.engine.subagent_validation import ContractError, canonical_json, contract_fingerprint
 from src.schemas.subagent import (CONTEXT_BUDGET_REASON, MAX_RESULT_CHARS, PreparedPackage,
                                   PreparedReceipt)
@@ -214,10 +216,31 @@ EMPTY_REFERENCE = ("result_ref holds no result yet: the worker may be running, o
                    "or workflows/wf_<id>/ in it, under CLAUDE_CONFIG_DIR or the .claude home.")
 
 
+class WorkerOutput:
+    """A worker's result as ``result_ref`` names it, and the transcript it was read from, if any."""
+
+    def __init__(self, text: str, transcript: str | None = None):
+        self.text = text
+        self._transcript = transcript
+
+    def usage(self) -> dict | None:
+        """The usage counters of the transcript (``transcript_usage.usage_of``), counted when
+        asked for, since most validations keep them nowhere. None for a plain result file and
+        for a transcript that names no model response, such as a Codex rollout."""
+        if self._transcript is None:
+            return None
+        return transcript_usage.usage_of(io.StringIO(self._transcript))
+
+
 def read_result(reference) -> str:
     """The worker's result named by ``result_ref``: a result file, or the final assistant
     message of a Claude Code agent transcript (``agent-<id>.jsonl``, a task ``.output``) or a
     Codex rollout (``rollout-*.jsonl``)."""
+    return read_output(reference).text
+
+
+def read_output(reference) -> WorkerOutput:
+    """``read_result`` together with the transcript the result was read from, for its counters."""
     if not isinstance(reference, str) or not reference or not Path(reference).is_absolute():
         raise ContractError("invalid_result_ref", "result_ref must be an absolute file path.", "$.result_ref")
     try:
@@ -243,8 +266,10 @@ def read_result(reference) -> str:
         raise ContractError("result_ref_unreadable", "result_ref could not be read.", "$.result_ref") from None
     if len(raw) > limit:
         raise too_large
+    decoded = None
     if transcript:  # undecodable bytes in unrelated records are tolerated, as the client wrote them
-        text = final_message(io.StringIO(raw.decode("utf-8", errors="replace")))
+        decoded = raw.decode("utf-8", errors="replace")
+        text = final_message(io.StringIO(decoded))
     else:
         try:
             text = raw.decode("utf-8")
@@ -252,4 +277,4 @@ def read_result(reference) -> str:
             raise ContractError("invalid_text", "The result file is not valid UTF-8 text.", "$.result_ref") from None
     if not text or not text.strip():
         raise ContractError("result_ref_empty", EMPTY_REFERENCE, "$.result_ref")
-    return text
+    return WorkerOutput(text, decoded)

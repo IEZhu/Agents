@@ -103,7 +103,7 @@ from src.engine import protocol_text, readiness
 from src.engine import model_tiers, subagent_exchange, subagent_ledger
 from src.engine.subagent import prepare_subagent
 from src.engine.subagent_validation import (ContractError, assess_result, bounded_object, diagnostics,
-                                              wrapped_arguments)
+                                              names_another_contract, wrapped_arguments)
 from src.schemas.subagent import (MAX_REQUEST_CHARS, PreparationError, PreparationRequest,
                                  PreparationResponse, PreparedPackage, ValidationResponse)
 from src.cooperation.models import (RegisterResponse, ReadResponse, ApplyResponse,
@@ -641,8 +641,10 @@ TOOL_HINTS = {
     # bound work-map node prepared: a repeat is a new package, or refused.
     "get_subagent_context": tool_hints("Prepare a subagent package", read_only=False, destructive=False,
                                        idempotent=False),
-    # Writes nothing: clients such as Codex skip an approval for a read-only call. A bound
-    # contract's submissions are recorded by workmap_submit instead.
+    # Writes no workspace or work-map state: clients such as Codex skip an approval for a
+    # read-only call. A bound contract's submissions are recorded by workmap_submit instead. Its
+    # only write is a line of counters and hashes in the installation's own usage ledger, on by
+    # default by the owner's decision of 2026-12-23 (#893); AGENTS_SUBAGENT_LEDGER=0 turns it off.
     "validate_subagent_result": tool_hints("Validate a subagent result", read_only=True, idempotent=True),
     "cooperation_register": tool_hints("Register cooperation scope", read_only=False, destructive=False,
                                       idempotent=False),
@@ -682,7 +684,8 @@ TOOL_HINTS = {
     "workmap_update": tool_hints("Update a work map", read_only=False, destructive=False, idempotent=False),
     "workmap_view": tool_hints("View a work map", read_only=True),
     # Records a bound contract's submissions on its work-map node: a valid result once, an
-    # invalid one counted toward the limit while the node still takes one.
+    # invalid one counted toward the limit while the node still takes one, and with either one
+    # the usage counters of the transcript it was read from.
     "workmap_submit": tool_hints("Submit a work-map result", read_only=False, destructive=False,
                                  idempotent=False),
     # Appends events to the workspace's decision queue; nothing is overwritten or deleted.
@@ -1613,32 +1616,57 @@ async def validate_subagent_result(
     reported first and truncated.produced counting the diagnostics that stage produced, not
     distinct problems. Reads only the stored contract and result_ref, reruns no checks, writes no memory and
     never establishes truth, authorization or issue completion; a contract bound to a work-map node is
-    checked here as any other and recorded only by workmap_submit. For a contract prepared with
-    complexity, escalation names the next tier when the result is invalid, failed, partial or
-    has a failed check.
+    checked here as any other and recorded only by workmap_submit. It never writes workspace or
+    work-map state: its only write is the installation's local usage ledger, one line of routing
+    facts, counters and hashes without task text for a contract prepared with complexity (on by
+    default by the owner's decision in #893; AGENTS_SUBAGENT_LEDGER=0 turns it off). For a
+    contract prepared with complexity, escalation names the next tier when the result is invalid,
+    failed, partial or has a failed check.
     """
     try:
         if (contract is None) == (contract_revision is None):
             raise ContractError("contract_required", "Give exactly one of contract and contract_revision.",
                                 "$.contract")
-        contract, result = await _stored_contract_and_result(contract, contract_revision, result, result_ref)
+        contract, result, output = await _stored_contract_and_result(contract, contract_revision, result,
+                                                                    result_ref)
     except ContractError as error:
         return ValidationResponse(valid=False, errors=diagnostics(error))
     response, outcome = assess_result(contract, result)
-    await asyncio.to_thread(subagent_ledger.record_validation, outcome)
+    # The ledger line is all this tool ever writes: nothing of a workspace or a work map, bound
+    # contract or not. The transcript is counted only when a line will hold the counters.
+    if outcome is not None and subagent_ledger.enabled():
+        usage = await asyncio.to_thread(_counted_usage, output, contract, response)
+        await asyncio.to_thread(subagent_ledger.record_validation, outcome, usage=usage)
     return response
 
 
 async def _stored_contract_and_result(contract, contract_revision, result, result_ref):
-    """The contract stored under ``contract_revision`` (else ``contract``) and the result, read from
-    ``result_ref`` when one is given; ContractError names what is missing or unreadable."""
+    """The contract stored under ``contract_revision`` (else ``contract``), the result, read from
+    ``result_ref`` when one is given, and then the output it was read from, else None;
+    ContractError names what is missing or unreadable."""
     if (result is None) == (result_ref is None):
         raise ContractError("result_required", "Give exactly one of result and result_ref.", "$.result")
     if contract_revision is not None:
         contract = await asyncio.to_thread(subagent_exchange.load_contract, contract_revision)
+    output = None
     if result_ref is not None:
-        result = await asyncio.to_thread(subagent_exchange.read_result, result_ref)
-    return contract, result
+        output = await asyncio.to_thread(subagent_exchange.read_output, result_ref)
+        result = output.text
+    return contract, result, output
+
+
+def _counted_usage(output, contract, response: ValidationResponse) -> dict | None:
+    """The usage counters of the transcript a result was read from, None when it came from none.
+
+    None too when the result names another task, attempt, bundle or contract than ``contract``
+    (``names_another_contract``), whichever check rejected it first: the identity fields the
+    result gives decide, not only the diagnostics of the stage that failed. That transcript is
+    not known to be this contract's worker's, so it is not counted and neither the ledger nor a
+    work-map node keeps its counters under this contract. The rejection is recorded as any
+    other, by its codes (#1048)."""
+    if output is None or names_another_contract(contract, output.text, response.errors):
+        return None
+    return output.usage()
 
 
 @mcp.tool(**TOOL_HINTS["workmap_submit"])
@@ -1651,11 +1679,13 @@ async def workmap_submit(
 
     The worker of a package prepared with workmap_node calls it with the contract_revision its
     package states; the parent calls it with result_ref for a full result such a worker handed
-    back, which the node then records as hand-back: full. It validates exactly as
+    back, which the node then records as hand-back: full, with the usage counters of a Claude
+    Code transcript it was read from. It validates exactly as
     validate_subagent_result does (same limits and diagnostics) and answers its fields, valid,
     errors, escalation, result_sha256 and truncated, plus the receipt workmap: {task_id, node,
     status, level, revision, duplicate, refused}. The first valid submission for a contract is
-    final: the same result again answers duplicate: true and writes nothing new. A valid result
+    final: the same result again answers duplicate: true and records no second result, only
+    usage counters the node does not hold yet. A valid result
     the map does not take keeps valid: true, and workmap.refused names the code:
     already_submitted, stale_contract or node_not_open, which no resubmission changes, or
     workmap_unavailable, store_full, unsafe_store, unknown_map, unknown_node or key_collision. An
@@ -1670,7 +1700,7 @@ async def workmap_submit(
     Returns JSON: the validation response with workmap set for a bound contract.
     """
     try:
-        contract, result = await _stored_contract_and_result(None, contract_revision, result, result_ref)
+        contract, result, output = await _stored_contract_and_result(None, contract_revision, result, result_ref)
     except ContractError as error:
         return to_json(ValidationResponse(valid=False, errors=diagnostics(error)).model_dump(mode="json"))
     if not isinstance(contract, dict) or not isinstance(contract.get("workmap"), dict):
@@ -1678,9 +1708,10 @@ async def workmap_submit(
             "workmap_unbound", "This contract is not bound to a work-map node; check its result with "
             "validate_subagent_result.", "$.contract_revision"))).model_dump(mode="json"))
     response, outcome = assess_result(contract, result)
-    await asyncio.to_thread(subagent_ledger.record_validation, outcome)
+    usage = await asyncio.to_thread(_counted_usage, output, contract, response)
+    await asyncio.to_thread(subagent_ledger.record_validation, outcome, usage=usage)
     response = await asyncio.to_thread(workmap_binding.record_submission, contract, result, response,
-                                       handback="full" if result_ref is not None else "line")
+                                       handback="full" if result_ref is not None else "line", usage=usage)
     debug_log("workmap_submit", "res", {"valid": response.valid,
                                         "refused": response.workmap.refused if response.workmap else None})
     return to_json(response.model_dump(mode="json"))

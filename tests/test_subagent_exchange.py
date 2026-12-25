@@ -1158,3 +1158,141 @@ def test_empty_reference_diagnostic_names_the_subagents_transcript_directory(wor
     assert "agent-<id>.jsonl" in str(error.value)
     # The path a parent copies must be one read_result accepts: it expands no ~ (P-B3).
     assert "~" not in str(error.value) and "CLAUDE_CONFIG_DIR" in str(error.value)
+
+
+SECRET = "classified-plan"  # stands in every part of a transcript that must never be kept
+MODEL = "claude-opus-5-5"
+# What counted_transcript's entries add up to, one response per message id: the largest count of
+# each field per response, two tool calls and the 754.65 seconds between its first and last entry.
+COUNTED = {"responses": 3, "input_tokens": 115, "output_tokens": 360, "cache_read_input_tokens": 6000,
+           "cache_creation_input_tokens": 50, "tool_calls": 2, "model": MODEL, "duration_s": 754}
+
+
+def counted_transcript(path, text):
+    """A worker transcript as Claude Code writes one: an entry per content block, each repeating
+    its response's id and usage. Response m2 makes two parallel tool calls in three entries, and
+    its first two carry the output count as it stood before the response ended; m3 is the reply."""
+    def entry(message_id, block, clock, **usage):
+        return {"type": "assistant", "timestamp": f"2026-12-08T10:{clock}Z", "requestId": "req_" + message_id,
+                "cwd": f"/work/{SECRET}", "message": {"id": message_id, "role": "assistant", "model": MODEL,
+                                                      "content": [block], "usage": usage}}
+
+    def result(tool_id, clock):
+        return {"type": "user", "timestamp": f"2026-12-08T10:{clock}Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tool_id, "content": f"body of {SECRET}"}]}}
+
+    lines = [
+        {"type": "user", "timestamp": "2026-12-08T10:00:00.250Z",
+         "message": {"role": "user", "content": f"Read the package about {SECRET}"}},
+        entry("m1", {"type": "text", "text": f"Reading {SECRET}."}, "00:05.000", input_tokens=100,
+              output_tokens=20, cache_read_input_tokens=1000, cache_creation_input_tokens=50),
+        entry("m2", {"type": "thinking", "thinking": f"about {SECRET}"}, "00:09.000", input_tokens=10,
+              output_tokens=1, cache_read_input_tokens=2000, cache_creation_input_tokens=0),
+        entry("m2", {"type": "tool_use", "id": "toolu_a", "name": "Read",
+                     "input": {"file_path": f"/work/{SECRET}/plan.md"}}, "00:10.000", input_tokens=10,
+              output_tokens=1, cache_read_input_tokens=2000, cache_creation_input_tokens=0),
+        entry("m2", {"type": "tool_use", "id": "toolu_b", "name": "Bash", "input": {"command": f"cat {SECRET}"}},
+              "00:11.000", input_tokens=10, output_tokens=300, cache_read_input_tokens=2000,
+              cache_creation_input_tokens=0),
+        result("toolu_a", "00:12.000"),
+        result("toolu_b", "00:13.000"),
+        entry("m3", {"type": "text", "text": text}, "12:34.900", input_tokens=5, output_tokens=40,
+              cache_read_input_tokens=3000, cache_creation_input_tokens=0),
+    ]
+    path.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+
+
+def test_a_transcript_is_counted_once_per_message_id(worker_tree, tmp_path):
+    """#893: parallel tool calls share their response's message id and repeat its usage, so the
+    counters count responses, not entries, and take each response's largest count per field."""
+    package = prepared()
+    text = text_result(package)
+    transcript = tmp_path / "agent-counted.jsonl"
+    counted_transcript(transcript, text)
+    output = subagent_exchange.read_output(str(transcript))
+    assert output.text == text == subagent_exchange.read_result(str(transcript))
+    assert output.usage() == COUNTED
+    # Counted per entry instead, the same file holds five responses and 1 + 1 + 300 output tokens for m2.
+    entries = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines()]
+    assert sum(entry["type"] == "assistant" for entry in entries) == 5
+    assert sum(entry["message"]["usage"]["output_tokens"] for entry in entries if entry["type"] == "assistant") == 362
+
+
+def test_a_result_file_and_a_codex_rollout_yield_no_counters(worker_tree, tmp_path):
+    """#893: only a Claude Code transcript names responses to count; anything else records none."""
+    package = prepared()
+    text = text_result(package)
+    plain = tmp_path / "result.md"
+    plain.write_bytes(text.encode("utf-8"))
+    assert subagent_exchange.read_output(str(plain)).usage() is None
+    codex = tmp_path / "rollout-2026-12-08T10-00-00-x.jsonl"
+    codex.write_text("\n".join(json.dumps(line) for line in [
+        {"timestamp": "2026-12-08T10:00:00Z", "type": "response_item",
+         "payload": {"type": "message", "role": "user", "content": []}},
+        {"timestamp": "2026-12-08T10:00:09Z", "type": "event_msg",
+         "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 7, "output_tokens": 9}}}},
+        {"timestamp": "2026-12-08T10:00:10Z", "type": "response_item",
+         "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}},
+    ]) + "\n", encoding="utf-8")
+    output = subagent_exchange.read_output(str(codex))
+    assert output.text == text and output.usage() is None
+    assert validate_result(package.contract.model_dump(mode="json"), output.text).valid
+
+
+def test_odd_transcript_entries_count_nothing_and_break_nothing(worker_tree, tmp_path):
+    """A transcript is a file anyone can write: an entry of another shape is skipped, a count that
+    is no count adds nothing, a huge one is capped, and a model that is no model id is not kept."""
+    from src import transcript_usage
+
+    def assistant(message_id, usage, model=MODEL, content=(), **extra):
+        return {"type": "assistant", "message": {"id": message_id, "model": model, "usage": usage,
+                                                 "content": list(content)}, **extra}
+
+    transcript = tmp_path / "agent-odd.jsonl"
+    records = [
+        7, ["a list"], {"type": "assistant", "message": "not an object"},
+        {"type": "assistant", "message": {"id": ["odd"], "usage": {"output_tokens": 99}}},  # no usable id
+        {"type": "assistant", "message": {"usage": {"output_tokens": 99}}},  # no id at all
+        assistant("a", ["not", "an", "object"], timestamp="2026-12-08T10:00:00"),  # no zone: no time
+        assistant("b", {"input_tokens": -5, "output_tokens": 2.5, "cache_read_input_tokens": True,
+                        "cache_creation_input_tokens": "9"}, model={"name": MODEL}, timestamp="yesterday"),
+        assistant("c", {"input_tokens": 10 ** 30, "output_tokens": 3}, model=f"src/{SECRET}/model.py",
+                  content=[{"type": "tool_use", "name": "Read"}, {"type": "tool_use", "name": "Read"}, "text", 5],
+                  timestamp=1765188000),
+        assistant("d", {"output_tokens": 4}, model=f"about {SECRET}", content="not a list"),
+        {"type": "assistant", "message": {"id": "e", "content": [{"type": "text", "text": "task: final"}]}},
+    ]
+    transcript.write_text("\n".join(json.dumps(record) for record in records) + "\nnot json\n", encoding="utf-8")
+    output = subagent_exchange.read_output(str(transcript))
+    assert output.text == "task: final"
+    counted = {"responses": 5, "input_tokens": transcript_usage.MAX_COUNT, "output_tokens": 7,
+               "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "tool_calls": 2,
+               "model": MODEL, "duration_s": None}
+    assert output.usage() == counted
+    assert transcript_usage.is_usage(output.usage()) and SECRET not in json.dumps(output.usage())
+    # A line nested too deeply to parse is skipped like one that is no JSON.
+    lines = transcript.read_text(encoding="utf-8").splitlines()
+    assert transcript_usage.usage_of(lines + ["[" * 100_000]) == counted
+    # Without one usable model id the counters name none, and a transcript without a response has none.
+    for record in records:
+        if isinstance(record, dict) and isinstance(record.get("message"), dict) and record["message"].get("id") == "a":
+            record["message"]["model"] = None
+    transcript.write_text("\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8")
+    assert subagent_exchange.read_output(str(transcript)).usage()["model"] is None
+    transcript.write_text(json.dumps({"type": "user", "message": {"content": "start"}}) + "\n"
+                          + json.dumps({"type": "result", "text": "task: x"}) + "\n", encoding="utf-8")
+    assert transcript_usage.usage_of(transcript.read_text(encoding="utf-8").splitlines()) is None
+
+
+@pytest.mark.parametrize("change", [{"responses": -1}, {"responses": True}, {"output_tokens": 1.5},
+                                    {"tool_calls": 10 ** 12 + 1}, {"model": "two words"}, {"model": "a/b"},
+                                    {"model": 5}, {"duration_s": "60"}, {"extra": 1}])
+def test_only_counters_of_the_counted_form_are_usage(change):
+    """The form a store holds a record to: exactly the counted fields, counts within the cap."""
+    from src import transcript_usage
+
+    assert transcript_usage.is_usage(COUNTED) and transcript_usage.is_usage({**COUNTED, "model": None,
+                                                                         "duration_s": None})
+    assert not transcript_usage.is_usage({**COUNTED, **change})
+    assert not transcript_usage.is_usage({key: value for key, value in COUNTED.items() if key != "model"})
+    assert not transcript_usage.is_usage(None) and not transcript_usage.is_usage(list(COUNTED))

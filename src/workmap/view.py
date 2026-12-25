@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from src.workmap.store import (SETTLED, EdgeIndex, WorkMap, WorkmapError, is_ready, is_stale, required_level,
-                                settled)
+                                settled, usage_spent)
 
 DEFAULT_BUDGET = 3_000
 MIN_BUDGET = 500
@@ -143,6 +143,30 @@ def _pins(pins: dict) -> str:
     return ", ".join(f"{node}={str(sha)[:12]}" for node, sha in pins.items())
 
 
+# The usage counters a node record names, in the order it names them (src/transcript_usage.py).
+USAGE_LABELS = (("responses", "responses"), ("input_tokens", "input tokens"), ("output_tokens", "output tokens"),
+                ("cache_read_input_tokens", "cache read"), ("cache_creation_input_tokens", "cache creation"),
+                ("tool_calls", "tool calls"))
+
+
+# What a node record says once its map's usage records have spent their budget (``usage_spent``).
+USAGE_FULL = "usage records: full, so this map keeps no further counters"
+
+
+def _usage(entry: dict) -> str:
+    """One attempt's usage entry on one line: its counters, then the submission they came with."""
+    counters = entry["counters"]
+    parts = [f"{label} {counters[field]}" for field, label in USAGE_LABELS]
+    if counters["model"]:
+        parts.append(f"model {counters['model']}")
+    if counters["duration_s"] is not None:
+        parts.append(f"duration {counters['duration_s']} s")
+    verdict = "valid" if entry["valid"] else "invalid"
+    if entry["rejection_codes"]:
+        verdict += f" (codes {', '.join(entry['rejection_codes'])})"
+    return f"usage (attempt {entry['attempt_id']}): {', '.join(parts)} · recorded with a result that was {verdict}"
+
+
 def render_node(workmap: WorkMap, node_id: str) -> str:
     node = workmap.nodes.get(node_id)
     if node is None:
@@ -186,6 +210,10 @@ def render_node(workmap: WorkMap, node_id: str) -> str:
     if invalid:  # in any status: it says why a node went to needs_attention
         codes = list(dict.fromkeys(workmap.invalid_codes.get(contract, [])))
         lines.append(f"invalid submissions: {invalid}" + (f" (codes {', '.join(codes)})" if codes else ""))
+    if usage_spent(workmap):  # why a later submission left no counters, before the ones kept
+        lines.append(USAGE_FULL)
+    # Last, the newest attempt first: when the record runs out of room, the oldest usage goes.
+    lines.extend(_usage(entry) for entry in reversed(node.get("usage", ())))
     text = "\n".join(lines)
     return text if len(text) <= NODE_BUDGET else text[:NODE_BUDGET - 1] + "…"
 

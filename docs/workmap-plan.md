@@ -106,6 +106,7 @@ One map per workspace and `task_id`. It holds nodes and edges.
 | `refs` | `contract_revision` and `attempt_id` of the current attempt, the `inputs` pinned for it as `{node: result_sha256}`, and the recorded `result_sha256` |
 | `checks` | Counts only: passed, failed, not run; plus the count of limitations and of findings by severity |
 | `handback`, `result_status`, `question`, `escalation` | Whether the result arrived as the worker's one line or in full, the worker's own status, its question cut to 300 characters and the escalation validation named |
+| `usage` | Only once `workmap_submit` counted a submission of the node ([usage records](#usage-records)): one entry per attempt, in the order the attempts were prepared, `{attempt_id, contract_revision, valid, rejection_codes, counters}` |
 
 An edge is `{from, to, type}` with `type` one of `depends_on`, `verifies`, `supersedes`
 and `contradicts`. A `depends_on` cycle is refused, and so is a `depends_on` edge onto a
@@ -154,7 +155,12 @@ opens that refuse links, private permissions, an exclusive lock per write, a tor
 line never glued to the next event, a size cap and refusal of a `workspace` outside the
 registered root (#576). Those helpers live in `src/safe_store.py`, which the claims store
 and the work-map store share. The events of one change are written together and each
-carries the change's last revision, so a torn write applies none of them.
+carries the change's last revision, so a torn write applies none of them. A
+[usage record](#usage-records) is a line of the same log without a revision: it is no
+event, and the fold reads it only once the events are applied. The size cap of 20 MiB
+bounds each file whole, usage records included, and is also all a read accepts. The
+usage records have a share of that cap to themselves, so no usage record takes room from
+an event ([budgets](#usage-records)).
 
 The map keeps its own copy of each result because the exchange directory prunes packages
 after seven days, after which `contract_revision` no longer resolves. Every write keeps a
@@ -203,7 +209,12 @@ never the raw event log.
   named, as `escalation: complexity <c>, reason <r>, tier <t>`, each cut to 300
   characters, and `invalid submissions: <n> (codes <codes>)` in any status once the node's
   current contract has one; the codes are those of the last invalid submission, not of
-  all of them.
+  all of them. Last come the [usage records](#usage-records), one line per attempt that
+  has one, the newest attempt first: `usage (attempt <id>): responses <n>, input tokens
+  <n>, output tokens <n>, cache read <n>, cache creation <n>, tool calls <n>, model <id>,
+  duration <n> s · recorded with a result that was valid`, or `invalid (codes <codes>)`.
+  Before them stands `usage records: full, so this map keeps no further counters` once
+  the map's usage records have spent their budget.
 - With `node` and `detail="result"`: the stored result itself. This is the explicit escape
   hatch, the one call that brings a stage's work into the parent's context.
 
@@ -240,7 +251,8 @@ the map, and a bound package uses `result_format` text.
 
 **`workmap_submit(contract_revision, result | result_ref)`** validates exactly as
 `validate_subagent_result` does, which keeps its arguments, its structural checks and its
-read-only annotation and records nothing. When the contract `workmap_submit` loaded by
+read-only annotation and records nothing on a map: its only write is a line of the
+installation's own [usage ledger](subagent-model-tiers.md#ledger). When the contract `workmap_submit` loaded by
 `contract_revision` is bound to a node, a valid result is also stored and recorded on the
 node, and the response adds the receipt
 `workmap: {task_id, node, status, level, revision, duplicate, refused}`: the node's status
@@ -306,6 +318,97 @@ the fallback is today's exchange: the full result arrives, the parent reads the 
 validates the result by `result_ref`, and only while the node is still `prepared` submits
 it with `workmap_submit` by the same `result_ref`, which records it. The parent's context then holds that result, which the node marks
 as `hand-back: full`.
+
+### Usage records
+
+What a stage cost is counted where the server can see it (#893). When `workmap_submit`
+reads a submission by `result_ref` from a Claude Code transcript, the server counts that
+transcript's
+[usage counters](subagent-model-tiers.md#usage-counters-and-rejection-codes): model
+responses by message id, the four token counts, tool calls, the model and the duration.
+A usage record keeps them on the node, with whether the submission was valid and the
+codes an invalid one was rejected with. It holds numbers, a model id, the node id, the
+contract revision and diagnostic codes, and nothing else of the transcript: no text, no
+tool input and no path.
+
+- Only `workmap_submit` writes one, with a submission the node took whose output came
+  from such a transcript: a valid result, or an invalid submission that was counted. A
+  submission the node refuses still writes nothing. It does so whether the usage ledger
+  is on or off.
+- A submission whose result names another task, attempt, bundle or contract is counted
+  as invalid and keeps no counters, neither on the node nor in the ledger: its transcript
+  is not known to be this attempt's worker's, and may be another worker's handed in by
+  mistake. This holds whichever check rejected it. Validation reports the first stage that
+  failed, so a result that also breaks the text format, the schema or the size limit can
+  be rejected without `identity_mismatch`; the server therefore also reads the identity the
+  result gives itself, a text result's header lines and a JSON object's top-level fields as
+  far as they parse, and keeps no counters when any value there is not the contract's. A
+  field it cannot read names nothing, so a result whose identity cannot be read at all is
+  counted as before.
+- The result or the invalid count and the usage record are two writes. When the second
+  fails, the submission stays recorded and its answer does not change. The same result
+  again is a duplicate that records no second result and still offers its counters, which
+  the node keeps when they would take the place of the attempt's entry (below): a retry
+  restores what the failed write lost. An invalid submission sent again is counted again,
+  as every invalid one is, and restores its counters the same way.
+- `validate_subagent_result` never writes one, and nothing else on a map: its only write
+  is the installation's own [usage ledger](subagent-model-tiers.md#ledger), which holds
+  the same counters for a contract prepared with `complexity`.
+- An inline result, a plain result file and a Codex rollout yield no counters. A worker
+  that submits its own result does so inline, so the default one-line hand-back records
+  none: counters reach a node when the parent submits a full hand-back by `result_ref`.
+
+A usage record is a line of the map's log with `op: usage` and no revision. It is no
+event: it changes no status, level, invalid count or revision, and a server that predates
+it skips the line as it skips any other line that is no event. Since no log grows past
+the 20 MiB that server reads too (below), maps stay readable across versions. A closed
+map takes none, and a record is kept only for a contract that was prepared on its node,
+the current attempt or an earlier one. The fold gives each node its records as `usage`,
+one entry per attempt. `valid` and `rejection_codes` describe the submission those
+counters were recorded with, not the node's result. A node without a record has no
+`usage` at all, so a missing count is never read as zero.
+
+An attempt's usage never moves backwards. Because a submission's event and its usage
+record are two writes, the usage records of two submissions of one contract can land in
+either order, so the attempt's entry is chosen by rank, not by its last line. A valid
+submission's record comes before any invalid one's. A record names no transcript, but a
+contract holds at most one result, so its valid records are all reads of the transcript
+that ends in that result, while an invalid submission may come from any transcript,
+another worker's included, with more responses than the accepted one. Of two records
+alike in that, a later read of the same transcript holds everything an earlier one did:
+the entry is the one with the most responses, then with the larger of the other counts
+in the order the node record shows them, then with the longer duration. A record that
+would not take the entry's place is not written, so an older read that arrives late, an
+invalid submission's record that lands after the result's and the same submission again
+all add nothing.
+
+Usage records take no room from events, and a log never grows past what a read accepts.
+The size cap of 20 MiB (`MAX_STORE_BYTES`) bounds the whole log, usage records included,
+and a read refuses a larger file whole, as it did before there were usage records. Of
+the cap the usage records may hold 1 MiB (`USAGE_MAX_BYTES`) and everything else the
+remaining 19 MiB. An event is charged only for what is no usage record, so it is taken,
+or refused with `store_full`, exactly as it would be on the same log without its usage
+records, and the two budgets together never pass the cap. A usage record is written only
+while its budget still has 16 KiB free (`USAGE_RECORD_MAX`), more than the longest record
+takes, so a spent budget refuses every further record alike, whatever its length. The
+submission is then recorded as ever and its answer does not change: the server logs the
+counters it did not keep under the code `usage_full`, and every node record of that map
+says `usage records: full, so this map keeps no further counters`. A spent budget refuses
+a valid result's record too: where an invalid submission's record was the last one the
+budget took, the node keeps showing it, so a valid submission's record comes first only
+among the records the log holds. A record that would
+take the file past the cap is refused with `store_full` and logged the same way. That
+happens only where everything else already fills more than the events' 19 MiB, as the
+previous version may leave a log ([rollback](#rollback)) or torn lines may leave a full
+one.
+
+Both budgets count whole records. A write cut short by a crash leaves a fragment that
+parses as no record of either kind and stays in the log as any torn line does, so the
+events' budget pays for it, the fragment of a usage record included: at most one
+record's length, 16 KiB, for each interrupted usage write, the newline the next write
+adds to end it counted. The submission sent again writes the record whole and restores
+its counters, but the fragment's bytes stay spent. The cap still holds; the events have
+that much less of their 19 MiB.
 
 ### Verification by risk
 
@@ -658,6 +761,29 @@ answers `valid: false` for every contract this version bound, whoever submits. U
 contracts carry no such field and are unaffected. Settle or abandon the bound attempts
 before rolling back; the maps under `data/workmap/` stay on disk and are read again once
 this version returns.
+
+The maps themselves survive a rollback. Every log this version writes stays within the
+20 MiB the previous version reads, usage records included, so it reads each map and
+skips the usage records as lines it does not know. Its writer charges them to the same
+20 MiB, which the 19 MiB of this version's events leave room for: on the same log it
+takes every event this version would take. It may take more, up to the whole cap. Once
+this version returns, such a log is read as before, takes no further event because
+everything else already fills more than the events' share, and takes a usage record only
+while the file stays within the cap.
+
+An upgrade meets the same limit. This version takes an event only while everything in the
+log but its usage records stays within the events' 19 MiB, so a map whose log the
+previous version grew past them is read as before and takes no further event: no result,
+verdict, status change or closure. Nothing frees those bytes. The log is append-only, so
+settling or abandoning attempts changes nothing, and neither does a restart; only the
+previous version takes more events on such a log, up to its 20 MiB. Otherwise archive the
+map by hand, as the `store_full` refusal says, and start a new one, which does not carry
+the old map's history. The results' texts are kept in a file of their own beside the log
+and count toward neither budget. The events keep 19 MiB rather than the whole cap because
+the budgets' two other rules leave them no more: no usage record takes room from an
+event, so counters never make an active map refuse its next result, and no log grows past
+the 20 MiB the previous version reads. On a log that holds usage records, events allowed
+the whole cap would break one of those two rules.
 
 ## Cost
 

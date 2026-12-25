@@ -39,8 +39,9 @@ def test_tools_that_delete_or_replace_are_destructive_and_readers_are_read_only(
 
 
 def test_validation_stays_read_only_and_the_work_map_submission_states_its_write():
-    """Clients such as Codex skip an approval for a read-only call: validation writes nothing, and
-    workmap_submit, which records a bound contract's submissions on its node, says it writes."""
+    """Clients such as Codex skip an approval for a read-only call: validation writes no workspace
+    or work-map state (its only write is the installation's own usage ledger), and workmap_submit,
+    which records a bound contract's submissions on its node, says it writes."""
     hints = {tool.name: tool.annotations for tool in tools()}
     validate = hints["validate_subagent_result"]
     assert (validate.readOnlyHint, validate.idempotentHint) == (True, True)

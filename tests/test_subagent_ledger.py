@@ -1,4 +1,4 @@
-"""Tier ledger: routing facts without task text, rotation, failure isolation, the report."""
+"""Tier ledger: routing facts and counters without task text, its default, rotation, failure isolation, the report."""
 import datetime as dt
 import json
 import stat
@@ -29,10 +29,14 @@ def ledger(tmp_path, monkeypatch):
     return path
 
 
-def test_disabled_by_default(worker_tree, ledger, monkeypatch):
-    monkeypatch.delenv("AGENTS_SUBAGENT_LEDGER")
+def test_on_by_default_and_off_when_set_to_zero(worker_tree, ledger, monkeypatch):
+    """The owner's decision of 2026-12-23 (#893): the ledger records unless it is turned off."""
+    monkeypatch.setenv("AGENTS_SUBAGENT_LEDGER", "0")
     subagent_ledger.record_prepared(prepared(complexity="low", client="codex"))
     assert not ledger.exists()
+    monkeypatch.delenv("AGENTS_SUBAGENT_LEDGER")
+    subagent_ledger.record_prepared(prepared(complexity="low", client="codex"))
+    assert [line["event"] for line in lines(ledger)] == ["prepared"]
 
 
 def lines(path):
@@ -190,3 +194,79 @@ def test_validations_of_different_or_unnamed_contracts_each_count():
         entry("validated", contract=["damaged"], valid=True, status="completed", escalation=None),
     ])
     assert (rows[0]["validated"], rows[0]["accepted"], rows[0]["invalid"]) == (5, 4, 1)
+
+
+USAGE = {"responses": 3, "input_tokens": 115, "output_tokens": 360, "cache_read_input_tokens": 6000,
+         "cache_creation_input_tokens": 50, "tool_calls": 2, "model": "claude-opus-5-5", "duration_s": 754}
+
+
+def test_a_validation_line_carries_the_counters_and_the_rejection_codes(worker_tree, ledger):
+    """#893: what a worker used and why its result was refused, and still nothing of the task."""
+    package = prepared(complexity="low", client="codex", task=SECRET_TASK, task_id="classified-project-x")
+    contract = package.contract.model_dump()
+    invalid = {**report(package), "status": "completed", "remaining_work": ["Rename classified-project-x"],
+               "attempt_id": "another"}
+    response, outcome = assess_result(contract, invalid)
+    assert not response.valid and outcome.rejection_codes == ("identity_mismatch", "completed_incomplete")
+    subagent_ledger.record_validation(outcome, usage=USAGE)
+    subagent_ledger.record_validation(assess_result(contract, report(package))[1])
+    text = ledger.read_text(encoding="utf-8")
+    assert "classified" not in text and "Rename" not in text
+    rejected, accepted = lines(ledger)
+    assert (rejected["valid"], rejected["rejection_codes"]) == (False, ["identity_mismatch", "completed_incomplete"])
+    assert rejected["usage"] == USAGE
+    # The tier's planned model stays beside the one the transcript names.
+    assert (rejected["model"], rejected["usage"]["model"]) == ("gpt-6-luna", "claude-opus-5-5")
+    # A valid result read from no transcript: no codes, and no counters instead of zeros.
+    assert (accepted["valid"], accepted["rejection_codes"], accepted["usage"]) == (True, [], None)
+    # The new fields change no count of the report.
+    [row] = subagent_ledger.summarize(lines(ledger))
+    assert (row["validated"], row["accepted"], row["invalid"]) == (1, 1, 0)
+
+
+def test_the_rejection_codes_are_distinct_and_in_the_order_reported(worker_tree):
+    package = prepared(complexity="low", client="codex", result_type="review")
+    value = report(package)
+    value["result"]["findings"] = [{} for _ in range(3)]
+    response, outcome = assess_result(package.contract.model_dump(), value)
+    assert len(response.errors) > 1 and outcome.rejection_codes == ("missing",)
+
+
+def test_the_default_is_one_constant_and_it_is_on(worker_tree, ledger, monkeypatch):
+    """One constant holds the default the owner decided (#893); a value that is set still decides."""
+    assert subagent_ledger.ENABLED_BY_DEFAULT is True
+    package = prepared(complexity="low", client="codex")
+    outcome = assess_result(package.contract.model_dump(), report(package))[1]
+    for written, unset in enumerate((None, "", "  "), start=1):
+        monkeypatch.delenv("AGENTS_SUBAGENT_LEDGER", raising=False)
+        if unset is not None:
+            monkeypatch.setenv("AGENTS_SUBAGENT_LEDGER", unset)
+        assert subagent_ledger.enabled() is True
+        subagent_ledger.record_validation(outcome, usage=USAGE)
+        assert len(lines(ledger)) == written and lines(ledger)[-1]["usage"] == USAGE
+        monkeypatch.setattr(subagent_ledger, "ENABLED_BY_DEFAULT", False)  # the constant is what decides
+        assert subagent_ledger.enabled() is False
+        subagent_ledger.record_validation(outcome, usage=USAGE)
+        assert len(lines(ledger)) == written
+        monkeypatch.setattr(subagent_ledger, "ENABLED_BY_DEFAULT", True)
+    for value, expected in (("1", True), ("true", True), ("ON", True), ("yes", True), ("0", False),
+                            ("false", False), ("off", False), ("no", False), ("2", False)):
+        monkeypatch.setenv("AGENTS_SUBAGENT_LEDGER", value)
+        for default in (False, True):  # a set value wins over either default
+            monkeypatch.setattr(subagent_ledger, "ENABLED_BY_DEFAULT", default)
+            assert subagent_ledger.enabled() is expected, (value, default)
+
+
+def test_the_reliability_plan_names_the_switch_that_turns_the_ledger_off():
+    """#1048: the ledger is on by default (#893), so the privacy shape the plan keeps names the
+    switch that turns it off and no longer calls the ledger opt-in."""
+    assert subagent_ledger.ENABLED_BY_DEFAULT is True
+    plan = (Path(__file__).resolve().parents[1] / "docs" / "delegation-reliability-plan.md").read_text(
+        encoding="utf-8")
+    [shape] = [" ".join(paragraph.split()) for paragraph in plan.split("\n\n")
+               if paragraph.lstrip().startswith("Keep the current privacy shape")]
+    assert "opt-in" not in shape
+    assert "on by default" in shape and "`AGENTS_SUBAGENT_LEDGER=0`" in shape
+    # What the default did not change stays as it was.
+    for kept in ("hashed task IDs", "never task text", "a write failure that never fails a tool call"):
+        assert kept in shape, kept

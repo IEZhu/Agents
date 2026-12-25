@@ -199,24 +199,72 @@ review of evidence and acceptance criteria is unchanged.
 
 ## Ledger
 
-To measure whether light workers hold up, set `AGENTS_SUBAGENT_LEDGER=1`. The
-server then appends one JSON line per prepared package with `execution` and per
+To measure whether light workers hold up and what a worker used, the server keeps
+a usage ledger. It appends one JSON line per prepared package with `execution` and per
 validation of a contract with `execution` to `data/subagent-tiers/ledger.jsonl` in
 the installation (directory mode 0700, file mode 0600, size-capped at 5 MiB with
 one rotated copy). A line holds a timestamp, event, the task ID's SHA-256 prefix,
 the attempt ID, client, complexity, tier, model, effort, source and floor reason
 codes, plus the first 16 characters of the contract revision, `valid`, result status,
-failed check count and the escalation tier and reason for validations. It never holds
-task text, context, paths, results or workspace names. A write failure is logged and
-never fails the tool call.
+failed check count, the escalation tier and reason, `rejection_codes` and `usage` for
+validations. It never holds task text, context, paths, results or workspace names. A
+write failure is logged and never fails the tool call.
 
-The ledger is off by default, like the `AGENTS_DEBUG` logs, so that
-`validate_subagent_result` keeps its read-only tool annotation, which clients such
-as Codex use to decide whether a call needs approval. `get_subagent_context` is
-annotated as not read-only because it writes the exchange files
+The ledger is on by default, by the owner's decision of 2026-12-23 (#893): counters
+and hashes only, in the installation's local JSONL. `AGENTS_SUBAGENT_LEDGER=0` turns it
+off. The default is one constant, `ENABLED_BY_DEFAULT` in
+`src/engine/subagent_ledger.py`: a value set in `AGENTS_SUBAGENT_LEDGER` decides (`1`,
+`true`, `on` or `yes` keep it on, any other value turns it off), and the constant
+decides when the variable is unset or empty.
+
+A line of this ledger is the only thing `validate_subagent_result` writes. The tool
+never writes workspace or work-map state, whatever the ledger's setting, and that is
+what its read-only tool annotation stands for, which clients such as Codex use to
+decide whether a call needs approval. `get_subagent_context` is annotated as not
+read-only because it writes the exchange files
 ([compact exchange](subagent-contract.md#compact-exchange)), and `workmap_submit`
 because it records the submissions for a contract bound to a work-map node on that
 node ([work-map binding](subagent-contract.md#work-map-binding)).
+
+### Usage counters and rejection codes
+
+A validation line names why a result was refused and, where the server can count it,
+what the worker used (#893). `rejection_codes` holds the distinct codes of the
+response's diagnostics in the order reported, and is empty for a valid result; a code
+is one of the validator's own names, never a path or a message, which may quote the
+result. `usage` holds the usage counters when `validate_subagent_result` or
+`workmap_submit` read the result by `result_ref` from a Claude Code transcript
+(`agent-<id>.jsonl`, or a task's `.output`), and is `null` otherwise: an inline result,
+a plain result file and a Codex rollout record none, and never a zero in its place. It is
+`null` too for a result that names another task, attempt, bundle or contract, whichever
+check rejected it: besides an `identity_mismatch` diagnostic, the server reads the
+identity the result gives itself, because a result that also breaks the text format, the
+schema or the size limit can be rejected before its identity is compared
+([usage records](workmap-plan.md#usage-records)). That transcript is not known to be this
+contract's worker's, so its counters are kept neither here nor on a work-map node.
+`src/transcript_usage.py` counts them, and the thread inventory helper counts a
+thread's responses with the same code.
+
+| Counter | Content |
+|---|---|
+| `responses` | The transcript's model responses, one per `message.id`: Claude Code writes an entry per content block, so a response with parallel tool calls is several entries and still one response |
+| `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` | The response's `usage` under its own names, summed over the responses; where the entries of one response differ in a count, the response counts the largest |
+| `tool_calls` | The tool-use blocks of the assistant entries, one per block id |
+| `model` | The model id most responses name, the first of them on a tie, or `null` when none names one; the line's own `model` stays the model the tier planned |
+| `duration_s` | Whole seconds from the transcript's first timestamped entry to its last, or `null` without one |
+
+Each count is capped at 10^12 and a model id is held to letters, digits and `._:@-`, 64
+characters at most, since a transcript is a file anyone can write. A check of one real
+agent transcript on 2026-12-23 (Claude Code 2.1.332: 124 responses, 108 of them written
+as two to five entries) found every entry of a response carrying the same four counts,
+none of them a provisional `output_tokens`, so the first entry's count and the largest
+agree there. The largest stays the rule because the format is the client's: an entry
+written before its response ended would carry less. A contract without `execution`
+still writes no line.
+
+On a work-map node the same counters come only from `workmap_submit`, which keeps them
+as a [usage record](workmap-plan.md#usage-records) whether the ledger is on or off;
+`validate_subagent_result` never writes one.
 
 `scripts/subagent_tiers_report.py` summarizes the ledger per client, tier and
 model, counting each contract once, by its last validation, so a worker's checks of
@@ -226,8 +274,8 @@ escalations by target tier. Next to those all-time counts, the `recent` column
 (`recent_acceptance` in `--json`) is the acceptance rate with old outcomes fading
 at a 14-day half-life, with a 95 % band, so a model or client change shows up
 instead of being averaged away; see [validated claims](validated-claims.md#other-uses-of-the-filter).
-It only reports: floors and escalation do not read it. Token counts are not visible to the server; an A/B
-evaluation that runs the same assignments per tier is separate work.
+It only reports: floors and escalation do not read it. The report does not total the
+usage counters; an A/B evaluation that runs the same assignments per tier is separate work.
 
 ## Protocol text
 
@@ -266,14 +314,16 @@ model, `spawn` arguments and escalation target are in the response.
   with the tier; client detection from the header, `clientInfo` and the argument.
 - Validation: escalation for each trigger, absent when acceptable and at
   `inherit`, contracts without `execution` unchanged.
-- Ledger: off by default, line content without task text, rotation, failure
+- Ledger: on by default and off when set to `0`, line content without task text, the
+  usage counters and rejection codes of a validation line, rotation, failure
   isolation; report aggregation.
 - MCP schemas: the new arguments and response fields.
 
 ## Non-goals
 
 - Autodev schedule steps and their client/model/effort configuration.
-- Measuring tokens inside the server, or an automatic A/B evaluation.
+- Metering a worker while it runs, or an automatic A/B evaluation: the server counts
+  only a transcript it is handed ([usage counters](#usage-counters-and-rejection-codes)).
 - Native agent definitions per client (`.claude/agents`, Codex agent roles,
   `.cursor/agents`).
 - Choosing models by the parent's own model family.

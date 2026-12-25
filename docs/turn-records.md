@@ -29,7 +29,7 @@ The record is a closed JSON object, schema v1. `v` and `kind` are required, ever
 | `unexecutable` | up to 16 flow steps that could not run as written: `{step, code}`, both slugs |
 | `duration_s` | seconds from the transcript's first entry to its last, up to 10,000,000 |
 | `responses` | model responses, deduplicated, up to 1,000,000 |
-| `output_tokens` | output tokens of those responses, up to 1,000,000,000 |
+| `output_tokens` | output tokens of those responses, each at the largest count its transcript entries carry, up to 1,000,000,000 |
 
 Counts are integers from 0 to 100,000; `true` is not a count. The enumerated values follow the thread-close flow's vocabulary:
 
