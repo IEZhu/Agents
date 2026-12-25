@@ -374,11 +374,11 @@ stale one. Never prepare again a node that later stages built on:
    would keep the map from [Done](#done). A stale node `blocked` for a reason that still
    holds, such as a `mark-<n>` that leaves a role out of the vote, stays set aside. A
    `vote-<role>` or `tally` node blocked only because an earlier timeline had no hot spots
-   loses its reason once the replacement timeline's summary shows hot spots: set it
-   `superseded` with the reason and replace it too, the ballots before the tally, except
-   the ballot of a role that a `mark-<n>` leaves out of the vote, as stage 8 says. That
-   tally shows no stale mark until its ballots are set `superseded`, since `blocked` marks
-   no dependant stale.
+   loses its reason once the replacement timeline has hot spots, counted as stage 8 says:
+   set it `superseded` with the reason and replace it too, the ballots before the tally,
+   except the ballot of a role that a `mark-<n>` leaves out of the vote, as stage 8 says.
+   That tally shows no stale mark until its ballots are set `superseded`, since `blocked`
+   marks no dependant stale.
 3. A stale node that did not pin the replaced node, such as a `chaos-<role>` that a
    replaced report did not serve, keeps its result: move its `depends_on` edge from the
    old node to the replacement with `remove_edge` and `add_edge`. Move it off a report
@@ -401,9 +401,10 @@ stale one. Never prepare again a node that later stages built on:
    since a node already set aside has its replacement or its reason. A `blocked` node's
    record, read with `node`, gives its reason: a `vote-<role>` or `tally` node blocked
    only because an earlier timeline had no hot spots has lost it once the current
-   timeline's summary shows hot spots, so replace it as item 2 says. A verifier has no
-   `after` list: one that verifies a node set aside, and is neither settled nor set aside
-   itself, was left behind by a replaced timeline, so set it `superseded` as item 2 says.
+   timeline has hot spots, counted as stage 8 says, so replace it as item 2 says. A
+   verifier has no `after` list: one that verifies a node set aside, and is neither
+   settled nor set aside itself, was left behind by a replaced timeline, so set it
+   `superseded` as item 2 says.
 
 The fix of a failed merge or tally check before acceptance is not a redo: it is the new
 attempt that stage 4 describes.

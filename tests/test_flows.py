@@ -827,7 +827,7 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert ("That tally shows no stale mark until its ballots are set `superseded`, since `blocked` marks no "
             "dependant stale") in item2
     assert "not itself `superseded` or `refuted`, nor `blocked` for a reason that still holds" in item5
-    assert "has lost it once the current timeline's summary shows hot spots, so replace it" in item5
+    assert "has lost it once the current timeline has hot spots, counted as stage 8 says, so replace it" in item5
     # The same review: the verifier's third check also covers the hot spot count that stage 8 reads
     # from the timeline's summary, so the checks stay three, and a count the summary does not give is
     # read from the timeline's result, never taken as zero.
@@ -903,6 +903,14 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert ("A role's count also takes each failed check of that merge or tally on one of the role's rules, "
             "`preserved` aside; every other check of a merge or the tally counts for that node alone.") in packages
     assert "the missing or repeated checks in `context`" in stage4
+    # The same review: Redo items 2 and 5 revive a ballot by the hot spot count stage 8 takes, which falls
+    # back on the timeline's result; and, for CodeRabbit, no sentence anywhere says that a blocked ballot or
+    # tally is never replaced, which would contradict stage 8 and both items.
+    assert "loses its reason once the replacement timeline has hot spots, counted as stage 8 says" in item2
+    assert "summary shows hot spots" not in flat
+    for sentence in re.split(r"(?<=\.)\s+", flat):
+        if "blocked" in sentence and re.search(r"\b(?:vote|ballot|tally)", sentence):
+            assert not re.search(r"\b(?:never|not) (?:be )?(?:replaced|revived)\b", sentence), sentence
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
     assert ("a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that "
