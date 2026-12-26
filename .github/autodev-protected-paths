@@ -8,6 +8,7 @@
 # in .github/autodev-control-paths, which no label opens.
 .github/**
 .coderabbit*
+.trivyignore*
 .claude/**
 **/.claude/**
 **/CLAUDE.md

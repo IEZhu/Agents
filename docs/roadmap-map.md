@@ -150,7 +150,8 @@ its base changed while the map read it, and on that head:
 - both trusted review bots finished: the `CodeRabbit` check run of the `coderabbitai` app
   concluded `success`, and `copilot-pull-request-reviewer[bot]` left a review of that head (its
   `commit_id`) with a body. Copilot leaves an empty `COMMENTED` review when it only replies in a
-  thread, so an empty one does not count;
+  thread, so an empty one does not count, and neither does its answer that it "was unable to review
+  this pull request", for a quota or an error, which GitHub records as a review with a body;
 - no review thread is open on its current lines.
 
 GitHub's REST answers do not say whether a review thread is resolved; its GraphQL API does, and the
@@ -272,8 +273,10 @@ The Review rounds level, `#rounds`, has a row for each open pull request toward 
 reviews were not read says why, and a draft's never are.
 
 A round is a head that a trusted review bot reviewed: CodeRabbit or Copilot left a review of that
-head with a body, or a finding on it. Each head counts once, in the order the bots first reviewed
-it, as the [review flow](../flows/pr-review.md#keep-the-cycle-converging) counts rounds. The two
+head with a body, or a finding on it. Copilot's answer that it "was unable to review this pull
+request" is no review, as for [ready to merge](#ready-to-merge). Each head counts once, in the
+order the bots first reviewed it, as the
+[review flow](../flows/pr-review.md#keep-the-cycle-converging) counts rounds. The two
 bots are matched by their numeric account ids, the accounts `src/schedules/gate.py` allowlists:
 GitHub names Copilot's account one way on a review and another on an inline comment, and an id
 does not change.
@@ -365,8 +368,9 @@ requests and checks: read):
 - the newest closed pull requests into `main`, most recently updated first, until a page holds the
   last promotion and reaches back past the seven days of [Changes](#changes), which takes its merges
   into `main` from them;
-- the repository's issue comments of the last 14 days, newest first;
-- the `autodev:close-report` and open `autodev:risk` issues;
+- the repository's issue comments of the last 14 days, newest first, up to ten pages of 100;
+- the `autodev:close-report` issues, newest first, one page of 100, and the open `autodev:risk`
+  issues, one page of 50;
 - for each open pull request toward `dev` that a member opened from a branch of this repository
   and that is not a draft, at most twelve, the self-development ones first and then those updated
   most recently, three requests of one page of 100 each: the check runs on its head
@@ -378,19 +382,26 @@ requests and checks: read):
 Commit statuses are not read: every check this repository runs is a check run, and the combined
 status of a head reads `total_count` 0, `state` `pending`.
 
-Every list has a page bound, and a run stays within a budget of 64 requests: at every bound it
-makes 63: 26 for the repository and the lists, 36 for twelve checked pull requests, three reads
+Every list has a page bound, and a run stays within a budget of 80 requests: at every bound it
+makes 68: 31 for the repository and the lists, 36 for twelve checked pull requests, three reads
 for each, and one that reads the open pull requests again, before the second visibility check, to
-confirm that each checked pull request still has the head its three reads were made for. The
+confirm that each checked pull request still has the head its three reads were made for. The other
+twelve stay spare for redirects, which count as requests; a bound raised past them needs another
+lowered or a larger budget. The
 [Changes](#changes) and [Review rounds](#review-rounds) levels add no request: they are built from
 these reads. On 2026-12-15 a run took 51: 18 for the repository and the lists and 33 for the eleven
 pull requests it checked, and a later run with both levels took 54, 18 and 36 for twelve, before the
-read again was added, far below the token's 1,000 requests an hour. A list cut at its bound is named on the
-map, and so are a checked pull request's check runs, reviews or review comments when one page does
-not hold them all; a head with more check runs or review comments than the page holds is not ready
-to merge, since what lies past it is not seen. When more than twelve pull requests could be
-checked, the map's notes say how many were not. The token is sent only to
-`https://api.github.com`, and a redirect is followed only within it and counts as a request.
+read again was added, far below the token's 1,000 requests an hour. On 2026-12-24 the repository
+had 545 issue comments in the last 14 days and 32 close reports, more than the five pages of
+comments and the one page of 30 close reports read until then, and the comments grew by about 90 a
+week. The budget
+then rose from 64 to 80: ten pages hold 1,000 comments, about five weeks at that growth, and a page
+holds 100 close reports. A list cut at its bound is named on the map, and so are a checked pull
+request's check runs, reviews or review comments when one page does not hold them all; a head with
+more check runs or review comments than the page holds is not ready to merge, since what lies past
+it is not seen. When more than twelve pull requests could be checked, the map's notes say how many
+were not. The token is sent only to `https://api.github.com`, and a redirect is followed only
+within it and counts as a request.
 
 ## What data.json holds
 

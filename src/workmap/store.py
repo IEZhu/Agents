@@ -15,12 +15,14 @@ import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import time
 from typing import Callable
+from urllib.parse import urlsplit
 
 from src import safe_store
 from src.safe_store import StoreError
@@ -34,6 +36,7 @@ TITLE_MAX = 120
 SUMMARY_MAX = 300
 QUESTION_MAX = 300
 REASON_MAX = 300
+REF_MAX = 300
 INVALID_LIMIT = 5
 NODE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
@@ -44,11 +47,29 @@ AUTHORS = ("parent", "server")
 NODE_KINDS = ("goal", "stage", "decision", "question")
 RISKS = ("routine", "load_bearing", "critical")
 EDGE_TYPES = ("depends_on", "verifies", "supersedes", "contradicts")
-PARENT_STATUSES = ("planned", "accepted", "refuted", "superseded", "blocked")
+PARENT_STATUSES = ("planned", "accepted", "done", "refuted", "superseded", "blocked")
 SERVER_STATUSES = ("prepared", "validated", "needs_attention", "verified", "disputed")
-REASONED = ("refuted", "superseded", "blocked")
+REASONED = ("done", "refuted", "superseded", "blocked")
 PREPARABLE = ("planned", "prepared", "needs_attention", "disputed")
 SETTLED = ("validated", "verified", "accepted")
+# What a dependant may build on, at the level settled() asks for: a settled node, or work done before
+# the map or outside it (done), which the parent records with a reason and a reference. No worker of
+# the map made a done node, so it holds no result: it is never validated or verified, never a
+# package's input and never what a verifier checks.
+BUILDS_ON = SETTLED + ("done",)
+# What a done node points to, in a form someone can check: an https link (a GitHub issue or pull
+# request, or any other page), which _is_https reads with urllib.parse, owner/repo#12 for an issue or
+# pull request, or a commit or a journal entry id (7 to 40 lowercase hex digits; an entry id has 12).
+REF = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*|[0-9a-f]{7,40}")
+# The host name of an https ref: labels of letters and digits, with hyphens or underscores inside
+# them, joined by dots, with a dot at the end allowed. An address in brackets is read by ipaddress.
+_LABEL = r"[^\W_](?:[\w-]*[^\W_])?"
+HOST = re.compile(rf"{_LABEL}(?:\.{_LABEL})*\.?")
+# The files the shared service's update keeps in its state directory until it commits
+# (src/daemon/update.py): written before the service stops, removed once the new version passed its
+# probation. That version serves meanwhile, and until the files go, a failed probation or recover
+# puts the previous version back over the same logs.
+UPDATE_FILES = ("maintenance.json", "transaction.json")
 # What a package's input may be: a settled node, or a disputed one, whose second verifier
 # needs the disputed result itself.
 INPUT_STATUSES = SETTLED + ("disputed",)
@@ -56,9 +77,14 @@ VERDICT_TARGETS = ("validated", "verified", "disputed")
 UNSETTLING = ("refuted", "superseded", "disputed")
 LEVELS = ("V0", "V1", "V2", "V3", "V4")
 COMPLEXITIES = ("low", "standard", "high")
+# Why a node's work failed, as its parent tags it with update_node: triage for the frequency report
+# (failure_report.py) and never a gate. The set is closed, so shares compare from period to period.
+FAILURE_CLASSES = ("specification_violation", "step_repetition", "context_loss", "no_clarification", "task_drift",
+                   "reasoning_action_mismatch", "premature_stop", "no_verification", "wrong_verification",
+                   "infrastructure")
 OPERATIONS = {
     "add_node": {"op", "id", "kind", "title", "summary", "risk"},
-    "update_node": {"op", "id", "title", "summary", "risk", "status", "reason", "level"},
+    "update_node": {"op", "id", "title", "summary", "risk", "status", "reason", "ref", "level", "failure_class"},
     "add_edge": {"op", "from", "to", "type"},
     "remove_edge": {"op", "from", "to", "type"},
     "close": {"op"},
@@ -107,6 +133,16 @@ def _text(where: str, value: object, limit: int, *, allow_empty: bool = False) -
 def _choice(where: str, value: object, allowed: tuple[str, ...]) -> str:
     if value not in allowed:
         raise WorkmapError("invalid_request", f"{where} must be one of {', '.join(allowed)}; got {value!r}")
+    return value
+
+
+def _ref(where: str, value: object) -> str:
+    """The reference of a done node, as _is_ref reads it; the reason carries the words."""
+    value = _text(where, value, REF_MAX)
+    if not _is_ref(value):
+        raise WorkmapError("invalid_request", f"{where} is one reference someone can check: a commit (7 to 40 hex "
+                                              "digits), a journal entry id (12 hex digits), owner/repo#12, or an "
+                                              "https link such as a GitHub issue or pull request")
     return value
 
 
@@ -219,16 +255,18 @@ class EdgeIndex:
         return self._sources.get((node_id, edge_type), [])
 
 
-# What a node holds of its attempt's result; a new preparation sets them back to these values.
+# What a node holds of its attempt: the result's fields, and the failure class its parent tagged the
+# attempt with. A new preparation sets them back to these values.
 NO_RESULT = {"checks": None, "findings": None, "limitations": 0, "handback": None, "result_status": None,
-             "question": None, "escalation": None}
+             "question": None, "escalation": None, "failure_class": None}
 
 
 def _new_node(event: dict) -> dict:
     # planned_summary is the parent's own summary: a result replaces summary, a new attempt restores it.
+    # ref is a done node's reference, kept apart from the attempt's refs.
     return {"id": event["id"], "kind": event["kind"], "title": event["title"], "summary": event["summary"],
             "planned_summary": event["summary"], "risk": event["risk"], "status": "planned", "level": "V0",
-            "reason": None, "complexity": None, "refs": {}, **NO_RESULT, "changed": event["rev"]}
+            "reason": None, "ref": None, "complexity": None, "refs": {}, **NO_RESULT, "changed": event["rev"]}
 
 
 def _higher(kept: str | None, prepared: object) -> str | None:
@@ -239,7 +277,7 @@ def _higher(kept: str | None, prepared: object) -> str | None:
 
 
 _VALUES = {"kind": NODE_KINDS, "risk": RISKS, "type": EDGE_TYPES, "level": LEVELS,
-           "status": PARENT_STATUSES + SERVER_STATUSES}
+           "status": PARENT_STATUSES + SERVER_STATUSES, "failure_class": FAILURE_CLASSES}
 # The only enum fields an event may carry as null: an invalid count that changes no status, a
 # verdict that leaves the level alone, a package prepared without a complexity.
 _NULLABLE = {("invalid", "status"), ("verdict", "level"), ("prepared", "complexity")}
@@ -356,10 +394,96 @@ def _takes_submission(workmap: WorkMap, node: dict, contract_revision: object) -
             and node["status"] in ("prepared", "needs_attention") and contract_revision not in workmap.resulted)
 
 
+def _is_https(value: str) -> bool:
+    """An https link to a host and a port a link can reach, with nothing else in its authority: one
+    token, a host of HOST's form or an IPv6 address in brackets without a zone (%eth0 names an
+    interface of one machine), then no port or one from 1 to 65535 written as its number. urlsplit
+    finds the parts, and the authority must be the one they rebuild: a user name before '@', text
+    before or after the brackets, a colon without a port and a port with a leading zero are refused
+    whether this Python's urlsplit raises for them or reads past them, so the answer, which the fold
+    applies to every committed ref, depends on the text alone. A backslash is refused anywhere, since
+    a browser reads it as '/' and urlsplit does not. https://:443 names no host, and https://[broken
+    an address that never closes."""
+    if not value.startswith("https://") or "\\" in value or any(character.isspace() for character in value):
+        return False
+    try:
+        parts = urlsplit(value)
+        port = parts.port  # raises for a port that is no number from 0 to 65535
+    except ValueError:  # urlsplit raises for brackets that never close, and some versions for more
+        return False
+    host = parts.hostname
+    if not host or port == 0:
+        return False
+    bracketed = parts.netloc.startswith("[")
+    if bracketed:
+        try:  # a host in brackets must be an IPv6 address, checked here rather than left to urlsplit
+            if ipaddress.IPv6Address(host).scope_id is not None:
+                return False
+        except ValueError:
+            return False
+    elif HOST.fullmatch(host) is None:
+        return False
+    # urlsplit returns the host in lowercase, so the authority is compared in lowercase.
+    return parts.netloc.lower() == (f"[{host}]" if bracketed else host) + ("" if port is None else f":{port}")
+
+
+def _is_ref(value: object) -> bool:
+    """A done node's reference as _ref leaves it: one printable token within REF_MAX, of REF's forms or
+    an https link _is_https takes."""
+    return (_is_line(value, REF_MAX) and value.isprintable()
+            and (REF.fullmatch(value) is not None or _is_https(value)))
+
+
+def _done_problem(workmap: WorkMap, node: dict) -> str | None:
+    """Why ``node`` cannot be marked done, or None. done records work no worker of the map did, so it
+    goes only on a node that holds no result and that no worker may still submit to: a stage,
+    decision or question in a parent status (planned, blocked, refuted, superseded or done). Every
+    validated, verified, disputed or accepted node holds a result. A node that verifies others is a
+    check, and a check that never ran is set aside, never done outside the map."""
+    if node["kind"] == "goal":
+        return "a goal is not marked done; close the map when it is reached"
+    if workmap.targets(node["id"], "verifies"):
+        return ("the node verifies others: a check that never ran is set aside (refuted, superseded or "
+                "blocked), never marked done")
+    if "result_sha256" in node["refs"]:
+        return "the node holds a worker's result: accept it, verify it or attempt it again instead"
+    if node["status"] not in PARENT_STATUSES:
+        return "a worker may still submit to the node: set it aside (blocked) first, once that worker stopped"
+    return None
+
+
+def _refuse_done_during_update(where: str) -> None:
+    """Refuse done while the shared service's update has not committed (UPDATE_FILES).
+
+    A version before done cannot read a map that holds one: its fold stops at the revision before, and
+    what it writes to that map afterwards reuses revisions this version holds, so this version skips it
+    (docs/workmap-plan.md, "Rollout of done"). Every other write keeps the form that version reads. The
+    daemon names its state directory in AGENTS_SERVICE_DIR (src/daemon/bootstrap.py); no stdio server
+    of the installation serves beside an update, since one refuses to start while these files exist
+    (src/startup.py) and a running one holds the session lease the update takes exclusively."""
+    directory = os.environ.get("AGENTS_SERVICE_DIR")
+    if directory and any(os.path.lexists(os.path.join(directory, name)) for name in UPDATE_FILES):
+        raise WorkmapError("update_in_progress", f"{where}: the shared service is in an update that has not "
+                                                 "committed, and until it commits a failed update puts back a "
+                                                 "version that cannot read done; mark the node done once the "
+                                                 "update has finished (an interrupted one needs "
+                                                 "`python -m src.daemon recover`)")
+
+
+def ends_failure(event: dict) -> bool:
+    """Whether an applied event ends what a node's failure class describes: a package starts a new
+    attempt, or the parent accepts the node or marks it done. The fold clears the class there, and the frequency
+    report closes its count of that failure at the same event."""
+    op = event.get("op")
+    return op == "prepared" or (op == "update_node" and event.get("status") in ("accepted", "done"))
+
+
 def _check_update(workmap: WorkMap, event: dict) -> None:
     """The rules of workmap_update's update_node: text as _text leaves it, parent statuses only,
-    accepted only from a settled node, a critical node accepted below V3 only with V4, a reason
-    exactly with the statuses that need one, and level V4 only together with accepted."""
+    accepted only from a settled node, a critical node accepted below V3 only with V4, done only on a
+    node _done_problem lets through, a reason exactly with the statuses that need one, a reference
+    exactly with done, level V4 only together with accepted or done, and a failure class only on a
+    node the event leaves in another status than accepted or done."""
     node = workmap.nodes[event["id"]]
     if ("title" in event and not _is_line(event["title"], TITLE_MAX)) or (
             "summary" in event and not _is_line(event["summary"], SUMMARY_MAX, allow_empty=True)):
@@ -373,13 +497,20 @@ def _check_update(workmap: WorkMap, event: dict) -> None:
         if (status == "accepted" and event.get("risk", node["risk"]) == "critical" and event.get("level") != "V4"
                 and LEVELS.index(node["level"]) < LEVELS.index("V3")):
             raise ValueError("update_node accepts a critical node below V3")
+        if status == "done" and _done_problem(workmap, node):
+            raise ValueError("update_node marks done a node that cannot be done")
         reason = event.get("reason")
         if not (_is_line(reason, REASON_MAX) if status in REASONED else reason is None):
             raise ValueError("update_node reason")
-    elif "reason" in event:
-        raise ValueError("update_node reason without a status")
-    if "level" in event and (event["level"] != "V4" or event.get("status") != "accepted"):
+        ref = event.get("ref")
+        if not (_is_ref(ref) if status == "done" else ref is None):
+            raise ValueError("update_node ref")
+    elif "reason" in event or "ref" in event:
+        raise ValueError("update_node reason or ref without a status")
+    if "level" in event and (event["level"] != "V4" or event.get("status") not in ("accepted", "done")):
         raise ValueError("update_node level")
+    if "failure_class" in event and event.get("status", node["status"]) in ("accepted", "done"):
+        raise ValueError("update_node failure class on an accepted or done node")
 
 
 def _check_event(workmap: WorkMap, event: dict) -> None:
@@ -414,13 +545,16 @@ def _check_event(workmap: WorkMap, event: dict) -> None:
             if not workmap.has_edge(edge):
                 raise ValueError("remove_edge of a missing edge")
         # _parent_event's rules for add_edge: no edge from a node to itself, of any type; no
-        # duplicate; and a depends_on edge neither onto a goal nor closing a cycle.
+        # duplicate; a depends_on edge neither onto a goal nor closing a cycle; no verifies edge from a
+        # done node.
         elif source == target:
             raise ValueError(f"{kind} edge from a node to itself")
         elif workmap.has_edge(edge):
             raise ValueError("duplicate edge")
         elif kind == "depends_on" and (workmap.nodes[target]["kind"] == "goal" or _reaches(workmap, target, source)):
             raise ValueError("depends_on edge the writer refuses")
+        elif kind == "verifies" and workmap.nodes[source]["status"] == "done":
+            raise ValueError("verifies edge from a done node")
     elif op == "prepared":
         node = workmap.nodes[event["id"]]
         if node["kind"] == "goal" or node["status"] not in PREPARABLE:
@@ -531,9 +665,17 @@ def _apply_event(workmap: WorkMap, event: dict) -> None:
             return
     node = workmap.nodes[event["id"]]
     if op == "update_node":
-        for key in ("title", "summary", "risk", "status", "reason", "level"):
+        was_done = node["status"] == "done"  # read before the node changes
+        for key in ("title", "summary", "risk", "status", "reason", "level", "failure_class"):
             if key in event:
                 node[key] = event[key]
+        if "status" in event:
+            # A reference goes with done and leaves with it. A done node is at V0, or at the user's V4
+            # when this call carries it: a V4 given to earlier work never passes to new work. Nor does it
+            # stay when the node leaves done: no result of the node ever reached it.
+            node["ref"] = event.get("ref")
+            if (event["status"] == "done" or was_done) and "level" not in event:
+                node["level"] = "V0"
         if "summary" in event:
             node["planned_summary"] = event["summary"]
     elif op == "prepared":
@@ -561,6 +703,8 @@ def _apply_event(workmap: WorkMap, event: dict) -> None:
             node["level"] = event["level"]
     else:
         raise ValueError(op)
+    if ends_failure(event):
+        node["failure_class"] = None
     node["changed"] = rev
 
 
@@ -722,10 +866,15 @@ def settled(node: dict) -> bool:
     """Whether a dependant may build on this node.
 
     The parent's acceptance settles a routine or load_bearing node whatever its level, since a
-    completed stage without a passed check stays V1; a critical node still needs V3 or V4.
+    completed stage without a passed check stays V1; a critical node still needs V3 or V4. Work the
+    parent marked done outside the map stays V0 and settles a node that needs V2; one that needs V3
+    (critical, or ever prepared with complexity high) takes no verdict, so only the user's V4 settles
+    it.
     """
-    if node["status"] not in SETTLED:
+    if node["status"] not in BUILDS_ON:
         return False
+    if node["status"] == "done":
+        return required_level(node) == "V2" or node["level"] == "V4"
     if node["status"] == "accepted" and node["risk"] != "critical":
         return True
     return LEVELS.index(node["level"]) >= LEVELS.index(required_level(node))
@@ -811,16 +960,30 @@ def _parent_event(workmap: WorkMap, op: object, where: str) -> dict:
                 raise WorkmapError("invalid_transition",
                                    f"{where}: a critical node is accepted at V3, after a verifier, or with level "
                                    "V4 when the user accepted it")
+            problem = _done_problem(workmap, node) if status == "done" else None
+            if problem is not None:
+                raise WorkmapError("invalid_transition", f"{where}: {problem}")
             event["status"] = status
             event["reason"] = (_text(f"{where}.reason", op.get("reason"), REASON_MAX)
                                if status in REASONED else None)
+            if status == "done":
+                event["ref"] = _ref(f"{where}.ref", op.get("ref"))
+            elif "ref" in op:
+                raise WorkmapError("invalid_request", f"{where}: a ref goes with status done")
         elif "reason" in op:
             raise WorkmapError("invalid_request", f"{where}: a reason goes with a status")
+        elif "ref" in op:
+            raise WorkmapError("invalid_request", f"{where}: a ref goes with status done")
         if "level" in op:
-            if op["level"] != "V4" or event.get("status") != "accepted":
+            if op["level"] != "V4" or event.get("status") not in ("accepted", "done"):
                 raise WorkmapError("invalid_request",
-                                   f"{where}: the parent sets only level V4, together with status accepted")
+                                   f"{where}: the parent sets only level V4, together with status accepted or done")
             event["level"] = "V4"
+        if "failure_class" in op:
+            event["failure_class"] = _choice(f"{where}.failure_class", op["failure_class"], FAILURE_CLASSES)
+            if event.get("status", node["status"]) in ("accepted", "done"):
+                raise WorkmapError("invalid_transition",
+                                   f"{where}: a failure class tags a node that is neither accepted nor done")
         if len(event) == 3:
             raise WorkmapError("invalid_request", f"{where} changes nothing")
         return event
@@ -839,6 +1002,9 @@ def _parent_event(workmap: WorkMap, op: object, where: str) -> dict:
                                                       "nothing can depend_on it")
             if edge_type == "depends_on" and _reaches(workmap, target, source):
                 raise WorkmapError("cycle", f"{where}: {source} depends_on {target} would close a cycle")
+            if edge_type == "verifies" and workmap.nodes[source]["status"] == "done":
+                raise WorkmapError("invalid_request", f"{where}: {source} was done outside the map, and a done node "
+                                                      "checks nothing; set it back to planned first")
         elif not workmap.has_edge(edge):
             raise WorkmapError("invalid_request", f"{where}: no such edge")
         return {"op": kind, "by": "parent", "from": source, "to": target, "type": edge_type}
@@ -873,12 +1039,21 @@ def _require_open(workmap: WorkMap, node: dict, contract_revision: str) -> None:
 
 @dataclass
 class History:
-    """A map file as the web view reads it (``WorkmapStore.fold_file``); empty when it holds no map."""
+    """A map file as the views read it (``WorkmapStore.fold_file``); empty when it holds no map."""
 
     workmap: WorkMap | None = None
     steps: dict[str, list[dict]] = field(default_factory=dict)
     touched: list[str] = field(default_factory=list)
     verdicts: dict[tuple[str, str], dict] = field(default_factory=dict)
+    # Per node, each invalid submission in order as (its contract, its codes): a step dates a change
+    # of status, and an invalid submission below the limit changes none.
+    invalid: dict[str, list[tuple[str, tuple[str, ...]]]] = field(default_factory=dict)
+    # Per node, each verdict given on it in order as (the result hash it judged, disputed or
+    # verified), whichever verifier gave it and whatever that verifier did afterwards.
+    judged: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    # The revisions of the ``prepared`` steps that issued the contract their node last ran once more
+    # after a change of status: a step, since the status changed, but the same attempt.
+    reissued: set[int] = field(default_factory=set)
 
 
 class WorkmapStore:
@@ -1009,17 +1184,23 @@ class WorkmapStore:
 
     def fold_file(self, name: str) -> History:
         """One map file folded for the views: the map, each node's committed changes of status or
-        level, the nodes its last commit touched and the verdicts of each verifier's current attempt.
+        level, the nodes its last commit touched, the verdicts of each verifier's current attempt, and
+        each node's invalid submissions and the verdicts given on it.
 
         A change is {rev, at, op, by, status, level}: the revision and time of the event that made
         it and the node's status and level right after that event, even when the same commit
         changes the node again, as the fold applied it, so a skipped or torn commit shows no step
         either; ``at`` and
         ``by`` only in the form the writers give them, else None. A ``prepared`` event is a step even
-        when it leaves a prepared node prepared, since it starts a new attempt, so the steps count the
-        attempts and date the current one; the same package issued again under the contract the
-        node already runs is no new attempt and no step. A verdict counts while its verifier still
+        when it leaves a prepared node prepared, since it starts a new attempt, so the prepared steps
+        outside ``reissued`` count the attempts and date the current one; the same package issued
+        again under the contract the node already runs is no new attempt and no step. Issued again
+        after a change of status, as when the parent set the node back to ``planned``, it is a step,
+        since the status changed, but still no new attempt, and ``reissued`` holds its revision.
+        A verdict counts while its verifier still
         runs the attempt that gave it: {verdict: clean or found, result_sha256: the result it judged}.
+        An invalid submission is (contract revision, codes) and a verdict on a node (result_sha256,
+        status), every one the fold applied, in order, also when its verifier was prepared again.
         A file whose map is another task's is folded all the same; ``history`` refuses it.
         """
         if not MAP_FILE.fullmatch(name):
@@ -1057,12 +1238,19 @@ class WorkmapStore:
                 node = workmap.nodes.get(event.get("id")) if isinstance(event.get("id"), str) else None
                 if node is None:
                     continue
+                if event.get("op") == "invalid":  # checked when it applied: a contract, and codes if any
+                    history.invalid.setdefault(node["id"], []).append(
+                        (event["contract_revision"], tuple(event.get("codes", ()))))
+                elif event.get("op") == "verdict":  # checked too: the hash its target holds, and a status
+                    history.judged.setdefault(node["id"], []).append((event["result_sha256"], event["status"]))
                 status, level = states.get(id(event), (node["status"], node["level"]))
                 steps = history.steps.setdefault(node["id"], [])
                 if event.get("op") == "prepared":
                     contract = event.get("contract_revision")
-                    if steps and steps[-1]["status"] == "prepared" and running.get(node["id"]) == contract:
-                        continue
+                    if running.get(node["id"]) == contract:
+                        if steps and steps[-1]["status"] == "prepared":
+                            continue
+                        history.reissued.add(event["rev"])
                     running[node["id"]] = contract
                 elif steps and (steps[-1]["status"], steps[-1]["level"]) == (status, level):
                     continue
@@ -1083,6 +1271,18 @@ class WorkmapStore:
         if history.workmap is not None and history.workmap.task_id != task_id:
             raise WorkmapError("key_collision", "another task's map holds this file; choose another task_id")
         return history
+
+    def applied_commits(self, name: str) -> tuple[str | None, list[list[dict]]]:
+        """One map file's task id and the commits that applied, oldest first, each as its events;
+        ``(None, [])`` for a file that holds no map. A report over the log reads these: a commit
+        the fold skips is in none of them, as it is in no view."""
+        if not MAP_FILE.fullmatch(name):
+            raise WorkmapError("invalid_request", f"{name!r} is not a work map file")
+        task_id, commits = None, []
+        for workmap, commit in _applied(self._read(name)):
+            task_id = workmap.task_id
+            commits.append(commit)
+        return task_id, commits
 
     def stored_result(self, task_id: object, node: dict) -> str | None:
         """The stored text of the result ``node`` holds, from a map already read."""
@@ -1126,6 +1326,8 @@ class WorkmapStore:
                 events.append({"op": "open", "by": "parent", "task_id": task_id, "rev": revision})
             for index, op in enumerate(ops):
                 event = _parent_event(draft, op, f"ops[{index}]")
+                if event.get("status") == "done":
+                    _refuse_done_during_update(f"ops[{index}]")
                 revision += 1
                 event["rev"] = revision
                 _apply_event(draft, event)
@@ -1180,6 +1382,10 @@ class WorkmapStore:
         for index, input_id in enumerate(inputs):
             source = _existing(workmap, input_id, f"workmap_inputs[{index}]")
             text = self._result(task_id, source) if source["status"] in INPUT_STATUSES else None
+            if text is None and source["status"] == "done":
+                raise WorkmapError("input_not_ready", f"node {source['id']} was done outside the map and holds no "
+                                                      f"result to pass on; name its ref ({source['ref']}) in the "
+                                                      "task instead")
             if text is None:
                 raise WorkmapError("input_not_ready", f"node {source['id']} has no validated result yet")
             texts.append((source["id"], text))

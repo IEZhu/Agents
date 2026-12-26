@@ -1,12 +1,15 @@
 """Shards cover the full collection exactly once and never silently misconfigure."""
 import ast
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
 import yaml
 
 from tests import ci_shard
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def collection(environment, items, monkeypatch):
@@ -51,49 +54,184 @@ def test_invalid_configuration_fails_before_collection(count, index, monkeypatch
         collection(environment, [], monkeypatch)
 
 
-def _platforms(job):
-    """Each platform's shard count, kept indexes and time limits in the Full suite's tests matrix.
+FULL_SUITE = ROOT / ".github" / "workflows" / "full-suite.yml"
+SUITE = "python -B tests/run_shards.py tests/ "
 
-    The matrix crosses every platform with indexes 0 to 5, excludes the indexes a platform with fewer
-    jobs does not run, and its include entries add each platform's count and limits to its jobs.
-    """
+
+def _workflow(path=FULL_SUITE):
+    # BaseLoader keeps GitHub's `on` key instead of turning it into True.
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+def _suite():
+    """The Full suite's only job, its matrix entries by system, and the step that runs the suite."""
+    jobs = _workflow()["jobs"]
+    assert list(jobs) == ["tests"]  # one job per system is the point: a second one is a second runner
+    job = jobs["tests"]
+    systems = {entry["os"]: entry for entry in job["strategy"]["matrix"]["include"]}
+    return job, systems, next(step for step in job["steps"] if step.get("run", "").startswith(SUITE))
+
+
+def _index(job, text):
+    """The position of the first step whose script holds this text."""
+    return next(index for index, step in enumerate(job["steps"]) if text in step.get("run", ""))
+
+
+def _runs_a_check(step):
+    """A step that runs tests or a program under test, and not one that prepares the runner."""
+    run = step.get("run", "")
+    return any(name in run for name in ("-m pytest", "tests/run_shards.py", "node --test", "uninstall.", "probe.py"))
+
+
+def test_every_pull_request_starts_one_runner_per_system_for_the_whole_directory():
+    # The Full suite workflow (#410) is the only run of the whole tests/ directory. A filter on its
+    # pull_request trigger would leave some pull request without any run on macOS and Windows.
+    triggers = _workflow()["on"]
+    assert triggers["pull_request"] == "" and "workflow_dispatch" in triggers
+    assert triggers["push"] == {"branches": ["dev", "main"]}
+    job, systems, suite = _suite()
     matrix = job["strategy"]["matrix"]
-    excluded = {(entry["os"], entry["shard"]) for entry in matrix.get("exclude", [])}
-    return {entry["os"]: {"count": int(entry["shards"]),
-                          "shards": [shard for shard in matrix["shard"] if (entry["os"], shard) not in excluded],
-                          "suite": int(entry["suite_minutes"]), "job": int(entry["job_minutes"])}
-            for entry in matrix["include"]}
+    assert set(matrix) == {"include"} and job["runs-on"] == "${{ matrix.os }}"
+    assert [entry["os"] for entry in matrix["include"]] == ["ubuntu-latest", "macos-latest", "windows-latest"]
+    assert job["strategy"]["fail-fast"] == "false"  # one system's failure must not cancel the others
+    assert " -m " not in suite["run"] and " -k " not in suite["run"]  # the default selection
+    assert suite["env"]["AGENTS_TEST_SHARD_COUNT"] == "${{ matrix.processes }}"
+    assert suite["env"]["AGENTS_TEST_SHARD_MINUTES"] == "${{ matrix.suite_minutes }}"
+    assert all(int(entry["processes"]) > 1 for entry in systems.values())
 
 
-def test_the_full_suite_workflow_runs_every_shard_of_the_whole_directory_on_three_platforms():
-    # The Full suite workflow (#410) is the only run of the whole tests/ directory: each platform
-    # gets one job per index, and every job selects the regular suite, as `pytest tests/` does.
-    root = Path(__file__).resolve().parents[1]
-    workflow = yaml.load((root / ".github" / "workflows" / "full-suite.yml").read_text(encoding="utf-8"),
-                         Loader=yaml.BaseLoader)
-    triggers = workflow["on"]
-    assert triggers["pull_request"]["branches"] == ["dev", "main"]
-    assert triggers["push"]["branches"] == ["dev", "main"] and "workflow_dispatch" in triggers
-    # No path filter: every pull request into dev or main gets the whole suite.
-    for event in ("pull_request", "push"):
-        assert not {"paths", "paths-ignore"} & set(triggers[event]), event
-    job = workflow["jobs"]["tests"]
-    matrix = job["strategy"]["matrix"]
-    assert matrix["os"] == ["ubuntu-latest", "macos-latest", "windows-latest"]
-    assert job["env"]["AGENTS_TEST_SHARD_COUNT"] == "${{ matrix.shards }}"
-    assert job["env"]["AGENTS_TEST_SHARD_INDEX"] == "${{ matrix.shard }}"
-    platforms = _platforms(job)
-    assert set(platforms) == set(matrix["os"])  # an include entry for another platform would add a job
-    for name, platform in platforms.items():
-        # Each platform runs every index of its own count, and no other.
-        assert platform["shards"] == [str(index) for index in range(platform["count"])], name
-    # Hosted macOS runners are scarce, so macOS runs the suite in fewer, longer jobs.
-    assert platforms["macos-latest"]["count"] < platforms["ubuntu-latest"]["count"] == platforms["windows-latest"]["count"]
-    run = next(step["run"] for step in job["steps"] if "pytest" in step.get("run", ""))
-    assert run.split()[:7] == ["python", "-B", "-m", "pytest", "tests/", "-p", "tests.ci_shard"]
-    assert " -m " not in run.split("pytest", 1)[1] and " -k " not in run  # the default selection
-    slow = workflow["jobs"]["slow"]["steps"][-1]["run"]
-    assert "tests/" in slow and slow.rstrip().endswith("-m slow")
+def test_no_other_workflow_starts_a_macos_or_windows_runner():
+    # Hosted macOS runners are the scarce ones, five at once for the whole organization.
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
+        if path == FULL_SUITE:
+            continue
+        for name, job in _workflow(path)["jobs"].items():
+            runner = yaml.safe_dump([job.get("runs-on"), job.get("strategy")]).lower()
+            assert "macos" not in runner and "windows" not in runner, f"{path.name}: {name}"
+
+
+def test_a_failed_check_never_hides_the_ones_after_it():
+    job, systems, suite = _suite()
+    first = next(index for index, step in enumerate(job["steps"]) if _runs_a_check(step))
+    for step in job["steps"][first + 1:]:
+        # Without the condition GitHub skips a step once an earlier one has failed.
+        assert step["if"].startswith("${{ !cancelled()"), step.get("name", step.get("uses"))
+    assert suite["if"] == "${{ !cancelled() }}"  # on every system
+    # A check that hangs ends by its own limit, so the later ones still run: a job that its limit
+    # cancels says nothing. The launcher stops the suite and names what it was in.
+    assert job["timeout-minutes"] == "${{ matrix.job_minutes }}"
+    names = {"ubuntu-latest": "Linux", "macos-latest": "macOS", "windows-latest": "Windows"}
+    for system, entry in systems.items():
+        def minutes(value):
+            return int(entry[name.group(1)] if (name := re.fullmatch(r"\$\{\{ matrix\.(\w+) \}\}", value)) else value)
+        spent = 0
+        for step in job["steps"]:
+            if not _runs_a_check(step) and "timeout-minutes" not in step:
+                continue  # setup without a limit, which the half hour below is for
+            limit = minutes(step["timeout-minutes"])
+            if "tests/run_shards.py" in step["run"]:  # a launcher that hangs itself ends too, but never first
+                assert limit - minutes(step["env"]["AGENTS_TEST_SHARD_MINUTES"]) >= 10, step["name"]
+            elif _runs_a_check(step):
+                assert limit <= 15, step["name"]
+            only, excluded = (re.search(rf"runner\.os {sign} '(\w+)'", step.get("if", "")) for sign in ("==", "!="))
+            if not (only and only.group(1) != names[system]) and not (excluded and excluded.group(1) == names[system]):
+                spent += limit
+        # Every check can use its whole limit and the last one still runs, after half an hour of setup.
+        assert int(entry["job_minutes"]) - spent >= 30, f"{system}: {spent} minutes of checks"
+
+
+def test_any_failure_fails_the_job_but_one_in_a_file_known_to_fail_on_windows():
+    # Until #855 the listed files are left out of the suite on Windows and run in a step whose failure
+    # is a warning. A failure under job-level continue-on-error would still show a red check.
+    job, systems, suite = _suite()
+    listed = "tests/windows_known_failures.txt"
+    assert {name: system["known_failures"] for name, system in systems.items() if "known_failures" in system} == {
+        "windows-latest": listed}
+    assert suite["env"]["AGENTS_TEST_LEAVE_OUT"] == "${{ matrix.known_failures }}"
+    assert "continue-on-error" not in job
+    [known] = [step for step in job["steps"] if "continue-on-error" in step]
+    assert known["env"]["AGENTS_TEST_ONLY"] == "${{ matrix.known_failures }}"
+    assert "runner.os == 'Windows'" in known["if"] and "tests/ " not in known["run"]
+    warning = job["steps"][job["steps"].index(known) + 1]
+    assert f"steps.{known['id']}.outcome == 'failure'" in warning["if"]
+    # Whole: a YAML value ends at " #", which cut this command at the issue number once.
+    assert re.search(rf'^echo "::warning .*{listed}.*#855.*"$', warning["run"].strip())
+
+
+def test_each_environment_is_complete_when_its_checks_run():
+    # What has to work without the server's dependencies would pass anyway once they are installed,
+    # whatever it imports, and what an installation lacks would hide in the packages of the extras.
+    job, _, suite = _suite()
+    python311 = next(index for index, step in enumerate(job["steps"])
+                     if step.get("with", {}).get("python-version") == "3.11")
+    steps = {"steps": job["steps"][python311:]}  # the ones before it use other interpreters
+    pytest_alone = _index(steps, "pip install -c requirements.txt pytest")
+    pyyaml, requirements = _index(steps, "requirements.txt pyyaml"), _index(steps, "-r requirements.txt")
+    extras = _index(steps, ".[evals,signing-tests]")
+    for file in ("tests/test_uninstall.py", "scripts/uninstall.sh", "scripts/uninstall.ps1", "tests/test_installer_windows.py"):
+        assert pytest_alone < _index(steps, file) < pyyaml, file
+    assert pyyaml < requirements < extras < steps["steps"].index(suite)
+    assert "--collect-only" in steps["steps"][requirements]["run"]
+    # Library sync keeps private material back until it is approved, and it may have PyYAML alone.
+    linux, others = steps["steps"][pyyaml], steps["steps"][pyyaml + 1]
+    assert "runner.os == 'Linux'" in linux["if"] and "runner.os != 'Linux'" in others["if"]
+    assert "--collect-only" not in linux["run"] and "--collect-only" in others["run"]
+    for step in (linux, others):
+        assert {"tests/test_library_history.py", "tests/test_user_sync*.py", "tests/test_executables.py"} <= set(step["run"].split())
+    # model-signing imports OpenSSL without declaring it, and its tests skipped for two months.
+    assert "pyOpenSSL" in steps["steps"][extras]["run"]
+    # The project goes again after its extras: an installation does not have it.
+    assert "pip uninstall -y agents-private" in steps["steps"][extras]["run"]
+    # Tests skip without the signing reference or Node, and a skip reads as green.
+    there = _index(steps, 'python -c "import model_signing"')
+    assert "node --version" in steps["steps"][there]["run"] and extras < there < steps["steps"].index(suite)
+
+
+@pytest.mark.parametrize("system, needed", [
+    ("Windows", ["python-version: 3.14", "tests/test_install_instructions.py", "tests/test_backup_file.py"]),
+    ("Windows", ["python-version: 3.13", "tests/test_workspace_auto.py", "tests/test_python_stdio_bridge.py"]),
+    ("Windows", ["python-version: 3.13", "tests/test_history.py", "tests/test_memory_acceptance.py"]),
+    ("Windows", ["python-version: 3.11", "tests/test_installer_windows.py", "AGENTS_TEST_PYTHON310"]),
+    ("Windows", ["python-version: 3.11", "scripts\\dev\\peer_check_probe.py", "Start-Process"]),
+    ("Linux", ["python-version: 3.11", "pytest tests/", "-m slow"]),
+    ("macOS", ["python-version: 3.11", "tests/test_startup_handshake.py", "-m slow"]),
+    ("Windows", ["python-version: 3.11", "tests/test_startup_handshake.py", "-m slow"]),
+    *((system, ["node-version: 22", "node --test", "bridge/test.mjs", "tests/compaction.test.js"])
+      for system in ("Linux", "macOS", "Windows")),
+])
+def test_no_check_beside_the_suite_is_lost(system, needed):
+    # What the suite cannot run stands here by name: a deleted step leaves every other rule of this
+    # file satisfied, and the reader of the green result would not know.
+    job, _, _ = _suite()
+    versions = {}
+    for step in job["steps"]:
+        condition = step.get("if", "")
+        if re.search(rf"runner\.os == '(?!{system}')", condition) or f"runner.os != '{system}'" in condition:
+            continue
+        for tool in ("python-version", "node-version"):
+            if tool in step.get("with", {}):
+                versions[tool] = f"{tool}: {step['with'][tool]}"
+        text = " ".join([*versions.values(), step.get("run", ""), *step.get("env", {})])
+        if all(part in text for part in needed):
+            return
+    pytest.fail(f"no step on {system} has {needed}")
+
+
+def test_the_suite_sets_every_switch_that_opts_a_test_in():
+    # A test behind an unset switch skips, and a skip reads as green: the switches the test files read
+    # must all reach the run that is the only one on macOS and Windows, with a value that turns them on.
+    read = re.compile(r"""(?:environ(?:\.get\(|\[)|getenv\()\s*["'](AGENTS_TEST_[A-Z0-9_]+)["']""")
+    switches = {name for path in (ROOT / "tests").glob("test_*.py")
+                for name in read.findall(path.read_text(encoding="utf-8"))}
+    assert {"AGENTS_TEST_REAL_SCHEDULER", "AGENTS_TEST_PYTHON310"} <= switches
+    job, _, suite = _suite()
+    [python310] = [step for step in job["steps"] if step.get("with", {}).get("python-version") == "3.10"]
+    path = f"${{{{ steps.{python310['id']}.outputs.python-path }}}}"
+    given = {**job["env"], **suite["env"]}
+    assert {name: given.get(name) for name in switches} == {
+        name: path if name == "AGENTS_TEST_PYTHON310" else "1" for name in switches}
+    assert all(step["env"]["AGENTS_TEST_PYTHON310"] == path
+               for step in job["steps"] if "tests/test_installer_windows.py" in step.get("run", ""))
 
 
 def test_the_platform_scoped_test_files_exist():
@@ -170,60 +308,30 @@ def test_windows_leaves_out_exactly_the_files_that_import_the_runners_posix_only
     assert conftest._POSIX_ONLY_IMPORTERS == expected
 
 
-def test_windows_is_informational_and_macos_selects_the_command_line_tools():
-    # Until #855 the Windows jobs report without failing the workflow; #854 needs the Command Line Tools' git.
-    root = Path(__file__).resolve().parents[1]
-    job = yaml.load((root / ".github" / "workflows" / "full-suite.yml").read_text(encoding="utf-8"),
-                    Loader=yaml.BaseLoader)["jobs"]["tests"]
-    # A job that fails under job-level continue-on-error keeps the workflow green but still shows a
-    # failed check on the pull request, so only the test step may fail on Windows.
-    assert "continue-on-error" not in job
-    run = next(step for step in job["steps"] if "pytest" in step.get("run", ""))
-    assert run["continue-on-error"] == "${{ matrix.os == 'windows-latest' }}"
-    flag = job["steps"][job["steps"].index(run) + 1]
-    assert flag["if"] == f"runner.os == 'Windows' && steps.{run['id']}.outcome == 'failure'"
-    assert "::warning" in flag["run"] and "GITHUB_STEP_SUMMARY" in flag["run"]
-    # A job cancelled by its own timeout shows as cancelled whatever continue-on-error says, so the
-    # test step stops first (#852).
-    # The job's own setup (checkout, installs, a model download on a cache miss) runs before the
-    # test step's clock starts, so each platform's job keeps at least 20 minutes beyond it.
-    assert job["timeout-minutes"] == "${{ matrix.job_minutes }}"
-    assert run["timeout-minutes"] == "${{ matrix.suite_minutes }}"
-    for name, platform in _platforms(job).items():
-        assert platform["job"] - platform["suite"] >= 20, name
+def test_macos_selects_the_command_line_tools():
+    # #854 needs their git, which the autodev runner's stage sandbox allows.
+    job, _, suite = _suite()
     select = next(step for step in job["steps"] if "xcode-select -s" in step.get("run", ""))
-    assert select["if"] == "runner.os == 'macOS'" and "/Library/Developer/CommandLineTools" in select["run"]
+    assert "runner.os == 'macOS'" in select["if"] and "/Library/Developer/CommandLineTools" in select["run"]
+    assert job["steps"].index(select) < job["steps"].index(suite)
 
 
-def test_the_model_is_prepared_once_per_platform_under_the_key_every_job_restores():
-    # On a cold key, six shards per platform would each download the model; the model job downloads
-    # it once for each platform with six jobs, and every key names the file that pins its export
-    # revision (#852). macOS's two jobs download it themselves rather than wait for one more scarce
-    # macOS runner before either can start.
-    root = Path(__file__).resolve().parents[1]
-    jobs = yaml.load((root / ".github" / "workflows" / "full-suite.yml").read_text(encoding="utf-8"),
-                     Loader=yaml.BaseLoader)["jobs"]
-    platforms = _platforms(jobs["tests"])
-    assert jobs["model"]["strategy"]["matrix"]["os"] == [
-        name for name in jobs["tests"]["strategy"]["matrix"]["os"] if platforms[name]["count"] == 6]
-    assert "macos-latest" not in jobs["model"]["strategy"]["matrix"]["os"]
-    assert jobs["tests"]["needs"] == "model" and jobs["slow"]["needs"] == "model"
-    assert jobs["model"]["continue-on-error"] == "true"  # an optimization, not a check of its own
-    # Each job can still download the model itself, so one platform's failed preparation must not
-    # skip the other platforms' jobs.
-    assert "!cancelled()" in jobs["tests"]["if"] and "!cancelled()" in jobs["slow"]["if"]
-    # Every download, the model job's and each job's fallback, stops before its job does, so a hung
-    # download fails its job rather than cancelling the run.
-    for job in jobs.values():
-        limits = ([platform["job"] for platform in platforms.values()] if job is jobs["tests"]
-                  else [int(job["timeout-minutes"])])
-        for step in job["steps"]:
-            if "embed_query" in step.get("run", ""):
-                for limit in limits:
-                    assert int(step["timeout-minutes"]) < limit, step["name"]
-                    if any("pytest" in later.get("run", "") for later in job["steps"]):
-                        # A job that tests after a fallback download keeps 20 minutes for its tests.
-                        assert limit - int(step["timeout-minutes"]) >= 20, step["name"]
-    keys = {step["with"]["key"] for job in jobs.values() for step in job["steps"]
-            if step.get("uses", "").startswith("actions/cache@")}
-    assert len(keys) == 1 and "src/engine/embedding_prompts.py" in keys.pop()
+def test_the_model_is_restored_or_downloaded_before_the_suite_runs_offline():
+    job, _, suite = _suite()
+    steps = job["steps"]
+    restore = next(step for step in steps if step.get("uses", "").startswith("actions/cache/restore@"))
+    # The key names the file that pins the model's export revision (#852).
+    assert "src/engine/embedding_prompts.py" in restore["with"]["key"] and "runner.os" in restore["with"]["key"]
+    download = next(step for step in steps if "embed_query" in step.get("run", ""))
+    assert f"steps.{restore['id']}.outputs.cache-hit != 'true'" in download["if"]
+    # Offline is the job's default, so only the download turns it off; and it stops before the job does.
+    for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+        assert job["env"][name] == "1" and download["env"][name] == "0" and name not in suite["env"]
+    assert int(download["timeout-minutes"]) <= 20
+    # actions/cache saves at the end of a job that succeeded; a failed test must not cost the next run
+    # another download.
+    save = next(step for step in steps if step.get("uses", "").startswith("actions/cache/save@"))
+    assert save["with"] == {"path": restore["with"]["path"],
+                            "key": f"${{{{ steps.{restore['id']}.outputs.cache-primary-key }}}}"}
+    assert f"steps.{download['id']}.outcome == 'success'" in save["if"]
+    assert steps.index(restore) < steps.index(download) < steps.index(save) < steps.index(suite)

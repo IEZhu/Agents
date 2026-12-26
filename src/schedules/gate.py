@@ -41,6 +41,10 @@ TRUSTED_BOTS = {"coderabbitai[bot]": 136622811, "copilot-pull-request-reviewer[b
 FINISHED = ("complete", "complete_with_followups")
 _BRANCH = re.compile(r"^claude/autodev-(\d+)(?:-|$)")
 _STATE = re.compile(r"\A<!-- autodev -->\r?\n<!-- autodev:state (\{.*?\}) -->", re.S)
+# How Copilot opens an answer that it could not review, for a quota or an error, which GitHub records as a review
+# with a body. scripts/roadmap_map.py, which imports nothing of src, has the same two; a test compares them.
+COPILOT_REVIEWER = "copilot-pull-request-reviewer[bot]"
+COPILOT_REFUSAL = re.compile(r"\s*Copilot (?:encountered an error and )?was unable to review this pull request\b")
 STALE_CLAIM_COMMENT = ("<!-- autodev -->\nThe autodev claim on this issue is older than 6 hours and no pull "
                        "request exists, so the run that set it did not finish. The claim is removed.")
 
@@ -113,11 +117,20 @@ def trusted_state(comments: Iterable[Mapping], trusted_ids: set[int]) -> tuple[d
     return (max(found, key=lambda item: item[0])[1] if found else None), ignored
 
 
+def _copilot_refusal(review: Mapping) -> bool:
+    return ((review.get("user") or {}).get("login") == COPILOT_REVIEWER
+            and COPILOT_REFUSAL.match(str(review.get("body") or "")) is not None)
+
+
 def bot_findings(reviews: Iterable[Mapping], review_comments: Iterable[Mapping]) -> set[str]:
     """IDs of findings from allowlisted bots: their reviews, their inline comments, and their replies
-    in threads that the owner or an allowlisted bot started (design 5.2)."""
+    in threads that the owner or an allowlisted bot started (design 5.2).
+
+    Copilot's answer that it could not review is not one: it states nothing to act on, a runner session cannot
+    request Copilot again, and a PR that waits for the bots is taken up at its ``next_attempt``."""
     findings = {f"review:{review.get('id')}" for review in reviews
-                if trusted_bot(review.get("user")) and review.get("state") != "PENDING"}
+                if trusted_bot(review.get("user")) and review.get("state") != "PENDING"
+                and not _copilot_refusal(review)}
     review_comments = list(review_comments)
     roots = {comment.get("id"): comment for comment in review_comments}
     for comment in review_comments:
