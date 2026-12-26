@@ -245,11 +245,11 @@ Regression coverage includes real child-process exits before commit and after
 commit/before response, cross-process and concurrent retries, changed payloads,
 archive-only replay, deletion followed by retry, workspace refusal and immediate
 I/O error reporting. The existing Personal/Git suite remains part of acceptance.
-The Workspace bindings workflow runs the complete history, memory-acceptance,
+The Full suite workflow runs the complete history, memory-acceptance,
 artifact-safety, statistics and history-UI suites on Linux, macOS and Windows
 with Python 3.11, plus Windows with Python 3.13. CI requires the artifact-safety
 and workspace-isolation symlink cases to execute; missing Windows symlink
 privilege fails that step. Local runs may skip those cases without the privilege;
 POSIX-only cases report their skips. The remaining durability and replay checks
-still run. The User sync workflow
-separately includes the Personal/Git history tests on all three platforms.
+still run. The same workflow runs the Personal/Git history tests on all three
+platforms.

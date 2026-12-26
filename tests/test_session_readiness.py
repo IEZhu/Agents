@@ -82,6 +82,27 @@ def test_probe_failures_are_bounded(monkeypatch):
     assert readiness.run_local(["git"], time.monotonic() - 1) is None
 
 
+def test_probes_never_get_the_server_stdin(monkeypatch):
+    stdin = []
+    def run(arguments, **options):
+        stdin.append(options.get("stdin"))
+        return subprocess.CompletedProcess(arguments, 0, stdout="answer", stderr="")
+    monkeypatch.setattr(readiness.shutil, "which", lambda _: "/fake")
+    monkeypatch.setattr(readiness.subprocess, "run", run)
+    assert readiness.run_local(["git", "status"], time.monotonic() + 3) == "answer"
+    assert stdin == [subprocess.DEVNULL]
+
+
+def test_a_probe_ends_while_the_server_reads_its_stdin(repository, pending_stdin_read):
+    """The MCP fallback never answered on Windows: git waited on the server's stdin, and
+    ``subprocess.run`` waited after its timeout for the pipes that git still held.
+
+    ``repository`` comes first: its own git calls would inherit the pending read."""
+    started = time.monotonic()
+    readiness.git_summary(str(repository), time.monotonic() + 3)  # within its 0.75 s it may find nothing
+    assert time.monotonic() - started < pending_stdin_read
+
+
 def test_ip_reads_local_interfaces_without_dns_or_network(monkeypatch):
     monkeypatch.setattr(readiness.sys, "platform", "darwin")
     calls = []

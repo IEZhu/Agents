@@ -1,0 +1,42 @@
+# Test files with tests that fail on Windows (#855), one a line, sorted.
+#
+# On Windows the Full suite leaves them out of the run that has to pass and runs them in a step of
+# their own, whose failures are a warning (tests/README.md, "The suite in CI"). Take a file out
+# together with the fix of its failures: from then on it blocks. Do not add one to get a new failure
+# past the check.
+tests/test_claude_plugin.py
+tests/test_content_checks_workflow.py
+tests/test_cooperation_retention_daemon.py
+tests/test_daemon_autoupdate.py
+tests/test_daemon_baseline.py
+tests/test_daemon_control.py
+tests/test_daemon_diagnostics.py
+tests/test_daemon_migration_guards.py
+tests/test_daemon_profiles.py
+tests/test_daemon_service.py
+tests/test_daemon_user_sync.py
+tests/test_fallback_adopt.py
+tests/test_fallback_journal.py
+tests/test_flow_libraries.py
+tests/test_flows_ui_page.py
+tests/test_inject_mcp.py
+tests/test_installer_python.py
+tests/test_instruction_pointers.py
+tests/test_issue_agent_bridge.py
+tests/test_local_ab.py
+tests/test_per_repo_memory.py
+tests/test_schedules_decoys.py
+tests/test_schedules_drift.py
+tests/test_schedules_launchagent.py
+tests/test_schedules_paths.py
+tests/test_schedules_sandbox.py
+tests/test_schedules_worker_limits.py
+tests/test_self_update.py
+tests/test_session_readiness.py
+tests/test_sync_ui.py
+tests/test_telemetry.py
+tests/test_thread_inventory.py
+tests/test_update_channel.py
+tests/test_user_flows.py
+tests/test_verifier_accuracy.py
+tests/test_workmap_ui.py

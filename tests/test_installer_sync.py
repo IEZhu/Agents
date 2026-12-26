@@ -5,7 +5,7 @@ and summary line in a disposable checkout whose ``src.user_sync`` is a stub. The
 arguments, whether stdin is a terminal (a console, on Windows), whether it received the GitHub
 token and its working directory, and exits with a chosen code. On Unix a pseudo-terminal stands in
 for the user's terminal, and fake ``pip``, ``git`` and ``python`` show which other children would
-see the token; cmd.exe runs only on Windows (the Windows installer workflow). The step's own
+see the token; cmd.exe runs only on Windows (the Full suite's Windows job). The step's own
 decisions are tested in ``test_user_sync_install.py``; the last test here runs the real step through
 the Unix section with a terminal, in a temporary copy of the installation.
 """

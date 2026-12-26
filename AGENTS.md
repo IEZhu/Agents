@@ -130,34 +130,27 @@ plans and catalogs out of tracked repository files.
   `.venv/bin/python -m src.engine.subagent_contract_text --write` (`--check`
   reports a stale block). `tests/test_subagent_contract_text.py` fails on a stale
   block and on a wrap that would split a quoted spelling; the Documentation
-  workflow runs it on every pull request, because the test matrix is filtered out
-  for a change that touches neither a test nor one of its listed sources. The
+  workflow runs it as well as the Full suite, and answers in minutes. The
   conditions in those sentences are not generated: the labelled examples that
   follow them in the package are executed by
   `tests/test_subagent_exchange.py` instead (#596).
 - Treat `.env`, MCP client registrations, memory journals and generated indexes
   as local state. A documentation update does not require reinstalling clients
   or restarting the shared daemon.
-- A workflow that a `paths:` filter triggers for your file does not necessarily
-  run it. No workflow runs `tests/` whole: every step names its files, a couple
-  of them by shell glob, so a new test file executes only where a step's own
-  list or glob already covers it. On #604 a test written to guard
-  `newline="\n"` on Windows passed CI without ever executing there, because
-  `shared-runtime.yml` lists `tests/test_subagent*.py` under its `paths:`
-  filter while none of its step commands named the file. After adding a test,
-  `grep -rn "<basename>" .github/workflows/` and read each hit in its block: a
-  hit in a `paths:` list only means the workflow starts, while a hit in a
-  `run:` command, or on one of its continuation lines, means that step collects
-  the file. No hit at all does not mean no step collects it: a `run:` command
-  may name a glob instead of the file, so list the globs as well
-  (`grep -rhoE "tests/\S*\*\S*" .github/workflows/*.yml`) and check whether one
-  that covers your file sits in a command rather than in a filter. Most of
-  those globs are filter entries; when this was written two of them were in a
-  `run:` command. Then add it to a step that runs on every platform the test
-  needs, which is not the same as the workflow's matrix: `shared-runtime.yml`
-  has a POSIX-only step (`if: runner.os != 'Windows'`), so a Windows guard
-  added there passes everywhere without ever running on Windows. Confirm by
-  reading that step's own conclusion in the platform's job, not the job's.
+- The Full suite workflow runs `tests/` whole on Linux, macOS and Windows for
+  every pull request, so a new test file needs no entry in a workflow. It still
+  may not run where you need it, and a skip reads as green: the `slow` marker
+  leaves a test to a step that runs on Linux, [tests/conftest.py](tests/conftest.py)
+  keeps some files off a platform, and a test behind an environment switch runs
+  only if the job sets it. A shard's log ends with every skip and its reason, so
+  read there that a test meant for one platform ran on it. A failure in a file that
+  [tests/windows_known_failures.txt](tests/windows_known_failures.txt) lists blocks
+  nothing on Windows.
+- A check that pytest does not run, or that needs another interpreter or a clean
+  one, is a step of the Full suite's job
+  ([tests/README.md](tests/README.md#the-suite-in-ci)), not a workflow of its own:
+  the organization gets five macOS runners at once, and `tests/test_ci_shard.py`
+  fails when another workflow asks for a macOS or Windows one.
 - Run checks appropriate to the changed contract and report their actual result.
   Run only one heavy test or embedding process at a time.
 - In GitHub issue and PR descriptions, keep each prose paragraph and list item on one physical line. Do not hard-wrap text to a fixed width; preserve meaningful paragraph, list, table and code-block boundaries.
