@@ -19,6 +19,7 @@ from src.decisions import store as store_module
 from src.decisions import validation as v
 from src.decisions.store import DecisionStore
 from src.workmap.store import WorkmapStore
+from tests.service_ready import service_ready
 
 TOKEN = "d" * 48
 UI = {"X-Agents-UI": "1", "Origin": "http://127.0.0.1:8765"}
@@ -66,10 +67,7 @@ async def daemon(tmp_path):
 
     app = create_app(registry.directory, TOKEN, runtime_loader=runtime)
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if app.state.service.state != "starting":
-                break
-            await asyncio.sleep(.01)
+        await service_ready(app.state.service)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
                                      base_url="http://127.0.0.1:8765") as http:
             yield http, ids, project, tmp_path

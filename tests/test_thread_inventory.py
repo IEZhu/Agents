@@ -467,9 +467,9 @@ def test_heredocs_and_arithmetic_stay_linear():
     command = ("cat <<A\nbody\nA\n" * 5000 + "echo $((1<<2))\n" * 5000
                + "cat " + " ".join(f"<<B{i}" for i in range(2000)) + "\n"
                + "".join(f"x\nB{i}\n" for i in range(2000)) + "git push")
-    start = time.monotonic()
+    start = time.process_time()  # the wall clock also counts the wait for a CPU that other shards use
     inv = thread_inventory.inventory(bash(command, "big"))
-    assert time.monotonic() - start < 2
+    assert time.process_time() - start < 2
     assert [m["command"] for m in inv["git_mutations"]] == ["git push"]
 
 

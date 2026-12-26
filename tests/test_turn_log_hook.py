@@ -308,7 +308,12 @@ def test_the_module_runs_as_a_stop_hook_command(project):
            "LANGFUSE_TRACING_ENABLED": "false"}
     command = [sys.executable, "-m", "src.memory.turn_log_hook"]
     for payload in (b"not json", json.dumps(stop_event(project)).encode()):
-        result = subprocess.run(command, input=payload, cwd=ROOT, env=env, capture_output=True, timeout=120)
+        # On a runner at its limit the start alone can use up the hook's 25 seconds. It then writes
+        # nothing and says journal_busy, which is an answer about the machine and not about the command.
+        for _ in range(3):
+            result = subprocess.run(command, input=payload, cwd=ROOT, env=env, capture_output=True, timeout=120)
+            if b"journal_busy" not in result.stderr:
+                break
         assert (result.returncode, result.stdout) == (0, b""), result.stderr
     [entry] = entries(project)
     assert entry.intent == PROMPT and entry.outcome.startswith(ANSWER)

@@ -17,6 +17,7 @@ from src import client_instructions as ci
 from src.daemon.app import create_app
 from src.daemon.workspaces import WorkspaceRegistry
 from src.engine import config, persona, protocol_text
+from tests.service_ready import service_ready
 
 TOKEN = "x" * 48
 BEGIN, END = protocol_text.BEGIN_MARKER, protocol_text.END_MARKER
@@ -744,10 +745,7 @@ async def test_daemon_initialize_answers_with_the_pointer_for_a_current_workspac
     initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "codex", "version": "1"}}}
     async with app.router.lifespan_context(app):
-        for _ in range(200):
-            if app.state.service.state != "starting":
-                break
-            await asyncio.sleep(.01)
+        await service_ready(app.state.service)
         assert app.state.service.state == "ready"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
             headers = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json, text/event-stream"}
@@ -802,10 +800,7 @@ async def test_concurrent_requests_each_see_their_own_client(tmp_path):
         return mcp, None
     app = create_app(registry.directory, TOKEN, runtime_loader=runtime)
     async with app.router.lifespan_context(app):
-        for _ in range(200):
-            if app.state.service.state != "starting":
-                break
-            await asyncio.sleep(.01)
+        await service_ready(app.state.service)
         assert app.state.service.state == "ready"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
             async def call(workspace, client):

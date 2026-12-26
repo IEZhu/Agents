@@ -1,5 +1,4 @@
 """Detached generation participates in daemon health, drain, resume and close."""
-import asyncio
 import json
 
 import httpx
@@ -11,6 +10,7 @@ from src.daemon.control import Controller
 from src.daemon.workspaces import WorkspaceRegistry
 from tests.test_daemon import TOKEN
 from tests.test_local_inference_service import make, arguments, poll
+from tests.service_ready import service_ready
 
 
 def runtime(port):
@@ -22,11 +22,8 @@ def runtime(port):
 
 
 async def ready(app):
-    for _ in range(100):
-        if app.state.service.state != "starting":
-            return
-        await asyncio.sleep(.001)
-    raise AssertionError("fake runtime did not start")
+    await service_ready(app.state.service)
+    assert app.state.service.state != "starting", "fake runtime did not start"
 
 
 @pytest.mark.asyncio

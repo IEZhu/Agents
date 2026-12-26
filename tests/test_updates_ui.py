@@ -17,6 +17,7 @@ from src.daemon.state import write_json
 from src.file_lock import file_lock
 from tests.test_daemon_update import git, installation  # noqa: F401  (fixture)
 from tests.test_update_channel import push_dev
+from tests.service_ready import service_ready
 
 TOKEN = "u" * 48
 UI = {"X-Agents-UI": "1", "Origin": "http://127.0.0.1:8765"}
@@ -41,10 +42,7 @@ async def daemon(installation, tmp_path):  # noqa: F811
     service = app.state.service
     service.flows_ui.updates.root = service.overview.root = root
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if service.state != "starting":
-                break
-            await asyncio.sleep(.01)
+        await service_ready(service)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
             yield http, root, state, old
 

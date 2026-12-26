@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,6 +20,12 @@ SESSION = "550e8400-e29b-41d4-a716-446655440000"
 TURN = "01a14e91-da9f-75f0-b282-911dfe1f8bbe"
 CLEANUP_OVERRAN = "Codex App Server did not exit within the cleanup deadline"
 _POPEN = subprocess.Popen  # the server fixture replaces it in the subprocess module
+#: What an update that is meant to succeed may take: starting the server alone took over a second on a loaded
+#: runner. A test about the deadline passes its own.
+ROOMY = 20.0
+#: An update that timed out returns within this, far below the server's 30 s hang and with room for a slow
+#: runner. When exactly it stopped is not read from the clock, but from the deadlines it used (``deadlines``).
+RETURNS_WITHIN = 10.0
 _SERVER = r'''
 import json, os, signal, sys, time
 from pathlib import Path
@@ -47,7 +54,6 @@ with open(sys.argv[2], "a", encoding="utf-8") as log:
         if method == "thread/read":
             reads += 1
         stage = "readback" if method == "thread/read" and reads == 2 else method
-        time.sleep(config.get("delay", 0))
         if config.get("hang_at") == stage:
             time.sleep(30)
         if config.get("exit_at") == stage:
@@ -121,8 +127,34 @@ def format_stopped(title, status):
     return "🛑 " + title.removeprefix("🔄 ").removeprefix("🛑 ")
 
 
-def rename(**kwargs):
-    return adapter.rename_codex_thread(SESSION, "stopped", format_stopped, executable="fake-codex", **kwargs)
+def rename(timeout=ROOMY, **kwargs):
+    return adapter.rename_codex_thread(SESSION, "stopped", format_stopped, timeout=timeout, executable="fake-codex",
+                                       **kwargs)
+
+
+@pytest.fixture
+def deadlines(monkeypatch):
+    """The deadlines an update gives its requests and its cleanup, in ``exchange`` and ``cleanup``."""
+    seen = SimpleNamespace(exchange=[], cleanup=[])
+    real_request, real_stop = adapter._request, adapter._stop
+
+    def request(process, request_id, method, params, deadline):
+        seen.exchange.append(deadline)
+        return real_request(process, request_id, method, params, deadline)
+
+    def stop(process, deadline, *, completed):
+        seen.cleanup.append(deadline)
+        return real_stop(process, deadline, completed=completed)
+
+    monkeypatch.setattr(adapter, "_request", request)
+    monkeypatch.setattr(adapter, "_stop", stop)
+    return seen
+
+
+def assert_one_exchange_deadline(deadlines, *, timeout, requests):
+    """Every request ended at the same deadline, and the cleanup's reserve lay after it."""
+    assert len(deadlines.exchange) >= requests and len(set(deadlines.exchange)) == 1
+    assert deadlines.cleanup[0] - deadlines.exchange[0] == pytest.approx(min(0.2, timeout / 3))
 
 
 def outrun_cleanup_reserve(monkeypatch):
@@ -196,7 +228,7 @@ def test_interrupt_checks_latest_turn_without_loading_items_before_writing(serve
 
 def test_early_interrupt_waits_for_actual_generated_title_before_checking_turn(server):
     server[0]["title_ready_after"] = 0.6
-    result = rename(expected_turn_id=TURN, timeout=2.4)
+    result = rename(expected_turn_id=TURN)
     assert result["persisted"] is True
     assert result["title"] == "🛑 Проверить API — #42"
     sent = server[2]()
@@ -210,18 +242,19 @@ def test_early_interrupt_waits_for_actual_generated_title_before_checking_turn(s
 
 def test_newer_turn_during_title_generation_prevents_old_interrupt_write(server):
     server[0].update(title_ready_after=0.12, turns=[{"id": SESSION}])
-    result = rename(expected_turn_id=TURN, timeout=0.8)
+    result = rename(expected_turn_id=TURN)
     assert result["persisted"] is False and result["reason"] == "stale_interrupt"
     assert "thread/name/set" not in [message["method"] for message in server[2]()]
 
 
-def test_unnamed_interrupt_expires_without_inventing_body_or_leaking_child(server):
+def test_unnamed_interrupt_expires_without_inventing_body_or_leaking_child(server, deadlines):
     """Observes the exchange deadline, the only one that decides a timed-out update."""
     server[0]["title_ready_after"] = 30
     started = time.monotonic()
     with pytest.raises(RuntimeError, match="timed out"):
         rename(expected_turn_id=TURN, timeout=0.3)
-    assert time.monotonic() - started < 0.55
+    assert time.monotonic() - started < RETURNS_WITHIN
+    assert_one_exchange_deadline(deadlines, timeout=0.3, requests=1)
     assert "thread/name/set" not in [message["method"] for message in server[2]()]
     assert server[1][0].poll() is not None
 
@@ -229,7 +262,6 @@ def test_unnamed_interrupt_expires_without_inventing_body_or_leaking_child(serve
 def test_interrupt_stdin_records_saved_title_after_initial_missing_name(server, monkeypatch,
                                                                         tmp_path, capsys):
     import io
-    from types import SimpleNamespace
     from scripts import thread_status as runtime
 
     server[0]["title_ready_after"] = 0.12
@@ -318,13 +350,14 @@ def test_invalid_expected_turn_is_rejected_before_launch(server, turn):
     assert server[1] == []
 
 
-def test_turn_lookup_shares_the_interrupt_deadline_and_reaps_child(server):
+def test_turn_lookup_shares_the_interrupt_deadline_and_reaps_child(server, deadlines):
     """Observes the exchange deadline: the lookup ends at it, not at the cleanup reserve."""
     server[0]["hang_at"] = "thread/turns/list"
     started = time.monotonic()
     with pytest.raises(RuntimeError, match="timed out"):
         rename(expected_turn_id=TURN, timeout=0.4)
-    assert time.monotonic() - started < 0.55
+    assert time.monotonic() - started < RETURNS_WITHIN
+    assert_one_exchange_deadline(deadlines, timeout=0.4, requests=1)  # a slow runner gets no further than the first
     assert server[1][0].poll() is not None
 
 
@@ -427,7 +460,7 @@ def test_timeout_includes_initialization_and_kills_blocked_child(server, stage, 
     # test_success_closes_and_reaps_server_that_ignores_eof.
     with pytest.raises(RuntimeError, match="timed out"):
         rename(timeout=0.4)
-    assert time.monotonic() - started < 1.0  # far below the 30 s hang, with room for a slow runner
+    assert time.monotonic() - started < RETURNS_WITHIN
     # The child ignores SIGTERM and hangs for 30 s: only the SIGKILL ends it in time,
     # and only a group signal ends its helper.
     server[1][0].wait(timeout=2)
@@ -461,18 +494,15 @@ def test_a_refused_sigterm_still_sends_sigkill_to_a_blocked_child(server, monkey
     server[1][0].wait(timeout=2)
 
 
-def test_deadline_is_shared_across_requests_instead_of_reset(server):
-    server[0]["delay"] = 0.09
-    started = time.monotonic()
-    with pytest.raises(RuntimeError, match="timed out"):
-        rename(timeout=0.4)
-    assert time.monotonic() - started < 0.55
+def test_deadline_is_shared_across_requests_instead_of_reset(server, deadlines):
+    assert rename()["persisted"] is True
+    assert_one_exchange_deadline(deadlines, timeout=ROOMY, requests=4)
     assert server[1][0].poll() is not None
 
 
 def test_success_closes_and_reaps_server_that_ignores_eof(server):
     server[0].update(ignore_eof=True, ignore_terminate=True)
-    assert rename(timeout=0.6)["persisted"] is True
+    assert rename()["persisted"] is True
     assert server[1][0].poll() is not None
 
 
