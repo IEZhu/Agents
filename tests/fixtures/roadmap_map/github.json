@@ -1,5 +1,5 @@
 {
- "_comment": "Synthetic GitHub REST answers for scripts/roadmap_map.py --fixture. Mapped issues missing here are shown as open and queued. check_runs holds the answers of commits/{sha}/check-runs by head, reviews those of pulls/{number}/reviews and review_comments those of pulls/{number}/comments by number. #870 to #872 are the cloud's self-development stack, #873 is a member's pull request that names an unplaced issue. The review bots are named by their numeric account ids: #870 has three review rounds with findings in one file, #836 three whose findings move between folders, and comment 9014 records an owner's decision. The only account login is the Copilot review bot's, which the readiness rule matches; the generator publishes no login.",
+ "_comment": "Synthetic GitHub REST answers for scripts/roadmap_map.py --fixture. Mapped issues missing here are shown as open and queued. check_runs holds the answers of commits/{sha}/check-runs by head, reviews those of pulls/{number}/reviews and review_comments those of pulls/{number}/comments by number. promotions holds the pull requests of dev into main. #870 to #872 are the cloud's self-development stack, #873 is a member's pull request that names an unplaced issue. The review bots are named by their numeric account ids: #870 has three review rounds with findings in one file, #836 three whose findings move between folders, and comment 9014 records an owner's decision. The only account login is the Copilot review bot's, which the readiness rule matches; the generator publishes no login.",
  "now": "2026-12-06T12:00:00Z",
  "complete": false,
  "comments_since": "2026-11-22T12:00:00Z",
@@ -933,6 +933,52 @@
    "merged_at": null,
    "closed_at": "2026-12-03T13:24:58Z",
    "updated_at": "2026-12-03T13:24:58Z",
+   "labels": []
+  }
+ ],
+ "promotions": [
+  {
+   "number": 830,
+   "title": "release: promote dev to main as 26.12.05.1900",
+   "state": "closed",
+   "draft": false,
+   "body": "",
+   "html_url": "https://github.com/IEZhu/Agents/pull/830",
+   "head": {
+    "ref": "dev",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    }
+   },
+   "base": {
+    "ref": "main"
+   },
+   "created_at": "2026-12-05T19:00:00Z",
+   "merged_at": "2026-12-05T20:00:00Z",
+   "closed_at": "2026-12-05T20:00:00Z",
+   "updated_at": "2026-12-05T20:00:00Z",
+   "labels": []
+  },
+  {
+   "number": 792,
+   "title": "release: promote dev to main as 26.12.01.0745",
+   "state": "closed",
+   "draft": false,
+   "body": "",
+   "html_url": "https://github.com/IEZhu/Agents/pull/792",
+   "head": {
+    "ref": "dev",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    }
+   },
+   "base": {
+    "ref": "main"
+   },
+   "created_at": "2026-12-02T04:00:00Z",
+   "merged_at": "2026-12-02T04:13:53Z",
+   "closed_at": "2026-12-02T04:13:53Z",
+   "updated_at": "2026-12-02T04:13:53Z",
    "labels": []
   }
  ],

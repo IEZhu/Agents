@@ -365,9 +365,11 @@ requests and checks: read):
   back into `dev`. A stacked pull request never waits for you, since it waits for the one below it;
   its issue is in_review, or in_progress while it is a draft, and the rule names the pull request it
   is stacked on;
-- the newest closed pull requests into `main`, most recently updated first, until a page holds the
-  last promotion and reaches back past the seven days of [Changes](#changes), which takes its merges
-  into `main` from them;
+- the newest closed pull requests into `main`, most recently updated first, one page of 30, for
+  [Changes](#changes), which takes its merges into `main` from them;
+- the last promotion, by a request of its own: the closed pull requests of `dev` into `main`, newest
+  first, one page of 5. The list above cannot give it: on 2026-12-26 a sweep over old pull requests
+  had pushed #836, the last release, off its page, and the map named no release;
 - the repository's issue comments of the last 14 days, newest first, up to ten pages of 100;
 - the `autodev:close-report` issues, newest first, one page of 100, and the open `autodev:risk`
   issues, one page of 50;
@@ -383,10 +385,10 @@ Commit statuses are not read: every check this repository runs is a check run, a
 status of a head reads `total_count` 0, `state` `pending`.
 
 Every list has a page bound, and a run stays within a budget of 80 requests: at every bound it
-makes 68: 31 for the repository and the lists, 36 for twelve checked pull requests, three reads
+makes 69: 32 for the repository and the lists, 36 for twelve checked pull requests, three reads
 for each, and one that reads the open pull requests again, before the second visibility check, to
 confirm that each checked pull request still has the head its three reads were made for. The other
-twelve stay spare for redirects, which count as requests; a bound raised past them needs another
+eleven stay spare for redirects, which count as requests; a bound raised past them needs another
 lowered or a larger budget. The
 [Changes](#changes) and [Review rounds](#review-rounds) levels add no request: they are built from
 these reads. On 2026-12-15 a run took 51: 18 for the repository and the lists and 33 for the eleven

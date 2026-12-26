@@ -43,10 +43,10 @@ API = "https://api.github.com"
 # One run stays far below the 1,000 requests per hour per repository that GITHUB_TOKEN gets.
 MAX_REQUESTS = 80
 # The pages each list may take. With the repository read twice, three reads for each of CHECKED_PULLS pull
-# requests and the open pull requests read again, a run at every bound makes 68 requests, which leaves 12 of
+# requests and the open pull requests read again, a run at every bound makes 69 requests, which leaves 11 of
 # MAX_REQUESTS for redirects: a bound raised past that needs another lowered, or a larger budget.
 PAGE_BOUNDS = {"open_issues": 6, "closed_issues": 3, "open_pulls": 2, "closed_pulls": 5, "main_pulls": 1,
-               "comments": 10, "close_reports": 1, "risks": 1}
+               "promotions": 1, "comments": 10, "close_reports": 1, "risks": 1}
 COMMENT_DAYS = 14
 # Pull requests merged into dev stay the evidence of a delivered issue until the issue is closed, which
 # can be long after the roadmap's snapshot, so closed pull requests are read this far before it.
@@ -459,12 +459,10 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
             truncated.append(name)
         return items
 
-    def holds_promotion_and_window(page):
-        # The Changes level takes its merges into main from this list too, so a page with the last promotion
-        # stops the read only once it also reaches back past that level's window: the list comes newest update
-        # first, and a pull request is never updated before it merges.
-        return (any(is_promotion(pull, repo) for pull in page)
-                and any((pull.get("updated_at") or "") < since_changes for pull in page))
+    def reaches_past_window(page):
+        # The Changes level takes its merges into main from this list: it comes newest update first, and a pull
+        # request is never updated before it merges.
+        return any((pull.get("updated_at") or "") < since_changes for pull in page)
 
     data = {
         "open_issues": read("open_issues", f"{base}/issues", {"state": "open", "per_page": 100}),
@@ -481,7 +479,13 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
                              stop=lambda page: any((p.get("updated_at") or "") < since_pulls for p in page)),
         "main_pulls": read("main_pulls", f"{base}/pulls",
                            {"state": "closed", "base": "main", "sort": "updated", "direction": "desc", "per_page": 30},
-                           stop=holds_promotion_and_window),
+                           stop=reaches_past_window),
+        # The last promotion has a request of its own: any update moves an older pull request into main up the
+        # list above, and enough of them push the promotion off its page.
+        "promotions": read("promotions", f"{base}/pulls",
+                           {"state": "closed", "base": "main", "head": f"{repo.split('/')[0]}:dev", "sort": "created",
+                            "direction": "desc", "per_page": 5},
+                           stop=lambda page: any(is_promotion(pull, repo) for pull in page)),
         "comments": read("comments", f"{base}/issues/comments",
                          {"since": since_comments, "sort": "updated", "direction": "desc", "per_page": 100}),
         "close_reports": read("close_reports", f"{base}/issues",
@@ -1529,7 +1533,7 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         pulls[pull["number"]] = pull
 
     promotion = None
-    for pull in source["main_pulls"]:
+    for pull in source["promotions"]:
         if is_promotion(pull, repo) and (promotion is None or pull["merged_at"] > promotion["merged_at"]):
             promotion = {"number": pull["number"], "url": _url(pull.get("html_url"), repo),
                          "merged_at": pull["merged_at"], "title": _text(pull.get("title"), 120)}

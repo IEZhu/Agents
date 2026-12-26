@@ -411,9 +411,9 @@ def test_a_live_run_stays_under_its_request_budget_and_reports_truncation():
     github = rm.GitHub("token", opener=endless)
     data = rm.read_live(github, REPO, "2026-12-04", NOW)
     # The repository twice, every list at its bound, three reads for each pull request checked, and one page of
-    # the open pull requests read again to confirm their heads: 68 requests, which leaves 12 of the budget for
+    # the open pull requests read again to confirm their heads: 69 requests, which leaves 11 of the budget for
     # redirects; a client refusing the request past its budget is tested below.
-    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 3 * rm.CHECKED_PULLS + 1 == 68
+    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 3 * rm.CHECKED_PULLS + 1 == 69
     assert data["requests"] <= rm.MAX_REQUESTS == 80
     # The twelve of the fourteen with the highest numbers: all were updated at once.
     checked = [26, 25, 24, 23, 22, 21, 20, 16, 15, 14, 13, 12]
@@ -472,17 +472,40 @@ def test_open_pull_requests_are_read_newest_update_first():
     assert "base" not in query
 
 
-def test_the_promotions_list_stops_at_the_page_that_holds_one():
+def test_the_last_release_is_found_although_older_pull_requests_were_updated_since():
+    # On 2026-12-26 the 30 pull requests into main updated last held no promotion: a sweep had updated old ones, and
+    # #836, the last release, fell off that page, so the map named no release (#1131).
+    promotion = {"number": 836, "title": "release: promote dev to main", "merged_at": "2026-12-05T12:39:53Z",
+                 "updated_at": "2026-12-05T12:39:53Z", "html_url": f"https://github.com/{REPO}/pull/836",
+                 "base": {"ref": "main"}, "head": {"ref": "dev", "repo": {"full_name": REPO}}}
+    swept = [{"number": number, "merged_at": "2026-06-09T10:22:12Z", "updated_at": "2026-12-06T10:00:00Z",
+              "base": {"ref": "main"}, "head": {"ref": f"feat/{number}", "repo": {"full_name": REPO}}}
+             for number in range(1, 31)]
+    delivered = closed_pull(720, "2026-12-01T10:00:00Z", "Closes #493")
+    asked = []
+
     def opener(request, timeout):
+        url = urllib.parse.urlsplit(request.full_url)
+        query = {key: value[0] for key, value in urllib.parse.parse_qs(url.query).items()}
         if request.full_url == f"{rm.API}/repos/{REPO}":
             return FakeResponse(PUBLIC)
-        if "base=main" in request.full_url:
-            return FakeResponse([{"number": 1, "merged_at": "2026-12-02T00:00:00Z",
-                                  "head": {"ref": "dev", "repo": {"full_name": REPO}}}],
-                                f'<{rm.API}/next>; rel="next"')
-        return FakeResponse([])
+        if query.get("base") == "main":
+            asked.append(query)
+            # GitHub's own filter by head and order by creation; either answer names a next page.
+            page = [promotion] if query.get("head") == "IEZhu:dev" else swept
+            return FakeResponse(page, f'<{rm.API}/next>; rel="next"')
+        return FakeResponse([delivered] if query.get("base") == "dev" else [])
 
-    assert "main_pulls" not in rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)["truncated"]
+    source = rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
+    data = rm.build_data(rm.parse_roadmap(ROADMAP), source, REPO, NOW, "live")
+    assert (data["promotion"]["number"], data["promotion"]["merged_at"][:10]) == (836, "2026-12-05")
+    # An issue delivered before it is marked released.
+    assert [(pull["number"], pull["released"]) for pull in data["issues"]["493"]["prs"]] == [(720, True)]
+    own = [query for query in asked if "head" in query]
+    assert own == [{"state": "closed", "base": "main", "head": "IEZhu:dev", "sort": "created", "direction": "desc",
+                    "per_page": "5"}]
+    # The page that holds the release is all that is needed of its list, so no cut is named for it.
+    assert "promotions" not in source["truncated"]
 
 
 def test_the_promotions_list_names_its_cut_while_its_page_ends_inside_the_changes_window():
@@ -511,19 +534,22 @@ def test_the_promotions_list_names_its_cut_while_its_page_ends_inside_the_change
 def test_a_forks_dev_branch_is_not_taken_for_the_promotion():
     fork = {"number": 2, "merged_at": "2026-12-05T00:00:00Z", "head": {"ref": "dev", "repo": {"full_name": "fork/x"}}}
     own = {"number": 1, "merged_at": "2026-12-02T00:00:00Z", "head": {"ref": "dev", "repo": {"full_name": REPO}}}
-    pages = iter([[fork], [own]])
 
-    def opener(request, timeout):
-        if request.full_url == f"{rm.API}/repos/{REPO}":
-            return FakeResponse(PUBLIC)
-        if "base=main" in request.full_url:
-            return FakeResponse(next(pages), f'<{rm.API}/repos/{REPO}/pulls?base=main&page=2>; rel="next"')
-        return FakeResponse([])
+    def read(page):
+        def opener(request, timeout):
+            if request.full_url == f"{rm.API}/repos/{REPO}":
+                return FakeResponse(PUBLIC)
+            return FakeResponse(page if "head=IEZhu%3Adev" in request.full_url else [], f'<{rm.API}/next>; rel="next"')
 
-    source = rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
-    # The fork's page does not stop the read, and its merge is not the promotion.
-    assert [pull["number"] for pull in source["main_pulls"]] == [2]
-    assert "main_pulls" in source["truncated"] and not rm.is_promotion(fork, REPO) and rm.is_promotion(own, REPO)
+        source = rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
+        return source["truncated"], rm.build_data(rm.parse_roadmap(ROADMAP), source, REPO, NOW, "live")["promotion"]
+
+    # A page with the fork's alone does not hold the release, so the read names its cut and the map no release.
+    truncated, promotion = read([fork])
+    assert "promotions" in truncated and promotion is None
+    truncated, promotion = read([fork, own])
+    assert "promotions" not in truncated and promotion["number"] == 1
+    assert not rm.is_promotion(fork, REPO) and rm.is_promotion(own, REPO)
     gone = dict(own, head={"ref": "dev", "repo": None})
     assert not rm.is_promotion(gone, REPO) and not rm.is_promotion(dict(own, head={"ref": "dev"}), REPO)
 
