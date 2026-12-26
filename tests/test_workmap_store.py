@@ -11,8 +11,8 @@ import pytest
 
 from src import safe_store
 from src.workmap import store as store_module
-from src.workmap.store import (INVALID_LIMIT, MAX_OPS, WorkmapError, WorkmapStore, is_ready, is_stale,
-                               map_key, required_level, settled)
+from src.workmap.store import (FAILURE_CLASSES, INVALID_LIMIT, MAX_OPS, WorkmapError, WorkmapStore, ends_failure,
+                               is_ready, is_stale, map_key, required_level, settled)
 from src.workmap.view import render_map
 
 TASK = "task-1"
@@ -101,6 +101,131 @@ def test_only_a_settled_node_can_be_accepted(store):
     with pytest.raises(WorkmapError) as raised:
         store.apply(TASK, [{"op": "update_node", "id": "write", "status": "accepted"}])
     assert raised.value.code == "invalid_transition"
+
+
+def test_a_failure_class_is_one_of_the_closed_set(store):
+    plan(store)
+    assert len(FAILURE_CLASSES) == len(set(FAILURE_CLASSES)) == 10
+    for failure_class in FAILURE_CLASSES:
+        store.apply(TASK, [{"op": "update_node", "id": "write", "failure_class": failure_class}])
+        assert store.load(TASK).nodes["write"]["failure_class"] == failure_class
+    revision = store.load(TASK).revision
+    for value in ("made_up", "Premature_Stop", "", None, 3, ["premature_stop"]):
+        with pytest.raises(WorkmapError) as raised:
+            store.apply(TASK, [{"op": "update_node", "id": "write", "failure_class": value}])
+        assert raised.value.code == "invalid_request" and "ops[0].failure_class must be one of" in str(raised.value)
+    workmap = store.load(TASK)
+    assert workmap.revision == revision and workmap.nodes["write"]["failure_class"] == FAILURE_CLASSES[-1]
+    # The tag is triage: it moves no status or level and readies or holds back nothing.
+    assert workmap.nodes["write"]["status"] == "planned" and workmap.nodes["write"]["level"] == "V0"
+    assert workmap.nodes["map-code"]["failure_class"] is None and is_ready(workmap, workmap.nodes["map-code"])
+
+
+def test_a_failure_class_goes_only_on_a_node_that_is_not_accepted(store):
+    plan(store)
+    prepare(store)
+    submit(store)
+    # Every status but accepted takes one: here a validated node, alone and together with a status.
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "failure_class": "no_verification"}])
+    with pytest.raises(WorkmapError) as raised:  # the operation itself would leave the node accepted
+        store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "accepted",
+                            "failure_class": "no_verification"}])
+    assert raised.value.code == "invalid_transition"
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "accepted"}])
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(TASK, [{"op": "update_node", "id": "map-code", "failure_class": "task_drift"}])
+    assert raised.value.code == "invalid_transition" and "neither accepted nor done" in str(raised.value)
+    assert store.load(TASK).nodes["map-code"]["failure_class"] is None
+    # An operation that takes the node out of accepted may say why in the same step.
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "refuted", "reason": "Wrong module",
+                        "failure_class": "task_drift"}])
+    node = store.load(TASK).nodes["map-code"]
+    assert (node["status"], node["reason"], node["failure_class"]) == ("refuted", "Wrong module", "task_drift")
+
+
+def test_marking_a_node_done_clears_its_failure_class_and_a_done_node_takes_none(store):
+    """Work done outside the map ends the failure as acceptance does: the fold clears the class at
+    done, the frequency report closes the failure there (ends_failure), and a class on a done node,
+    or in the same step that marks it done, is refused."""
+    plan(store)
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "blocked", "reason": "No runner",
+                        "failure_class": "infrastructure"}])
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(TASK, [{**DONE, "failure_class": "infrastructure"}])
+    assert raised.value.code == "invalid_transition" and "neither accepted nor done" in str(raised.value)
+    assert store.load(TASK).nodes["map-code"]["failure_class"] == "infrastructure"
+    store.apply(TASK, [DONE])
+    node = store.load(TASK).nodes["map-code"]
+    assert (node["status"], node["failure_class"]) == ("done", None)
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(TASK, [{"op": "update_node", "id": "map-code", "failure_class": "task_drift"}])
+    assert raised.value.code == "invalid_transition"
+    assert ends_failure(DONE) and not ends_failure({**DONE, "status": "blocked"})
+
+
+def test_a_new_attempt_clears_the_failure_class_and_a_result_or_another_status_keeps_it(store):
+    plan(store)
+    prepare(store)
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "failure_class": "infrastructure"}])  # a stalled worker
+    prepare(store, revision=SECOND, attempt="2")
+    assert store.load(TASK).nodes["map-code"]["failure_class"] is None
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "failure_class": "premature_stop"}])
+    submit(store, revision=SECOND)
+    # A result, a step back to planned and a blocked status all leave the parent's tag.
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "planned"}])
+    assert store.load(TASK).nodes["map-code"]["failure_class"] == "premature_stop"
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "blocked", "reason": "Waiting"}])
+    assert store.load(TASK).nodes["map-code"]["failure_class"] == "premature_stop"
+
+
+def test_an_acceptance_clears_the_failure_class(store):
+    plan(store)
+    prepare(store)
+    submit(store)
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "failure_class": "wrong_verification"}])
+    assert store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "accepted"}])["status"] == "applied"
+    assert store.load(TASK).nodes["map-code"]["failure_class"] is None
+
+
+def test_a_committed_failure_class_on_an_accepted_node_is_skipped(store, tmp_path):
+    """The fold holds a logged tag to the writer's rule: an accepted node takes none."""
+    plan(store)
+    prepare(store)
+    submit(store)
+    # A logged event that tags and accepts a validated node in one step: the status it sets decides.
+    revision = store.load(TASK).revision
+    with open(map_file(tmp_path), "ab") as handle:
+        handle.write(json.dumps({"op": "update_node", "by": "parent", "id": "map-code", "status": "accepted",
+                                 "reason": None, "failure_class": "task_drift",
+                                 "rev": revision + 1}).encode("utf-8") + b"\n")
+    workmap = store.load(TASK)
+    assert workmap.revision == revision and workmap.nodes["map-code"]["status"] == "validated"
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "accepted"}])
+    revision = store.load(TASK).revision
+    for event in ({"op": "update_node", "id": "map-code", "failure_class": "task_drift"},
+                  {"op": "update_node", "id": "map-code", "status": "accepted", "reason": None,
+                   "failure_class": "task_drift"}):
+        with open(map_file(tmp_path), "ab") as handle:
+            handle.write(json.dumps({"by": "parent", **event, "rev": revision + 1}).encode("utf-8") + b"\n")
+        workmap = store.load(TASK)
+        assert workmap.revision == revision and workmap.nodes["map-code"]["failure_class"] is None
+    assert store.applied_commits(map_file(tmp_path).name)[1][-1][-1]["rev"] == revision
+
+
+def test_the_applied_commits_of_a_map_file_leave_out_a_torn_one(store, tmp_path):
+    plan(store)
+    store.apply(TASK, [{"op": "update_node", "id": "write", "failure_class": "task_drift"},
+                       {"op": "update_node", "id": "map-code", "failure_class": "context_loss"}])
+    name = map_file(tmp_path).name
+    task_id, commits = store.applied_commits(name)
+    assert task_id == TASK and [[event["rev"] for event in commit] for commit in commits] == [[1, 2, 3, 4, 5], [6, 7]]
+    raw = map_file(tmp_path).read_bytes()
+    map_file(tmp_path).write_bytes(raw[:raw.rindex(b"\n", 0, len(raw) - 1) + 20])  # the last line torn
+    assert [len(commit) for commit in store.applied_commits(name)[1]] == [5]
+    assert store.applied_commits("0" * 16 + ".jsonl") == (None, [])
+    with pytest.raises(WorkmapError) as raised:
+        store.applied_commits("../history.md")
+    assert raised.value.code == "invalid_request"
 
 
 def test_a_depends_on_cycle_is_refused(store):
@@ -1182,6 +1307,9 @@ RESULT = {"op": "result", "id": "a", "contract_revision": FIRST, "attempt_id": "
     {"op": "update_node", "id": "a", "status": "blocked", "reason": None, "rev": 4},
     {"op": "update_node", "id": "a", "status": "planned", "reason": "No reason needed", "rev": 4},
     {"op": "update_node", "id": "a", "reason": "Without a status", "rev": 4},
+    # A failure class is one of the closed set, never null.
+    {"op": "update_node", "id": "a", "failure_class": "made_up", "rev": 4},
+    {"op": "update_node", "id": "a", "failure_class": None, "rev": 4},
     {"op": "add_edge", "from": "a", "to": "a", "type": "depends_on", "rev": 4},
     # workmap_update refuses an edge from a node to itself whatever its type.
     {"op": "add_edge", "from": "a", "to": "a", "type": "verifies", "rev": 4},

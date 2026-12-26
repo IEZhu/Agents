@@ -103,6 +103,7 @@ One map per workspace and `task_id`. It holds nodes and edges.
 | `risk` | `routine`, `load_bearing` (default) or `critical`, the importance scale of validated claims |
 | `status` | See the table below |
 | `level` | `V0` to `V4`, the thread-close and claims scale: V0 claimed, V1 read, V2 executed, V3 independently reviewed, V4 accepted by the owner |
+| `failure_class` | Why the node's work failed, as the parent tagged it: one of the ten [failure classes](#failure-classes), or none |
 | `refs` | `contract_revision` and `attempt_id` of the current attempt, the `inputs` pinned for it as `{node: result_sha256}`, and the recorded `result_sha256` |
 | `ref` | Only on a `done` node: where the work done outside the map can be checked, one token of at most 300 characters: a commit of 7 to 40 lowercase hex digits, a journal entry id (12 hex digits), an issue or pull request as `owner/repo#12`, or an `https://` link such as a GitHub issue or pull request (`invalid_request` for anything else, such as `chat`) |
 | `checks` | Counts only: passed, failed, not run; plus the count of limitations and of findings by severity |
@@ -148,9 +149,9 @@ inputs a verifier's package could take, so a verifier of a `done` node is never 
 `refuted`, `superseded` or `disputed`, never `done`, so finished work keeps its `depends_on`
 edges without unsettling its dependants. The view's `needs attention:` list names the
 `needs_attention` and `disputed` nodes and every `validated`, `verified`, `accepted` or `done`
-node below the level it needs (an `accepted` `critical` node below V3 without V4 can
-appear only on a map written before that acceptance was refused, a `done` one when it needs
-V3 and lacks the user's V4), which readies no
+node below the level it needs (an `accepted` `critical` node below V3 without V4 comes
+from a risk raised after the acceptance, or from a map written before that acceptance was
+refused, a `done` one when it needs V3 and lacks the user's V4), which readies no
 dependant and does not change on its own. The parent has three ways out: a verifier for a
 `validated`, `verified` or `disputed` node, acceptance where acceptance settles the node (a
 `routine` or `load_bearing` one, or a `critical` one with the user's V4), or a new attempt; a
@@ -196,7 +197,10 @@ status, with `invalid_request`, a `depends_on` cycle with `cycle`, a
 `depends_on` edge onto a goal or a `verifies` edge from a done node with `invalid_request`,
 `done` while the shared service's update has not committed with `update_in_progress` (see
 the rollout of `done` under Rollback), and any write to a closed map with
-`map_closed`. The parent sets level `V4` only together with `accepted` or `done`.
+`map_closed`. The parent sets level `V4` only together with `accepted` or `done`. `update_node` also
+takes a [`failure_class`](#failure-classes): one outside the closed set is refused with
+`invalid_request`, and one on a node the operation leaves `accepted` or `done` with
+`invalid_transition`.
 
 **`workmap_view(task_id?, node?, since?, detail?, budget?, workspace?)`** renders text,
 never the raw event log.
@@ -207,16 +211,43 @@ never the raw event log.
   nodes, as many as fit 3,000 characters, then
   `… <n> more maps: name a task_id to read one`; `total` counts them all.
 - With `task_id`: the top-down view within `budget` characters (3,000 by default, 500 to
-  8,000): a header `map <task_id> · revision <n>`, then one line per node in dependency
-  order, `[<status> <level>] <id>: <title> (after <ids>) (verifies <ids>) — <summary>`
+  8,000): a header `map <task_id> · revision <n>`, the outcome line below it, then one
+  line per node in dependency order,
+  `[<status> <level>] <id>: <title> (after <ids>) (verifies <ids>) — <summary>`
   with `stale` after the level of a stale node and `done outside` as the status of a
   `done` node, then the `ready:` and `needs attention:`
   lists, each naming at most ten nodes and counting the rest (`and <n> more`). When the
   budget runs short the summaries go first, then the last nodes, counted in
   `… <n> more nodes: read them with since or node`.
+- The outcome line says how much of the map's outcome rests on the parent's own
+  judgement:
+
+  ```text
+  outcome: <a> of <n> accepted at their needed level (<w> on the worker's check, <v> verified), <b> below it on the parent's judgement, <u> accepted by the user (V4); <o> done outside the map; <d> parent decision nodes feed <s> stages; <x> set aside
+  ```
+
+  `n` counts the nodes in status `accepted`. Of them, `a` reached the level their
+  dependants need (V2, or V3 for a `critical` node or one ever prepared with
+  `complexity=high`): `w` at V2, the worker's own passed check, and `v` at V3, accepted
+  after a verifier's clean verdict. `b` counts those accepted below that level, which no
+  check or verifier brought there: the parent's acceptance alone settles them, except a
+  `critical` one, which stays under `needs attention:`. `u` counts those accepted with the
+  user's V4, which counts in neither `a` nor `b`. `o` counts the `done` nodes, work done
+  before the map or outside it that no worker of the map checked, so each rests on the
+  parent's word, or on the user's where it carries V4. `d` counts the `decision` nodes, in
+  any status, that at least one `stage` depends on, and `s` the distinct stages that
+  depend on them; `x` counts the `refuted`, `superseded` and `blocked` nodes. The line is
+  computed from the fold, so nothing new is stored, and like the two lists it covers the
+  whole map, also under `since`. It is left out while nothing is accepted, done or set aside.
+  It counts against the budget like the header: when the budget cannot hold it beside the
+  header, the note on nodes left out and the shortest form of the two lists,
+  `outcome: read the map with a larger budget` stands in for it, so a view without the
+  line always means that nothing is accepted, done or set aside.
 - With `since`, a revision: only the nodes changed after it, under a second header line
-  `changed after revision <since>: <k> of <n> nodes`. The parent re-reads the map this
-  way after each hand-back instead of paying for the whole view again.
+  `changed after revision <since>: <k> of <n> nodes`. A `since` below 0 or past the map's
+  revision is held at that end, which selects the same nodes and keeps the header short
+  enough for the outcome line or its stand-in at the smallest budget. The parent re-reads
+  the map this way after each hand-back instead of paying for the whole view again.
 - With `node`: that node's record within 2,000 characters, opening with
   `node <id> (<kind>, risk <risk>, needs <V2 or V3>) [<status> <level>]`, then its title,
   summary, reason, `ref: <ref>` of a `done` node, relations, references (`contract_revision`, `attempt_id`, the pinned
@@ -397,6 +428,68 @@ description of `validate_subagent_result` states the exception for bound package
 
 By default the parent does not read results or evidence; `detail="result"` is a decision
 it states.
+
+### Failure classes
+
+A node that is not accepted says in its status that something went wrong, not what. The
+parent can tag why with `update_node` and `failure_class`, alone or together with a status,
+on any node the operation does not leave `accepted` or `done`:
+
+| Class | The node's work failed because |
+|---|---|
+| `specification_violation` | the result breaks a requirement the assignment or its package states |
+| `step_repetition` | the worker repeated steps it had already done, or looped |
+| `context_loss` | the worker lost or ignored context it had been given or had produced earlier |
+| `no_clarification` | the worker guessed where the assignment was unclear instead of asking |
+| `task_drift` | the worker did other work than the assignment |
+| `reasoning_action_mismatch` | what the worker did differs from what it reasoned or reported |
+| `premature_stop` | the worker stopped before the work was done |
+| `no_verification` | the result came back without the checks it needed |
+| `wrong_verification` | a check or a verifier passed wrong work, or failed work that was right |
+| `infrastructure` | a tool, the host, a limit or the network failed, not the worker |
+
+The set is closed, so that shares compare from period to period; a class set again replaces
+the one before, and none can be withdrawn. The node keeps its class until it is prepared
+again or the parent accepts it or marks it done: each clears it, and the events stay in the log. Every
+`prepared` event clears it, also the same package issued again, which the Work map tab does
+not count as a new attempt. So the parent tags a failure before it prepares the node's next
+package: a class set afterwards would describe the new attempt. A result does not clear
+it, so a class set on a node whose worker still delivers stays, and counts. The fold
+refuses a class it does not know, as it refuses every value the writer would not write: a
+later change to the set has to reach every server that reads a map before one writes the
+new value. The node record of `workmap_view` shows it as `failure class: <class>` between
+the summary and the reason; the map's lines and the Work map tab do not.
+
+The class is the parent model's own reading of a failure, so it is triage and never a gate:
+it changes no status, level or readiness, and nothing refuses or prepares a node because of
+it. The description of `workmap_update` only names the field; the ten names and the rules
+stand in its `ops` argument, because Claude Code cuts a tool description at 2,048
+characters. What it feeds is a frequency report, run from an Agents-Core checkout with
+Python 3.11 or later and nothing beyond the standard library and the checkout's `src/`:
+
+```bash
+python -m src.workmap.failure_report --workspace <repository>
+python -m src.workmap.failure_report --workspace <repository> --days 7 --json
+```
+
+It reads every map log of the workspace and writes none; a log it cannot read is named
+under the table, not skipped in silence. A tagged failure is the span in which a node
+carries a class: it starts at the event that tags an untagged node and is dated by that
+event, a class set again within the span corrects it, and the span ends where the map
+clears the class, so a node that fails and is tagged again counts again. Failures are
+grouped into periods of `--days` days (14 by default, at most 366), counted in UTC from
+Monday 1970-01-05, so that no boundary depends on what the maps hold and a 7-day period is
+a calendar week. The table prints, per period and newest first, each class with its number
+of failures and its share of the period's failures; `--json` adds every tagged failure
+(`task_id`, `node`, `failure_class`, and the time `at` and revision `rev` of its first
+tag), which is the list to spot-check tags against their nodes. Decide on shares that hold
+from period to period, not on single tags. The periods do not start with the tagging: a
+reading of its first two weeks adds the counts of the two periods it spans, unless it began
+on one of their Mondays. The shares are of the tagged failures only: a failure nobody
+tagged is in none of them, and the report does not say how many there are. It reads the
+directory it is given, and a session in a linked worktree keeps its maps in the main
+checkout. A failure's log is `data/workmap/<key>.jsonl`, the key as under
+[Storage](#storage), and `rev` is the revision of the tagging event in it.
 
 ### Web view and footer link
 

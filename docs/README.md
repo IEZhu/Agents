@@ -227,7 +227,7 @@ that package reads them.
 
 ### Proposals and implementation contracts
 
-- [Development roadmap, December 2026 to April 2028](roadmap.md)
+- [Development roadmap, December 2026 to February 2030](roadmap.md)
 - [MCP proxy plan](proposals/mcp-proxy-plan.md)
 - [Delegation reliability plan](delegation-reliability-plan.md), with its
   [verifier accuracy measurement](verifier-accuracy-measurement.md) for validated claims,

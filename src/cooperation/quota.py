@@ -127,6 +127,8 @@ class WaitRule:
     ``unit_seconds`` multiplies the pattern's first capture group when the
     reviewer states a wait. ``fixed_seconds`` is the documented reset of a
     reviewer that states none. ``reviewer`` ``None`` matches any reviewer.
+    ``exclude`` is wording that makes a matching response something else,
+    wherever it stands in the evidence, before the matched span or after it.
     """
 
     rule_id: str
@@ -134,6 +136,7 @@ class WaitRule:
     reviewer: str | None = None
     unit_seconds: float | None = None
     fixed_seconds: float | None = None
+    exclude: str | None = None
 
     def __post_init__(self) -> None:
         if (self.unit_seconds is None) == (self.fixed_seconds is None):
@@ -152,7 +155,7 @@ class WaitRule:
     def wait(self, evidence: str) -> tuple[float, str] | None:
         """Return the wait in seconds and the verbatim matched span, or None."""
         found = re.search(self.pattern, evidence, re.IGNORECASE)
-        if not found:
+        if not found or (self.exclude and re.search(self.exclude, evidence, re.IGNORECASE)):
             return None
         if self.fixed_seconds is not None:
             return self.fixed_seconds, found.group(0)
@@ -161,12 +164,18 @@ class WaitRule:
 
 
 #: Ordered: reviewer-specific rows first, then wordings any reviewer may use.
-#: Observed on this repository's pull requests in 2026-09, 2026-10 and 2026-11.
+#: Observed on this repository's pull requests from 2026-09 to 2026-12.
 WAIT_RULES: tuple[WaitRule, ...] = (
     WaitRule("coderabbit_included_review", reviewer="coderabbitai",
              pattern=r"next included review available in\s*(\d{1,9})\s*minutes?", unit_seconds=60.0),
+    # Neither wording states a reset, so the day is the flow's re-request interval,
+    # not a promised return. A refusal that offers a lower effort level is no
+    # exhausted quota (a Lite review can still run) and gets the default backoff,
+    # with either wording, wherever the offer stands and whatever whitespace
+    # splits its two words.
     WaitRule("copilot_account_quota", reviewer="copilot",
-             pattern=r"reached their quota limit", fixed_seconds=86400.0),
+             pattern=r"reached their quota limit|insufficient remaining quota",
+             exclude=r"lower\s+effort", fixed_seconds=86400.0),
     WaitRule("stated_seconds", unit_seconds=1.0,
              pattern=r"(?:retry after|retry in|try again in|available in|wait)\s*(\d{1,9})\s*seconds?"),
     WaitRule("stated_minutes", unit_seconds=60.0,

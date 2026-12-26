@@ -77,9 +77,14 @@ VERDICT_TARGETS = ("validated", "verified", "disputed")
 UNSETTLING = ("refuted", "superseded", "disputed")
 LEVELS = ("V0", "V1", "V2", "V3", "V4")
 COMPLEXITIES = ("low", "standard", "high")
+# Why a node's work failed, as its parent tags it with update_node: triage for the frequency report
+# (failure_report.py) and never a gate. The set is closed, so shares compare from period to period.
+FAILURE_CLASSES = ("specification_violation", "step_repetition", "context_loss", "no_clarification", "task_drift",
+                   "reasoning_action_mismatch", "premature_stop", "no_verification", "wrong_verification",
+                   "infrastructure")
 OPERATIONS = {
     "add_node": {"op", "id", "kind", "title", "summary", "risk"},
-    "update_node": {"op", "id", "title", "summary", "risk", "status", "reason", "ref", "level"},
+    "update_node": {"op", "id", "title", "summary", "risk", "status", "reason", "ref", "level", "failure_class"},
     "add_edge": {"op", "from", "to", "type"},
     "remove_edge": {"op", "from", "to", "type"},
     "close": {"op"},
@@ -250,9 +255,10 @@ class EdgeIndex:
         return self._sources.get((node_id, edge_type), [])
 
 
-# What a node holds of its attempt's result; a new preparation sets them back to these values.
+# What a node holds of its attempt: the result's fields, and the failure class its parent tagged the
+# attempt with. A new preparation sets them back to these values.
 NO_RESULT = {"checks": None, "findings": None, "limitations": 0, "handback": None, "result_status": None,
-             "question": None, "escalation": None}
+             "question": None, "escalation": None, "failure_class": None}
 
 
 def _new_node(event: dict) -> dict:
@@ -271,7 +277,7 @@ def _higher(kept: str | None, prepared: object) -> str | None:
 
 
 _VALUES = {"kind": NODE_KINDS, "risk": RISKS, "type": EDGE_TYPES, "level": LEVELS,
-           "status": PARENT_STATUSES + SERVER_STATUSES}
+           "status": PARENT_STATUSES + SERVER_STATUSES, "failure_class": FAILURE_CLASSES}
 # The only enum fields an event may carry as null: an invalid count that changes no status, a
 # verdict that leaves the level alone, a package prepared without a complexity.
 _NULLABLE = {("invalid", "status"), ("verdict", "level"), ("prepared", "complexity")}
@@ -464,11 +470,20 @@ def _refuse_done_during_update(where: str) -> None:
                                                  "`python -m src.daemon recover`)")
 
 
+def ends_failure(event: dict) -> bool:
+    """Whether an applied event ends what a node's failure class describes: a package starts a new
+    attempt, or the parent accepts the node or marks it done. The fold clears the class there, and the frequency
+    report closes its count of that failure at the same event."""
+    op = event.get("op")
+    return op == "prepared" or (op == "update_node" and event.get("status") in ("accepted", "done"))
+
+
 def _check_update(workmap: WorkMap, event: dict) -> None:
     """The rules of workmap_update's update_node: text as _text leaves it, parent statuses only,
     accepted only from a settled node, a critical node accepted below V3 only with V4, done only on a
     node _done_problem lets through, a reason exactly with the statuses that need one, a reference
-    exactly with done, and level V4 only together with accepted or done."""
+    exactly with done, level V4 only together with accepted or done, and a failure class only on a
+    node the event leaves in another status than accepted or done."""
     node = workmap.nodes[event["id"]]
     if ("title" in event and not _is_line(event["title"], TITLE_MAX)) or (
             "summary" in event and not _is_line(event["summary"], SUMMARY_MAX, allow_empty=True)):
@@ -494,6 +509,8 @@ def _check_update(workmap: WorkMap, event: dict) -> None:
         raise ValueError("update_node reason or ref without a status")
     if "level" in event and (event["level"] != "V4" or event.get("status") not in ("accepted", "done")):
         raise ValueError("update_node level")
+    if "failure_class" in event and event.get("status", node["status"]) in ("accepted", "done"):
+        raise ValueError("update_node failure class on an accepted or done node")
 
 
 def _check_event(workmap: WorkMap, event: dict) -> None:
@@ -649,7 +666,7 @@ def _apply_event(workmap: WorkMap, event: dict) -> None:
     node = workmap.nodes[event["id"]]
     if op == "update_node":
         was_done = node["status"] == "done"  # read before the node changes
-        for key in ("title", "summary", "risk", "status", "reason", "level"):
+        for key in ("title", "summary", "risk", "status", "reason", "level", "failure_class"):
             if key in event:
                 node[key] = event[key]
         if "status" in event:
@@ -686,6 +703,8 @@ def _apply_event(workmap: WorkMap, event: dict) -> None:
             node["level"] = event["level"]
     else:
         raise ValueError(op)
+    if ends_failure(event):
+        node["failure_class"] = None
     node["changed"] = rev
 
 
@@ -960,6 +979,11 @@ def _parent_event(workmap: WorkMap, op: object, where: str) -> dict:
                 raise WorkmapError("invalid_request",
                                    f"{where}: the parent sets only level V4, together with status accepted or done")
             event["level"] = "V4"
+        if "failure_class" in op:
+            event["failure_class"] = _choice(f"{where}.failure_class", op["failure_class"], FAILURE_CLASSES)
+            if event.get("status", node["status"]) in ("accepted", "done"):
+                raise WorkmapError("invalid_transition",
+                                   f"{where}: a failure class tags a node that is neither accepted nor done")
         if len(event) == 3:
             raise WorkmapError("invalid_request", f"{where} changes nothing")
         return event
@@ -1225,6 +1249,18 @@ class WorkmapStore:
         if history.workmap is not None and history.workmap.task_id != task_id:
             raise WorkmapError("key_collision", "another task's map holds this file; choose another task_id")
         return history
+
+    def applied_commits(self, name: str) -> tuple[str | None, list[list[dict]]]:
+        """One map file's task id and the commits that applied, oldest first, each as its events;
+        ``(None, [])`` for a file that holds no map. A report over the log reads these: a commit
+        the fold skips is in none of them, as it is in no view."""
+        if not MAP_FILE.fullmatch(name):
+            raise WorkmapError("invalid_request", f"{name!r} is not a work map file")
+        task_id, commits = None, []
+        for workmap, commit in _applied(self._read(name)):
+            task_id = workmap.task_id
+            commits.append(commit)
+        return task_id, commits
 
     def stored_result(self, task_id: object, node: dict) -> str | None:
         """The stored text of the result ``node`` holds, from a map already read."""
