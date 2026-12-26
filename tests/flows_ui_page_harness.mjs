@@ -3183,11 +3183,13 @@ function workmapSynth(n, seed) {
 // least: 14 px of each, 26 where it holds a second straight end, fixed, 4 more for the least bend
 // (scaled above 100 %), the rest scaled. Each entry at its x, a card heightOf(id) px tall at 100 % and,
 // under a card with docked verifiers, a tray: 7 px, then its pills 4 px apart, each 24 px tall at 100 %
-// and never under 24 px, the floor `.wm-pill`'s min-height keeps at every zoom, and room over the first
-// layer and under the last for the edges over and under them. Returns workmapRoutes' geo, the boxes it
-// was made of and the height drawn.
+// and never under 24 px, the floor `.wm-pill`'s min-height keeps from 50 % (below it, in the overview,
+// the floor goes and a pill is its 8 px disc and its borders where that is taller), and room over the
+// first layer and under the last for the edges over and under them. Returns workmapRoutes' geo, the
+// boxes it was made of and the height drawn.
 function workmapGeometry(layout, scale, heightOf, tight = true) {
   const rows = [], cards = new Map(), groups = new Map(), lanes = new Map(), trays = new Set(), next = new Map();
+  const pillH = scale * 100 < vm.runInContext("WM_ZOOM.overview", context) ? Math.max(10, 24 * scale) : Math.max(24, 24 * scale);
   let y = 12 + (layout.head ? 15 + (6 + 5 * (layout.head - 1)) * scale : 0);
   layout.layers.forEach((entries, k) => {
     const gap = (tight === "least" ? layout.least : tight ? layout.tight : layout.gaps)[k], two = layout.heads[k] === 2;
@@ -3201,7 +3203,6 @@ function workmapGeometry(layout, scale, heightOf, tight = true) {
       const card = { l: left, t: top, r: left + entry.w * scale, b: top + heightOf(entry.id) * scale };
       cards.set(entry.id, card);
       let foot = card.b;
-      const pillH = Math.max(24, 24 * scale);
       entry.verifiers.forEach((id, i) => {
         const pillTop = card.b + 7 * scale + i * (pillH + 4 * scale);
         cards.set(id, { l: left + 36 * scale, t: pillTop, r: card.r - 6 * scale, b: pillTop + pillH });
@@ -3276,11 +3277,12 @@ function workmapCrossings(a, b) {
 // Lays a map out and routes its edges over synthetic boxes, then measures what the criteria name: the
 // layout's crossings and the drawing's (every pair of edges, `dips` those that involve an edge below its
 // layer), points of any edge inside a card, a pill or a tray (a route inside one tray is left out of its
-// own), each end's straight piece, its angle and the angle where the curve before it meets it, the
-// angle at which any curve leaves or meets the steps beside it (`smooth`), the order of the ends on
-// every side against the order of their other ends, the foot an edge from a docked verifier leaves,
-// the spacing in each layer, the width, the gaps and the height drawn, and the curves that run under
-// WM_GEOM.jog px across (`jogs`) or bend at all (`bent`) between two given nodes (`between`).
+// own), each arrowhead's straight piece, its angle and the angle where the curve before it meets it (an
+// edge whose straight end the routes left too short for its arrowhead goes without one: `bare`, by
+// kind), the angle at which any curve leaves or meets the steps beside it (`smooth`), the order of the
+// ends on every side against the order of their other ends, the foot an edge from a docked verifier
+// leaves, the spacing in each layer, the width, the gaps and the height drawn, and the curves that run
+// under WM_GEOM.jog px across (`jogs`) or bend at all (`bent`) between two given nodes (`between`).
 function workmapRouteChecks(data, scale = 1.25, heightOf = (id) => 52 + (id.charCodeAt(id.length - 1) % 3) * 20,
                             { tight = true, between = null } = {}) {
   const nodes = data.nodes.map((item) => ({ status: "planned", level: "V0", needs: "V2", risk: "routine", settled: false,
@@ -3298,7 +3300,7 @@ function workmapRouteChecks(data, scale = 1.25, heightOf = (id) => 52 + (id.char
                 tight: layout.tight.slice(1), least: layout.least.slice(1), heads: layout.heads.slice(1),
                 foot_room: layout.foot, head_room: layout.head, height: Math.round(height),
                 ms: Math.round(ms), kinds: {}, routes: routes.length, edges: edges.length, jogs: 0, bent: 0, level_step: Infinity,
-                turn: null, above: 0, tray_run: 0 };
+                turn: null, above: 0, tray_run: 0, bare: {} };
   const jog = vm.runInContext("WM_GEOM.jog", context) * scale;
   routes.forEach((route, i) => {
     out.kinds[route.kind] = (out.kinds[route.kind] || 0) + 1;
@@ -3317,12 +3319,15 @@ function workmapRouteChecks(data, scale = 1.25, heightOf = (id) => 52 + (id.char
     for (const curve of route.curves || []) if (curve.dx > 0.05 && curve.dx < jog) out.jogs += 1;
     if (between && between.includes(route.start) && between.includes(route.end) && route.steps.some(([op]) => op === "C")) out.bent += 1;
     const length = from ? (vertical ? Math.abs(last[1] - from[1]) : Math.abs(last[1] - from[0])) : Math.abs(last[1] - (before[0] === "V" ? before[1] : 0));
-    out.shortest = Math.min(out.shortest, length);
-    const angle = Math.atan2(Math.abs(vertical ? end[0] - back[0] : end[1] - back[1]), Math.abs(vertical ? end[1] - back[1] : end[0] - back[0])) * 180 / Math.PI;
-    out.steepest = Math.max(out.steepest, angle);
-    if (before[0] === "C") {  // where the curve meets the straight end: its last control point lies on that line
-      const [, , , x2, y2, x3, y3] = before;
-      out.joint = Math.max(out.joint, Math.atan2(Math.abs(vertical ? x3 - x2 : y3 - y2), Math.abs(vertical ? y3 - y2 : x3 - x2)) * 180 / Math.PI);
+    if (route.edge.marker && !route.marker) out.bare[route.kind] = (out.bare[route.kind] || 0) + 1;
+    else {
+      out.shortest = Math.min(out.shortest, length);
+      const angle = Math.atan2(Math.abs(vertical ? end[0] - back[0] : end[1] - back[1]), Math.abs(vertical ? end[1] - back[1] : end[0] - back[0])) * 180 / Math.PI;
+      out.steepest = Math.max(out.steepest, angle);
+      if (before[0] === "C") {  // where the curve meets the straight end: its last control point lies on that line
+        const [, , , x2, y2, x3, y3] = before;
+        out.joint = Math.max(out.joint, Math.atan2(Math.abs(vertical ? x3 - x2 : y3 - y2), Math.abs(vertical ? y3 - y2 : x3 - x2)) * 180 / Math.PI);
+      }
     }
     // One smooth curve: each cubic leaves the point before it and meets the step after it along the
     // route's line, vertical (level inside a tray), so no piece kinks where it joins the next.
@@ -3681,6 +3686,19 @@ if (scenario === "workmap_routes") {
     ["over_past", WORKMAP_OVER_PAST, () => 72], ["pills_side", WORKMAP_PILLS_SIDE, () => 72], ["pills_apart", WORKMAP_PILLS_APART, () => 72],
     ["pills_trayed", WORKMAP_PILLS_TRAYED, () => 72], ["pill_cross", WORKMAP_PILL_CROSS, () => 72]]) {
     out[`${name}_least`] = workmapRouteChecks(shape, 0.5, height, { tight: "least" });
+  }
+  // Below 50 %, in the overview, at 20 and 30 % (`_20`, `_30`): the reviewers' and the live release map,
+  // the harness's own map, the synthetic map of 60 nodes and every map routed at each zoom above.
+  for (const scale of [0.2, 0.3]) {
+    for (const [name, shape, height] of [["release", RELEASE_SHAPE], ["live", WORKMAP_LIVE],
+      ["fixture", { nodes: workmapNodes(), edges: WORKMAP_EDGES }], ["synth_60", workmapSynth(60, 60)], ["alt", WORKMAP_ALT],
+      ["beside", WORKMAP_BESIDE], ["tray", WORKMAP_TRAY, () => 72], ["goals", WORKMAP_GOALS, () => 72], ["attempts", WORKMAP_ATTEMPTS],
+      ["pill", WORKMAP_PILL, () => 72], ["over", WORKMAP_OVER, () => 72], ["far", WORKMAP_FAR, () => 72],
+      ["goals_over", WORKMAP_GOALS_OVER, () => 72], ["over_past", WORKMAP_OVER_PAST, () => 72], ["pills_side", WORKMAP_PILLS_SIDE, () => 72],
+      ["pills_apart", WORKMAP_PILLS_APART, () => 72], ["pills_trayed", WORKMAP_PILLS_TRAYED, () => 72],
+      ["pill_cross", WORKMAP_PILL_CROSS, () => 72]]) {
+      out[`${name}_${Math.round(scale * 100)}`] = workmapRouteChecks(shape, scale, height);
+    }
   }
   // The trunks into the review card: h is settled and its verifiers are not, so the head of the trunk
   // from its tray is hollow; with the first layer settled too, the critical path runs through a
@@ -4053,7 +4071,7 @@ if (scenario === "workmap" || scenario === "workmap_signout" || scenario === "wo
   out.theme = [context.document.documentElement.attrs["data-theme"] || null, storage.get("agents-core.theme"), dark.attrs["aria-pressed"]];
   fire(auto, "click");
   out.theme.push(context.document.documentElement.attrs["data-theme"] || null);
-  // Present hides the header and the slots and refits; Fit may go below the automatic floor.
+  // Present hides the header and the slots and refits; Whole map may go below the automatic floor.
   fits.length = 0;
   fire(byId("wm-present"), "click");
   await sleep(40);
@@ -4063,7 +4081,7 @@ if (scenario === "workmap" || scenario === "workmap_signout" || scenario === "wo
   await sleep(40);
   out.present.off = ["present" in byId("workmap-page").dataset, "data-wm-present" in context.document.documentElement.attrs];
   fits.length = 0;
-  fire(byId("wm-fit"), "click");
+  fire(byId("wm-whole"), "click");
   await sleep(40);
   out.fit = [...fits];
   // A status change repaints in place: no fit, a ring on the changed card, the open result untouched.
@@ -4158,17 +4176,18 @@ if (scenario === "workmap_present") {
   await finish({ opened, escaped: state() });
 }
 
-// workmap_refit: when a repaint refits, read from canvas and layer sizes the scenario sets, as a
+// workmap_refit: when a repaint refits, read from canvas and world sizes the scenario sets, as a
 // browser's layout would give them: a status change refits only a fitted map it left larger than the
 // canvas (a card took a second state row), never with the panel open or after a manual zoom; the
 // observer that watches the canvas and every card draws the edges again and refits the same way;
 // a refresh rewrites only a running card's age, in its own box; Present's floor is the readable zoom
-// for the viewport's width, and its own theme switch changes colours without a refit.
+// for the viewport's width, and its own theme switch changes colours without a refit; Whole map on a
+// wide map, the overview below 50 %, how far a zoom out goes and the card a zoom keeps in place.
 if (scenario === "workmap_refit") {
   await sleep(40);
-  const canvas = byId("wm-canvas"), layers = byId("wm-layers");
+  const canvas = byId("wm-canvas"), layers = byId("wm-layers"), world = byId("wm-world");
   Object.assign(canvas, { clientWidth: 1600, clientHeight: 800 });
-  Object.assign(layers, { offsetWidth: 1000, offsetHeight: 600 });
+  Object.assign(world, { offsetWidth: 1000, offsetHeight: 600 });
   const nodes = (element, found = []) => {
     for (const child of element.children || []) {
       if (child.nodeType === 3) continue;
@@ -4192,7 +4211,7 @@ if (scenario === "workmap_refit") {
   context.refreshWorkmapAges();
   out.age.after = meta("build");
   const poll = async (revision, height) => {
-    layers.offsetHeight = height;
+    world.offsetHeight = height;
     workmapRevision = revision;
     fits.length = 0;
     await fireTimers(5000);
@@ -4211,20 +4230,21 @@ if (scenario === "workmap_refit") {
   fire(byId("wm-zoom-in"), "click");  // the viewer's own zoom stands
   await sleep(40);
   out.manual = await poll(13, 1200);
-  fire(byId("wm-fit"), "click");
+  fire(byId("wm-whole"), "click");
   await sleep(40);
-  const observer = resizeObservers[0];
-  out.observed = { canvas: observer.observed.has(canvas), cards: [...observer.observed].filter((element) => element !== canvas).length,
+  const observer = resizeObservers[0], banded = [byId("wm-ext-in"), byId("wm-ext-out")];
+  out.observed = { canvas: observer.observed.has(canvas), bands: banded.map((band) => observer.observed.has(band)),
+                   cards: [...observer.observed].filter((element) => element !== canvas && !banded.includes(element)).length,
                    drawn: nodes(layers).length };
   for (const [name, height] of [["resized", 600], ["resized_outgrown", 900]]) {
-    layers.offsetHeight = height;
+    world.offsetHeight = height;
     fits.length = 0;
     draws.length = 0;
     observer.callback([]);
     await sleep(40);
     out[name] = { draws: draws.length, fits: [...fits] };
   }
-  layers.offsetHeight = 600;
+  world.offsetHeight = 600;
   fits.length = 0;
   fire(byId("wm-present"), "click");
   await sleep(40);
@@ -4246,28 +4266,101 @@ if (scenario === "workmap_refit") {
   fire(byId("wm-present"), "click");
   await sleep(40);
   out.present_off = session.has("agents-core.workmap-present");
-  // Fit takes the largest step at which the map shows whole with the gaps within the height budget
+  // A fit takes the largest step at which the map shows whole with the gaps within the height budget
   // (the stage's data-tight), then the gaps the edges want only where the map's height still fits with
   // them at that step: here 600 px at 100 % with the budget's gaps, 700 or 620 with the wanted ones; and
   // a map wider than the canvas at the floor takes them too while its height fits.
   const stage = byId("wm-stage"), zoom = () => vm.runInContext("wm.zoom", context);
   out.gaps = {};
   for (const [name, wanted] of [["tight", 700], ["wanted", 620]]) {
-    Object.defineProperty(layers, "offsetHeight", { configurable: true, get: () => Math.round(("tight" in stage.dataset ? 600 : wanted) * zoom() / 100) });
-    Object.defineProperty(layers, "offsetWidth", { configurable: true, get: () => Math.round(1000 * zoom() / 100) });
+    Object.defineProperty(world, "offsetHeight", { configurable: true, get: () => Math.round(("tight" in stage.dataset ? 600 : wanted) * zoom() / 100) });
+    Object.defineProperty(world, "offsetWidth", { configurable: true, get: () => Math.round(1000 * zoom() / 100) });
     context.fitWorkmap();
     out.gaps[name] = [zoom(), "tight" in stage.dataset];
   }
-  Object.defineProperty(layers, "offsetWidth", { configurable: true, get: () => Math.round(4000 * zoom() / 100) });
+  Object.defineProperty(world, "offsetWidth", { configurable: true, get: () => Math.round(4000 * zoom() / 100) });
   context.fitWorkmap();
   out.gaps.wide = [zoom(), "tight" in stage.dataset];
-  // From the smallest zoom, with 200 px of the height not scaling: the estimate lands nine steps low,
-  // and Fit climbs on until the next step no longer fits (140 %: 200 + 400 x 1.4 = 760 of 776 px).
-  Object.defineProperty(layers, "offsetHeight", { configurable: true, get: () => Math.round(200 + 400 * zoom() / 100) });
-  Object.defineProperty(layers, "offsetWidth", { configurable: true, get: () => Math.round(1000 * zoom() / 100) });
+  // From 50 %, with 200 px of the height not scaling: the estimate lands nine steps low, and the fit
+  // climbs on until the next step no longer fits (140 %: 200 + 400 x 1.4 = 760 of 776 px).
+  Object.defineProperty(world, "offsetHeight", { configurable: true, get: () => Math.round(200 + 400 * zoom() / 100) });
+  Object.defineProperty(world, "offsetWidth", { configurable: true, get: () => Math.round(1000 * zoom() / 100) });
   context.setWorkmapZoom(50);
   context.fitWorkmap();
   out.climb = zoom();
+  // The overview: the stage carries data-lod below 50 % and not from 50 % up.
+  context.setWorkmapZoom(45);
+  out.lod = [stage.dataset.lod || null];
+  context.setWorkmapZoom(50);
+  out.lod.push(stage.dataset.lod || null);
+  // Whole map on a map 5,600 px wide at 100 % (the release map is 5,564) in a 1,896-px canvas, a 1,920-px
+  // viewport's: the width decides, 30 % (1,680 px; 35 % would take 1,960 of the 1,864), in the overview.
+  // At 12,000 px it stops at its floor, 20 %. Pressed again, it leaves for the automatic fit and its floor.
+  // The bands stay hidden while they hold nothing, as they do with no links drawn; one that held
+  // something would show.
+  let wide = 5600;
+  Object.assign(canvas, { clientWidth: 1896, clientHeight: 800 });
+  Object.defineProperty(world, "offsetWidth", { configurable: true, get: () => Math.round(wide * zoom() / 100) });
+  Object.defineProperty(world, "offsetHeight", { configurable: true, get: () => Math.round(150 + 350 * zoom() / 100) });
+  const bands = [byId("wm-ext-in"), byId("wm-ext-out")];
+  const whole = () => ({ fits: [...fits], zoom: zoom(), lod: stage.dataset.lod || null, pressed: byId("wm-whole").attrs["aria-pressed"],
+                         bands: bands.map((band) => band.hidden) });
+  fits.length = 0;
+  fire(byId("wm-whole"), "click");
+  await sleep(40);
+  out.whole = { wide: whole() };
+  wide = 12000;
+  fits.length = 0;
+  for (const handler of windowHandlers.resize || []) handler({});
+  await sleep(40);
+  out.whole.wider = whole();
+  fits.length = 0;
+  fire(byId("wm-whole"), "click");
+  await sleep(40);
+  out.whole.left = whole();
+  bands[0].appendChild(element("", "div"));  // what the links will put there
+  fire(byId("wm-whole"), "click");
+  await sleep(40);
+  out.whole.band = whole().bands;
+  bands[0].replaceChildren();
+  // A zoom out follows the whole map: two steps a click, past 50 % only while the map does not fit, never
+  // past the step at which it does and never under 20 %; a map that fits at 50 % stops there. A zoom of
+  // the viewer's own never refits, and Whole map no longer reads pressed.
+  const zoomOut = (count) => Array.from({ length: count }, () => { fire(byId("wm-zoom-out"), "click"); return zoom(); });
+  fits.length = 0;
+  wide = 5600;
+  context.setWorkmapZoom(100);
+  out.zoom_out = { wide: zoomOut(8) };
+  wide = 1000;
+  context.setWorkmapZoom(100);
+  out.zoom_out.small = zoomOut(6);
+  wide = 12000;
+  context.setWorkmapZoom(50);
+  out.zoom_out.wider = zoomOut(4);
+  await sleep(40);
+  Object.assign(out.zoom_out, { fits: [...fits], pressed: byId("wm-whole").attrs["aria-pressed"], bands: bands.map((band) => band.hidden) });
+  // A zoom keeps the card nearest the middle of the canvas where it was on the screen: the canvas's frame
+  // at (100, 50), each card where the zoom puts it, with 40 px of its height from the top not scaling.
+  const frame = { left: 100, top: 50 }, centre = [frame.left + 500, frame.top + 300];
+  Object.assign(canvas, { clientWidth: 1000, clientHeight: 600, scrollLeft: 900, scrollTop: 30 });
+  canvas.getBoundingClientRect = () => ({ left: frame.left, top: frame.top, width: canvas.clientWidth, height: canvas.clientHeight });
+  const drawn = vm.runInContext("wmCards()", context);
+  drawn.forEach((card, i) => {
+    card.getBoundingClientRect = () => {
+      const k = zoom() / 100, left = frame.left + 16 + 260 * i * k - canvas.scrollLeft, top = frame.top + 40 + 90 * (i % 3) * k - canvas.scrollTop;
+      return { left, top, width: 232 * k, height: 56 * k };
+    };
+  });
+  const middleOf = (card) => { const box = card.getBoundingClientRect(); return [box.left + box.width / 2, box.top + box.height / 2]; };
+  const off = (card) => Math.hypot(middleOf(card)[0] - centre[0], middleOf(card)[1] - centre[1]);
+  context.setWorkmapZoom(100);
+  const nearest = drawn.reduce((best, card) => (off(card) < off(best) ? card : best));
+  const kept = [[zoom(), ...middleOf(nearest)]];
+  for (const button of ["wm-zoom-out", "wm-zoom-in", "wm-zoom-in"]) {
+    fire(byId(button), "click");
+    kept.push([zoom(), ...middleOf(nearest)]);
+  }
+  out.anchor = { card: nearest.dataset.id, kept: kept.map((row) => row.map((value) => Math.round(value * 100) / 100)) };
   await finish(out);
 }
 

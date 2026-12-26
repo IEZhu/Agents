@@ -1918,7 +1918,9 @@ def workmap_routes():
 # second verification's map of attempts, docked verifiers with edges to the cards beside their group, a
 # ring of three nodes in the top layer, a card fed by a tray that is not above it, and three goals in a
 # ring with nothing entering the middle one, at the same zooms; and thirteen maps at 50 % with every gap
-# at its least (`_least`), the live release map among them.
+# at its least (`_least`), the live release map among them. Below 50 %, in the overview, at 20 and 30 %
+# (LOW_MAPS): the reviewers' and the live release map, the harness's own map, the synthetic map of 60
+# nodes and every map routed at each zoom above.
 ZOOMS = [50, 80, 100, 125, 160]
 LEAST_MAPS = [f"{name}_least" for name in ("release", "fixture", "synth_40", "synth_60", "beside", "tray", "goals", "attempts", "pill",
                                            "over", "live", "tall", "goals_over", "over_past", "pills_side", "pills_apart",
@@ -1928,6 +1930,10 @@ ROUTED_MAPS = (["release", "release_100", "release_wide", "fixture", "synth_20",
                                                 "over_past", "pills_side", "pills_apart", "pills_trayed", "pill_cross")
                   for zoom in ZOOMS]
                + LEAST_MAPS)
+LOW_MAPS = [f"{name}_{zoom}" for name in ("release", "live", "fixture", "synth_60", "alt", "beside", "tray", "goals", "attempts", "pill",
+                                          "over", "far", "goals_over", "over_past", "pills_side", "pills_apart", "pills_trayed",
+                                          "pill_cross")
+            for zoom in (20, 30)]
 
 
 def test_the_release_map_is_drawn_without_a_crossing(workmap_routes):
@@ -2064,11 +2070,40 @@ def test_every_arrow_ends_in_a_straight_vertical_piece(workmap_routes):
     # one tray or side to side ends level with the box it enters), so the arrowhead lies along the line:
     # its angle and the angle where the curve meets the straight piece stay within 3 degrees, so no turn
     # lies within the last 12 px. That holds at 50 % with every gap at its least, where a gap keeps its
-    # straight end, a px either side and the least bend apart from what scales.
+    # straight end, a px either side and the least bend apart from what scales. From 50 % no edge goes
+    # without its arrowhead.
     for name in ROUTED_MAPS:
         result = workmap_routes[name]
         assert result["shortest"] >= 12 and result["steepest"] <= 3 and result["joint"] <= 3, name
+        assert result["bare"] == {}, name
     assert all(workmap_routes[name]["shortest"] >= 12 for name in LEAST_MAPS)
+
+
+def test_below_half_size_edges_keep_clear_of_the_cards_and_drop_the_heads_they_cannot_hold(workmap_routes):
+    # The overview at 20 and 30 %, its pills without their 24 px floor: the edges still keep out of every
+    # card, pill and tray, cross only where the order does, run as one smooth curve and stay within the
+    # map. The room between neighbours (28 px at 100 %, 48 beside a pill) and right of a tray (36) scales,
+    # so it is shorter than the 12 px straight end: an edge side to side then keeps within it (3.6 px
+    # between two cards at 20 %), its straight end taking two thirds of it after a turn, and an edge
+    # inside a tray takes the reach its room leaves, so neither runs back into the box it leaves or into
+    # the next entry; one whose straight end is shorter than its arrowhead (WM_GEOM.head and a px) goes
+    # without it. Every arrowhead drawn still lies on a straight piece at least that long.
+    # Ends along one side sit WM_GEOM.portGap times the zoom apart, closer than an arrowhead is wide, so
+    # their spacing is not checked here.
+    _, script, _ = page_parts()
+    head = int(re.search(r"stub: 12, head: (\d+),", script).group(1)) + 1
+    for name in LOW_MAPS:
+        result = workmap_routes[name]
+        assert result["inside"] == [] and result["drawn"] == result["crossings"], name
+        assert result["smooth"] <= 0.01 and result["below"] == result["above"] == 0 and result["flat"] == 0, name
+        assert result["misordered"] == [] and result["foot"] == [] and result["side_off"] == result["side_top"] == 0, name
+        assert result["shortest"] >= head and result["steepest"] <= 3 and result["joint"] <= 3, name
+        assert set(result["bare"]) <= {"side", "tray"}, name
+    # The release map's shape crosses nothing at 20 % either, and the maps with edges between neighbours
+    # or inside a tray show the rule at work.
+    assert workmap_routes["release_20"]["drawn"] == 0
+    assert workmap_routes["live_20"]["bare"] == {"side": 4} and workmap_routes["tray_20"]["bare"] == {"tray": 2}
+    assert workmap_routes["attempts_20"]["bare"] == {"side": 7} and workmap_routes["attempts_30"]["bare"] == {"side": 6}
 
 
 def test_ends_are_spread_along_a_side_in_the_order_of_their_other_ends(workmap_routes):
@@ -2449,11 +2484,12 @@ def test_a_tile_dims_the_other_categories_and_the_theme_switch_is_remembered(wor
     assert workmap_page["theme"] == ["dark", "dark", "true", None]  # Auto removes the override again
 
 
-def test_present_hides_the_header_and_refits_and_fit_may_go_below_the_automatic_floor(workmap_page):
+def test_present_hides_the_header_and_refits_and_whole_map_may_go_below_the_automatic_floor(workmap_page):
     present = workmap_page["present"]
     # Present refits down to the readable floor, 110 % on a 1920-px viewport, never to the automatic 75 %.
     assert present == {"page": True, "root": True, "pressed": "true", "fits": [110], "off": [False, False]}
-    assert workmap_page["fit"] == [50]
+    # Whole map, in Fit's place, refits down to WM_ZOOM.min, 20 % (50 % was Fit's floor).
+    assert workmap_page["fit"] == [20]
 
 
 def test_a_status_change_repaints_in_place_without_a_refit(workmap_page):
@@ -2469,8 +2505,9 @@ def test_a_status_change_repaints_in_place_without_a_refit(workmap_page):
 
 
 def test_a_new_node_refits_and_is_ringed_and_so_does_a_window_resize(workmap_page):
-    assert workmap_page["grown"]["fits"] == [50] and workmap_page["grown"]["extra"]["changed"]
-    assert workmap_page["resized"] == [50]
+    # Whole map is still on, so both refit down to its floor.
+    assert workmap_page["grown"]["fits"] == [20] and workmap_page["grown"]["extra"]["changed"]
+    assert workmap_page["resized"] == [20]
 
 
 def test_escape_closes_the_panel_and_leaving_the_tab_stops_the_polls(workmap_page):
@@ -2551,7 +2588,7 @@ def workmap_refit():
 
 def test_a_status_change_refits_only_a_fitted_map_it_left_larger_than_the_canvas(workmap_refit):
     # A repaint that still fits keeps the zoom; one that left the layers taller than the canvas, as a card's
-    # second state row does, refits at once, so the goal never slips under the fold with Fit pressed.
+    # second state row does, refits at once, so the goal never slips under the fold of a fitted map.
     assert workmap_refit["fits"] == [] and workmap_refit["outgrown"] == [75]
     # The open panel keeps the zoom, and closing it refits; a zoom of the viewer's own stands.
     assert workmap_refit["panel"] == [] and workmap_refit["panel_closed"] == [75] and workmap_refit["manual"] == []
@@ -2566,16 +2603,80 @@ def test_fit_takes_the_gaps_the_edges_want_only_where_the_map_still_shows_whole(
 
 
 def test_fit_climbs_to_the_largest_step_that_fits_however_far_the_estimate_lands_below(workmap_refit):
-    # 200 px of the map's height do not scale, so from 50 % the estimate lands at 95 %: Fit climbs step
-    # by step until the next one no longer fits, not four steps and no further.
+    # 200 px of the map's height do not scale, so from 50 % the estimate lands at 95 %: the fit climbs
+    # step by step until the next one no longer fits, not four steps and no further.
     assert workmap_refit["climb"] == 140
 
 
+def test_whole_map_fits_a_wide_map_below_half_size_with_its_bands_hidden(workmap_refit):
+    # One Whole map button in Fit's place: same icon and place, its label and title say Whole map, and
+    # pressed only while it fits the view. Around the layers a world box holds the two bands where the
+    # links to other maps will stand, hidden: no links are drawn yet.
+    html, script, _ = page_parts()
+    assert 'id="wm-fit"' not in html and "Fit</button>" not in html
+    assert re.search(r'<button type="button" id="wm-whole" aria-pressed="false" title="Whole map: [^"]+">'
+                     r'<svg class="wm-i"[^>]*><use href="#wm-i-fit"/></svg>Whole map</button>', html)
+    assert re.search(r'<div class="wm-world" id="wm-world">\s*<div class="wm-ext" id="wm-ext-in" hidden></div>\s*'
+                     r'<ol class="wm-layers" id="wm-layers"></ol>\s*<div class="wm-ext" id="wm-ext-out" hidden></div>\s*</div>', html)
+    assert 'world = $("wm-world")' in script and 'layers.offsetWidth' not in script  # the fit measures the world
+    whole = workmap_refit["whole"]
+    # 5,600 px wide at 100 % in a 1,896-px canvas: the width decides, 30 % (1,680 px; 35 % would take 1,960
+    # of the 1,864), in the overview; at 12,000 px the floor, 20 %, where "N more" says what is left out.
+    assert whole["wide"] == {"fits": [20], "zoom": 30, "lod": "overview", "pressed": "true", "bands": [True, True]}
+    assert whole["wider"] == {"fits": [20], "zoom": 20, "lod": "overview", "pressed": "true", "bands": [True, True]}
+    # Pressed again it leaves for the automatic fit and its floor, 75 %, where the cards keep their text.
+    assert whole["left"] == {"fits": [75], "zoom": 75, "lod": None, "pressed": "false", "bands": [True, True]}
+    assert whole["band"] == [False, True]  # a band that holds something shows in Whole map
+
+
+def test_a_zoom_out_follows_the_whole_map_and_keeps_the_card_nearest_the_middle(workmap_refit):
+    # Below 50 % the stage carries data-lod="overview", from 50 % up nothing.
+    assert workmap_refit["lod"] == ["overview", None]
+    zoom_out = workmap_refit["zoom_out"]
+    # Two steps a click; past 50 % only while the map does not fit, never past the step at which it does:
+    # 5,600 px stops at 30 %, a map that fits at 50 % at 50 %, and one that never fits at 20 %.
+    assert zoom_out["wide"] == [90, 80, 70, 60, 50, 40, 30, 30]
+    assert zoom_out["small"] == [90, 80, 70, 60, 50, 50]
+    assert zoom_out["wider"] == [40, 30, 20, 20]
+    assert zoom_out["fits"] == [] and zoom_out["pressed"] == "false" and zoom_out["bands"] == [True, True]
+    # The card whose middle lies nearest the middle of the canvas stays where it was on the screen through
+    # a zoom out and two zooms in, though 40 px of the height do not scale: keeping the middle by the
+    # zoom ratio would have moved it about 12 px on the zoom out.
+    anchor = workmap_refit["anchor"]
+    assert anchor["card"] == "fix" and [row[0] for row in anchor["kept"]] == [100, 90, 100, 110]
+    assert all(row[1:] == anchor["kept"][0][1:] for row in anchor["kept"])
+
+
+def test_every_zoom_step_has_its_row_and_the_overview_keeps_the_status_shape():
+    # A step without its row would draw at 100 % and say nothing: every step of WM_ZOOM from min to max has
+    # its row, and no row stands for a step the zoom cannot take.
+    _, script, style = page_parts()
+    low, high, step, overview = (int(value) for value in re.search(
+        r"const WM_ZOOM = \{ min: (\d+), max: (\d+), step: (\d+), auto: \d+, overview: (\d+),", script).groups())
+    assert (low, overview) == (20, 50) and low < overview < high and (overview - low) % step == 0
+    ladder = list(range(low, high + 1, step))
+    for zoom in ladder:
+        assert f'.wm-stage[data-zoom="{zoom}"] {{ --wm-k: {zoom / 100:g}; }}' in style, zoom
+    assert sorted(int(zoom) for zoom in re.findall(r'\.wm-stage\[data-zoom="(\d+)"\]', style)) == ladder
+    # Below the overview's threshold a card keeps its box, its borders and its status disc, at least 10 px,
+    # and drops its text; a pill keeps its verdict disc and gives up its 24 px floor; nothing turns or
+    # breathes. The narrow layout, which draws no zoom, keeps its text.
+    block = re.search(r"@media \(min-width: 761px\) \{\n(.*?)\n\}\n", style, re.S).group(1)
+    assert '.wm-stage[data-lod="overview"] :is(.wm-main, .wm-pill > .wm-t, .wm-pill > .wm-find) { display: none; }' in block
+    assert '.wm-stage[data-lod="overview"] .wm-node { --disc: max(10px, calc(24px * var(--k))); }' in block
+    assert ('.wm-stage[data-lod="overview"] .wm-pill { --disc: max(8px, calc(16px * var(--k))); '
+            'min-height: calc(24px * var(--k)); }') in block
+    assert ('.wm-stage[data-lod="overview"] .wm-node[data-status="prepared"] > .wm-disc,\n'
+            '  .wm-stage[data-lod="overview"] .wm-node[data-status="prepared"]::after { animation: none; }') in block
+    assert 'if (wm.zoom < WM_ZOOM.overview) stage.dataset.lod = "overview"; else delete stage.dataset.lod;' in script
+
+
 def test_every_card_is_watched_so_a_change_of_its_size_draws_the_edges_again(workmap_refit):
-    assert workmap_refit["observed"] == {"canvas": True, "cards": 11, "drawn": 11}
+    # The world's two bands are watched too, for the links that will fill them.
+    assert workmap_refit["observed"] == {"canvas": True, "bands": [True, True], "cards": 11, "drawn": 11}
     # A card that grew draws the edges again; one that made the fitted map too large refits as well.
     assert workmap_refit["resized"] == {"draws": 1, "fits": []}
-    assert workmap_refit["resized_outgrown"] == {"draws": 1, "fits": [50]}  # after Fit, down to its floor
+    assert workmap_refit["resized_outgrown"] == {"draws": 1, "fits": [20]}  # after Whole map, down to its floor
 
 
 def test_the_elapsed_time_of_a_running_card_keeps_one_width(workmap_layout, workmap_refit):

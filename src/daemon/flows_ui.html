@@ -592,7 +592,10 @@ details.persona summary { cursor: pointer; }
    canvas keeps no room for tools: they sit in the summary's stats row. */
 .wm-stage { --k: var(--wm-k, 1); position: relative; isolation: isolate; margin: auto; padding: 12px 16px;
   font-size: var(--f-node); }
-/* Zoom steps: the script sets data-zoom, this table turns it into the graph's --k. */
+/* Zoom steps: the script sets data-zoom, this table turns it into the graph's --k. Every step of WM_ZOOM
+   from min to max needs its row: a step without one would draw at 100 %. */
+.wm-stage[data-zoom="20"] { --wm-k: 0.2; } .wm-stage[data-zoom="25"] { --wm-k: 0.25; } .wm-stage[data-zoom="30"] { --wm-k: 0.3; }
+.wm-stage[data-zoom="35"] { --wm-k: 0.35; } .wm-stage[data-zoom="40"] { --wm-k: 0.4; } .wm-stage[data-zoom="45"] { --wm-k: 0.45; }
 .wm-stage[data-zoom="50"] { --wm-k: 0.5; } .wm-stage[data-zoom="55"] { --wm-k: 0.55; } .wm-stage[data-zoom="60"] { --wm-k: 0.6; }
 .wm-stage[data-zoom="65"] { --wm-k: 0.65; } .wm-stage[data-zoom="70"] { --wm-k: 0.7; } .wm-stage[data-zoom="75"] { --wm-k: 0.75; }
 .wm-stage[data-zoom="80"] { --wm-k: 0.8; } .wm-stage[data-zoom="85"] { --wm-k: 0.85; } .wm-stage[data-zoom="90"] { --wm-k: 0.9; }
@@ -601,7 +604,7 @@ details.persona summary { cursor: pointer; }
 .wm-stage[data-zoom="125"] { --wm-k: 1.25; } .wm-stage[data-zoom="130"] { --wm-k: 1.3; } .wm-stage[data-zoom="135"] { --wm-k: 1.35; }
 .wm-stage[data-zoom="140"] { --wm-k: 1.4; } .wm-stage[data-zoom="145"] { --wm-k: 1.45; } .wm-stage[data-zoom="150"] { --wm-k: 1.5; }
 .wm-stage[data-zoom="155"] { --wm-k: 1.55; } .wm-stage[data-zoom="160"] { --wm-k: 1.6; }
-/* The view's tools close the stats row: zoom, Fit, Present and the legend. */
+/* The view's tools close the stats row: zoom, Whole map, Present and the legend. */
 .wm-tools { flex: none; margin-left: auto; display: flex; align-items: center; gap: 0; padding: 0;
   background: var(--chip); border-radius: var(--r-float); }
 .wm-tools button { display: inline-flex; align-items: center; justify-content: center; gap: var(--s2);
@@ -652,6 +655,9 @@ details.persona summary { cursor: pointer; }
       data-head keep room under the last layer and over the first for the edges that dip below the
       one or run over the other. A group is a node with the verifiers that check it docked in a tray
       under it. A lane is a point a long edge passes through, kept clear of every card. */
+/* The world, what Whole map fits: the layers, and above and below them the bands where the links to
+   other maps will stand, hidden while they hold nothing. */
+.wm-world { width: max-content; }
 .wm-layers { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 0;
   width: max-content; margin: 0; padding: 0; list-style: none; }
 .wm-layer { display: flex; align-items: flex-start; }
@@ -777,6 +783,18 @@ details.persona summary { cursor: pointer; }
 .wm-pill .wm-find[data-find="clean"] { color: var(--st-verified); }
 .wm-pill .wm-find[data-find="found"] { color: var(--st-attn); }
 .wm-pill .wm-find[data-find="withdrawn"] { color: var(--st-aside); }
+/* 6b. OVERVIEW: below 50 % (WM_ZOOM.overview, data-lod) a title would be under 8 px and a state word
+   under 6. A card keeps its box, its borders and its status disc, which stays at least 10 px so its
+   shape reads, and drops its text (its tooltip still names it); a pill keeps its verdict disc and
+   gives up the 24 px it keeps at every other zoom, so a tray shrinks with its card. Nothing turns or
+   breathes. The narrow layout draws no zoom, so it keeps its text. */
+@media (min-width: 761px) {
+  .wm-stage[data-lod="overview"] :is(.wm-main, .wm-pill > .wm-t, .wm-pill > .wm-find) { display: none; }
+  .wm-stage[data-lod="overview"] .wm-node { --disc: max(10px, calc(24px * var(--k))); }
+  .wm-stage[data-lod="overview"] .wm-pill { --disc: max(8px, calc(16px * var(--k))); min-height: calc(24px * var(--k)); }
+  .wm-stage[data-lod="overview"] .wm-node[data-status="prepared"] > .wm-disc,
+  .wm-stage[data-lod="overview"] .wm-node[data-status="prepared"]::after { animation: none; }
+}
 
 /* 7. STATUS MAPPING — the one table that binds the store's status values to the six families.
       Move a status to another family here and nowhere else. --s is the family colour, --sb its
@@ -1086,6 +1104,7 @@ details.persona summary { cursor: pointer; }
   .wm-summary-head > .wm-alert > span { white-space: normal; overflow-wrap: anywhere; }
   .wm-stage { --k: 1.077; margin: 0; padding: 0; }
   .wm-edges, .wm-lane { display: none; }
+  .wm-world { width: auto; }
   .wm-layers { width: auto; align-items: stretch; gap: var(--s5); }
   .wm-layer { flex-direction: column; align-items: stretch; gap: var(--s4); }
   .wm-layer > * { margin-left: 0; }
@@ -1365,7 +1384,7 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
         <button type="button" id="wm-zoom-out" aria-label="Zoom out"><svg class="wm-i" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#wm-i-dash"/></svg></button>
         <output id="wm-zoom" aria-live="off" aria-label="Zoom">100%</output>
         <button type="button" id="wm-zoom-in" aria-label="Zoom in"><svg class="wm-i" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#wm-i-plus"/></svg></button>
-        <button type="button" id="wm-fit" aria-pressed="true" title="Show the whole map"><svg class="wm-i" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#wm-i-fit"/></svg>Fit</button>
+        <button type="button" id="wm-whole" aria-pressed="false" title="Whole map: fit the whole map into the canvas, however small"><svg class="wm-i" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#wm-i-fit"/></svg>Whole map</button>
         <button type="button" id="wm-present" aria-pressed="false" title="Present: hide the page header, the slots, the ids and the map select"><svg class="wm-i" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#wm-i-screen"/></svg>Present</button>
         <span class="wm-sep" aria-hidden="true"></span>
         <button type="button" id="wm-legend-toggle" data-keep aria-expanded="false" aria-controls="wm-legend"><svg class="wm-i" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#wm-i-key"/></svg>Legend</button>
@@ -1379,7 +1398,13 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
         <div class="wm-stage" id="wm-stage" data-zoom="100">
           <!-- Edges: the script draws one path per edge here; markers live in the sprite. -->
           <svg class="wm-edges" id="wm-edges" aria-hidden="true" focusable="false"></svg>
-          <ol class="wm-layers" id="wm-layers"></ol>
+          <!-- The world Whole map fits: the layers between two bands where the links to other maps will
+               stand, the one above and the other below; a band shows in Whole map once it holds something. -->
+          <div class="wm-world" id="wm-world">
+            <div class="wm-ext" id="wm-ext-in" hidden></div>
+            <ol class="wm-layers" id="wm-layers"></ol>
+            <div class="wm-ext" id="wm-ext-out" hidden></div>
+          </div>
         </div>
         <!-- What the canvas shows in place of the graph while it loads, when no map exists, when the read failed. -->
         <div class="wm-skeleton" aria-hidden="true">
@@ -6380,7 +6405,7 @@ async function switchAutodev(mode) {
 // ("Web view and footer link") lists where the two differed and what was chosen.
 // The page polls the open map; a stored result is fetched only on an explicit click and shown as text.
 // The summary keeps one height and the graph is refit only on first load, a change of nodes or edges,
-// a window resize, Fit or Present, or when a repaint left a fitted map larger than its canvas (a card
+// a window resize, Whole map or Present, or when a repaint left a fitted map larger than its canvas (a card
 // took a second state row): a live update repaints cards in place and rescales them only so that none
 // is cut. Every change of a card's size draws the edges again.
 // #workmap opens the most recently changed open map, #workmap/<task id> or
@@ -6420,10 +6445,12 @@ const WM_VERDICT_WORDS = { pending: "pending", clean: "no critical or high", fou
 const WM_VERDICT_SHORT = { pending: "pending", clean: "clean", found: "finding", older: "older", none: "no verdict",
   withdrawn: "withdrawn" };
 const WM_VERDICT_ICON = { pending: null, clean: "check", found: "bang", older: "slash", none: "dash", withdrawn: "cross" };
-// padX, padY: the stage's padding across and down. auto is the floor of an automatic fit; Fit may go
-// down to min. In Present the floor is the readable zoom instead (workmapFitFloor): `present` on a
-// viewport `presentWidth` wide, the status words at 13.2 px on a 1920-px image.
-const WM_ZOOM = { min: 50, max: 160, step: 5, auto: 75, present: 110, presentWidth: 1920, padX: 32, padY: 24 };
+// padX, padY: the stage's padding across and down. auto is the floor of an automatic fit; Whole map may
+// go down to min. In Present the floor is the readable zoom instead (workmapFitFloor): `present` on a
+// viewport `presentWidth` wide, the status words at 13.2 px on a 1920-px image. Below `overview` a
+// card's text would be too small to read, so the cards show the overview (data-lod) and a zoom out
+// goes below it only as far as the whole map needs (zoomWorkmap).
+const WM_ZOOM = { min: 20, max: 160, step: 5, auto: 75, overview: 50, present: 110, presentWidth: 1920, padX: 32, padY: 24 };
 const WM_THEME_KEY = "agents-core.theme";
 const WM_PRESENT_KEY = "agents-core.workmap-present";  // in sessionStorage: this browser tab keeps Present
 const WM_LIST_MAX = 5;  // ids a slot or a sentence names before "and N more"
@@ -7717,8 +7744,11 @@ function wmLevels(zone, margin = 2) {
 // of one foot to the facing end of the other, in a band of its own under the feet that the curves of
 // that gap bend below, crossing what leaves a group between its ends, as the order counts. An edge
 // inside one tray runs out of the start's right side, round the tray's right edge and into the end's,
-// its reach and bulge scaled with the zoom and kept short of the next entry. Returns per edge its kind,
-// its steps (["M", x, y], ["V", y], ["H", x], ["C", x1, y1, x2, y2, x, y]) and their path data `d`.
+// its reach and bulge scaled with the zoom and kept short of the next entry. The room between neighbours
+// and right of a tray scales with the zoom, and below 50 % it is shorter than the straight end: there an
+// edge side to side or inside a tray keeps within it, and one whose straight end is then shorter than
+// its arrowhead goes without one. Returns per edge its kind, its steps (["M", x, y], ["V", y], ["H", x],
+// ["C", x1, y1, x2, y2, x, y]), their path data `d` and its arrowhead's `marker` (null for none).
 function workmapRoutes(list, layout, geo) {
   const scale = geo.scale, stub = WM_GEOM.stub, head = WM_GEOM.head + 1, clear = WM_GEOM.clear * scale;
   const hostOf = (id) => layout.docked[id] || id;
@@ -7903,6 +7933,7 @@ function workmapRoutes(list, layout, geo) {
   }
   for (const route of routes) {
     const steps = [];
+    route.marker = route.edge.marker;
     if (route.kind === "down" || route.kind === "up") {
       const down = route.kind === "down";
       let y = route.ports[0][1];
@@ -7919,7 +7950,9 @@ function workmapRoutes(list, layout, geo) {
     } else if (route.kind === "side") {
       // Out of the side of the start's box (a pill's through its tray's right edge, or from the tray's
       // left edge past its comb), level; turning in the room between where the two heights differ, and
-      // level for the straight end into the other box's side.
+      // level for the straight end into the other box's side. The straight end keeps WM_GEOM.stub while
+      // the room after the turn starts holds it and a turn half as long, as it does from 50 %; below that
+      // it takes two thirds of the room, so the turn never runs back into the box it leaves.
       const right = middle(geo.group(route.end)) > middle(geo.group(route.start));
       const x = (box, end) => (right === !end ? box.r + 1
         : route.pills[end] ? geo.group(end ? route.end : route.start).l - 1 : box.l - 1);
@@ -7932,11 +7965,15 @@ function workmapRoutes(list, layout, geo) {
         steps.push(["M", right ? pill.r + 1 : sx, (pill.t + pill.b) / 2], ["H", join], ["V", sy]);
       }
       steps.push(["M", sx, sy]);
+      let end = Math.abs(ex - sx);
       if (Math.abs(ey - sy) > 0.5) {
-        const a = join ?? sx + way * Math.min(2 * scale, Math.abs(ex - sx) / 8), b = ex - way * stub, reach = (b - a) / 2;
+        const a = join ?? sx + way * Math.min(2 * scale, Math.abs(ex - sx) / 8);
+        end = Math.min(stub, Math.abs(ex - a) * 2 / 3);
+        const b = ex - way * end, reach = (b - a) / 2;
         steps.push(["H", a], ["C", a + reach, sy, b - reach, ey, b, ey]);
       }
       steps.push(["H", ex]);
+      if (end < head) route.marker = null;
     } else if (route.kind === "dip") {
       // Down from the one foot, a shallow dip at its level, and straight up into the other foot.
       const [[sx, sy], [ex, ey]] = route.ports, reach = route.depth / 0.75;
@@ -7949,13 +7986,21 @@ function workmapRoutes(list, layout, geo) {
       // Inside one tray: out of the start's right side, round the tray's right edge, straight into the
       // end's; the reach past the end (the straight end's 12 px, more above 100 %) and the bulge scale
       // with the zoom, and both give way, the bulge first and the reach no shorter than the arrowhead,
-      // before the edge gets near the next entry (the room right of a tray keeps them from it).
+      // before the edge gets near the next entry (the room right of a tray keeps them from it). Below
+      // 50 % that room may not hold an edge into the card with the arrowhead's reach and the least
+      // bulge: then every edge of the tray takes the reach the room leaves, the same past its end for
+      // each (an end on a pill lies inside the card's), and the least bulge, so they nest as they do
+      // above, and goes without its arrowhead.
       const from = geo.card(route.edge.start), to = geo.card(route.edge.end), box = geo.group(route.start);
       const sy = (from.t + from.b) / 2, ey = (to.t + to.b) / 2, next = geo.next ? geo.next(route.start) : null;
       const limit = next === null || next === undefined ? Infinity : next - Math.max(3, 4 * scale);
       let out = Math.max(to.r + 1 + stub * Math.max(1, scale), from.r + 2 * scale, box.r + 2 * scale);
       let bulge = WM_GEOM.trayOut * scale;
-      if (out + 0.75 * bulge > limit) {
+      if (box.r + 1 + head + 0.75 * 2 * scale > limit) {
+        out = limit - 0.75 * 2 * scale - (box.r - to.r);
+        bulge = 2 * scale;
+        route.marker = null;
+      } else if (out + 0.75 * bulge > limit) {
         out = Math.max(to.r + 1 + head, Math.min(out, limit - 0.75 * 2 * scale));
         bulge = Math.max(2 * scale, Math.min(bulge, (limit - out) / 0.75));
       }
@@ -8568,7 +8613,7 @@ function applyWorkmap(data) {
   renderWorkmap();
   // Refit on a new map and on a change of nodes or edges; a status change repaints in place and refits
   // only when the repaint left a fitted map larger than its canvas, as a card's second state row does,
-  // so the goal never slips under the fold while Fit still reads pressed.
+  // so the goal never slips under the fold of a map that refits by itself.
   scheduleWorkmapEdges(relaid || !before || workmapOutgrown());
   if (wm.changed.size) setTimeout(clearWorkmapChanged, 3000);
 }
@@ -8789,11 +8834,13 @@ function renderWorkmapGraph(view) {
     }
   });
   // Every card's size is watched, as the canvas's is: a card that grows or shrinks between repaints
-  // has its edges drawn again, and refits a fitted map it made too large.
+  // has its edges drawn again, and refits a fitted map it made too large. So is each band of the world,
+  // for the links to other maps that will fill it.
   if (wmResized) {
     wmResized.disconnect();
     wmResized.observe($("wm-canvas"));
     for (const card of wm.cards.values()) wmResized.observe(card);
+    for (const band of [$("wm-ext-in"), $("wm-ext-out")]) wmResized.observe(band);
   }
 }
 
@@ -9007,7 +9054,7 @@ function drawWorkmapEdges() {
     next: (id) => { const after = groupOf(id).nextElementSibling; return after ? box(after).l : null; } };
   const edges = workmapEdgeList(wm.view).filter((edge) => edge.starts.every((id) => cards.has(id)) && cards.has(edge.end));
   for (const route of workmapRoutes(edges, wm.view.layout, geo)) {
-    draw(route.edge.type, route.d, [...route.edge.starts, route.edge.end], route.edge.marker, route.edge.path ? "is-path" : "");
+    draw(route.edge.type, route.d, [...route.edge.starts, route.edge.end], route.marker, route.edge.path ? "is-path" : "");
   }
   highlightWorkmap();
   updateWorkmapMore();
@@ -9037,16 +9084,28 @@ for (const type of ["pointerleave", "focusout"]) {
 
 // --- zoom, fit, present and pan: a data attribute picks one of the stylesheet's steps ---------------
 
+// Below WM_ZOOM.overview the cards show the overview (section 6b of the stylesheet).
 function setWorkmapZoom(value) {
   wm.zoom = Math.min(WM_ZOOM.max, Math.max(WM_ZOOM.min, Math.round(value / WM_ZOOM.step) * WM_ZOOM.step));
-  $("wm-stage").dataset.zoom = String(wm.zoom);
+  const stage = $("wm-stage");
+  stage.dataset.zoom = String(wm.zoom);
+  if (wm.zoom < WM_ZOOM.overview) stage.dataset.lod = "overview"; else delete stage.dataset.lod;
   $("wm-zoom").textContent = `${wm.zoom}%`;
-  $("wm-fit").setAttribute("aria-pressed", String(wm.autoFit));
+  renderWorkmapWhole();
 }
 
+// Whole map reads pressed while the view fits the whole map by itself. The bands for the links to other
+// maps show only then, and only once they hold something: none are drawn yet, so they stay hidden.
+function renderWorkmapWhole() {
+  const on = wm.whole && wm.autoFit;
+  $("wm-whole").setAttribute("aria-pressed", String(on));
+  for (const band of [$("wm-ext-in"), $("wm-ext-out")]) band.hidden = !(on && band.children.length > 0);
+}
+
+// The world, the layers with the bands around them, fits the canvas.
 function workmapFits() {
-  const canvas = $("wm-canvas"), layers = $("wm-layers");
-  return !(layers.offsetWidth > canvas.clientWidth - WM_ZOOM.padX + 1 || layers.offsetHeight > canvas.clientHeight - WM_ZOOM.padY + 1);
+  const canvas = $("wm-canvas"), world = $("wm-world");
+  return !(world.offsetWidth > canvas.clientWidth - WM_ZOOM.padX + 1 || world.offsetHeight > canvas.clientHeight - WM_ZOOM.padY + 1);
 }
 
 // The map outgrew an automatic fit while nothing rescaled it: a card took a second state row, or the
@@ -9055,7 +9114,7 @@ function workmapOutgrown() {
   return Boolean(wm.shown && wm.view && wm.autoFit && $("wm-body").dataset.panel !== "open" && !workmapFits());
 }
 
-// The floor of an automatic fit: WM_ZOOM.min after Fit, which shows the whole map however small; in
+// The floor of an automatic fit: WM_ZOOM.min in Whole map, which shows the whole map however small; in
 // Present the readable zoom, so a larger map, a status row or the browser's bars leave the words their
 // size and "N more below" says what the canvas cannot show. A projector shows the whole viewport, so
 // the readable zoom scales with the viewport's width; it is never under WM_ZOOM.auto, which a smaller
@@ -9067,50 +9126,81 @@ function workmapFitFloor() {
   return Math.min(WM_ZOOM.max, Math.max(WM_ZOOM.auto, readable));
 }
 
-// Fit: the largest step at which the whole map shows, down to the floor (workmapFitFloor), with the gaps
-// within the height budget (the stage's data-tight); then the gaps the edges want where the map's height
-// still fits the canvas with them at that step (they leave its width as it is), so a map with room to
-// spare bends its edges at their ease and one that runs past the canvas's foot even with the budget's
-// gaps keeps them. "N more below" says what a fit at the floor still leaves out.
+// A fit: the largest step at which the whole world shows, down to the floor (workmapFitFloor), with the
+// gaps within the height budget (the stage's data-tight); then the gaps the edges want where the map's
+// height still fits the canvas with them at that step (they leave its width as it is), so a map with room
+// to spare bends its edges at their ease and one that runs past the canvas's foot even with the budget's
+// gaps keeps them. "N more below" says what a fit at the floor still leaves out. The width scales exactly
+// with the zoom (offsets and widths are px at 100 % times it, and a lane is 0 px wide), so the estimate
+// lands a wide map, whose width decides, on its step at once.
 function fitWorkmap() {
-  const canvas = $("wm-canvas"), layers = $("wm-layers"), stage = $("wm-stage");
-  if (wmNarrow() || !canvas.clientWidth || !layers.offsetWidth) return;
+  const canvas = $("wm-canvas"), world = $("wm-world"), stage = $("wm-stage");
+  if (wmNarrow() || !canvas.clientWidth || !world.offsetWidth) return;
   stage.dataset.tight = "";
   const scale = wm.zoom / 100, floor = workmapFitFloor();
-  const room = Math.min((canvas.clientWidth - WM_ZOOM.padX) / (layers.offsetWidth / scale),
-                        (canvas.clientHeight - WM_ZOOM.padY) / (layers.offsetHeight / scale));
+  const room = Math.min((canvas.clientWidth - WM_ZOOM.padX) / (world.offsetWidth / scale),
+                        (canvas.clientHeight - WM_ZOOM.padY) / (world.offsetHeight / scale));
   setWorkmapZoom(Math.max(floor, Math.min(WM_ZOOM.max, Math.floor(room * 100 / WM_ZOOM.step) * WM_ZOOM.step)));
-  // Borders, minimum sizes and the gaps' straight ends do not scale with the zoom, so the estimate can be
-  // steps off either way: step down while the graph overflows, else up while the next step still fits.
+  // Borders, minimum sizes, the gaps' straight ends and the overview's discs do not scale with the zoom, so
+  // the estimate can be steps off either way: step down while the graph overflows, else up while the next
+  // step still fits.
   const steps = (WM_ZOOM.max - WM_ZOOM.min) / WM_ZOOM.step;
   for (let tries = 0; tries < steps && wm.zoom > floor && !workmapFits(); tries++) setWorkmapZoom(wm.zoom - WM_ZOOM.step);
   for (let tries = 0; tries < steps && wm.zoom < WM_ZOOM.max && workmapFits(); tries++) {
     setWorkmapZoom(wm.zoom + WM_ZOOM.step);
     if (!workmapFits()) { setWorkmapZoom(wm.zoom - WM_ZOOM.step); break; }
   }
-  const tall = () => layers.offsetHeight > canvas.clientHeight - WM_ZOOM.padY + 1;
+  const tall = () => world.offsetHeight > canvas.clientHeight - WM_ZOOM.padY + 1;
   if (tall()) return;
   delete stage.dataset.tight;
   if (tall()) stage.dataset.tight = "";
 }
 
-// Zoom keeps the middle of the canvas where it was, so the part under discussion stays in view.
+// The card whose middle lies nearest the middle of the canvas, and where that middle is on the screen.
+function workmapAnchor() {
+  const canvas = $("wm-canvas");
+  if (typeof canvas.getBoundingClientRect !== "function") return null;
+  const frame = canvas.getBoundingClientRect(), x = frame.left + canvas.clientWidth / 2, y = frame.top + canvas.clientHeight / 2;
+  let best = null;
+  for (const card of wm.cards.values()) {
+    if (typeof card.getBoundingClientRect !== "function") continue;
+    const box = card.getBoundingClientRect(), at = [box.left + box.width / 2, box.top + box.height / 2];
+    const far = Math.hypot(at[0] - x, at[1] - y);
+    if (box.width && (!best || far < best.far)) best = { card, at, far };
+  }
+  return best;
+}
+
+// Zoom keeps the card nearest the middle of the canvas where it was on the screen, so the part under
+// discussion stays in view; the middle itself would drift, since the gaps' straight ends, minimum sizes
+// and the overview's discs do not scale. Out past WM_ZOOM.overview it goes only as far as the whole map
+// needs: a step at a time while the map does not fit, never past the step at which it does and never
+// under WM_ZOOM.min, so a map that fits at the overview's threshold stops there.
 function zoomWorkmap(steps) {
-  const canvas = $("wm-canvas"), before = wm.zoom;
-  const middle = [canvas.scrollLeft + canvas.clientWidth / 2, canvas.scrollTop + canvas.clientHeight / 2];
+  const canvas = $("wm-canvas"), anchor = workmapAnchor(), target = wm.zoom + steps * WM_ZOOM.step;
   wm.autoFit = false;
-  setWorkmapZoom(wm.zoom + steps * WM_ZOOM.step);
-  const ratio = wm.zoom / before;
-  if (Number.isFinite(ratio) && canvas.clientWidth) {
-    canvas.scrollLeft = middle[0] * ratio - canvas.clientWidth / 2;
-    canvas.scrollTop = middle[1] * ratio - canvas.clientHeight / 2;
+  if (steps < 0 && target < WM_ZOOM.overview) {
+    setWorkmapZoom(Math.min(wm.zoom, WM_ZOOM.overview));
+    while (wm.zoom > Math.max(target, WM_ZOOM.min) && !workmapFits()) setWorkmapZoom(wm.zoom - WM_ZOOM.step);
+  } else setWorkmapZoom(target);
+  if (anchor) {
+    const box = anchor.card.getBoundingClientRect();
+    canvas.scrollLeft += box.left + box.width / 2 - anchor.at[0];
+    canvas.scrollTop += box.top + box.height / 2 - anchor.at[1];
   }
   scheduleWorkmapEdges();
 }
 
 $("wm-zoom-out").addEventListener("click", () => zoomWorkmap(-2));
 $("wm-zoom-in").addEventListener("click", () => zoomWorkmap(2));
-$("wm-fit").addEventListener("click", () => { wm.autoFit = true; wm.whole = true; scheduleWorkmapEdges(true); });
+// Whole map fits the whole map, down to WM_ZOOM.min; pressed again it leaves for the automatic fit, as
+// opening another map and Present do.
+$("wm-whole").addEventListener("click", () => {
+  wm.whole = !(wm.whole && wm.autoFit);
+  wm.autoFit = true;
+  renderWorkmapWhole();
+  scheduleWorkmapEdges(true);
+});
 // The canvas resizes with the window, the panel and Present, and a card when its state row takes a line
 // or gives one back; the summary keeps its height. Any of these draws the edges again from the new
 // boxes, and rescales the graph only when the map stopped fitting with the panel closed: opening the
