@@ -104,8 +104,10 @@ decision, the code makes it.
 
 An unattended cloud session cannot start the runner. It applies the rules above by
 hand to what it reads over REST, every list with `--paginate`, and executes the
-actions itself, both [on a work map](autodev-map.md) and in thread mode. These
-points differ:
+actions itself, both [on a work map](autodev-map.md) and in thread mode. A map run
+reads only the fields that
+[its trust rules](autodev-map.md#what-the-coordinator-trusts) allow. These points
+differ:
 
 - **The stack** takes the place of rule 5: at most five open self-development
   pull requests, the lowest into `dev` and every other into the branch of the one
