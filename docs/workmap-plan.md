@@ -835,9 +835,11 @@ panel carry what they would show.
 **Footer link.** While a thread works on an open map, each answer's footer ends with
 ` · [Work map](<url>#workmap/<task id>)`, where `<url>` is the footer's own Agents-Core link,
 the bare UI link the persona footer carries under the daemon; a footer without that link (a
-stdio server, which has no page) gets nothing. `<task id>` is the task id of the thread's own map, the one the thread wrote for its own work,
-else of the map it changed last. A thread that keeps a map of its own work calls it
-`thread-<first 8 characters of the session id>` by convention; nothing checks the name. The rule lives in the description of `workmap_view`, so no tool answer carries a URL.
+stdio server, which has no page) gets nothing. `<task id>` is the task id of the thread's own
+map, the one the thread wrote for its own work, else of the map it changed last. A thread that
+keeps a map of its own work calls it `thread-<first 8 characters of the session id>` by
+convention; nothing checks the name. The rule lives in the description of `workmap_view`, so no
+tool answer carries a URL.
 
 Until #1132 the link was a bare `#workmap` for every map, which opens the open map changed last.
 That saved the task id in each footer, and with several threads at work it opened another
@@ -847,7 +849,7 @@ answer about a map and linked it in the footer:
 
 | Model-side cost | First version | Bare `#workmap` | Now |
 |---|---|---|---|
-| The rule in the tool descriptions (`workmap_update`, `workmap_view`) | +435 characters | +175 characters | +329 characters |
+| The rule in the tool descriptions (`workmap_update`, `workmap_view`) | +435 characters | +175 characters | +368 characters |
 | Each `workmap_update` or `workmap_view` answer about a map | +111 characters | 0 | 0 |
 | Each answer's footer | +111 characters | +47 characters | +63 characters for `thread-` and 8 characters |
 
@@ -900,9 +902,9 @@ to keep to the rule.
   from the parent's context, where every later request pays for them again, to its own.
 - **Titles and the footer's link.** Measured on 2026-12-26 as Python 3.11 serves the tools:
   `set_title` adds 29 characters to the description of `workmap_update`, 1,945 of the 2,048 at
-  which Claude Code cuts one, and 223 to its `ops` argument. The description of `workmap_view`
-  grows by 170 to 1,767: 153 for the longer footer rule and 17 for the title in the list. That
-  is 422 characters in all, for a session that loads both tools.
+  which Claude Code cuts one, and 290 to its `ops` argument. The description of `workmap_view`
+  grows by 210 to 1,807: 193 for the longer footer rule and 17 for the title in the list. That
+  is 529 characters in all, for a session that loads both tools.
 
 ## Evaluation
 
