@@ -1,6 +1,6 @@
 # Work map: a parent's top-down view of verified delegated work
 
-**Status:** proposal of 2026-11-25, implemented in one pull request: the store, the views, the tools `workmap_update`, `workmap_view` and `workmap_submit` (see [MCP tools](mcp-tools.md)), the binding of a package to a node, the worker's own submission, verifier verdicts, the [`orchestrate` flow](../flows/orchestrate.md) and the measurement script `evals/scripts/workmap_context.py`. The design below states the behaviour as built; the [Work-map binding](subagent-contract.md#work-map-binding) section of the subagent contract is its reference. Its one load-bearing assumption, that a worker can reach the server's tools itself, was checked in Claude Code on that date ([spike](#spike-of-2026-11-25)); Codex and Cursor workers are unchecked. Builds on
+**Status:** proposal of 2026-11-25, implemented in one pull request: the store, the views, the tools `workmap_update`, `workmap_view` and `workmap_submit` (see [MCP tools](mcp-tools.md)), the binding of a package to a node, the worker's own submission, verifier verdicts, the [`orchestrate` flow](../flows/orchestrate.md) and the measurement script `evals/scripts/workmap_context.py`. The design below states the behaviour as built; the [Work-map binding](subagent-contract.md#work-map-binding) section of the subagent contract is its reference. Its one load-bearing assumption, that a worker can reach the server's tools itself, was checked in Claude Code on that date ([spike](#spike-of-2026-11-25)); Codex and Cursor workers are unchecked. The evidence sample of `workmap_view` (`detail="evidence"`) came later, with #999. Builds on
 the [task-scoped subagent contract](subagent-contract.md), [shared artifacts](shared-artifacts.md)
 and [validated claims](validated-claims.md).
 
@@ -236,6 +236,28 @@ never the raw event log.
   all of them.
 - With `node` and `detail="result"`: the stored result itself. This is the explicit escape
   hatch, the one call that brings a stage's work into the parent's context.
+- With `node` and `detail="evidence"`: a fixed sample of the stored result's evidence for
+  the parent's spot check (#999), never the whole result. Up to ten items, each
+  `{id, reference, description, cited_by, cited_by_total}`, `cited_by` holding the first
+  three conclusions, findings or checks that cite it (an empty list when nothing does;
+  a finding's text holds its explanation and its fix line, whose citations its ids
+  include: each long part keeps at least half of the room the label and the fix-line
+  mark leave (the explanation's half rounded down), what a short one does not need goes
+  to the other, and a finding longer than the 400 characters is
+  cut, so the parent reads it in the result before counting the item); references
+  are cut to 500 characters with their spacing kept, since the parent opens them as
+  written, and descriptions and citing texts, whitespace folded, to 300 and 400. The
+  items are the evidence ids ordered by the SHA-256 of `<result_sha256>:<id>`, the first
+  ten, so the same result always gives the same sample and the parent cannot pick the easy
+  ones; the worker writes the text that hash is taken of, so the order guards against the
+  parent's choice, not against a worker that shapes its own text. The answer adds
+  `result_type` (which the map does not keep; null for a text without its payload section,
+  such as a review that found nothing, which every type would parse), `result_sha256` and
+  `evidence_total`; a result without evidence answers an empty `sample` with a `note`,
+  which for a research, review or null type says that it cannot pass the check, a node
+  without a result `no_result`, and a stored text the worker-result parser no longer reads
+  whole `unreadable_result`. The sample is read from the stored text alone, so
+  it outlives the prepared contract, and nothing is stored.
 
 **`get_subagent_context`** gains two optional arguments, both requiring `task_id` to name
 the map, and a bound package uses `result_format` text.
@@ -395,11 +417,29 @@ description of `validate_subagent_result` states the exception for bound package
 6. Accept the `validated`, `verified` or already `accepted` nodes that meet the task's
    need (a `critical` node still needs V3 or the user's V4); record a fact
    that outlives the task with `claim_record`, citing the node's `contract_revision` and
-   `result_sha256`.
-7. Report to the user from the view, and close the map.
+   `result_sha256`. As soon as a `load_bearing` or `critical` node is `validated` below
+   V3 (a `load_bearing` one settles at V2 without acceptance) and its `detail="evidence"`
+   answer names a research, review or null result type, and before launching a stage it
+   readies, reporting it or accepting it, open the references of its sample, as data and
+   only inside the repository or on a host the task allows, and report `k of n held` with
+   the one-sided 95% upper bound on the miss rate, which a sample holding every evidence
+   item does not need; any miss, a result without evidence and an unreadable result lead
+   to a new attempt or a verifier, a sample less than half checkable to a verifier, and a
+   stage that depends on the node waits until a new attempt passes the check, a verifier
+   makes the node `verified` or the user accepts it (V4). The map keeps no trace of the
+   check, so a parent that resumes the task, or no longer holds a check's report, repeats
+   it before launching a stage that depends on the node, an `accepted` one below V3
+   included, which takes no verdict and so goes to a new attempt after a miss or an
+   unsettled check; a view read with `since`, or one that leaves lines out
+   (`… N more nodes`), is read again without `since`, with a larger budget or node by
+   node, until each such dependency is found. The same result gives the same sample, and
+   a result type other than research, review or null has no check to repeat.
+7. Once every stage and verifier is settled or set aside and every spot check of step 6
+   is answered, report to the user from the view, and close the map; when a blocker
+   needs the user, report it and keep the map open.
 
-By default the parent does not read results or evidence; `detail="result"` is a decision
-it states.
+By default the parent does not read results; `detail="result"` is a decision it states,
+and `detail="evidence"` reads only the spot-check sample of step 6.
 
 ### Failure classes
 
@@ -756,7 +796,8 @@ this version returns.
 - **Tool list.** Every tool's description is loaded into every session. Reviewers
   measured the two existing worker tools at about 11,300 of 43,500 characters of that list
   (#329). The two new descriptions are held to about 1,500 characters each and measured
-  with the context-size audit before merging.
+  with the context-size audit before merging; `detail="evidence"` (#999) took
+  `workmap_view`'s to about 1,800, the field list and the order staying in this document.
 - **Views.** A full view is up to 3,000 characters; reading it after every hand-back
   would cost what the results did. `since` keeps a routine re-read to the changed nodes.
 - **Workers.** A worker now makes at least one more tool call. Its correction rounds move
