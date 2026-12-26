@@ -41,7 +41,7 @@ from src import component_toggles
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import Context
 from mcp.types import TextContent, ToolAnnotations
-from typing import Annotated, Optional, List
+from typing import Annotated, Any, Optional, List
 from pydantic import Field, ValidationError, WithJsonSchema
 
 # Setup logging
@@ -66,6 +66,7 @@ from src.utils.prompt_loader import load_agent_prompt, get_agent_metadata
 from src.utils.debug_logger import debug_log
 from src.utils import debug_logger
 from src.memory.describer import RepoDescriber, describable_project
+from src.memory import entry_actuality
 from src.memory import fallback
 from src.memory import record as turn_record
 from src.memory.history import (ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected, RangeError,
@@ -2011,6 +2012,7 @@ async def log_interaction(
         "false keeps this turn out of the journal: nothing is written, and a Stop hook that "
         "logs turns leaves it alone. With false pass placeholders, not the turn's text, as query "
         "and response_content: a server older than this parameter ignores it and writes them."))] = True,
+    actuality: Annotated[Any, WithJsonSchema({"type": "object", "description": entry_actuality.describe()})] = None,
 ) -> str:
     """End-of-turn logger: log the composed final answer, footer included, as
     response_content, then deliver it. query: the current user request verbatim. In
@@ -2049,6 +2051,18 @@ async def log_interaction(
             payload["record_errors"] = problems
             payload["record"] = {"status": "not_written"}
             return json.dumps(payload, ensure_ascii=False)
+    stored_actuality = None
+    if actuality is not None:
+        # Strict for the record's reason: the same text logged again is a duplicate, so an entry
+        # written without its dates or its `supersedes` could not get them later (#876).
+        stored_actuality, problems = entry_actuality.validate(actuality)
+        if problems:
+            payload = json.loads(error_response(ValueError("invalid_actuality"), request_id, instruction=(
+                "Nothing was logged. Correct actuality as actuality_errors says, or omit it, and call "
+                "log_interaction once more with the same other arguments.")))
+            payload["actuality_errors"] = problems
+            payload["actuality"] = {"status": "not_written"}
+            return json.dumps(payload, ensure_ascii=False)
     # Include all caller-controlled content, not the generated correlation id,
     # server timestamp or transport label. Ownership is never a tool argument.
     fingerprinted = {
@@ -2061,6 +2075,9 @@ async def log_interaction(
     if stored_record is not None:
         # Only when present, so a keyed receipt written before #584 keeps its hash.
         fingerprinted["record"] = stored_record
+    if stored_actuality:
+        # Only when it holds something, for the same reason (#876).
+        fingerprinted[entry_actuality.KEY] = stored_actuality
     payload_fingerprint = None if idempotency_key is None else hashlib.sha256(json.dumps(
         fingerprinted, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     if not request_id:
@@ -2084,6 +2101,7 @@ async def log_interaction(
         "persona_status": logged.status,
         "persona_action": persona_action,
         "record": stored_record is not None,
+        "actuality": bool(stored_actuality),
         "warnings": warnings,
     })
     client, unresolved = None, None
@@ -2187,6 +2205,9 @@ async def log_interaction(
             if stored_record is not None:
                 # Its own key, never merged: the server's keys beside it are trusted on read.
                 metadata[turn_record.RECORD_KEY] = stored_record
+            if stored_actuality:
+                # Its own key as well: what the entry says of itself, never the server's word.
+                metadata[entry_actuality.KEY] = stored_actuality
             result = writer.append_entry(
                 eff_intent, eff_action, eff_outcome, files, tags,
                 metadata, dedupe_action=dedupe_action,
@@ -2230,18 +2251,23 @@ async def log_interaction(
         **attribution,
     }
     instructions = []
+    written = history_result.get("status")
+    # An uncertain write is uncertain for what it carries too; a keyed retry settles both.
+    carried = ("written" if written == "recorded" else "duplicate" if written == "duplicate"
+               else "unknown" if history_result.get("state") == "unknown" else "not_written")
     if stored_record is not None:
-        written = history_result.get("status")
-        payload["record"] = {
-            # An uncertain write is uncertain for its record too; a keyed retry settles both.
-            "status": ("written" if written == "recorded" else "duplicate" if written == "duplicate"
-                       else "unknown" if history_result.get("state") == "unknown" else "not_written"),
-            "bytes": turn_record.size(stored_record),
-        }
+        payload["record"] = {"status": carried, "bytes": turn_record.size(stored_record)}
         if written == "duplicate":
             instructions.append(
                 "This text was already logged, so this call's record was not stored: the earlier entry "
                 "keeps its own record, if it has one. Do not retry to attach it.")
+    if stored_actuality:
+        payload[entry_actuality.KEY] = {"status": carried}
+        if written == "duplicate":
+            instructions.append(
+                "This text was already logged, so this call's actuality was not stored: the earlier entry "
+                "keeps its own, if it has one. An entry that replaces another is a new answer, not the "
+                "same text again.")
     if unresolved is not None:
         instructions.append(_fallback_instruction(unresolved))
     if warnings and history_result.get("status") != "error":
@@ -2475,29 +2501,30 @@ async def read_history(
     """Read recent history entries, search them, or read one entry whole.
 
     - Without ``query``: up to ``limit`` newest entries, archives included.
-    - With ``query``: the semantically nearest entries with cosine distance; the index is built on first
-      use and rebuilt when history.md or the embedding setup changes.
-    - ``since`` and ``until`` (ISO8601 prefixes, UTC) keep the entries between them in both modes (``range``
-      repeats them); a semantic search counts those it left out in ``range_excluded``.
+    - With ``query``: the semantically nearest entries by cosine distance; the index builds on first use
+      and rebuilds when history.md or the embedding setup changes.
+    - ``since`` and ``until`` (ISO8601 prefixes, UTC) keep the entries between them (``range`` repeats
+      them); a search counts those left out in ``range_excluded``.
     - ``tag`` keeps entries with exactly that tag, ``#`` optional.
-    - ``offset`` skips that many of the newest (or nearest) entries first.
-    - With ``entry_id``: that entry with its full text, also an archived one; the other arguments are ignored.
+    - ``offset`` skips that many newest (or nearest) entries first.
+    - With ``entry_id``: that entry in full, archived ones too; the other arguments are ignored.
 
-    A listing stays under Claude Code's 50,000-character limit: outcome up to 600 characters,
+    A listing stays under 50,000 characters: outcome up to 600 characters,
     intent and action up to 300, files and tags up to 20 items, and ``truncated`` gives a shortened entry's
-    full lengths. If that is still too long, previews shrink and the last entries are left out
+    full lengths. Beyond that, previews shrink and the last entries are left out
     (``omitted``; ``instruction`` says how to read them).
 
     With user library sync, entries the user's machines shared for this repository are merged in, one
     per entry hash; ``machine`` keeps one machine label's entries, or ``local`` this checkout's own.
-    Without a project, it reads the installation's fallback journal (#292): entries kept for the same
-    claimed directory, ``query`` as a text match.
+    Without a project it reads the fallback journal (#292): the same claimed directory's entries, ``query``
+    as a text match.
 
     Returns JSON: {entries, total, mode (recency, semantic or entry), now (server clock, UTC), omitted?,
-    instruction?, range?, range_excluded?, workspace, workspace_note? (a workspace argument outside the registered
-    root was ignored), pid, history_last_error?}. An entry: {id, timestamp, intent, action, outcome, tags,
+    instruction?, range?, range_excluded?, workspace, workspace_note? (a workspace outside the registered
+    root, ignored), pid, history_last_error?}. An entry: {id, timestamp, intent, action, outcome, tags,
     machine (null: this checkout's own), as_of (its time), as_of_source, age_days (at now)}, plus
-    distance in a search and files and metadata otherwise; metadata.record is a turn's record (#584), whole.
+    distance, copies? (a turn's folded answers), copies_total? and superseded_by? (its replacements) in a
+    search, and files and metadata otherwise; metadata.record is a turn's record (#584), whole.
     """
     client, unresolved = None, None
     now, stamp = _server_clock()
@@ -2587,12 +2614,19 @@ async def read_history(
                                    **stamp, **workspace_report}, ensure_ascii=False)
 
             def search():
+                # The whole index is ranked, then arranged (#876): a copy of a turn or a replacement
+                # can rank anywhere below the page asked for. The range bounds the ranking itself.
                 counts: dict = {}  # range_excluded, when a bound left entries out
                 with _history_stores.acquire(client) as store:
-                    results = store.search(query, limit=offset + limit, machine=machine, tag=tag,
+                    results = store.search(query, limit=entry_actuality.WHOLE_INDEX, machine=machine, tag=tag,
                                            since=since, until=until, counts=counts)
+                if results:  # nothing ranked, nothing to arrange: the journal is not read for it
+                    # The journal is read after the index: a row's metadata counts only in the revision it shows.
+                    entries, unmatched = entry_actuality.evidence(results, reader.search_entries())
+                    results = entry_actuality.arrange(results, entry_actuality.replacements(entries),
+                                                      turns=entry_actuality.turn_keys(entries), apart=unmatched)
                 unsearched = counts.pop("unsearched_before", None)
-                answer = page("semantic", results[offset:], **counts)
+                answer = page("semantic", results[offset:offset + limit], **counts)
                 if unsearched is not None:
                     answer["instruction"] = " ".join(filter(None, (answer.get("instruction"),
                                                                    _unsearched_note(unsearched))))
@@ -2637,9 +2671,9 @@ async def read_shared_memory(
 ) -> str:
     """Read what the AI clients keep in their native memory on this machine, with each fact's source.
 
-    Claude Code's memory files and Codex's memories (when its memories feature is on) are read, never written;
-    a file with a detected credential or key material, a non-text or an oversized file is skipped and only
-    counted in ``skipped``. Detection is by pattern: a credential in an unusual form can pass. A fact is one
+    Claude Code's memory files and Codex's memories (when that feature is on) are read, never written; a
+    file with a detected credential or key material, a non-text or an oversized file is skipped and counted
+    in ``skipped``. Detection is by pattern: a credential in an unusual form can pass. A fact is one
     distinct file content: the same text in two places is one fact with two ``sources`` ({client, store,
     project, file, path}).
 
@@ -2648,18 +2682,18 @@ async def read_shared_memory(
       semantic index builds in the background on first use and after changes; ``index`` reports {state,
       covered, total} and until it is ready the search is partly or wholly lexical (``mode``: lexical or
       hybrid). ``similar`` lists facts of another client or project that say much the same.
-    - With ``fact_id``: that fact with as much of its text as fits the limit; its source file holds the rest.
+    - With ``fact_id``: that fact with as much text as fits; its source file holds the rest.
 
     ``scope`` decides which projects' facts show: ``project`` keeps the registered workspace's project (and,
     for a git worktree, its main checkout's) plus user-level facts; without a resolved project only the
-    user-level ones. ``client`` and ``memory_type`` narrow further.
+    user-level ones. ``client`` and ``memory_type`` narrow.
 
     Returns JSON: {mode (recency, lexical, hybrid or fact), total, facts, now (server clock, UTC), omitted?,
     instruction?, scope, skipped?, index?, note?, workspace?, workspace_note? (a ``workspace`` argument outside
-    the registered root was ignored)}. A fact: {id, name, description, type, modified, scope, sources, as_of
-    (``modified``, else its oldest copy's time), as_of_source, age_days (age at now), text, truncated?, score?, match?,
-    similar?}. A listing stays under Claude Code's 50,000-character limit: previews shrink, then the last
-    facts are left out.
+    the registered root, ignored)}. A fact: {id, name, description, type, modified, scope, sources, as_of
+    (``modified``, else its oldest copy's), as_of_source, age_days (at now), text, truncated?, score?,
+    match?, similar?, actuality?, superseded_by? (its replacements)}. A listing stays under 50,000 characters:
+    previews shrink, then the last facts are left out.
     """
     now, stamp = _server_clock()
     try:

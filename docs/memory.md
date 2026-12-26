@@ -760,3 +760,100 @@ version before `journal=false` is relied on: a server started before the update 
 code until it restarts, ignores that argument and writes the turn, which the hook then reports.
 Remove both entries to return to model-side logging: the next prompt carries no notice, and the
 model logs that turn itself.
+
+## Actuality
+
+A journal entry can say how current its answer is (#876). `log_interaction(actuality=...)` takes
+one closed map and stores it under `metadata.actuality` in the entry's `**Meta:**` line, beside
+the [turn record](turn-records.md) and never among the server's own keys:
+
+| Field | Meaning | Value |
+|---|---|---|
+| `observed_at` | When the answer's content was observed to hold | A date or a time |
+| `source_date` | The date of the source the answer rests on | A date or a time |
+| `valid_until` | After when the content no longer holds | A date or a time |
+| `review_by` | When it should be checked again | A date or a time |
+| `supersedes` | The earlier entries this one replaces | Up to 16 entry ids, as `read_history` shows them |
+
+A date is `2026-12-07`, kept as written; a time carries its UTC offset and is stored in UTC, as
+`2026-12-07T13:24:14+00:00`. A map with an unknown key or a value outside its rule is refused
+before anything is written: `status: ERROR` with `message: invalid_actuality`, `actuality_errors`,
+which name the place and the rule and never the value, and `actuality: {status: not_written}`.
+The reason is the record's: the same text logged again is a duplicate, so an entry written
+without its map could not get it later. A map that says nothing (`{}`, an empty `supersedes`)
+stores nothing. A stored one answers `actuality: {status}` with `written`, `duplicate`, `unknown`
+or `not_written`, as a record does. A turn that a Stop hook logs carries no map: only the model's
+own call can pass one.
+
+**What stays as it was.** An entry's id hashes its intent, action and outcome, or its
+`idempotency_key`, never its metadata: the same text has the same id with and without the map.
+Under a key the map is part of the payload, so a retry with another map is a conflict unless it
+carries `revises=true`. A replacement is declared by the entry that replaces. The replaced entry,
+the archive it may have rotated into and every synced segment stay byte for byte as written, and
+readers derive the relation on each read. A declaration counts unless it names its own entry or
+one written later than the entry that declares it; of two entries logged in one second, the one
+with the higher id counts as the later.
+
+**What a read shows.** A recency or entry read returns `metadata` whole, `actuality` included. Its
+newest-first order puts a replacement logged in a later second above what it replaces. Entries of
+one second keep the order they were read in, which within one file is the order they were
+written: there a replacement logged in the same second as what it replaces stands below it. A
+semantic read ranks its whole index and then arranges the rows (`src/memory/entry_actuality.py`):
+
+- **Copies of one turn are one row.** Entries of one machine with the same intent, logged within
+  15 minutes of the first of them, are answers to one request: a turn a hook sent back, or one
+  that went on after a status. One row stays, at the best rank any of them had. The turn's newest
+  answer decides which: when an entry replaced it, that answer stays, so the row stands below
+  what replaced it; otherwise the closest copy that no entry replaces stays. The row lists the
+  others in `copies` (`[{id, timestamp}]`, newest first, at most ten, with `copies_total` when
+  there are more), so a later answer to the same request is one `read_history(entry_id=...)`
+  away. Entries that name different turns are never copies of each other, whatever their
+  intents, and three signals name one: a `session_id`, which keys every entry that carries one,
+  so entries of two sessions never fold; a `prompt_id`, which the Stop hook stores when the Stop
+  input carries one; and, for an entry the hook logged (`logged_by: stop_hook`) without a
+  `prompt_id`, the key digest of its write receipt (`_agents_write.key_digest`), since the hook
+  keeps one entry per turn under a key made of the session's id and the id of the row that
+  opened the turn. The key digest of the model's own `log_interaction` call is ignored: before
+  the one-entry-per-turn rule (#793) a turn a hook sent back was logged again under a fresh key,
+  so copies of one turn carry different keys, and no entry says on which side of that rule it
+  was written. The same short request logged twice within the 15 minutes by the model's own
+  calls, keyed or not, therefore folds, as do two entries of one session that carry neither a
+  `prompt_id` nor a hook's key: nothing in them tells two turns of "continue" apart. The 15
+  minutes are a default chosen without a measurement. To replace a folded turn, name its newest
+  answer in `supersedes`: the row's own id, or the first of its `copies` when that is later.
+  When other answers share that newest time, name them all: the turn counts as current while any
+  of its newest answers is, so one id is enough only when that time is unique.
+- **A replaced entry ranks below a listed entry that replaces it.** A replacement ranked below
+  a row it replaces, directly or through a chain, moves up to that row's rank, and the rows
+  tied to it by such chains move down within the ranks they hold between them, each row sorted
+  by one key: the best of its own rank and the ranks of the listed ones it replaces, then the
+  length of the longest chain of replacements leading from it up to a listed one that replaces
+  it, zero when none does, the shorter first, then its own rank. Rows that are in order stay,
+  and a row tied to no other row keeps its rank. The replaced row names its replacements in
+  `superseded_by` (ids, newest first, at most ten), also one that `tag`, `machine`, `since` or
+  `until` kept out of the rows, which then moves nothing unless a listed entry replaces it in
+  turn. An entry kept out speaks through its latest copy only, the one a read shows, so an
+  earlier copy of its id declares nothing. Nothing is hidden. Entries that replace one another in a circle, which dated entries cannot, keep their
+  ranks, and so do the rows they replace.
+
+After either rule the rows are no longer strictly ordered by `distance`. Pages (`offset`, `limit`)
+are cut from the arranged ranking, so a search ranks every indexed entry instead of one page.
+Measured on 2026-12-24 with 2 KB outcomes, a tenth of the entries copies and one in a hundred
+replaced, that took 2 ms for 500 entries, 8 ms for 2,000 and 147 ms for 20,000, beside the time
+the query's own embedding takes. Without library sync the index holds `history.md` alone, which
+rotates at 512 KB.
+
+The rows come from the index, and the metadata both rules read (sessions, prompt ids, keys,
+`supersedes`) from a second read of the journal, which can change in between: a rotation moves
+entries out of `history.md`, which beside a pending rotation is all that read covers without
+library sync, and a keyed revision replaces an entry under its id at a later time. Metadata
+counts for a row only in the revision the row shows, with its id and its time. A row whose
+revision that read does not find is a copy of no other row and replaces nothing, though entries
+that name it in `supersedes` still replace it.
+
+**Memory notes.** `read_shared_memory` accepts `observed_at`, `valid_until`, `review_by` and
+`supersedes` under a note's frontmatter `metadata`, and ranks a replaced note below its
+replacement in the same way ([shared memory](shared-memory.md#what-the-tool-does)).
+
+The `search` tool of #870 does not exist yet. When it does, `arrange` and `exchange` of
+`src/memory/entry_actuality.py` are the two functions it calls for these rules.
