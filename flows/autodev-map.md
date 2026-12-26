@@ -231,11 +231,12 @@ says.
 ## Selection
 
 1. **Pool.** Read the pool over REST, every page. Keep an issue only when the
-   owner applied its pool label: the latest `labeled` event of `autodev:ready`
-   or `autodev:next`, with no later `unlabeled`, has the owner's `actor.id`
-   (`OWNER_ID` in `src/schedules/gate.py`). Drop an issue with an open pull
-   request, and one that a merged `autodev` pull request already delivered. An
-   empty pool ends the run without a map and without a worker.
+   owner's account (`OWNER_ID` in `src/schedules/gate.py`) opened it, by its
+   `user.id`, and applied its pool label: the latest `labeled` event of
+   `autodev:ready` or `autodev:next`, with no later `unlabeled`, has that
+   `actor.id`. Drop an issue with an open pull request, and one that a merged
+   `autodev` pull request already delivered. An empty pool ends the run without a
+   map and without a worker.
 2. **Selection lease.** Acquire the lease `select`. While another run holds it,
    the decision is `wait`. Once it is yours, read GitHub again and apply the
    gate's conditions for `select` once more; when they no longer hold, release it
@@ -271,13 +272,14 @@ unless it is a `medium` with `security: false` that was declined with a reason. 
 **findings gate** is open for H when the last review or verification is validated,
 covered H and did not end the stage, and no finding blocks.
 
-The input files: `criteria.md` holds the issue's body and those comments of
+The input files: `criteria.md` holds what `criteria` (`src/schedules/candidates.py`)
+returns, the issue's body when the owner's account opened it and those comments of
 `criteria_refs` whose author is the owner
 ([autodev-implement](autodev-implement.md#1-branch-and-requirements), item 2);
 `range.diff` the diff of the range a review covers; and `open-findings.json`, for a
-review, the findings that block, each with its decision so far; for `impl`, those and
-the last review's `low` and `info` findings; for `risks`, the pre-mortem's risks and
-the `low` and `info` findings still to decide.
+review, the findings that block, each with its decision so far; for `impl`, those
+and the last review's `low` and `info` findings; for `risks`, the pre-mortem's risks
+and the `low` and `info` findings still to decide.
 
 Reviews are of the kinds in [code-review-pass](code-review-pass.md#inputs): the
 first, follow-ups, the last at k = `max`, and `verify`, `bots-K-review`,

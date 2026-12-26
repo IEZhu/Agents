@@ -836,14 +836,15 @@ AUTODEV_MAP_RULES = {
         "`planned` and run it again.",
     ],
     "Selection": [
-        "Keep an issue only when the owner applied its pool label: the latest `labeled` event of `autodev:ready` or "
-        "`autodev:next`, with no later `unlabeled`, has the owner's `actor.id`",
         "Drop an issue with an open pull request, and one that a merged `autodev` pull request already delivered.",
         "Once it is yours, read GitHub again and apply the gate's conditions for `select` once more; when they no "
         "longer hold, release it and `wait`.",
         "accepts it with the pool's issue numbers as `candidates`, as step 1 found them and not as `pool.json` holds "
         "them, which the worker could have changed.",
         "An issue or a score outside the pool is a failed attempt (T11).",
+        "Keep an issue only when the owner's account (`OWNER_ID` in `src/schedules/gate.py`) opened it, by its "
+        "`user.id`, and applied its pool label: the latest `labeled` event of `autodev:ready` or `autodev:next`, "
+        "with no later `unlabeled`, has that `actor.id`.",
     ],
     "Rounds before the pull request": [
         "Keys, levels and `security` marks come from the tools, never from a worker.",
@@ -853,6 +854,8 @@ AUTODEV_MAP_RULES = {
         "not end the stage, and no finding blocks.",
         "read this table from the top; the first row that matches decides.",
         "A stage's JSON counts once `validate_output` accepts it with the run's `issue` and `branch`.",
+        "`criteria.md` holds what `criteria` (`src/schedules/candidates.py`) returns, the issue's body when the "
+        "owner's account opened it and those comments of `criteria_refs` whose author is the owner",
     ],
     "Push gate": [
         "Push the checked SHA from the coordinator's clone to the repository's URL as `<sha>:refs/heads/<branch>`, "
@@ -909,6 +912,8 @@ AUTODEV_CLOUD_RULES = {
     "autodev-select": [
         "you have no Bash and make no GitHub call.",
         "`pool.json`, with the fields of the table above for every candidate",
+        "It kept only issues that the owner's account opened and labelled for the pool, and left out those a merged "
+        "pull request already delivered.",
     ],
     "autodev-implement": [
         "You start no review, no pre-mortem and no other worker, you never push, and you reach GitHub only to read.",
@@ -1128,8 +1133,9 @@ def test_autodev_map_and_gate_name_code_that_exists():
     text = _flat(_autodev_map() + FlowCatalog().load("autodev-gate").content.split("### In a cloud run", 1)[1])
     named = set(re.findall(r"`([A-Za-z_]+)` \(`(src/[a-z_/]+\.py)`\)", text))
     named |= set(re.findall(r"`([A-Za-z_]+)` in `(src/[a-z_/]+\.py)`", text))
-    assert {name for name, _ in named} == {"OWNER_ID", "STALE_CLAIM_COMMENT", "validate_output", "selection_body",
-                                           "state_body", "check_changes", "security_signal", "quota_key"}
+    assert {name for name, _ in named} == {
+        "OWNER_ID", "STALE_CLAIM_COMMENT", "validate_output", "criteria", "selection_body", "state_body",
+        "check_changes", "security_signal", "quota_key"}
     for name, path in named:
         tree = ast.parse((root / path).read_text(encoding="utf-8"))
         defined = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
