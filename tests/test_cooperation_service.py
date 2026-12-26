@@ -3729,11 +3729,11 @@ def test_a_renewal_is_no_act_of_the_model(h):
     assert _participant(h, holder)["last_seen"] == start
     with h.service.store.transaction(write=False) as db:
         stored = [json.loads(row[0]) for row in db.execute("SELECT body FROM participants")]
-        leases = db.execute("SELECT participant_id, holder, renewed_at, generation FROM participant_leases").fetchall()
+        leases = db.execute("SELECT participant_id, holder, generation FROM participant_leases").fetchall()
     # The lease stays out of the participant body, whose schema clients hold closed,
     # and the journal keeps the key's digest, never the key.
     assert all(set(body) <= set(Participant.model_fields) for body in stored)
-    assert [tuple(row) for row in leases] == [(holder["participant_id"], hashlib.sha256(PROCESS.encode()).hexdigest(), start + 100, 1)]
+    assert [tuple(row) for row in leases] == [(holder["participant_id"], hashlib.sha256(PROCESS.encode()).hexdigest(), 1)]
 
 
 # A process proves that its client runs, not that the model behind a participant still works:
@@ -3984,29 +3984,27 @@ def test_a_relaying_process_holds_the_leases_of_the_parent_and_its_child(h):
     assert h.service.renew_lease(OTHER_PROCESS)["renewed"] == 2
 
 
-def test_a_renewal_is_never_stored_as_a_work_units_window(h):
-    # A relayed acquire and a handoff keep the longer of two unit windows; the
-    # time a renewal gives is no unit's and must not be written down as one.
+def test_a_handed_unit_never_cuts_the_time_a_renewal_gave(h):
+    # A renewal moves the same window a unit does, and a shorter unit must not move it back: here
+    # the unit's own time is over at the handoff, and only the renewal keeps the new owner live.
+    short = {"trigger": "unit done", "max_interval_seconds": 60}
     with _through(h, PROCESS):
-        parent = h.register("parent")
-        child = _relayed_child(h, parent)
         old, new = h.register("old"), h.register("new")
-    start = h.now
-    h.now = start + LEASE_RENEW_SECONDS
-    assert h.service.renew_lease(PROCESS)["renewed"] == 4
-    relayed = h.apply(parent, {**_unit(), "checkpoint": {"trigger": "unit done", "max_interval_seconds": 60}}, **_relay(child))
-    assert relayed["status"] == "ok", relayed
-    claims = h.acquire(old, resource("handed.py"), checkpoint={"trigger": "unit done", "max_interval_seconds": 60})["claims"]
-    proposal = h.apply(old, h.proposal([old, new], owner=new, pattern="handoff", checkpoint={"trigger": "unit done", "max_interval_seconds": 60},
-                                       resources=[{**resource("handed.py"), "owner": new["participant_id"]}]))["agreement"]
-    h.ack(old, proposal)
-    assert h.checkpoint(old)["status"] == "ok"
-    assert h.ack(new, proposal, accepted_checkpoint="cp")["agreement"]["state"] == "committed"
-    assert h.apply(old, _handoff(old, new, claims))["status"] == "ok"
-    with h.service.store.transaction(write=False) as db:
-        windows = dict(db.execute("SELECT participant_id, checkpoint_due FROM participant_windows").fetchall())
-    # 60 seconds from each call, although the renewal just before gave 120.
-    assert windows[parent["participant_id"]] == windows[new["participant_id"]] == h.now + 60
+        claims = h.acquire(old, resource("handed.py"))["claims"]
+        proposal = h.apply(old, h.proposal([old, new], owner=new, pattern="handoff", checkpoint=short,
+                                           resources=[{**resource("handed.py"), "owner": new["participant_id"]}]))["agreement"]
+        h.ack(old, proposal)
+        assert h.checkpoint(old)["status"] == "ok"
+        assert h.ack(new, proposal, accepted_checkpoint="cp")["agreement"]["state"] == "committed"
+    acknowledged = h.now
+    h.now = acknowledged + 100
+    assert h.service.renew_lease(PROCESS)["renewed"] == 2
+    handed = h.apply(old, _handoff(old, new, claims))
+    assert handed["claims"][0]["checkpoint_due"] == acknowledged + 60, handed
+    h.now += HEARTBEAT_DEADLINE_SECONDS
+    assert _status(h, new) == ("active", None)
+    h.now += 1
+    assert _status(h, new) == ("suspect", "heartbeat_overdue")
 
 
 def test_a_journal_from_before_the_lease_table_gains_it_on_start(h):
@@ -4040,22 +4038,24 @@ def test_a_grant_of_an_earlier_generation_gives_no_time_whatever_the_clock_order
     assert _status(h, holder) == ("suspect", "heartbeat_overdue")
 
 
-def test_a_lease_table_whose_grants_name_no_generation_is_replaced_on_start(h):
+@pytest.mark.parametrize("generation", [(), (1,)], ids=["without a generation", "with a generation"])
+def test_a_lease_table_of_an_earlier_build_is_replaced_on_start(h, generation):
+    """Earlier builds of #900 kept the time of the last renewal with the grant, at first without a generation."""
     holder, _ = _held_through(h)
     h.service.close()
     with sqlite3.connect(h.service.store.path) as db:
         db.execute("DROP TABLE participant_leases")
         db.execute("CREATE TABLE participant_leases (participant_id TEXT PRIMARY KEY REFERENCES participants(id), "
-                   "holder TEXT NOT NULL, renewed_at REAL NOT NULL)")
-        db.execute("INSERT INTO participant_leases VALUES (?,?,?)",
-                   (holder["participant_id"], hashlib.sha256(PROCESS.encode()).hexdigest(), h.now))
+                   "holder TEXT NOT NULL, renewed_at REAL NOT NULL" + (", generation INTEGER NOT NULL)" if generation else ")"))
+        row = (holder["participant_id"], hashlib.sha256(PROCESS.encode()).hexdigest(), h.now, *generation)
+        db.execute(f"INSERT INTO participant_leases VALUES ({','.join('?' * len(row))})", row)
     h.service.start()
     with h.service.store.transaction(write=False) as db:
         assert [column["name"] for column in db.execute("PRAGMA table_info(participant_leases)")] == [
-            "participant_id", "holder", "renewed_at", "generation"]
+            "participant_id", "holder", "generation"]
         assert db.execute("SELECT COUNT(*) FROM participant_leases").fetchone()[0] == 0
     with _through(h, PROCESS):
-        assert h.recover(holder)["status"] == "ok"
+        assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
     _renewed_until(h, h.now + 1200)
     assert _status(h, holder) == ("active", None)
 

@@ -225,13 +225,14 @@ def _live_until(participant, windows):
     after its last successful call and never sooner than 120. A relayed call is
     the relaying parent's own call too: it refreshes the parent's
     ``last_seen``, and a relayed acquire's window covers the parent (#782).
-    ``windows`` also holds the time until which the participant's session
-    process has renewed its lease (``CooperationService._windows``), which
-    keeps a silent participant live for longer: up to ``LEASE_TTL_SECONDS``
-    after its last successful call (#900).
-    A coordinator start is the one exception to those bounds: it extends the
-    window of every participant it finds active to its reconnection deadline
-    (``CooperationService.start``), however long ago that participant called.
+    Two things move that window later for a participant that does not call. A
+    renewal by its session process does, up to ``LEASE_TTL_SECONDS`` after its
+    last successful call (``CooperationService.renew_lease``, #900), and a
+    coordinator start does for every participant it finds active, to its
+    reconnection deadline (``CooperationService.start``, #901), however long
+    ago that participant called. All of them write the same row
+    (``CooperationService._extend_window``), so this is the one place that
+    decides how long silence is tolerated.
     """
     deadline = participant["last_seen"] + HEARTBEAT_DEADLINE_SECONDS
     due = windows.get(participant["participant_id"])
@@ -416,11 +417,10 @@ class CooperationService:
                 # while nobody could call or renew.
                 reconnect_by = self.clock() + RECONNECT_WINDOW_SECONDS
                 for repo in db.execute("SELECT id FROM repositories").fetchall():
-                    windows = self._unit_windows(db, repo[0])
+                    windows = self._windows(db, repo[0])
                     for participant in bodies(db, "participants", repo[0]):
                         if participant["status"] == "active":
-                            held = windows.get(participant["participant_id"], reconnect_by)
-                            self._set_window(db, participant, max(held, reconnect_by))
+                            self._extend_window(db, participant, windows, reconnect_by)
             self.started = True
         except BaseException:
             self.lock.close()
@@ -475,11 +475,12 @@ class CooperationService:
         db.execute("UPDATE participants SET body=? WHERE id=?", (canonical(participant), participant["participant_id"]))
 
     @staticmethod
-    def _unit_windows(db, repo):
-        """Each participant's stored window in ``repo``, kept out of its body (see store.WINDOWS_TABLE).
+    def _windows(db, repo):
+        """Each participant's liveness window in ``repo``, kept out of its body (see store.WINDOWS_TABLE).
 
         It is the ``checkpoint_due`` of its work unit or, when later, the
-        reconnection deadline a coordinator start gave it (``start``).
+        reconnection deadline a coordinator start gave it (``start``) or the
+        time its session process has renewed it to (``renew_lease``).
         A row written for another generation is ignored: an older coordinator
         recovers or cleans up a participant without deleting it.
         """
@@ -488,33 +489,22 @@ class CooperationService:
         return {participant_id: due for participant_id, generation, due, body in rows
                 if json.loads(body)["generation"] == generation}
 
-    @classmethod
-    def _windows(cls, db, repo):
-        """The time until which each participant in ``repo`` stays live with no call of its own.
+    def _extend_window(self, db, participant, windows, until):
+        """Keep a participant live until ``until`` with no call of its own, never cutting the window it has.
 
-        That is its stored window and, when its session process renews its
-        lease, the heartbeat deadline counted from the last renewal, bounded by
-        ``LEASE_TTL_SECONDS`` after the participant's own last refreshing call
-        (#900). ``_live_until`` reads it; the places that store a window, a
-        unit's or a start's, read ``_unit_windows`` instead, so a renewal is
-        never written down as one. A grant counts only for the generation it
-        names, as a unit's window does: ``renew_lease`` extends no other, and a
-        renewal made for an execution that has since ended says nothing about
-        the one that followed it.
+        Whatever moves a window, apart from the participant's own ``acquire``,
+        goes through here: a unit its parent acquired by relay for a child or
+        that was handed to it, a coordinator start (#901) and a renewal by its
+        session process (#900). ``windows`` is what ``_windows`` read in this
+        transaction, and follows the change.
         """
-        windows = cls._unit_windows(db, repo)
-        rows = db.execute("SELECT l.participant_id, l.renewed_at, l.generation, p.body FROM participant_leases l "
-                          "JOIN participants p ON p.id = l.participant_id WHERE p.repository_id=?", (repo,)).fetchall()
-        for participant_id, renewed_at, generation, body in rows:
-            participant = json.loads(body)
-            if participant["generation"] != generation:
-                continue  # granted to an execution that has since ended (store.LEASES_TABLE)
-            due = min(renewed_at + HEARTBEAT_DEADLINE_SECONDS, participant["last_seen"] + LEASE_TTL_SECONDS)
-            windows[participant_id] = max(due, windows.get(participant_id, due))
-        return windows
+        held = windows.get(participant["participant_id"])
+        if held is None or until > held:
+            self._set_window(db, participant, until)
+            windows[participant["participant_id"]] = until
 
     @staticmethod
-    def _bind_lease(db, holder, now, *participant_ids):
+    def _bind_lease(db, holder, *participant_ids):
         """Record the session process that carried an accepted call as its participants' lease holder (#900).
 
         The process of the latest accepted call holds the lease, so a session
@@ -530,9 +520,8 @@ class CooperationService:
         for participant_id in set(participant_ids):
             generation = json.loads(db.execute("SELECT body FROM participants WHERE id=?",
                                                (participant_id,)).fetchone()[0])["generation"]
-            db.execute("INSERT INTO participant_leases VALUES (?,?,?,?) ON CONFLICT(participant_id) DO UPDATE SET "
-                       "holder=excluded.holder, renewed_at=excluded.renewed_at, generation=excluded.generation",
-                       (participant_id, holder, now, generation))
+            db.execute("INSERT INTO participant_leases VALUES (?,?,?) ON CONFLICT(participant_id) DO UPDATE SET "
+                       "holder=excluded.holder, generation=excluded.generation", (participant_id, holder, generation))
 
     @staticmethod
     def _set_window(db, participant, due):
@@ -863,7 +852,7 @@ class CooperationService:
                     db.execute("INSERT INTO attempts VALUES (?,?,?,?,?)", (repo, data["task_id"], data["attempt_id"], identifier, data.get("contract_revision")))
                 except sqlite3.IntegrityError as error:
                     raise CooperationError("scope_denied", "Task attempt already bound; register a fresh attempt") from error
-                self._bind_lease(db, lease_holder(lease), now, identifier)
+                self._bind_lease(db, lease_holder(lease), identifier)
                 db.execute("UPDATE repositories SET revision=revision+1 WHERE id=?", (repo,))
                 return {"protocol": PROTOCOL, "status": "ok", "participant_id": identifier,
                         "repository_id": repo, "workspace_id": identity.workspace_id, "checkout_id": identity.checkout_id,
@@ -1125,7 +1114,7 @@ class CooperationService:
                     relaying = self._participant(db, repo, actor["participant_id"])
                     self._refresh(relaying, now)
                     self._save_participant(db, relaying)
-                self._bind_lease(db, lease_holder(lease), now, actor["participant_id"], subject["participant_id"])
+                self._bind_lease(db, lease_holder(lease), actor["participant_id"], subject["participant_id"])
                 self._wait_clocks(db, repo, now, revision)
                 if kind in ("checkpoint", "release", "accept_artifact"):
                     self._complete_agreements(db, repo, now, revision)
@@ -1488,9 +1477,10 @@ class CooperationService:
         self._set_window(db, subject, due)
         if actor["participant_id"] != subject["participant_id"]:
             # The relaying parent makes the unit's calls, so the unit's window
-            # keeps it live too (#782). Both count from the parent's own calls,
-            # and a shorter relayed window never cuts one the parent already has.
-            self._set_window(db, actor, max(due, self._unit_windows(db, repo).get(actor["participant_id"], due)))
+            # keeps it live too (#782). It counts from the parent's own call, and
+            # a shorter one never cuts the time the parent already has from a
+            # unit of its own, a coordinator start or a renewal.
+            self._extend_window(db, actor, windows, due)
         if agreement:
             agreement.update(state="active", revision=revision)
             self._save_agreement(db, repo, agreement)
@@ -1693,9 +1683,10 @@ class CooperationService:
         subject.update(running=False, ready_since=None, intent=[])
         new.update(running=True, ready_since=None, eligible_wait_seconds=0, checkpoint=None)
         # A shorter handed interval must not cut a window the new owner already
-        # has: that window may be what keeps it live at this very moment. Both
-        # count from its own calls, so the longer one keeps the bound.
-        self._set_window(db, new, max(due, self._unit_windows(db, repo).get(new["participant_id"], due)))
+        # has: that window may be what keeps it live at this very moment.
+        # Whatever gave it, a unit, a coordinator start or a renewal, has a
+        # bound of its own, and the longer one stays inside it.
+        self._extend_window(db, new, self._windows(db, repo), due)
         self._save_participant(db, new)
         agreement.update(state="active", revision=revision)
         self._save_agreement(db, repo, agreement)
@@ -1865,8 +1856,8 @@ class CooperationService:
                         continue
                     live.append(participant)
                     if self._vouched(db, participant):
-                        db.execute("UPDATE participant_leases SET renewed_at=? WHERE participant_id=?",
-                                   (now, participant["participant_id"]))
+                        self._extend_window(db, participant, windows[repo], min(
+                            now + HEARTBEAT_DEADLINE_SECONDS, participant["last_seen"] + LEASE_TTL_SECONDS))
                         if participant["service_epoch"] != self.epoch:
                             self._confirm(participant)
                             self._save_participant(db, participant)
@@ -1875,7 +1866,6 @@ class CooperationService:
                         held_out.append(participant)
                 if not live:
                     raise CooperationError("unauthorized_actor", "This session process holds no live participant to renew")
-                windows = {repo: self._windows(db, repo) for repo in windows}
                 left = {participant["participant_id"]: _live_until(participant, windows[participant["repository_id"]]) - now
                         for participant in live}
                 live_for = max(left.values())
