@@ -168,14 +168,20 @@ UNREGISTERED_REPOSITORY = (
 #: from that of every other ``stale_generation`` that names one: the new owner
 #: has to act, and a recover would void its acceptance of the checkpoint. One
 #: that waits for the claim by reading and polling refreshes nothing, so the
-#: message says which calls count.
+#: message says which calls count. ``renewal`` is one of the two clauses below:
+#: an old owner that waits for a renewal waits until the window closes when
+#: none can confirm that new owner, so the message names one only where one can.
 NEW_OWNER_UNCONFIRMED = (
     "The new owner has not been confirmed since the coordinator restarted, or only by a renewal that no longer "
-    "counts, and nothing was handed off. Only a new accepted call that refreshes its liveness confirms it, or a "
-    "renewal of its lease by its session process. Such a call is a cooperation_apply action of its own or relayed for "
-    "it, for example a heartbeat with a new operation_id, or a cooperation_send, a cooperation_ack or a "
-    "cooperation_request_update. A read, an inbox poll, a request-status read, a wait and a retry answered from its "
-    "stored receipt do not count, and its recover would void its acceptance. Repeat the handoff once it is confirmed.")
+    "counts, and nothing was handed off. Only a new accepted call that refreshes its liveness confirms it{renewal}. "
+    "Such a call is a cooperation_apply action of its own or relayed for it, for example a heartbeat with a new "
+    "operation_id, or a cooperation_send, a cooperation_ack or a cooperation_request_update. A read, an inbox poll, a "
+    "request-status read, a wait and a retry answered from its stored receipt do not count, and its recover would "
+    "void its acceptance. Repeat the handoff once it is confirmed.")
+RENEWAL_CONFIRMS = ", or a renewal of its lease by its session process"
+NO_RENEWAL_CONFIRMS = (
+    ": no renewal of its lease does, because it holds or is assigned an external allowance, only waits with a declared "
+    f"next unit, made no such call for {LEASE_TTL_SECONDS} seconds or has no session process that holds its lease")
 
 
 def digest(value):
@@ -1686,8 +1692,12 @@ class CooperationService:
             # reach. The same holds for one that a renewal confirmed in the
             # window and whose bound has run out since: only the window still
             # keeps it live, and no renewal can carry it past that.
-            raise CooperationError("stale_generation", NEW_OWNER_UNCONFIRMED, generation=new["generation"],
-                                   service_epoch=self.epoch, participant_id=new["participant_id"])
+            leased = db.execute("SELECT 1 FROM participant_leases WHERE participant_id=? AND generation=?",
+                                (new["participant_id"], new["generation"])).fetchone()
+            renewal = RENEWAL_CONFIRMS if leased and self._vouched(db, new, now) else NO_RENEWAL_CONFIRMS
+            raise CooperationError("stale_generation", NEW_OWNER_UNCONFIRMED.format(renewal=renewal),
+                                   generation=new["generation"], service_epoch=self.epoch,
+                                   participant_id=new["participant_id"])
         if new["running"] or any(c["participant_id"] == new["participant_id"] for c in bodies(db, "claims", repo)):
             raise CooperationError("claim_conflict", "New owner already holds a work unit")
         if _task(new) in {consumer for _, consumer in self._dependencies(db, repo)}:

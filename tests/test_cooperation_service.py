@@ -428,16 +428,20 @@ def test_a_recover_inside_the_reconnection_window_suspends_the_agreements_a_star
     assert {b["participant_id"]: b["generation"] for b in recommitted["task_bindings"]}[writer["participant_id"]] == 2
 
 
-def _pending_handoff(h):
+def _pending_handoff(h, handed=None, parties=None):
     """A committed handoff whose old owner holds the claim and has recorded the checkpoint the new owner accepted."""
-    old, new = h.register("old"), h.register("new")
-    claims = h.acquire(old)["claims"]
-    proposal = h.apply(old, h.proposal([old, new], owner=new, pattern="handoff"))["agreement"]
+    handed = handed or resource()
+    scope = [resource(".", "physical_subtree"), handed]
+    old, new = parties or (h.register("old", scope=scope), h.register("new", scope=scope))
+    claims = h.acquire(old, handed)["claims"]
+    proposal = h.apply(old, h.proposal([old, new], owner=new, pattern="handoff",
+                                       resources=[{**handed, "owner": new["participant_id"]}]))["agreement"]
     assert h.ack(old, proposal)["status"] == "ok"
     assert h.checkpoint(old)["status"] == "ok"
     assert h.ack(new, proposal, accepted_checkpoint="cp")["agreement"]["state"] == "committed"
     action = {"kind": "handoff", "claims": [{"claim_id": c["claim_id"], "expected_revision": c["revision"]} for c in claims],
-              "old_owner": old["participant_id"], "new_owner": new["participant_id"], "old_generation": 1, "new_generation": 1,
+              "old_owner": old["participant_id"], "new_owner": new["participant_id"],
+              "old_generation": old["generation"], "new_generation": new["generation"],
               "checkpoint_id": "cp", "agreement_id": "agreement"}
     return old, new, action
 
@@ -4345,6 +4349,35 @@ def test_a_new_owner_silent_past_the_bound_is_handed_no_claim_after_a_restart(h,
     assert h.apply(new, {"kind": "heartbeat"})["status"] == "ok"
     assert h.apply(old, action)["status"] == "ok"
     assert [claim["participant_id"] for claim in h.read()["claims"]] == [new["participant_id"]]
+
+
+@pytest.mark.parametrize("new_owner", ["takes a file", "takes an allowance", "waits with a declared next unit",
+                                       "has been silent for an hour", "has no session process", "recovered without its process"])
+def test_a_refused_handoff_names_a_renewal_only_where_one_can_confirm_the_new_owner(h, new_owner):
+    """An old owner that waits for a renewal that cannot come or cannot count waits until the window closes."""
+    handed, parties = _allowance(UNKNOWN_REVIEWER) if new_owner == "takes an allowance" else resource(), None
+    if new_owner == "recovered without its process":  # whose grant was for the execution that ended
+        with _through(h, PROCESS):
+            parties = h.register("old"), h.register("new")
+        assert h.recover(parties[1])["status"] == "ok"
+    with _through(h, None if new_owner in ("has no session process", "recovered without its process") else PROCESS):
+        old, new, action = _pending_handoff(h, handed, parties)
+        if new_owner == "waits with a declared next unit":
+            assert h.apply(new, _intent([resource("next.py")]))["status"] == "ok"
+    if new_owner == "has been silent for an hour":
+        _renewed_until(h, h.now + LEASE_TTL_SECONDS)
+    _restart(h, down=60)
+    refused = h.apply(old, action)
+    assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
+    helps = new_owner == "takes a file"
+    assert (", or a renewal of its lease by its session process." in refused["message"]) is helps, refused["message"]
+    assert (": no renewal of its lease does, because it " in refused["message"]) is not helps, refused["message"]
+    # The message is right about it: what the process sends next clears the refusal only in that one case.
+    h.service.renew_lease(PROCESS)
+    assert (h.apply(old, action)["status"] == "ok") is helps
+    if not helps:
+        assert h.apply(new, {"kind": "heartbeat"})["status"] == "ok"
+        assert h.apply(old, action)["status"] == "ok"
 
 
 @pytest.mark.parametrize("suspected", [False, True])

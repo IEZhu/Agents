@@ -606,8 +606,8 @@ def test_a_new_owner_that_only_reads_and_polls_after_a_restart_stays_refused(h):
         assert waits()["status"] == "ok"
         refused = h.apply(old, handoff)
         assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
-    for said in ("Only a new accepted call that refreshes its liveness confirms it",
-                 "or a renewal of its lease by its session process",
+    # It reached the coordinator through no session process, so the message names no renewal as a remedy.
+    for said in ("Only a new accepted call that refreshes its liveness confirms it: no renewal of its lease does",
                  "A read, an inbox poll, a request-status read, a wait and a retry answered from its stored receipt do not count",
                  "its recover would void its acceptance"):
         assert said in refused["message"], refused["message"]
