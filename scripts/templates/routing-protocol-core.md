@@ -268,6 +268,8 @@ above only where their required state or tool is unavailable:
   Omit the MCP footer and descriptor-based logging; do not fabricate a
   descriptor, activation ID, revision, footer, or loaded-component list. If no
   prompt is accessible either, answer without claiming an activated persona.
+  Without a bundle, read `rules/rule-human-decides.mdc` too; even without that
+  file, leave every decision on a person's life, health or reputation to a human.
 - When MCP becomes available again, a retained bundle with its descriptor and
   exact footer follows the normal local keep/switch assessment. A manually loaded
   role, or a retained role missing its descriptor or exact footer, requires a real

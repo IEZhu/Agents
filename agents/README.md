@@ -18,8 +18,10 @@ Protocol 1 was removed on 2026-09-29. See [the routing protocol](../docs/routing
 replacement rules, logging, and the unavailable-MCP fallback.
 
 If no valid MCP bundle is retained and MCP is unavailable, read the selected
-`agents/<name>/system_prompt.mdc` manually. Report manual fallback without
-inventing MCP descriptors or loaded-component attribution.
+`agents/<name>/system_prompt.mdc` manually, and with every role
+[`rules/rule-human-decides.mdc`](../rules/README.md#priority-zero-human-decides).
+Report manual fallback without inventing MCP descriptors or loaded-component
+attribution.
 
 ## Agent source and metadata
 

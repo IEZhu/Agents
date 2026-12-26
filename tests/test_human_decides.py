@@ -17,11 +17,12 @@ import pytest
 
 import src.server as server
 from src import component_toggles, flow_persona, user_rules
-from src.engine import config, enrichment, persona, readiness, rules, subagent
+from src.engine import config, enrichment, persona, protocol_text, readiness, rules, subagent
 from src.engine.implants import ImplantRetriever
 from src.engine.persona_bundle import ComponentSelection, build_persona_bundle
 from src.engine.skills import SkillRetriever
 from src.flows import FlowError
+from src.schedules import stages
 from src.schemas.subagent import PreparationError, PreparedPackage
 from src.utils import prompt_loader
 from tests.test_persona_bundle import bundle_tree  # noqa: F401  (fixture)
@@ -346,8 +347,33 @@ async def test_a_refresh_brings_it_to_an_activation_older_than_the_rule(shipped,
     assert answer["status"] == "SUCCESS" and answer["persona"]["rules_loaded"][0] == RULE
 
 
-def test_the_manual_fallback_reads_it_whatever_the_flow_lists():
-    """Without the MCP server a model reads the files itself, so the instructions have to name this one."""
-    text = (ROOT / "flows/README.md").read_text(encoding="utf-8")
-    section = text.split("### Without Agents-Core MCP", 1)[1].split("\n## ", 1)[0]
-    assert f"`rules/rule-{RULE}.mdc`" in section
+# --- without the server ----------------------------------------------------------------------
+
+def section_of(path, heading):
+    """The part of a document under ``heading``, up to the next one of the same or a higher level."""
+    level = len(heading.split(" ", 1)[0])
+    text = (ROOT / path).read_text(encoding="utf-8").split(f"\n{heading}\n", 1)[1]
+    return re.split(rf"\n#{{1,{level}}} ", text, maxsplit=1)[0]
+
+
+# No bundle reaches a session without the server, so whatever it follows there has to bring the rule.
+HELD_AS_TEXT = {"the managed section": protocol_text.template,
+                "the server instructions": protocol_text.server_instructions,
+                "the server pointer": protocol_text.server_pointer,
+                "the memory reminder": protocol_text.memory_reminder}
+WITHOUT_THE_SERVER = {**HELD_AS_TEXT,
+                      "flows/README.md": lambda: section_of("flows/README.md", "### Without Agents-Core MCP"),
+                      "agents/README.md": lambda: section_of("agents/README.md", "## Selecting and keeping a role"),
+                      **{f"the {kind} stage": (lambda kind=kind: stages.TEMPLATES[kind]) for kind in stages.TEMPLATES}}
+
+
+@pytest.mark.parametrize("place", WITHOUT_THE_SERVER)
+def test_every_text_followed_without_the_server_names_its_file(place):
+    assert f"rules/rule-{RULE}.mdc" in WITHOUT_THE_SERVER[place]()
+
+
+@pytest.mark.parametrize("place", HELD_AS_TEXT)
+def test_a_text_held_where_no_file_can_be_read_states_it(place):
+    """A session in another repository holds these texts and has no rules/ directory beside it."""
+    text = " ".join(HELD_AS_TEXT[place]().split())
+    assert "leave every decision on a person's life, health or reputation to a human" in text
