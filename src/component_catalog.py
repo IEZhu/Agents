@@ -2,7 +2,8 @@
 
 Every rule, skill and implant entry carries its ID, description, body and the
 current on/off state from ``src.component_toggles`` or the cached user rule
-library. Catalog reads never fetch subscription URLs. Skills also list the agents
+library. A built-in rule also says whether it is ``mandatory``, that is, has no
+switch. Catalog reads never fetch subscription URLs. Skills also list the agents
 that declare them (and in which tier), implants the agents that prefer them.
 Agents have no on/off state: an entry carries the agent's identity and, on
 request, its routing fields, skills by tier, preferred implants and prompt body.
@@ -77,7 +78,8 @@ def list_components(kind: str) -> list[dict]:
         off = component_toggles.disabled("rules")
         items = [{"id": rule.name, "description": rule.description, "short_name": "",
                  "body": rule.body, "declared_by": [], "enabled": rule.name not in off,
-                 "category": rule.category, "priority": rule.priority}
+                 "category": rule.category, "priority": rule.priority,
+                 "mandatory": component_toggles.is_mandatory("rules", rule.name)}
                 for rule in load_all_rules()]
         from src.user_rules import RuleLibrary
         for rule in RuleLibrary().list():

@@ -44,6 +44,7 @@ class ComponentSelection:
 
     A list is the whole set: no retrieval adds to it, the agent's skill policy and
     the web UI's on/off switches do not filter it, and an empty list loads nothing.
+    ``config.MANDATORY_RULES`` are the one exception: every ``rules`` list gets them.
     """
     skills: tuple[str, ...] | None = None
     implants: tuple[str, ...] | None = None

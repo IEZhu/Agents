@@ -44,7 +44,8 @@ def worker_tree(tmp_path, monkeypatch):
     for component_id in implants:
         write_mdc(tmp_path / f"implants/{component_id}.mdc", {"description": component_id, "one_liner": "VAGUE"},
                   component_id + " OPERATIONAL FULL BODY")
-    for name in ("no-fabrication", "answer-timestamp", "language-match", "agent-cooperation", "thread-status"):
+    for name in ("human-decides", "no-fabrication", "answer-timestamp", "language-match", "agent-cooperation",
+                 "thread-status"):
         write_mdc(tmp_path / f"rules/rule-{name}.mdc", {"name": name, "description": name}, name + " instructions")
     for name in subagent.WORKER_RULE_IDS:
         write_mdc(tmp_path / f"rules/subagents/rule-{name}.mdc", {"name": name, "description": name}, name + " instructions")
@@ -125,7 +126,7 @@ def test_toggles_apply_but_worker_contract_rules_are_mandatory(worker_tree, monk
     assert "worker-cooperation" in package.descriptor.rules_loaded
     assert next(item for item in package.selection if item.id == "agent-cooperation").reason == "worker_equivalent"
     monkeypatch.setattr(rules, "RULES_ENABLED", False)
-    assert set(prepared().descriptor.rules_loaded) == subagent.WORKER_RULE_IDS
+    assert set(prepared().descriptor.rules_loaded) == subagent.WORKER_RULE_IDS | {"human-decides"}
 
 
 def test_revisions_separate_contract_and_delivered_sources(worker_tree):
@@ -254,6 +255,7 @@ def test_schema_changes_bundle_revision(worker_tree, monkeypatch):
     ("agents/engineer/subagent.mdc", "compact_profile_missing"),
     ("rules/subagents/rule-worker-input.mdc", "worker_rules_missing"),
     ("rules/subagents/rule-worker-cooperation.mdc", "worker_rules_missing"),
+    ("rules/rule-human-decides.mdc", "invalid_source"),
     ("skills/skill-test.mdc", "invalid_source"),
 ])
 def test_missing_sources_never_return_partial_package(worker_tree, relative, code):

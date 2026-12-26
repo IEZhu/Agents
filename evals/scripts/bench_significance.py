@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from evals.judges.pairwise_judge import _CRITERIA, _SCORE_MIN, _arm_total  # single source of truth — keep margin re-derivation in sync
+from src.engine.config import MANDATORY_RULES
 
 _REPORTS_DIR = Path(__file__).resolve().parents[1] / "reports"
 
@@ -82,15 +83,16 @@ def wilson_ci(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 
 
 def _rules_state(runs: list[dict[str, Any]]) -> str:
-    """ON if any run carried a non-empty rules_loaded, OFF if all empty,
-    'unknown' if the field is absent. Lets ablation reports self-identify."""
+    """ON if any run loaded a rule that RULES_ENABLED=0 leaves out, OFF if none did,
+    'unknown' if the field is absent. Lets ablation reports self-identify: a run
+    without the layer still carries the mandatory rules, and an older one no rule."""
     seen = False
     any_loaded = False
     for r in runs:
         meta = r.get("mcp", {}).get("mcp_meta") or {}
         if "rules_loaded" in meta:
             seen = True
-            if meta.get("rules_loaded"):
+            if set(meta.get("rules_loaded") or ()) - MANDATORY_RULES:
                 any_loaded = True
     if not seen:
         return "unknown"

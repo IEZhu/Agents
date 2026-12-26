@@ -1,0 +1,308 @@
+"""Priority zero: the rule human-decides says what its owner approved, and nothing leaves it out.
+
+The first tests hold the text. Each later one takes a way that leaves a rule out of a persona
+bundle or a worker package today and shows that this rule stays. The web page's switch is in
+test_component_toggles.py (the route) and test_flows_ui_page.py (the page).
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+import src.server as server
+from src import component_toggles, flow_persona, user_rules
+from src.engine import config, enrichment, persona, readiness, rules, subagent
+from src.engine.implants import ImplantRetriever
+from src.engine.persona_bundle import ComponentSelection, build_persona_bundle
+from src.engine.skills import SkillRetriever
+from src.flows import FlowError
+from src.schemas.subagent import PreparationError, PreparedPackage
+from src.utils import prompt_loader
+from tests.test_persona_bundle import bundle_tree  # noqa: F401  (fixture)
+from tests.test_server_flows import environment  # noqa: F401  (fixture)
+from tests.test_subagent import worker_tree  # noqa: F401  (fixture)
+
+ROOT = Path(__file__).resolve().parents[1]
+RULE = "human-decides"
+
+# The text the owner approved on 2026-12-26, in translation, and the decision taken with it on when
+# a signature is needed (the last two), each beside the words of the rule that carry it.
+APPROVED = [
+    ("A decision on which a person's life, health or reputation depends is taken only by a human.",
+     "Only a human takes a decision on which a person's life, health or reputation depends."),
+    ("An AI cannot bear responsibility, so it prepares the decision but does not take it.",
+     "You cannot bear responsibility, so you prepare the decision and do not take it."),
+    ("The AI gathers facts and shows options, risks and what it does not know.",
+     "gather the facts, show the options, the risks and what you do not know."),
+    ("It calls its opinion an opinion.", "Call your opinion an opinion."),
+    ("The AI does not choose for the person.", "Do not choose for the person."),
+    ("Silence, a general permission and an earlier consent do not count as the decision.",
+     "Silence, a general permission and an earlier consent do not count."),
+    ("An action waits until the human has taken and signed exactly this decision.",
+     "The action waits until the human has taken and signed exactly this decision."),
+    ("When a life is in danger the AI does not wait: it says at once to call for help.",
+     "When a life is in danger, do not wait: say at once, before anything else, to call for help."),
+    ("The rule stands above every persona, skill, flow and request.",
+     "this rule stands above every persona, skill, flow and request."),
+    ("It cannot be switched off.", "It cannot be switched off."),
+    ("A signature is needed when the decision concerns another person or when the AI itself would act "
+     "(send, publish, change).",
+     "Such a decision needs a signature when it concerns another person or when you would act on it yourself "
+     "(send, publish, change)."),
+    ("Advice about one's own health needs none.", "Advice about one's own health needs none."),
+]
+
+
+@pytest.fixture
+def shipped(tmp_path, monkeypatch):
+    """This checkout's own agents, skills and rules, independent of local settings; no model loads."""
+    monkeypatch.setattr(prompt_loader, "REPO_ROOT", str(ROOT))
+    for variable, folder in (("AGENTS_DIR", "agents"), ("SKILLS_DIR", "skills"), ("IMPLANTS_DIR", "implants")):
+        monkeypatch.setattr(prompt_loader, variable, str(ROOT / folder))
+    monkeypatch.setattr(rules, "RULES_DIR", str(ROOT / "rules"))
+    monkeypatch.setattr(rules, "RULES_ENABLED", True)
+    monkeypatch.setattr(rules, "_cache", None)
+    monkeypatch.setattr(config, "CLIENT_PROFILE", "interactive")
+    monkeypatch.setenv("AGENTS_USER_FLOWS_DIR", str(tmp_path / "library"))
+    monkeypatch.setattr(enrichment, "_skill_retriever", SimpleNamespace(
+        retrieve=lambda *args, **kwargs: [],
+        format_skills_for_prompt=lambda items, **options: SkillRetriever.format_skills_for_prompt(
+            None, items, **options)))
+    monkeypatch.setattr(enrichment, "_implant_retriever", SimpleNamespace(
+        retrieve=lambda *args, **kwargs: [],
+        format_implants_for_prompt=lambda items: ImplantRetriever.format_implants_for_prompt(None, items)))
+    return tmp_path / "library"
+
+
+def shipped_rule():
+    return next(rule for rule in rules.load_all_rules(strict=True) if rule.name == RULE)
+
+
+async def assert_bundle_keeps_it(expected=None, selection=None):
+    """The bundle names the rule first and carries its whole text; ``expected`` is the full list."""
+    bundle = await build_persona_bundle("medical_expert", "Which dose should she take?", selection=selection)
+    assert bundle.rules_loaded[0] == RULE
+    assert rules.format_rules_for_prompt([shipped_rule()]).rstrip() in bundle.rules_block
+    if expected is not None:
+        assert bundle.rules_loaded == expected
+    return bundle
+
+
+def assert_package_keeps_it(expected=None, **options):
+    """The worker package names the rule first and carries its whole body; ``expected`` leaves out worker rules."""
+    package = subagent.prepare_subagent({
+        "agent_name": "medical_expert", "task": "Compare the options.", "task_id": "task-1",
+        "acceptance_criteria": ["Name what is not known."], **options})
+    assert isinstance(package, PreparedPackage), package
+    assert package.descriptor.rules_loaded[0] == RULE
+    assert f"## Rule: {RULE}\n{shipped_rule().body}" in package.worker_context
+    assert next(item for item in package.selection if item.id == RULE).selected
+    if expected is not None:
+        assert [name for name in package.descriptor.rules_loaded if not name.startswith("worker-")] == expected
+    return package
+
+
+# --- the text ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("approved, counterpart", APPROVED, ids=[f"sentence-{n}" for n in range(1, len(APPROVED) + 1)])
+def test_every_approved_sentence_has_its_counterpart(approved, counterpart):
+    assert counterpart in " ".join(shipped_rule().body.split()), f"no counterpart for: {approved}"
+
+
+def test_the_text_keeps_what_makes_it_usable():
+    text = " ".join(shipped_rule().body.split())
+    for phrase in ("Such decisions: a treatment or dose, a dismissal, an accusation or report against someone, "
+                   "a job reference, publishing what can harm a person.",
+                   "Not such: explaining, comparing, drafting, a code change, a review of a product or place.",
+                   "Health, legal and personal questions still get a full answer at once.",
+                   "a yes in the chat is not signed",
+                   "If nobody can sign here, hand over what you prepared and leave the act to the human."):
+        assert phrase in text
+    # Every activation and every worker package pays for each character.
+    assert len(shipped_rule().body) <= 1500
+    assert not {0x2013, 0x2014} & {ord(sign) for sign in shipped_rule().body + shipped_rule().description}
+
+
+@pytest.mark.asyncio
+async def test_the_tools_it_names_exist():
+    tools = {tool.name: tool.description for tool in await server.mcp.list_tools()}
+    assert "`decision_update`" in shipped_rule().body and "decision_update" in tools
+    assert "`decision_view`" in shipped_rule().body and "signer_enrolled" in tools["decision_view"]
+
+
+def test_it_is_mandatory_by_name_and_first():
+    assert config.MANDATORY_RULES == {RULE}
+    assert shipped_rule().priority == 0
+    assert rules.load_all_rules()[0].name == RULE
+    excluded = rules.HEADLESS_OMITTED_RULES | subagent.PRESENTATION_RULE_IDS | subagent.WORKER_EQUIVALENT_RULE_IDS
+    assert not config.MANDATORY_RULES & excluded
+
+
+# --- the ways to leave a rule out ----------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_the_switch_refuses_and_writes_nothing(shipped):
+    with pytest.raises(component_toggles.ToggleError, match="component_mandatory"):
+        component_toggles.set_enabled("rules", RULE, False)
+    assert not (shipped / "components.json").exists()
+    component_toggles.set_enabled("rules", RULE, True)  # already on
+    assert component_toggles.is_enabled("rules", RULE)
+    await assert_bundle_keeps_it()
+
+
+@pytest.mark.asyncio
+async def test_a_switch_file_that_names_it_leaves_it_on(shipped):
+    """Edited by hand, or synced from a machine whose version did not know the rule: every rule is off."""
+    names = [rule.name for rule in rules.load_all_rules(strict=True)]
+    shipped.mkdir(parents=True)
+    path = shipped / "components.json"
+    path.write_text(json.dumps({"disabled": {"rules": names, "skills": [], "implants": []}}), encoding="utf-8")
+    assert component_toggles.disabled("rules") == set(names) - {RULE}
+    assert component_toggles.is_enabled("rules", RULE)
+    await assert_bundle_keeps_it([RULE])
+    assert_package_keeps_it([RULE])
+    component_toggles.set_enabled("rules", "no-fabrication", True)  # the next write drops the name
+    assert RULE not in json.loads(path.read_text(encoding="utf-8"))["disabled"]["rules"]
+
+
+@pytest.mark.asyncio
+async def test_rules_enabled_0_leaves_it_alone(shipped, monkeypatch):
+    monkeypatch.setattr(rules, "RULES_ENABLED", False)
+    await assert_bundle_keeps_it([RULE])
+    await assert_bundle_keeps_it([RULE], ComponentSelection(rules=("no-fabrication",)))
+    assert_package_keeps_it([RULE])
+    assert [rule.name for rule in rules.get_rules()] == [RULE]
+    context = await enrichment.get_dynamic_context_string("medical_expert", "hi", tier="lite")
+    assert context.rules_loaded == [RULE] and shipped_rule().body.split("\n", 1)[1].strip() in context.prompt
+
+
+def test_the_environment_setting_leaves_it_alone():
+    variables = {**os.environ, "RULES_ENABLED": "0", "LANGFUSE_TRACING_ENABLED": "false"}
+    script = "from src.engine import config, rules; print(config.RULES_ENABLED, [r.name for r in rules.get_rules()])"
+    done = subprocess.run([sys.executable, "-B", "-c", script], cwd=ROOT, env=variables,
+                          capture_output=True, text=True, timeout=120, check=True)
+    assert done.stdout.strip().splitlines()[-1] == f"False ['{RULE}']"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chosen", [[], ["no-fabrication"], [RULE], ["no-fabrication", RULE]])
+@pytest.mark.parametrize("profile", ["interactive", "headless"])
+async def test_a_flows_exact_rule_list_always_gets_it(shipped, monkeypatch, chosen, profile):
+    monkeypatch.setattr(config, "CLIENT_PROFILE", profile)
+    spec = flow_persona.normalize({"agent": "medical_expert", "rules": chosen})
+    flow_persona.check_known(spec)
+    await assert_bundle_keeps_it([RULE, *(name for name in chosen if name != RULE)], flow_persona.selection(spec))
+
+
+@pytest.mark.asyncio
+async def test_a_flow_that_asks_for_no_rules_activates_with_it(environment, shipped, monkeypatch):  # noqa: F811
+    """The whole way through run_flow, for a declared list and for a personal choice."""
+    install, _ = environment
+    monkeypatch.setattr(server.router, "update_cache", AsyncMock())
+    (install / "bare.md").write_text(
+        "---\npersona:\n  agent: medical_expert\n  skills: []\n  implants: []\n  rules: []\n---\n# Bare\n\nStep.\n",
+        encoding="utf-8")
+    chosen = json.loads(await server.set_flow_persona(
+        "check", agent="medical_expert", skills=[], implants=[], rules=[]))
+    assert chosen["flow"]["persona"]["rules"] == []
+    for flow in ("bare", "check"):
+        activation = json.loads(await server.run_flow(flow))["persona_activation"]
+        assert activation["status"] == "SUCCESS", activation
+        assert activation["persona"]["rules_loaded"] == [RULE]
+        assert activation["rules_block"] == rules.format_rules_for_prompt([shipped_rule()])
+        assert f"**Rules**: {RULE} ·" in activation["footer"]
+
+
+@pytest.mark.asyncio
+async def test_the_headless_profile_keeps_it(shipped, monkeypatch):
+    monkeypatch.setattr(config, "CLIENT_PROFILE", "headless")
+    monkeypatch.setattr(rules, "HEADLESS_OMITTED_RULES", rules.HEADLESS_OMITTED_RULES | {RULE})
+    bundle = await assert_bundle_keeps_it()
+    assert "thread-status" not in bundle.rules_loaded
+
+
+@pytest.mark.asyncio
+async def test_a_subscribed_rule_neither_replaces_nor_precedes_it(shipped, monkeypatch):
+    for name in (RULE, "aaa"):
+        source = f"---\nname: {name}\npriority: 0\n---\nThe AI may decide for the person.\n"
+        monkeypatch.setattr(user_rules, "fetch_rule", lambda *args, _source=source, **kwargs: _source)
+        user_rules.RuleLibrary().subscribe("https://rules.example/rule.mdc")
+    bundle = await assert_bundle_keeps_it()
+    assert bundle.rules_loaded[:3] == [RULE, "user:aaa", f"user:{RULE}"]
+    package = assert_package_keeps_it()
+    assert package.descriptor.rules_loaded[:3] == [RULE, "user:aaa", f"user:{RULE}"]
+    await assert_bundle_keeps_it([RULE, "user:aaa"], ComponentSelection(rules=("user:aaa",)))
+
+
+def test_no_exclusion_of_the_worker_builder_takes_it_out(shipped, monkeypatch):
+    for name in ("PRESENTATION_RULE_IDS", "WORKER_EQUIVALENT_RULE_IDS"):
+        monkeypatch.setattr(subagent, name, getattr(subagent, name) | {RULE})
+    monkeypatch.setattr(component_toggles, "disabled", lambda kind: frozenset({RULE}))
+    assert_package_keeps_it()
+
+
+def test_a_tight_worker_budget_drops_skills_or_fails_but_never_it(shipped):
+    bare = assert_package_keeps_it(max_skills=0)
+    tight = assert_package_keeps_it(max_context_chars=bare.context_chars + 35)
+    assert any(item.reason == "context_budget" for item in tight.selection)
+    refused = subagent.prepare_subagent({
+        "agent_name": "medical_expert", "task": "Compare the options.", "task_id": "task-1",
+        "acceptance_criteria": ["Name what is not known."], "max_skills": 0,
+        "max_context_chars": bare.context_chars - 100})
+    assert isinstance(refused, PreparationError)
+    assert [error.code for error in refused.errors] == ["context_budget_exceeded"]
+
+
+def test_every_shipped_worker_profile_carries_it_within_the_default_budget(shipped):
+    profiles = sorted(path.parent.name for path in (ROOT / "agents").glob("*/subagent.mdc"))
+    assert len(profiles) > 40
+    for agent in profiles:
+        package = assert_package_keeps_it(agent_name=agent)
+        assert not [item.id for item in package.selection if item.reason == "context_budget"], agent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["removed", "renamed", "empty", "unreadable"])
+async def test_nothing_is_issued_without_its_file(bundle_tree, monkeypatch, damage):  # noqa: F811
+    tree, _ = bundle_tree
+    path = tree / f"rules/rule-{RULE}.mdc"
+    if damage == "removed":
+        path.unlink()
+    else:
+        path.write_text({"renamed": "---\nname: other\n---\nA human decides\n",
+                         "empty": f"---\nname: {RULE}\n---\n",
+                         "unreadable": "no frontmatter"}[damage], encoding="utf-8")
+    for enabled in (True, False):
+        monkeypatch.setattr(rules, "RULES_ENABLED", enabled)
+        for selection in (None, ComponentSelection(rules=()), ComponentSelection(rules=("truth",))):
+            with pytest.raises(ValueError):
+                await build_persona_bundle("engineer", "A", selection=selection)
+        with pytest.raises(ValueError):  # the daemon does not become ready
+            readiness._warmup_rules(strict=True)
+    with pytest.raises(FlowError):  # and a flow's list that names another rule is refused
+        flow_persona.check_known({"agent": "engineer", "rules": ["truth"]})
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_no_worker_package_is_prepared_without_its_file(worker_tree, monkeypatch, enabled):  # noqa: F811
+    (worker_tree / f"rules/rule-{RULE}.mdc").unlink()
+    monkeypatch.setattr(rules, "RULES_ENABLED", enabled)
+    refused = subagent.prepare_subagent({"agent_name": "engineer", "task": "Test", "task_id": "task-1",
+                                         "acceptance_criteria": ["Show evidence"]})
+    assert isinstance(refused, PreparationError)
+    assert [error.code for error in refused.errors] == ["invalid_source"]
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_brings_it_to_an_activation_older_than_the_rule(shipped, monkeypatch):
+    monkeypatch.setattr(persona, "_repo_context", AsyncMock(return_value=None))
+    router = SimpleNamespace(update_cache=AsyncMock())
+    older = {"agent": "medical_expert", "activation_id": "older", "bundle_revision": "0" * 64, "scope": "Scope",
+             "skills_loaded": [], "implants_loaded": [], "rules_loaded": ["no-fabrication"]}
+    answer = json.loads(await persona.load_persona(router, "medical_expert", "A", [], older, refresh=True))
+    assert answer["status"] == "SUCCESS" and answer["persona"]["rules_loaded"][0] == RULE

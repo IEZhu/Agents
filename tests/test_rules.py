@@ -22,6 +22,7 @@ from src.utils.prompt_loader import split_frontmatter
 
 _FORBIDDEN_FIELDS = ("applies_to", "exclude_agents")
 _EXPECTED_RULE_NAMES = {
+    "human-decides",
     "thread-status",
     "agent-cooperation",
     "answer-timestamp",
@@ -139,10 +140,10 @@ def test_thread_status_marks_a_wait_for_the_user_inside_the_turn():
         assert phrase in text
 
 
-def test_get_rules_disabled_returns_empty(monkeypatch):
+def test_get_rules_disabled_leaves_the_mandatory_rule(monkeypatch):
     monkeypatch.setattr(rules_module, "RULES_ENABLED", False)
     rules_module.invalidate_cache()
-    assert rules_module.get_rules() == []
+    assert [rule.name for rule in rules_module.get_rules()] == ["human-decides"]
 
 
 def test_get_rules_caches_between_calls():

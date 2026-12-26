@@ -57,7 +57,7 @@ def cached_library(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_default_bundle_uses_cached_rule_and_revision_tracks_content(bundle_tree, cached_library):
     first = await build_persona_bundle("engineer", "Task", tier="deep")
-    assert first.rules_loaded == ["truth", "user:team"]
+    assert first.rules_loaded == ["human-decides", "truth", "user:team"]
     assert "Use team conventions" in first.rules_block
     cached_library.rule = replace(cached_library.rule, body="Changed team conventions")
     updated = await build_persona_bundle("engineer", "Task", tier="deep")
@@ -65,30 +65,32 @@ async def test_default_bundle_uses_cached_rule_and_revision_tracks_content(bundl
     assert "Changed team conventions" in updated.rules_block
     cached_library.enabled = False
     disabled = await build_persona_bundle("engineer", "Task", tier="deep")
-    assert disabled.rules_loaded == ["truth"]
+    assert disabled.rules_loaded == ["human-decides", "truth"]
     assert disabled.bundle_revision != updated.bundle_revision
 
 
 def test_default_evaluation_rules_ignore_subscriptions_and_toggles(bundle_tree, cached_library, monkeypatch):
     monkeypatch.setattr(rules, "_cache", None)
     component_toggles.set_enabled("rules", "truth", False)
-    assert [rule.name for rule in rules.get_rules()] == ["truth"]
-    assert [rule.name for rule in rules.get_rules(fresh=True, strict=True)] == ["truth"]
-    assert [rule.name for rule in rules.get_rules(apply_toggles=True)] == ["user:team"]
+    built_in = ["human-decides", "truth"]
+    assert [rule.name for rule in rules.get_rules()] == built_in
+    assert [rule.name for rule in rules.get_rules(fresh=True, strict=True)] == built_in
+    assert [rule.name for rule in rules.get_rules(apply_toggles=True)] == ["human-decides", "user:team"]
     # Adding a user rule never mutates the memoized evaluation list.
-    assert [rule.name for rule in rules.get_rules()] == ["truth"]
+    assert [rule.name for rule in rules.get_rules()] == built_in
 
 
 @pytest.mark.asyncio
 async def test_exact_selection_empty_and_named_subscription(bundle_tree, cached_library):
     empty = await build_persona_bundle("engineer", "Task", tier="deep",
                                        selection=ComponentSelection(rules=()))
-    assert empty.rules_loaded == [] and empty.rules_block == ""
+    assert empty.rules_loaded == ["human-decides"]
     selected = await build_persona_bundle("engineer", "Task", tier="deep",
                                           selection=ComponentSelection(rules=("user:team",)))
-    assert selected.rules_loaded == ["user:team"]
+    assert selected.rules_loaded == ["human-decides", "user:team"]
     component_toggles.set_enabled("rules", "truth", False)
-    assert [rule.name for rule in rules.load_selected_rules(["truth", "user:team"])] == ["truth", "user:team"]
+    assert [rule.name for rule in rules.load_selected_rules(["truth", "user:team"])] == [
+        "human-decides", "truth", "user:team"]
     cached_library.enabled = False
     with pytest.raises(ValueError, match="disabled"):
         rules.load_selected_rules(["user:team"])
@@ -98,8 +100,8 @@ async def test_exact_selection_empty_and_named_subscription(bundle_tree, cached_
 
 def test_global_rules_off_validates_named_user_rule(bundle_tree, cached_library, monkeypatch):
     monkeypatch.setattr(rules, "RULES_ENABLED", False)
-    assert rules.get_rules(apply_toggles=True) == []
-    assert rules.load_selected_rules(["user:team"]) == []
+    assert [rule.name for rule in rules.get_rules(apply_toggles=True)] == ["human-decides"]
+    assert [rule.name for rule in rules.load_selected_rules(["user:team"])] == ["human-decides"]
     cached_library.enabled = False
     with pytest.raises(ValueError, match="disabled"):
         rules.load_selected_rules(["user:team"])
@@ -119,7 +121,7 @@ def test_only_rule_selections_accept_user_ids():
 def test_catalog_retains_disabled_user_rules_for_reenable(bundle_tree, cached_library):
     cached_library.enabled = False
     listing = {item["id"]: item for item in component_catalog.list_components("rules")}
-    assert set(listing) == {"truth", "user:team"}
+    assert set(listing) == {"human-decides", "truth", "user:team"}
     assert listing["user:team"]["body"] == cached_library.rule.body
     assert listing["user:team"]["enabled"] is False
     assert listing["user:team"]["revision"] == cached_library.revision
@@ -196,12 +198,12 @@ async def test_real_cached_subscription_loads_without_fetch(bundle_tree, monkeyp
 
     monkeypatch.setattr(user_rules, "fetch_rule", no_fetch)
     first = await build_persona_bundle("engineer", "Task", tier="deep")
-    assert first.rules_loaded == ["truth", "user:team"]
+    assert first.rules_loaded == ["human-decides", "truth", "user:team"]
     assert "Accepted guidance" in first.rules_block
     listing = {item["id"]: item for item in component_catalog.list_components("rules")}
     assert listing["user:team"]["revision"] == subscribed["revision"]
     library.set_enabled("user:team", False, subscribed["revision"])
     disabled = await build_persona_bundle("engineer", "Task", tier="deep")
-    assert disabled.rules_loaded == ["truth"]
+    assert disabled.rules_loaded == ["human-decides", "truth"]
     with pytest.raises(user_rules.UserRuleError, match="rule_disabled"):
         rules.load_selected_rules(["user:team"])
