@@ -163,6 +163,15 @@ def _claude_text(record: dict) -> tuple[str | None, str | None, bool]:
     return message.get("id"), ("\n".join(parts) if parts else None), bool(handbacks)
 
 
+def _hands_back(message: dict) -> bool:
+    """Whether a Claude Code assistant message, as one record holds it, holds calls and every
+    one of them is ``SubagentHandback``, a blank one included: such a record ends the run."""
+    content = message.get("content")
+    calls = [block for block in (content if isinstance(content, list) else [])
+             if isinstance(block, dict) and block.get("type") == "tool_use"]
+    return bool(calls) and all(call.get("name") == HANDBACK_TOOL for call in calls)
+
+
 def _waits_on_tool(message: dict) -> bool:
     """Whether a Claude Code assistant message, as one record holds it, leaves the worker
     waiting on a tool call.
@@ -173,14 +182,10 @@ def _waits_on_tool(message: dict) -> bool:
     content block and stamps each with the stop reason of the whole message, so the thinking
     and text records of such a message say ``tool_use`` too, while the record of its call may
     not be on disk yet or be half written. A record that says ``tool_use`` therefore waits
-    unless it holds calls and every one of them is the hand-back, a blank one included.
+    unless it holds calls and every one of them is the hand-back, a blank one included
+    (`_hands_back`).
     """
-    if message.get("stop_reason") != "tool_use":
-        return False
-    content = message.get("content")
-    calls = [block for block in (content if isinstance(content, list) else [])
-             if isinstance(block, dict) and block.get("type") == "tool_use"]
-    return not calls or any(call.get("name") != HANDBACK_TOOL for call in calls)
+    return message.get("stop_reason") == "tool_use" and not _hands_back(message)
 
 
 def _codex_text(record: dict) -> str | None:
@@ -200,14 +205,17 @@ def _scan_transcript(lines) -> tuple[str | None, bool]:
 
     Each record that carries text, and each Claude Code record that states a stop reason,
     decides the wait anew: the worker waits when that record stopped for a tool call
-    (`_waits_on_tool`), hands no result back and belongs to no message that handed one back.
-    So a thinking or text record stamped ``tool_use`` keeps it waiting, and a record with
-    another stop reason, a non-blank hand-back or text without a stop reason ends the wait.
-    The tool's answer changes nothing, and neither does a record with no text and no stop
-    reason: its message is still being written. A Codex rollout has no such record, so its
-    worker never waits here.
+    (`_waits_on_tool`) and its message has handed nothing back so far, neither a non-blank
+    hand-back nor a record whose calls are all the hand-back, a blank one included
+    (`_hands_back`). So a thinking or text record stamped ``tool_use`` keeps it waiting until
+    its message hands back, and the later records of that message do not restart the wait:
+    the text beside a blank hand-back is the result whichever record carries it. A record
+    with another stop reason, a non-blank hand-back or text without a stop reason ends the
+    wait. The tool's answer changes nothing, and neither does a record with no text and no
+    stop reason: its message is still being written. A Codex rollout has no such record, so
+    its worker never waits here.
     """
-    final, final_id, final_handback, waiting = None, None, False, False
+    final, final_id, final_handback, ended_id, waiting = None, None, False, None, False
     for line in lines:
         try:
             record = json.loads(line)
@@ -217,9 +225,10 @@ def _scan_transcript(lines) -> tuple[str | None, bool]:
             continue
         try:  # a record of any other shape is skipped whole, so a later valid one still counts
             message_id, text, handback = _claude_text(record)
+            if message_id is not None and (handback or _hands_back(record["message"])):
+                ended_id = message_id  # no later record of this message waits, even after a blank hand-back
             closed = message_id is not None and record["message"].get("stop_reason") is not None
-            waits = (closed and not handback and _waits_on_tool(record["message"])
-                     and not (final_handback and message_id == final_id))
+            waits = closed and message_id != ended_id and _waits_on_tool(record["message"])
             if text is None:
                 text, message_id, handback = _codex_text(record), None, False
         except (AttributeError, KeyError, TypeError):

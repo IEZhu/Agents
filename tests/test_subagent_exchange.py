@@ -1173,6 +1173,18 @@ def read_or_code(path):
         return error.code
 
 
+def answers_line_by_line(path, records, torn):
+    """What read_result answers after each line of the records reaches the disk, with the next
+    line half written when torn: a reader may open a live transcript at any of these moments."""
+    lines = [json.dumps(record) for record in records]
+    answers = []
+    for end in range(1, len(lines) + 1):
+        tail = lines[end][:len(lines[end]) // 2] if torn and end < len(lines) else ""
+        path.write_text("".join(line + "\n" for line in lines[:end]) + tail, encoding="utf-8")
+        answers.append(read_or_code(path))
+    return answers
+
+
 @pytest.mark.parametrize("records", [
     running_transcript(),
     running_transcript() + [TOOL_ANSWER],
@@ -1222,16 +1234,28 @@ def test_a_stamped_run_holds_no_result_at_any_line_before_its_hand_back(worker_t
     text = text_result(prepared())
     blocks = last_message(text)
     records = stamped_step() + stamped("m2", *blocks, stop_reason="tool_use") + [TOOL_ANSWER]
-    lines = [json.dumps(record) for record in records]
     handback = len(stamped_step()) + next(
         index for index, block in enumerate(blocks) if block.get("name") == "SubagentHandback")
-    transcript = tmp_path / "agent-live.jsonl"
-    answers = []
-    for end in range(1, len(lines) + 1):
-        tail = lines[end][:len(lines[end]) // 2] if torn and end < len(lines) else ""
-        transcript.write_text("".join(line + "\n" for line in lines[:end]) + tail, encoding="utf-8")
-        answers.append(read_or_code(transcript))
-    assert answers == ["result_ref_empty"] * handback + [text] * (len(lines) - handback)
+    answers = answers_line_by_line(tmp_path / "agent-live.jsonl", records, torn)
+    assert answers == ["result_ref_empty"] * handback + [text] * (len(records) - handback)
+
+
+@pytest.mark.parametrize("torn", [False, True], ids=["whole lines", "the next line half written"])
+def test_the_text_after_a_blank_hand_back_in_its_message_is_the_result(worker_tree, tmp_path, torn):
+    """A blank hand-back carries no result and ends the run, so the text of its message is the
+    result whichever record carries it. That text record is stamped tool_use like every record
+    of the message, and after the hand-back it reopened the wait: the finished worker's
+    transcript answered result_ref_empty on every read. Read after any line before the text,
+    including while the text line is half written, the run holds no result; from the text on,
+    it holds the text. The step before narrates nothing: between a blank hand-back and its
+    text, an earlier narration would stay final, as it does for a blank hand-back alone."""
+    text = text_result(prepared())
+    step = [{"type": "user", "message": {"role": "user", "content": "Read the package"}},
+            *stamped("m1", THINKING, tool_call(command="pytest -q"), stop_reason="tool_use"), TOOL_ANSWER]
+    last = stamped("m2", THINKING, handback_call("  \n"), {"type": "text", "text": text}, stop_reason="tool_use")
+    answers = answers_line_by_line(tmp_path / "agent-blank.jsonl", step + last + [TOOL_ANSWER], torn)
+    before_text = len(step) + 2
+    assert answers == ["result_ref_empty"] * before_text + [text] * (len(answers) - before_text)
 
 
 @pytest.mark.parametrize("later", [
