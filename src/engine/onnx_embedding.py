@@ -50,15 +50,22 @@ EMBEDDING_CONTRACT = "onnx-dense-v1"
 
 
 def _onnxruntime():
-    """ONNX Runtime with its telemetry off, unless the user set the variable (#1123).
+    """ONNX Runtime with its telemetry off, unless the user asked for it (#1123).
 
     Its official builds send events to Microsoft and keep a persistent device identifier and an
     event store in the user's profile. They start with the import, so the switch comes before it;
-    ``disable_telemetry_events()`` afterwards would leave both files.
+    ``disable_telemetry_events()`` afterwards would leave both files. Windows builds before 1.31
+    log through the system instead and know only that call, which is why it follows all the same.
+
+    The library reads any value but 1, true, yes, on and y as "telemetry on", so only a value that
+    plainly says so keeps it: a mistyped one does not start a transfer of data.
     """
-    if not os.environ.get("ORT_DISABLE_TELEMETRY"):
+    keep = os.environ.get("ORT_DISABLE_TELEMETRY", "").strip().lower() in {"0", "false", "no", "off"}
+    if not keep:
         os.environ["ORT_DISABLE_TELEMETRY"] = "1"
     import onnxruntime
+    if not keep:
+        onnxruntime.disable_telemetry_events()
     return onnxruntime
 
 

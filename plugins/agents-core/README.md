@@ -124,7 +124,9 @@ the network only for these, each of which you can see in its source:
   excluded until reapproved. Revocations made in approved mode do not carry over when share-all
   is enabled;
 - fetching a user-selected HTTPS rule source when you explicitly subscribe or refresh;
-  configured authorization is sent to that source when enabled.
+  configured authorization is sent to that source when enabled;
+- the telemetry of ONNX Runtime, only if you turn it on with `ORT_DISABLE_TELEMETRY=0`: its events
+  then go to Microsoft.
 
 Prompts and answers themselves are exchanged between you and Claude as usual; the plugin adds no
 other recipient.
@@ -133,6 +135,12 @@ other recipient.
 is never uploaded unless you set up sync. The uninstall script above removes the installation,
 its state, caches and logs; files it wrote into your projects (`history.md`, `history/`, the
 repository-memory section in `CLAUDE.md`) are listed in its report for you to delete.
+
+Versions of Agents-Core up to 26.12.06 left the telemetry of ONNX Runtime on, whose releases since
+1.29 of August 2026 have it on macOS and Linux too. It kept a device identifier and an event store,
+which stay until you delete them, since other programs with the same library use them as well: the
+folder `Microsoft/DeveloperTools/.onnxruntime` in `~/Library/Application Support` on macOS, in
+`~/.cache` on Linux and in `%LOCALAPPDATA%` on Windows.
 
 **Contact.** Questions and requests: open an issue at
 <https://github.com/IEZhu/Agents/issues>.
