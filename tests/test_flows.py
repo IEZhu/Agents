@@ -694,6 +694,10 @@ AUTODEV_CLOUD_PARTS = {
                           "the runner prepares a `code_reviewer`")),
     "change-premortem": ("### As a work-map reader\n", "\n## Inputs\n",
                          ("`reviews.json`", "the runner prepares the package")),
+    "pr-review": ("**In a cloud run on a work map**", "\n1. **Every push needs",
+                  ("| Push the run's branch | `{gh_cmd} push", "| Open the pull request, once | `{gh_cmd} pr_create",
+                   "`{gh_cmd} push` accepts only a head", "{exchange_dir}/handover.bundle",
+                   "a runner session with `{gh_cmd} check_complete", "N --check-complete --mode autodev`, where")),
 }
 #: What a public flow must not say of the owner's cloud: the name of a token, or a place on its disks.
 PRIVATE_PLACE = re.compile(r"[A-Z]+_TOKEN|/Users/|/home/|/tmp/|~/")
