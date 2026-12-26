@@ -17,7 +17,11 @@ THREAD = re.compile(r"claude:" + UUID)
 APP = re.compile(r"local_" + UUID)
 TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 DIGEST = re.compile(r"[0-9a-f]{16}")
-REPOSITORY = re.compile(r"[a-z0-9.-]+(?::[0-9]+)?(?:/[a-z0-9_.-]+){2,}")
+#: The largest port: one above it names no repository, as ``urlsplit`` refuses it in a URL.
+MAX_PORT = 65535
+#: A port as the reader writes it, a number from 0 to ``MAX_PORT`` without leading zeros.
+PORT = r"(?:0|[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
+REPOSITORY = re.compile(r"[a-z0-9.-]+(?::" + PORT + r")?(?:/[a-z0-9_.-]+){2,}")
 MODEL = re.compile(r"claude-[a-z0-9.-]{1,40}")
 OTHER_MODEL = "other"
 ENTRIES = ("desktop", "cli", "other")
@@ -48,7 +52,7 @@ def model_name(value) -> str:
 
 
 def repository(value) -> str | None:
-    """``host/owner/name`` in lower case, or None when the value is not one."""
+    """``host[:port]/owner/name`` in lower case, or None when the value is not one (``PORT``)."""
     if not isinstance(value, str):
         return None
     value = value.strip().lower()

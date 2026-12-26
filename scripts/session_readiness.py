@@ -43,12 +43,16 @@ def safe_text(value: object) -> str:
 
 
 def run_local(arguments: list[str], deadline: float, env: dict[str, str] | None = None) -> str | None:
-    """Run a local probe within its deadline, optionally isolating its environment."""
+    """Run a local probe within its deadline, optionally isolating its environment.
+
+    It never inherits stdin: in the MCP fallback that is the client's pipe, and git for Windows
+    waits there for the client's next message, past the timeout (#255).
+    """
     remaining = deadline - time.monotonic()
     if remaining <= 0 or not shutil.which(arguments[0]):
         return None
     try:
-        result = subprocess.run(arguments, capture_output=True, text=True, errors="replace",
+        result = subprocess.run(arguments, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
                                 timeout=min(remaining, 0.75), check=False, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return None

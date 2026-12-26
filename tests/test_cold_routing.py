@@ -176,6 +176,8 @@ async def test_headless_clear_leader_activates_with_alternatives_and_does_not_le
     assert response["alternatives"] == [{"name": name, "role": f"Role of {name}"}
                                         for name in SPECIALISTS[1:4]]
     assert "candidates" not in response
+    # The answer is written again with the alternatives; today's date stays in it (#869).
+    assert response["clock"].startswith("Today is 2026-12-07 (UTC+01:00) by the Agents-Core server clock.")
     bundle.assert_awaited_once()
     router.update_cache.assert_not_awaited()
     PersonaResponse.model_validate(response)
@@ -191,6 +193,7 @@ async def test_headless_leader_already_active_keeps_it_without_alternatives(bund
     assert response["status"] == "NO_CHANGE"
     assert response["persona"] == active.model_dump()
     assert "alternatives" not in response
+    assert response["clock"].startswith("Today is 2026-12-07 (UTC+01:00) by the Agents-Core server clock.")
     bundle.assert_not_awaited()
 
 

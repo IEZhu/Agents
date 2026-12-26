@@ -83,6 +83,47 @@ REGISTER_GUIDANCE = (
     "Your next action revives a lapse only when you hold nothing and your last checkpoint is release-ready; "
     "otherwise recover, then acquire again, before any further write."
 )
+#: The refusal of a caller whose participant_id this repository's journal does
+#: not hold (#797). A journal that was reset, or the journal of another
+#: coordinator, holds none of an earlier registration's participants, and the
+#: bare refusal did not tell that apart from a wrong capability, which keeps
+#: it. The same words serve an identifier nobody holds and one of another
+#: repository, so they say nothing about participants elsewhere.
+UNKNOWN_REGISTRATION = (
+    "This repository's journal holds no participant with the ID this call authenticates as (its participant_id, "
+    "or the parent_id of a child's registration); nothing was stored. Send the participant_id and capability "
+    "that cooperation_register returned for this repository_id. One registered in another repository still holds "
+    "there: send it with that repository's repository_id and its checkout as workspace; a child is registered with "
+    "a checkout_path in its parent's repository, or as an independent root when it works in another clone. One "
+    "registered at another "
+    "coordinator, or in this journal before it was reset, is void here together with its capability, generation "
+    "and revision: register again and use only the new answer's values. A child does not register itself: it "
+    "reports this refusal to its parent, which registers again first when its own identifiers are void and then "
+    "registers the child.")
+#: The refusal of a participant whose capability was cleared: the retirement
+#: of an unused registration and the owner's cleanup keep the row and clear its
+#: verifier, so no capability authenticates it again (#797). The roster already
+#: lists it as cancelled with the reason, so the message adds nothing to it.
+#: Both keep its task attempt bound, so a new registration needs another
+#: attempt_id.
+ENDED_REGISTRATION = (
+    "This participant's registration has ended and no capability authenticates it any more: the journal retired "
+    "it as unused, or the owner's cleanup ended it, and cooperation_read lists it as cancelled with the reason. "
+    "Nothing was stored. Register a fresh attempt, under a new attempt_id since this task attempt stays bound to "
+    "the ended participant, and use only the new answer's values. A child whose own registration ended does not "
+    "register itself: it reports this refusal to its parent, which sends the child's registration again under a "
+    "fresh attempt_id. When this call is a child's registration that "
+    "names the ended participant as parent_id, the parent registers a fresh attempt, sends the child's registration "
+    "again with that answer's participant_id and capability as parent_id and parent_capability, and gives the "
+    "child only the participant_id and capability the child's registration returns, never its own.")
+#: The refusal of a read whose repository this journal holds no registration
+#: in (#797): nobody registered there yet, or the journal was reset, which also
+#: voids every identifier of an earlier registration there.
+UNREGISTERED_REPOSITORY = (
+    "This coordinator's journal holds no registration in this repository: nobody has registered here, or the "
+    "journal was reset. An earlier registration's participant_id, capability, generation and revision are void "
+    "here: register, then read. A child does not register itself: it reports this refusal to its parent, which "
+    "registers again first when its own identifiers are void and then registers the child.")
 
 
 def digest(value):
@@ -376,7 +417,14 @@ class CooperationService:
 
     def _authenticate(self, db, repository, participant_id, capability, *, allow_terminal=False):
         row = db.execute("SELECT verifier FROM participants WHERE id=? AND repository_id=?", (participant_id, repository)).fetchone()
-        if not row or not hmac.compare_digest(row[0], hashlib.sha256(capability.encode()).hexdigest()):
+        if not row:
+            # Nothing ever deletes a participant, so only a journal that never
+            # held this one answers here. The roster of this repository lists
+            # who it holds, so the message discloses nothing beyond it.
+            raise CooperationError("unauthorized_actor", UNKNOWN_REGISTRATION)
+        if not row[0]:
+            raise CooperationError("unauthorized_actor", ENDED_REGISTRATION)
+        if not hmac.compare_digest(row[0], hashlib.sha256(capability.encode()).hexdigest()):
             raise CooperationError("unauthorized_actor")
         participant = self._participant(db, repository, participant_id)
         if participant["status"] == "cancelled" and not allow_terminal:
@@ -768,7 +816,7 @@ class CooperationService:
                 self._epoch_check(db)
                 # Read maintenance and snapshot share the same transaction and cursor.
                 if not db.execute("SELECT 1 FROM repositories WHERE id=?", (repo,)).fetchone():
-                    raise CooperationError("workspace_invalid")
+                    raise CooperationError("workspace_invalid", UNREGISTERED_REPOSITORY)
                 now = self.clock()
                 snapshot_time = now if data.get("snapshot_time") is None else data["snapshot_time"]
                 if snapshot_time > now:
