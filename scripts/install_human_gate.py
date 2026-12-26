@@ -89,9 +89,8 @@ def install(client: str = "claude", *, dry_run: bool = False, remove: bool = Fal
     configure(document, remove=remove)
     changed = json.dumps(document) != before
     if changed and not dry_run:
-        helpers.require_unchanged(target, original)
         backup = backup_file(target) if original is not None else None
-        helpers.require_unchanged(target, original)
+        helpers.require_unchanged(target, original)  # right before the write: the client writes this file too
         helpers.atomic_write(target, (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode())
     return {"client": client, "config": str(target), "script": str(ROOT / SCRIPT), "changed": changed,
             "removed": remove, "dry_run": dry_run, "backup": str(backup) if backup else None}

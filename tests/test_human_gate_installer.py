@@ -113,6 +113,20 @@ def test_settings_it_cannot_read_stay_as_they_are(profile, capsys, content):
     assert "ERROR" in said.err and "never-print-this" not in said.err + said.out
 
 
+def test_what_the_client_writes_during_setup_is_not_overwritten(profile, monkeypatch):
+    write(settings(profile), OWN)
+    backup, edited = installer.backup_file, b'{"theme": "the client just wrote this"}'
+
+    def edit_meanwhile(path):
+        saved = backup(path)
+        settings(profile).write_bytes(edited)
+        return saved
+    monkeypatch.setattr(installer, "backup_file", edit_meanwhile)
+    with pytest.raises(ValueError, match="changed during setup"):
+        installer.install()
+    assert settings(profile).read_bytes() == edited
+
+
 @pytest.mark.skipif(os.name == "nt", reason="links need rights on Windows")
 def test_a_linked_settings_file_is_refused(profile):
     target = profile / "dotfiles.json"

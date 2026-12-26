@@ -428,7 +428,7 @@ def _beside(directory: Path, tool: str, mine: dict, now: float) -> Verdict | Non
     beside one, and asked about when it only shares a value with one. None when there is no such action."""
     try:
         names = [entry.name.removesuffix(".json") for entry in os.scandir(directory / FOLDER / "asked")
-                 if entry.name.endswith(".json") and not entry.name.startswith(".")]
+                 if entry.name.endswith(".json")]  # a file still being written has another ending
     except FileNotFoundError:
         return None
     marks = [mark for mark in (_read(directory, "asked", name) for name in names) if mark is not None]

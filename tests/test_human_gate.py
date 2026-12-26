@@ -227,7 +227,8 @@ def test_a_rule_covers_what_the_client_says_it_covers(rule, covers):
 
 
 def test_a_broken_settings_file_is_no_permission(desk):
-    for text in ("{", "[]", '{"permissions": []}', '{"permissions": {"allow": "mcp__mail"}}', "[" * 100_000):
+    for text in ("{", "[]", '{"permissions": []}', '{"permissions": {"allow": "mcp__mail"}}',
+                 '{"permissions": {"allow": {"mcp__mail": true}}}', "[" * 100_000):
         (desk.home / ".claude" / "settings.json").write_text(text)
         assert desk.call(value=NOTE) == verdict("unpermitted"), text[:40]
 
