@@ -2502,13 +2502,13 @@ async def read_history(
     - Without ``query``: up to ``limit`` newest entries, archives included.
     - With ``query``: the semantically nearest entries by cosine distance; the index builds on first use
       and rebuilds when history.md or the embedding setup changes.
-    - ``since`` and ``until`` (ISO8601 prefixes, UTC) keep the entries between them in both modes (``range``
-      repeats them); a semantic search counts those it left out in ``range_excluded``.
+    - ``since`` and ``until`` (ISO8601 prefixes, UTC) keep the entries between them (``range`` repeats
+      them); a search counts those left out in ``range_excluded``.
     - ``tag`` keeps entries with exactly that tag, ``#`` optional.
     - ``offset`` skips that many newest (or nearest) entries first.
     - With ``entry_id``: that entry in full, archived ones too; the other arguments are ignored.
 
-    A listing stays under Claude Code's 50,000-character limit: outcome up to 600 characters,
+    A listing stays under 50,000 characters: outcome up to 600 characters,
     intent and action up to 300, files and tags up to 20 items, and ``truncated`` gives a shortened entry's
     full lengths. Beyond that, previews shrink and the last entries are left out
     (``omitted``; ``instruction`` says how to read them).
@@ -2669,9 +2669,9 @@ async def read_shared_memory(
 ) -> str:
     """Read what the AI clients keep in their native memory on this machine, with each fact's source.
 
-    Claude Code's memory files and Codex's memories (when its memories feature is on) are read, never written;
-    a file with a detected credential or key material, a non-text or an oversized file is skipped and only
-    counted in ``skipped``. Detection is by pattern: a credential in an unusual form can pass. A fact is one
+    Claude Code's memory files and Codex's memories (when that feature is on) are read, never written; a
+    file with a detected credential or key material, a non-text or an oversized file is skipped and counted
+    in ``skipped``. Detection is by pattern: a credential in an unusual form can pass. A fact is one
     distinct file content: the same text in two places is one fact with two ``sources`` ({client, store,
     project, file, path}).
 
@@ -2684,12 +2684,12 @@ async def read_shared_memory(
 
     ``scope`` decides which projects' facts show: ``project`` keeps the registered workspace's project (and,
     for a git worktree, its main checkout's) plus user-level facts; without a resolved project only the
-    user-level ones. ``client`` and ``memory_type`` narrow further.
+    user-level ones. ``client`` and ``memory_type`` narrow.
 
     Returns JSON: {mode (recency, lexical, hybrid or fact), total, facts, now (server clock, UTC), omitted?,
     instruction?, scope, skipped?, index?, note?, workspace?, workspace_note? (a ``workspace`` argument outside
     the registered root, ignored)}. A fact: {id, name, description, type, modified, scope, sources, as_of
-    (``modified``, else its oldest copy's time), as_of_source, age_days (age at now), text, truncated?, score?,
+    (``modified``, else its oldest copy's), as_of_source, age_days (at now), text, truncated?, score?,
     match?, similar?, actuality?, superseded_by? (its replacements)}. A listing stays under 50,000 characters:
     previews shrink, then the last facts are left out.
     """
