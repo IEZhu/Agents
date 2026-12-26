@@ -279,6 +279,14 @@ async def test_a_subscribed_rule_neither_replaces_nor_precedes_it(shipped, monke
     await assert_bundle_keeps_it([RULE, "user:aaa"], ComponentSelection(rules=("user:aaa",)))
 
 
+def test_a_worker_is_told_that_its_parent_asks(shipped):
+    """The rule says to ask the human, and a worker has none; another of its rules has to say who does."""
+    context = assert_package_keeps_it().worker_context
+    section = context.split("## Rule: worker-input\n", 1)[1].split("\n## ", 1)[0]
+    assert "An act that waits for a signature under `human-decides` is such a dependency; an answer is not." in section
+    assert "The parent asks for the signature, never you." in section
+
+
 def test_no_exclusion_of_the_worker_builder_takes_it_out(shipped, monkeypatch):
     for name in ("PRESENTATION_RULE_IDS", "WORKER_EQUIVALENT_RULE_IDS"):
         monkeypatch.setattr(subagent, name, getattr(subagent, name) | {RULE})
