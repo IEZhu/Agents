@@ -349,7 +349,21 @@ transcript (`.jsonl`, `.output`) may also lie in a `~/.claude*` or `~/.codex` ho
 unreadable. Any file named `*.jsonl` or `*.output` is read as a transcript, so
 give a plain result file another suffix such as `.md`. A result file may hold up
 to 512,000 bytes, a transcript up to 64 MiB. A file without a result yet returns
-`result_ref_empty`: the worker may still be running. These are files the parent
+`result_ref_empty`: the worker may still be running. A Claude Code transcript is such
+a file while its worker waits on a tool call: the last assistant record that carries
+text or states a stop reason has `stop_reason` `tool_use`, hands no result back,
+belongs to a message that handed none back, and holds either no tool call or a call
+other than `SubagentHandback`. A record whose calls are all `SubagentHandback`, even a
+blank one, ends the run and counts as its message handing back, so no later record of
+that message reopens the wait and the text beside a blank hand-back is the result
+whichever record carries it. Claude Code writes each content block of a message as its
+own record stamped with the message's stop reason, so the thinking and text records of
+a message that calls a tool say `tool_use` while the record of the call may not be
+written yet or be half written.
+The text before the call narrates a step, so it is not judged as the result and the
+answer carries no `escalation`; validate again when the worker has finished. A Codex
+rollout, and a Claude Code transcript whose records state no stop reason, are read by
+the final assistant message alone. These are files the parent
 could read itself; the server only parses them and never echoes their content. A
 stored contract must carry the revision it is filed under. The response adds
 `result_sha256`, the SHA-256 of the exact text (or canonical JSON of a result

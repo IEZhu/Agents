@@ -13,7 +13,8 @@ from src.engine import config as engine_config
 from src.workmap.store import WorkmapStore, map_key
 from tests.test_subagent import request, worker_tree  # noqa: F401  (fixture)
 from tests.test_subagent_artifacts import artifact_worker_tree  # noqa: F401  (fixture)
-from tests.test_subagent_exchange import call, text_result
+from tests.test_subagent_exchange import (append_records, assistant_record, call, handback_call,
+                                          stamped_running_transcript, text_result, write_records)
 
 TASK = "task-1"
 
@@ -448,6 +449,24 @@ async def test_a_result_read_from_a_file_is_recorded_as_a_full_handback(worker_t
     assert recorded["valid"] is True and recorded["workmap"]["status"] == "validated"
     node = node_of(served)
     assert node["handback"] == "full" and node["result_status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_a_running_transcript_is_no_invalid_submission(worker_tree, served, tmp_path):
+    """#955: workmap_submit reads result_ref as validate_subagent_result does, so a worker that still
+    runs answers result_ref_empty and is not counted toward the node's invalid limit; its hand-back is
+    then recorded as the node's full result."""
+    receipt = await call("get_subagent_context", request(workmap_node="map-code"))
+    transcript = write_records(tmp_path / "agent-a1.jsonl", stamped_running_transcript())
+    by_reference = {"contract_revision": receipt["contract_revision"], "result_ref": str(transcript)}
+    waiting = await call("workmap_submit", by_reference)
+    assert [error["code"] for error in waiting["errors"]] == ["result_ref_empty"] and "workmap" not in waiting
+    workmap = WorkmapStore(served).load(TASK)
+    assert workmap.invalid == {} and workmap.nodes["map-code"]["status"] == "prepared"
+    append_records(transcript, assistant_record("m2", handback_call(text_result_for(receipt)), stop_reason="tool_use"))
+    recorded = await call("workmap_submit", by_reference)
+    assert recorded["valid"] is True and recorded["workmap"]["status"] == "validated"
+    assert node_of(served)["handback"] == "full" and WorkmapStore(served).load(TASK).invalid == {}
 
 
 @pytest.mark.asyncio
