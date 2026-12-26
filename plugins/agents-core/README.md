@@ -96,7 +96,9 @@ server and receives no data from it.
 choose a persona, workflow text you ask it to save, and the turn summaries Claude logs. It
 collects no analytics or telemetry, and it does not read your conversations beyond what Claude
 passes to a tool. ONNX Runtime, the library that computes its embeddings, has telemetry of its
-own, which the server switches off before it loads the library.
+own, which the server switches off before it loads the library. Its Windows builds before 1.31 do
+not know that switch: the server turns them off right after loading, so a start event may still
+reach the event log of Windows, which records it only while a trace is being collected.
 
 **Usage and storage.** Everything stays on your computer:
 

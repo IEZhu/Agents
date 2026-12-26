@@ -40,10 +40,26 @@ def test_catalog_preserves_all_dense_model_variants():
         runtime.TextEmbedding._spec("missing/model")
 
 
-#: The first request for the library ends up here, before any of its code runs. Where it is imported and
-#: what it writes differ by version and system, and on a CI runner it switches its telemetry off by
-#: itself, so the value at this moment is the one proof that holds everywhere.
-_AT_THE_IMPORT = """
+def _field(number, value):
+    """One protobuf field: a small integer, or bytes with their length."""
+    if isinstance(value, int):
+        return bytes([number << 3, value])
+    assert len(value) < 128
+    return bytes([number << 3 | 2, len(value)]) + value
+
+
+def _smallest_model():
+    """An ONNX model that hands `input_ids` through, by the field numbers of onnx.proto."""
+    tensor = _field(2, _field(1, _field(1, 7) + _field(2, _field(1, _field(2, b"n")))))  # int64, one free dimension
+    node = _field(1, b"input_ids") + _field(2, b"out") + _field(4, b"Identity")
+    graph = (_field(1, node) + _field(2, b"g") + _field(11, _field(1, b"input_ids") + tensor)
+             + _field(12, _field(1, b"out") + tensor))
+    return _field(1, 8) + _field(7, graph) + _field(8, _field(2, 13))
+
+
+#: The watcher sees the switch at the first request for the library, before any of its code runs. Then a
+#: session is created, by which time the library has written what it writes.
+_A_SESSION = """
 import importlib.abc, json, os, sys
 
 class Watch(importlib.abc.MetaPathFinder):
@@ -55,32 +71,33 @@ class Watch(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, Watch())
 from src.engine import onnx_embedding
 assert not Watch.seen
-try:
-    onnx_embedding.TextEmbedding(specific_model_path=sys.argv[1], cache_dir=sys.argv[2], local_files_only=True)
-except onnx_embedding.InvalidModelCache:
-    print(json.dumps(Watch.seen))
+model = onnx_embedding.TextEmbedding(specific_model_path=sys.argv[1], cache_dir=sys.argv[2], local_files_only=True)
+assert model._input_names == {"input_ids"}
+print(json.dumps(Watch.seen))
 """
-#: The variables by which the library knows a CI runner or its own unit tests, and stays silent
-#: (telemetry_environment.h of 1.32.0).
-_SILENT_BY_ITSELF = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "GITLAB_CI")
+#: The variables by which the library knows a CI runner or its own unit tests, and stays silent by
+#: itself (telemetry_environment.h of 1.32.0). The child gets none of them.
+_SILENT_BY_ITSELF = {"CI", "TF_BUILD", "GITHUB_ACTIONS", "GITLAB_CI", "CIRCLECI", "TRAVIS", "JENKINS_URL",
+                     "CODEBUILD_BUILD_ID", "BUILDKITE", "TEAMCITY_VERSION", "APPVEYOR", "BITBUCKET_BUILD_NUMBER",
+                     "SYSTEM_TEAMFOUNDATIONCOLLECTIONURI", "ORT_RUNNING_UNIT_TESTS"}
 
 
-def test_a_model_loads_the_runtime_with_its_telemetry_off(tmp_path):
+def test_a_session_starts_with_the_telemetry_off_and_leaves_no_file(tmp_path, model_dir):
     # Through the constructor that the product uses, in a process of its own: this one has the switch
-    # from tests/conftest.py. The empty model directory stops it right after the import.
-    profile, model, cache = (tmp_path / name for name in ("profile", "model", "cache"))
-    for directory in (profile, model, cache):
-        directory.mkdir()
-    env = {name: value for name, value in os.environ.items() if name != "ORT_DISABLE_TELEMETRY"}
+    # from tests/conftest.py.
+    profile, cache = tmp_path / "profile", tmp_path / "cache"
+    model = model_dir / runtime.TextEmbedding._spec("BAAI/bge-small-en-v1.5")["model_file"]
+    for directory in (profile, cache, model.parent):
+        directory.mkdir(parents=True, exist_ok=True)
+    model.write_bytes(_smallest_model())
+    env = {name: value for name, value in os.environ.items() if name not in {*_SILENT_BY_ITSELF, "ORT_DISABLE_TELEMETRY"}}
     env.update(dict.fromkeys(("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "XDG_DATA_HOME",
                               "XDG_CONFIG_HOME", "XDG_STATE_HOME", "TMPDIR", "TEMP", "TMP"), str(profile)))
-    child = subprocess.run([sys.executable, "-B", "-c", _AT_THE_IMPORT, str(model), str(cache)], env=env,
+    child = subprocess.run([sys.executable, "-B", "-c", _A_SESSION, str(model_dir), str(cache)], env=env,
                            cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120)
     assert child.returncode == 0 and json.loads(child.stdout) == ["1"], child.stdout + child.stderr
-    # Where the library would write, nothing is left either. On Windows its identifier is a registry
-    # value, which this does not see, and on a runner it proves nothing.
-    if not any(os.environ.get(name) for name in _SILENT_BY_ITSELF):
-        assert [path.relative_to(profile).as_posix() for path in profile.rglob("*")] == []
+    # On Windows the library's identifier is a registry value, which this does not see.
+    assert [path.relative_to(profile).as_posix() for path in profile.rglob("*")] == []
 
 
 def test_nothing_else_in_the_product_imports_the_runtime():
