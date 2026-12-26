@@ -16,7 +16,7 @@ import pytest
 from src.cooperation.admin import cleanup
 from src.cooperation.identity import CooperationIdentity
 from src.cooperation import quota
-from src.cooperation.models import (PROTOCOL, ApplyResponse, CheckpointSpec, Participant, ReadResponse, RegisterSuccess, parse_apply,
+from src.cooperation.models import (PROTOCOL, ApplyResponse, Participant, ReadResponse, RegisterSuccess, parse_apply,
                                     parse_read, parse_register)
 from src.cooperation.service import (HEARTBEAT_DEADLINE_SECONDS, LEASE_RENEW_MIN_SECONDS, LEASE_RENEW_SECONDS,
                                      LEASE_TTL_SECONDS, RECONNECT_WINDOW_SECONDS, REGISTER_GUIDANCE,
@@ -3504,8 +3504,8 @@ def _status(h, actor):
 def _bridge_cadence():
     """Each bridge's lease timing, in seconds, from its source.
 
-    The default renewal interval, the time it waits for one answer, how long it goes on
-    without an answer after a binding call, and the most an answer's ``live_for`` may say.
+    The default renewal interval, the time it waits for one answer, and how long it goes on
+    without an answer after the last one or after a binding call.
     """
     bridges = Path(__file__).resolve().parents[1] / "bridge"
     spec = importlib.util.spec_from_file_location("agents_core_stdio_bridge_cadence", bridges / "stdio.py")
@@ -3513,15 +3513,11 @@ def _bridge_cadence():
     spec.loader.exec_module(python)
     node = (bridges / "stdio.mjs").read_text(encoding="utf-8")
 
-    def constant(name):
-        return int(re.search(rf"^const {name} = ([0-9_]+);", node, re.MULTILINE).group(1).replace("_", ""))
-
     def seconds(name):
-        return constant(name) / 1000
+        return int(re.search(rf"^const {name} = ([0-9_]+);", node, re.MULTILINE).group(1).replace("_", "")) / 1000
 
-    return {"stdio.py": (python.LEASE_INTERVAL, python.LEASE_TIMEOUT, python.LEASE_ARMED_FOR, python.LEASE_LIVE_BOUNDS[1]),
-            "stdio.mjs": (seconds("LEASE_INTERVAL_MS"), seconds("LEASE_TIMEOUT_MS"), seconds("LEASE_ARMED_MS"),
-                          constant("LEASE_LIVE_MAX"))}
+    return {"stdio.py": (python.LEASE_INTERVAL, python.LEASE_TIMEOUT, python.LEASE_UNANSWERED_FOR),
+            "stdio.mjs": (seconds("LEASE_INTERVAL_MS"), seconds("LEASE_TIMEOUT_MS"), seconds("LEASE_UNANSWERED_MS"))}
 
 
 def _bridge_interval_bounds():
@@ -3563,7 +3559,7 @@ def test_a_participant_goes_overdue_at_the_deadline_once_its_process_stops_renew
 def test_two_renewals_lost_in_a_row_do_not_lapse_the_lease(h, bridge):
     # The tolerance rests on three numbers kept in three files, so the bridge's own are read here:
     # a longer default interval or timeout in either bridge would bring back one tolerated loss.
-    interval, timeout, _, _ = _bridge_cadence()[bridge]
+    interval, timeout, _ = _bridge_cadence()[bridge]
     assert interval == LEASE_RENEW_SECONDS
     holder, start = _held_through(h)
     # Past the unit's window, where only the lease keeps the silent holder live.
@@ -3581,27 +3577,21 @@ def test_two_renewals_lost_in_a_row_do_not_lapse_the_lease(h, bridge):
 
 @pytest.mark.parametrize("bridge", ["stdio.py", "stdio.mjs"])
 def test_a_bridge_asks_as_long_as_a_renewal_can_still_help(h, bridge):
-    # Before any answer, a bridge goes on for as long as a binding call can keep its participant
-    # live by itself: a work unit's window at its largest. Its own bound on an answer's live_for
-    # lets through anything this coordinator can say, at most the absolute bound.
-    _, _, armed_for, live_max = _bridge_cadence()[bridge]
-    largest = [bound.le for bound in CheckpointSpec.model_fields["max_interval_seconds"].metadata if hasattr(bound, "le")]
-    assert (armed_for, live_max) == (*largest, LEASE_TTL_SECONDS)
+    # Nothing a bridge remembers of the last answer shows that asking has become useless, since the
+    # coordinator may only be away and its next start opens a window. The absolute bound does.
+    interval, timeout, unanswered_for = _bridge_cadence()[bridge]
+    assert unanswered_for == LEASE_TTL_SECONDS
     holder, start = _held_through(h)
-    assert _participant_window(h, holder) == start + armed_for
-    # No renewal reached the coordinator: the last moment the bridge still tries is not too late,
-    # and past it nothing is left to win.
-    h.now = start + armed_for
-    renewed = h.service.renew_lease(PROCESS)
-    assert (renewed["renewed"], renewed["live_for"]) == (1, HEARTBEAT_DEADLINE_SECONDS), renewed
-    h.now = start + armed_for + HEARTBEAT_DEADLINE_SECONDS + 1
-    assert h.service.renew_lease(PROCESS)["error"] == "unauthorized_actor"
-
-
-def _participant_window(h, participant):
-    with h.service.store.transaction(write=False) as db:
-        return db.execute("SELECT checkpoint_due FROM participant_windows WHERE participant_id=?",
-                          (participant["participant_id"],)).fetchone()[0]
+    # The coordinator is away until a minute before the bridge would give up. The first renewal
+    # after its start comes an interval and a timeout later at most, inside the window, and helps.
+    _restart(h, down=unanswered_for - 60)
+    assert interval + timeout < 60 < RECONNECT_WINDOW_SECONDS
+    h.now += interval + timeout
+    assert h.service.renew_lease(PROCESS)["renewed"] == 1
+    assert _state(h, holder) == ("active", None, h.service.epoch)
+    # From the moment the bridge stops, no renewal helps any more, though the window is still open.
+    h.now = start + unanswered_for
+    assert h.service.renew_lease(PROCESS)["renewed"] == 0
 
 
 def test_a_participant_still_renewed_past_the_absolute_ttl_is_suspected(h):
@@ -3914,8 +3904,7 @@ def test_a_commit_ends_the_renewals_of_an_assignee_that_fell_silent(h):
 
 def test_an_answer_names_the_time_of_the_longest_lived_participant(h):
     # One process carries an allowance holder inside its unit, which it may not vouch for, and an
-    # idle participant it renews. Unanswered renewals can help as long as either is live, so the
-    # answer names whichever stays live longer.
+    # idle participant it renews. live_for names the time of whichever stays live longer.
     allowance = _allowance(UNKNOWN_REVIEWER)
     with _through(h, PROCESS):
         holder = h.register("holder", scope=[allowance])

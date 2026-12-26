@@ -30,7 +30,9 @@ HEARTBEAT_DEADLINE_SECONDS = 120
 #: journal actions on 2026-11-26. A shorter value suspects such a session in
 #: the middle of its write; a longer one keeps a hung session's file claims
 #: and agreements live for longer. An external allowance and a ready-queue
-#: place are never carried by a renewal at all (``_vouched``).
+#: place are never carried by a renewal at all (``_vouched``). The bridges go
+#: on asking an absent coordinator for as long, so ``LEASE_UNANSWERED_FOR`` in
+#: bridge/stdio.py and ``LEASE_UNANSWERED_MS`` in bridge/stdio.mjs follow it.
 LEASE_TTL_SECONDS = 3600
 #: What a renewal names as the time to the next one: a quarter of the deadline.
 #: A bridge waits at most that long after each answer, counting from when it
@@ -1899,15 +1901,18 @@ class CooperationService:
         now, such as an agreement that assigns one of them an allowance, which
         another party can cancel while the participant is still live, so the
         process keeps asking until a refusal says nothing it holds is live any
-        more. ``live_for`` says for how many more seconds the
-        longest-lived of them stays live with no further renewal reaching this
-        coordinator, so a process whose renewals go unanswered knows how long
-        another attempt can still help while this coordinator runs; its next
-        start gives them a window of its own. ``renew_after`` shrinks to half the time
-        left of the soonest to lapse of the participants it did not extend, once
-        that is under two intervals (``LEASE_RENEW_MIN_SECONDS``), and
-        ``renew_for`` names how long that wait holds: that participant's time
-        left, or ``live_for`` when every live participant was extended.
+        more. ``live_for`` says for how many more seconds the longest-lived of
+        them stays live with no further renewal reaching this coordinator. That
+        is no time to stop asking after: this coordinator may be away then, and
+        its next start gives them a window of its own. So a process whose
+        renewals go unanswered goes on for ``LEASE_TTL_SECONDS`` after the last
+        answer (``LEASE_UNANSWERED_FOR`` in the bridges), past which it may
+        vouch for none of them that has not called since. ``renew_after``
+        shrinks to half the time left of the soonest to lapse of the
+        participants it did not extend, once that is under two intervals
+        (``LEASE_RENEW_MIN_SECONDS``), and ``renew_for`` names how long that
+        wait holds: that participant's time left, or ``live_for`` when every
+        live participant was extended.
         """
         try:
             self._available()

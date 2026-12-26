@@ -10,15 +10,26 @@ import { once } from 'node:events';
 import { createHmac } from 'node:crypto';
 
 const ROOT_URI = pathToFileURL(resolve('/roots/a')).href;
-// The bridge's default renewal wait, read from its source, and what a paced test shortens it to.
-const DEFAULT_WAIT_MS = Number(/^const LEASE_INTERVAL_MS = ([\d_]+);/m
-  .exec(await readFile(new URL('./stdio.mjs', import.meta.url), 'utf8'))[1].replaceAll('_', ''));
+const BRIDGE = new URL('./stdio.mjs', import.meta.url);
+// A paced test runs a bridge whose default renewal wait is this and not 30 seconds.
 const PACE_MS = 1000;
-// Starts the bridge with that one wait shortened to PACE_MS and every other wait as it is, so a
-// test sees renewals go on at the default pace without a 30-second wait.
-const PACED = { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=data:text/javascript,${encodeURIComponent(
-  `const set=globalThis.setTimeout;globalThis.setTimeout=(f,ms,...a)=>set(f,ms===${DEFAULT_WAIT_MS}?${PACE_MS}:ms,...a);`)}`]
-  .filter(Boolean).join(' ') };
+const PACED = { LEASE_INTERVAL_MS: PACE_MS };
+// A scaled test runs a bridge, and a daemon, whose seconds are a hundredth of the real ones.
+const SCALE = 100;
+const SCALED = { LEASE_INTERVAL_MS: 30_000 / SCALE, LEASE_UNANSWERED_MS: 3_600_000 / SCALE };
+
+// A copy of the bridge in `dir` whose named constants have these values, everything else as it is.
+async function bridgeWith(dir, constants) {
+  let source = await readFile(BRIDGE, 'utf8');
+  for (const [name, value] of Object.entries(constants)) {
+    const constant = new RegExp(`^const ${name} = [\\d_]+;`, 'gm');
+    assert.equal(source.match(constant)?.length, 1, name);
+    source = source.replace(constant, `const ${name} = ${value};`);
+  }
+  const copy = join(dir, 'stdio.mjs');
+  await writeFile(copy, source);
+  return copy;
+}
 
 test('stdio forwards concurrent IDs and notifications, suppresses callbacks, never retries', async () => {
   const seen = [];
@@ -83,7 +94,9 @@ async function fakeDaemon(answer, onCall = undefined, renewal = () => [200, { re
       order.push('renewal');
       const index = renewals.length;
       response.on('close', () => closed.push(index));
-      const [status, reply] = await renewal(index);
+      const outcome = await renewal(index);
+      if (!outcome) { request.socket.destroy(); return; } // no answer at all
+      const [status, reply] = outcome;
       response.writeHead(status, { 'content-type': 'application/json' });
       response.end(JSON.stringify(reply));
       return;
@@ -102,15 +115,17 @@ async function fakeDaemon(answer, onCall = undefined, renewal = () => [200, { re
 }
 
 // A client that declares roots and answers roots/list; nested message arrays run concurrently,
-// and a function among the messages is a step awaited between them.
-async function session(daemon, settings, messages, env = {}, cwd = undefined, capabilities = { roots: { listChanged: true } }, roots = [{ uri: ROOT_URI }]) {
+// and a function among the messages is a step awaited between them. With `constants` it runs a
+// copy of the bridge in which these constants have the values given.
+async function session(daemon, settings, messages, env = {}, cwd = undefined, capabilities = { roots: { listChanged: true } }, roots = [{ uri: ROOT_URI }],
+  constants = undefined) {
   const dir = await mkdtemp(join(tmpdir(), 'agents-bridge-'));
   try {
     const config = join(dir, 'config.json');
     await writeFile(config, JSON.stringify({ url: daemon.url, headers: { Authorization: 'Bearer test' }, ...settings }), { mode: 0o600 });
     const environment = { ...process.env, AGENTS_CLIENT_REPO_ROOT: undefined, ...env };
     for (const [key, value] of Object.entries(environment)) if (value === undefined) delete environment[key];
-    const child = spawn(process.execPath, [fileURLToPath(new URL('./stdio.mjs', import.meta.url)), config],
+    const child = spawn(process.execPath, [constants ? await bridgeWith(dir, constants) : fileURLToPath(BRIDGE), config],
       { env: environment, cwd });
     const responses = new Map(), waiters = new Map();
     let rootsAsked = 0, buffer = '';
@@ -235,98 +250,135 @@ async function settled(daemon, quiet = 500, timeout = 8_000) {
   return seen;
 }
 
-test('unanswered renewals go on while the last answer leaves its participants live', async () => {
-  // A busy daemon answers at once: counting such answers would end the renewals while the daemon
-  // still keeps the participants live. Only the time its last answer named ends them.
-  const daemon = await fakeDaemon(unbound, undefined,
-    count => count === 1 ? [200, { renewed: 1, renew_after: 0.05, live_for: 1 }] : [503, { error: 'busy' }]);
+test('renewals reach the daemon inside its window after an outage', async () => {
+  // Scaled 1:100. The start that ends an outage gives every participant 120 seconds to reconnect
+  // (#901). A model inside one tool call makes no call in them, so the bridge must still be asking,
+  // however long ago its participants' time by the last answer ran out.
+  for (const outage of [135, 600]) {
+    let away = false, before, asked;
+    const daemon = await fakeDaemon(unbound, undefined, count => {
+      if (away) return count % 2 ? [503, { error: 'draining' }] : undefined; // a daemon that drains or starts, or no answer at all
+      return [200, { renewed: 1, renew_after: 30 / SCALE, renew_for: 120 / SCALE, live_for: 120 / SCALE }];
+    });
+    await session(daemon, {}, [
+      cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 2)),
+      async () => {
+        away = true;
+        before = daemon.renewals.length;
+        await pause(outage * 1000 / SCALE);
+        asked = daemon.renewals.length;
+        away = false;
+        assert.ok(await renewed(daemon, asked + 1, 120_000 / SCALE), `${outage}: ${JSON.stringify(daemon.order)}`);
+        assert.ok(await renewed(daemon, asked + 3), `${outage}: ${JSON.stringify(daemon.order)}`);
+      },
+    ], {}, undefined, {}, undefined, SCALED);
+    // The outage cost one request for every 30 seconds of it.
+    assert.ok(asked > before && asked - before <= Math.floor(outage / 30) + 1, `${outage}: ${asked - before}`);
+  }
+});
+
+test('a refusal after an outage ends the renewals at once', async () => {
+  // Scaled 1:100. Nobody is live any more when the daemon is back after 150 seconds.
+  const daemon = await fakeDaemon(unbound, undefined, count => count === 1
+    ? [200, { renewed: 1, renew_after: 30 / SCALE, renew_for: 120 / SCALE, live_for: 120 / SCALE }]
+    : count < 7 ? [503, { error: 'starting' }] : [409, { error: 'unauthorized_actor' }]);
+  await session(daemon, {}, [
+    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 7), JSON.stringify(daemon.order)),
+    async () => assert.equal(await renewed(daemon, 8, 1000), false, JSON.stringify(daemon.order)),
+  ], {}, undefined, {}, undefined, SCALED);
+});
+
+test('unanswered renewals end at the bound counted from the last answer', async () => {
+  // A daemon that is gone for good is asked until no renewal could help any more, here 1.5 seconds,
+  // and then no longer. Every answer starts that time anew.
+  const daemon = await fakeDaemon(unbound, undefined, count => count <= 8
+    ? [200, { renewed: 1, renew_after: 0.1, renew_for: 0.4, live_for: 0.4 }] : [503, { error: 'draining' }]);
   let ended;
   await session(daemon, {}, [
-    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 6), JSON.stringify(daemon.order)),
-    async () => { ended = await settled(daemon); },
-    // That time is over; the model's next cooperation call starts over.
+    cooperation(1, 'cooperation_apply'),
+    async () => {
+      ended = await settled(daemon);
+      const askedFor = daemon.times.at(-1) - daemon.times[7];
+      assert.ok(askedFor > 1000 && askedFor < 2500, `${askedFor} ${JSON.stringify(daemon.order)}`);
+    },
+    // The model's next cooperation call starts over.
     cooperation(2, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, ended + 1)),
-  ], {}, undefined, {});
+  ], {}, undefined, {}, undefined, { LEASE_INTERVAL_MS: 100, LEASE_UNANSWERED_MS: 1500 });
+});
+
+test('a cooperation call gives unanswered renewals the whole bound again', async () => {
+  // The call may have bound a participant that renewals can carry for as long.
+  const daemon = await fakeDaemon(unbound, undefined, () => [503, { error: 'draining' }]);
+  let called;
+  await session(daemon, {}, [
+    cooperation(1, 'cooperation_register'), () => pause(1000),
+    cooperation(2, 'cooperation_apply'),
+    async () => {
+      called = performance.now();
+      await settled(daemon);
+      const askedFor = daemon.times.at(-1) - called;
+      assert.ok(askedFor > 1000 && askedFor < 2500, `${askedFor} ${JSON.stringify(daemon.order)}`);
+    },
+  ], {}, undefined, {}, undefined, { LEASE_INTERVAL_MS: 100, LEASE_UNANSWERED_MS: 1500 });
 });
 
 test('a cooperation call right after the last unanswered renewal starts over', async () => {
-  // A long interval: a loop that still waited it out after its last failure would swallow the call.
-  const daemon = await fakeDaemon(unbound, undefined,
-    count => count === 1 ? [200, { renewed: 1, renew_after: 1, live_for: 0.5 }] : [503, { error: 'draining' }]);
+  // The second renewal is the last one, past a bound of half a second. A loop that still waited out
+  // an interval after it would swallow the call.
+  const daemon = await fakeDaemon(unbound, undefined, count => count === 1
+    ? [200, { renewed: 1, renew_after: 1, renew_for: 0.5, live_for: 0.5 }] : [503, { error: 'draining' }]);
   await session(daemon, {}, [
     cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 2)),
     cooperation(2, 'cooperation_apply'),
     async () => assert.ok(await renewed(daemon, 3), JSON.stringify(daemon.order)),
-  ], {}, undefined, {});
+  ], {}, undefined, {}, undefined, { LEASE_UNANSWERED_MS: 500 });
 });
 
-test('a cooperation call keeps unanswered renewals going at the default pace', async () => {
-  // The second renewal goes unanswered only after the time the first answer named is over, and
-  // after a second call that may have bound a participant: the loop goes on for that participant,
-  // and at the default interval, since no answer has named another since that call.
+test('a cooperation call does not hurry unanswered renewals', async () => {
+  // The second renewal goes unanswered only after the time the first answer named for its short
+  // interval is over, and after a second call: the loop goes on at the default interval. A running
+  // loop only counts the next call too, so that one starts no renewal at once either.
   let cross;
   const crossed = new Promise(resolve => { cross = resolve; });
   const daemon = await fakeDaemon(unbound, undefined, async count => {
     if (count === 2) { await crossed; return [503, { error: 'draining' }]; }
-    return count === 1 ? [200, { renewed: 1, renew_after: 0.05, live_for: 0.3 }] : [503, { error: 'draining' }];
+    return count === 1 ? [200, { renewed: 1, renew_after: 0.05, renew_for: 0.3, live_for: 0.3 }] : [503, { error: 'draining' }];
   });
   await session(daemon, {}, [
     cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 2)), () => pause(400),
     cooperation(2, 'cooperation_apply'), async () => cross(),
     async () => assert.equal(await paced(daemon, 2, 1), 2, JSON.stringify(daemon.order)),
-    // A running loop only counts the next call, so that call starts no renewal at once.
     cooperation(3, 'cooperation_apply'),
     async () => assert.equal(await paced(daemon, daemon.renewals.length, 1), 2, JSON.stringify(daemon.order)),
-  ], PACED, undefined, {});
+  ], {}, undefined, {}, undefined, PACED);
 });
 
-test('an answer that crosses a cooperation call cannot shorten what that call gave', async () => {
-  // Decided before the second call bound a participant, the first answer cannot speak for it: the
-  // renewals go on at its interval for the time it named, then at the default one, and do not end.
-  let cross;
-  const crossed = new Promise(resolve => { cross = resolve; });
-  const daemon = await fakeDaemon(unbound, undefined, async count => {
-    if (count === 1) { await crossed; return [200, { renewed: 1, renew_after: 0.05, live_for: 0.3 }]; }
-    return [503, { error: 'busy' }];
-  });
-  let quick;
-  await session(daemon, {}, [
-    cooperation(1, 'cooperation_register'), async () => assert.ok(await renewed(daemon, 1)),
-    cooperation(2, 'cooperation_apply'), async () => cross(),
-    async () => { quick = await paced(daemon, 2, 1); assert.ok(quick >= 3, JSON.stringify(daemon.order)); },
-    cooperation(3, 'cooperation_apply'),
-    async () => assert.equal(await paced(daemon, daemon.renewals.length - quick + 2, 1), quick, JSON.stringify(daemon.order)),
-  ], PACED, undefined, {});
-});
-
-test('a short interval lasts only for the time its answer named', async () => {
-  // An answer names a short interval for a participant near its end; a later cooperation call
-  // carries the renewals on against a daemon that has stopped answering, at the default pace.
-  const daemon = await fakeDaemon(unbound, undefined,
-    count => count === 1 ? [200, { renewed: 0, renew_after: 0.05, live_for: 0.3 }] : [503, { error: 'draining' }]);
-  let quick;
-  await session(daemon, {}, [
-    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 2)),
-    cooperation(2, 'cooperation_apply'),
-    async () => { quick = await paced(daemon); assert.ok(quick < 20, JSON.stringify(daemon.order)); },
-    cooperation(3, 'cooperation_apply'),
-    async () => assert.equal(await paced(daemon, daemon.renewals.length - quick + 2), quick, JSON.stringify(daemon.order)),
-  ], PACED, undefined, {});
+test('a short interval without a time to hold ends with its answer', async () => {
+  // An answer that names a short interval and no usable time for it must not set the pace of the
+  // hour in which nobody answers: the first unanswered renewal is followed at the default one.
+  for (const held of [{}, { renew_for: 10000 }]) {
+    const daemon = await fakeDaemon(unbound, undefined, count => count === 1
+      ? [200, { renewed: 0, renew_after: 0.05, live_for: 3, ...held }] : [503, { error: 'draining' }]);
+    await session(daemon, {}, [
+      cooperation(1, 'cooperation_apply'),
+      async () => assert.equal(await paced(daemon, 1), 2, `${JSON.stringify(held)} ${JSON.stringify(daemon.order)}`),
+    ], {}, undefined, {}, undefined, PACED);
+  }
 });
 
 test('a short interval lasts only for the renew_for its answer names', async () => {
   // Beside a longer-lived participant, an answer names a short wait for a held-out one near its end
-  // and a long live_for: once that wait's renew_for is over, unanswered renewals go at the default
-  // pace although live_for is not.
+  // and a long live_for. Unanswered renewals keep that wait for its renew_for, and go at the default
+  // pace once it is over, although live_for is not.
   const daemon = await fakeDaemon(unbound, undefined, count => count === 1
-    ? [200, { renewed: 1, renew_after: 0.05, renew_for: 0.15, live_for: 3 }] : [503, { error: 'draining' }]);
+    ? [200, { renewed: 1, renew_after: 0.05, renew_for: 0.4, live_for: 3 }] : [503, { error: 'draining' }]);
   let quick;
   await session(daemon, {}, [
     cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 2)),
-    async () => { quick = await paced(daemon, 1); assert.ok(quick < 8, JSON.stringify(daemon.order)); },
+    async () => { quick = await paced(daemon, 1); assert.ok(quick >= 3 && quick < 20, JSON.stringify(daemon.order)); },
     cooperation(2, 'cooperation_apply'),
     async () => assert.equal(await paced(daemon, daemon.renewals.length - quick + 2), quick, JSON.stringify(daemon.order)),
-  ], PACED, undefined, {});
+  ], {}, undefined, {}, undefined, PACED);
 });
 
 test('a slow answer does not put off the next renewal', async () => {

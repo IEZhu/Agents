@@ -33,10 +33,12 @@ LEASE_TOOLS = {"cooperation_register", "cooperation_apply"}
 LEASE_INTERVAL = 30.0  # seconds; the daemon's answer names its own
 LEASE_INTERVAL_BOUNDS = (0.05, 60.0)  # what an answer may set it to
 LEASE_TIMEOUT = 10  # seconds to wait for one renewal's answer
-# How long unanswered renewals go on after a binding call, until an answer says otherwise: the
-# longest the participant's own call keeps it live by itself, a work unit's window of 300 seconds.
-LEASE_ARMED_FOR = 300.0
-LEASE_LIVE_BOUNDS = (0.0, 3600.0)  # what an answer's live_for may say, in seconds
+# How long unanswered renewals go on, in seconds after the last answer or the last binding call:
+# as long as one can still help, the time the coordinator lets a process carry a participant after
+# its own last call (LEASE_TTL_SECONDS in src/cooperation/service.py). A shorter silence proves
+# nothing, since the start that ends an absence opens a window in which a renewal counts (#901). A
+# daemon that is gone for good costs one local request per LEASE_INTERVAL until then.
+LEASE_UNANSWERED_FOR = 3600.0
 
 
 def seconds_within(value, bounds):
@@ -115,7 +117,7 @@ class Bridge:
         self.lease = secrets.token_urlsafe(32)
         self.armed = 0
         self.renewal = None
-        self.lease_until = 0.0  # monotonic time past which an unanswered renewal can no longer help
+        self.lease_until = 0.0  # monotonic time from which an unanswered renewal ends the renewals
         # Renewals get a thread of their own: forwarded calls that fill the shared executor must
         # not keep one waiting in its queue while the lease runs out.
         self.lease_worker = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="agents-core-lease")
@@ -338,7 +340,7 @@ class Bridge:
     def arm(self):
         """Renew this process's lease from now on, also across a refusal that is already on its way."""
         self.armed += 1
-        self.lease_until = max(self.lease_until, time.monotonic() + LEASE_ARMED_FOR)
+        self.lease_until = time.monotonic() + LEASE_UNANSWERED_FOR
         if self.renewal is None or self.renewal.done():
             self.renewal = asyncio.create_task(self.renew())
 
@@ -351,18 +353,17 @@ class Bridge:
         without a call of the model. A refusal ends the renewals until the next
         cooperation_register or cooperation_apply, so a session that never coordinates sends
         none. A renewal without an answer, or answered by a busy, draining or failing daemon,
-        proves nothing about the lease: the loop keeps its interval and ends only once the
-        time that the daemon's last answer gave this process's participants (live_for), or
-        that a binding call gave them before any answer, has run out. After that a renewal
-        can help only where the coordinator was away and its next start gave them a window
-        to reconnect (#901); their own next cooperation_apply uses that window as well and
-        starts the renewals again. After an answer the interval counts from when its renewal
-        was sent, since the daemon decided it on the way and a slow answer would otherwise
-        push the next renewal past a short deadline.
+        proves nothing about the lease and ends nothing by itself: the coordinator may only be
+        away, and its next start gives the participants a window to reconnect (#901), which a
+        model inside one tool call cannot use and this process can. So the loop goes on until
+        LEASE_UNANSWERED_FOR has passed since the last answer or the last binding call.
+        After an answer the interval counts from when its renewal was sent, since the daemon
+        decided it on the way and a slow answer would otherwise push the next renewal past a
+        short deadline.
         """
         loop = asyncio.get_running_loop()
-        # The interval the daemon named holds for the time its answer named (renew_for).
-        interval, interval_until = LEASE_INTERVAL, float("inf")
+        # Unanswered renewals keep the interval an answer named for the time it named with it (renew_for).
+        interval, interval_until = LEASE_INTERVAL, 0.0
         headers = {"Authorization": self.config["headers"]["Authorization"], "Content-Type": "application/json"}
         while True:
             armed, sent = self.armed, time.monotonic()
@@ -373,6 +374,7 @@ class Bridge:
                 status, raw = 0, b""
             answered = 200 <= status < 300
             if answered:
+                self.lease_until = time.monotonic() + LEASE_UNANSWERED_FOR
                 try:
                     answer = json.loads(raw)
                 except ValueError:
@@ -380,27 +382,18 @@ class Bridge:
                 answer = answer if isinstance(answer, dict) else {}
                 if seconds_within(answer.get("renew_after"), LEASE_INTERVAL_BOUNDS):
                     interval = answer["renew_after"]
-                if seconds_within(answer.get("live_for"), LEASE_LIVE_BOUNDS):
-                    until = time.monotonic() + answer["live_for"]
-                    # Decided after the latest binding call, the answer is the daemon's word; one
-                    # that crossed such a call cannot speak for what that call may have bound.
-                    self.lease_until = until if armed == self.armed else max(self.lease_until, until)
-                    interval_until = until
-                else:
-                    interval_until = float("inf")
-                if seconds_within(answer.get("renew_for"), LEASE_LIVE_BOUNDS):
-                    interval_until = time.monotonic() + answer["renew_for"]
+                held = answer.get("renew_for")
+                interval_until = time.monotonic() + (held if seconds_within(held, (0, LEASE_UNANSWERED_FOR)) else 0)
             if 400 <= status < 500 or (not answered and time.monotonic() >= self.lease_until):
-                # Nothing of this process's is live, or no longer can be: end here, with no
-                # further wait, so that the next cooperation call starts over at once. One that
-                # finished while this renewal was on its way may have bound a participant after
-                # the daemon answered, so then ask again now.
+                # Nothing of this process's is live, or no renewal can help it any more: end here,
+                # with no further wait, so that the next cooperation call starts over at once. One
+                # that finished while a refused renewal was on its way may have bound a participant
+                # after the daemon decided, so then ask again now.
                 if armed == self.armed:
                     return
                 continue
-            # Past the time the answer that named the interval gave, only a binding call's window
-            # carries unanswered renewals on, and they go at the default pace, not at the short one
-            # an answer names for a participant near its end.
+            # Past the time that the answer named for its interval, unanswered renewals go at the
+            # default pace, not at the short one an answer names for a participant near its end.
             if answered:
                 await asyncio.sleep(max(interval - (time.monotonic() - sent), 0))
             elif time.monotonic() >= interval_until:

@@ -32,18 +32,21 @@ states the rules and their bound. A daemon that runs no coordinator answers 404 
 the bridge stops asking until the next of those two calls, or asks again at once when
 one of them was forwarded while that renewal was on its way. A renewal writes to the
 cooperation journal, so the route admits it only while the daemon is ready (503 while
-it starts or drains, which the bridge retries) and counts it among the requests a drain
-waits for. It runs on threads of its own, apart from those the models' calls share, so
-slow calls in their queue do not hold it back, and one still writing after its request
-went away counts in `io_pending` until it ends. It is not refused when the requests in
-flight reach their limit, which would
-let the participants of a busy daemon lapse; renewals have a limit of their own instead,
-four at once, past which the route answers 503 at once, so that they cannot crowd out the
-models' calls either. It does not reset
-the service's idle time, so a session that only renews does not keep an
+it starts or drains) and counts it among the requests a drain waits for. A 503, or no
+answer at all, stops nothing: the bridge asks again every 30 seconds, for an hour after
+the last answer it read, so a daemon that is gone for good costs one local request in 30
+seconds for that hour. A renewal runs on threads of its own, apart from those the models'
+calls share, so slow calls in their queue do not hold it back, and one still writing
+after its request went away counts in `io_pending` until it ends. It is not refused when
+the requests in flight reach their limit, which would let the participants of a busy
+daemon lapse; renewals have a limit of their own instead, four at once, past which the
+route answers 503 at once, so that they cannot crowd out the models' calls either. It
+does not reset the service's idle time, so a session that only renews does not keep an
 [automatic update](#automatic-updates-opt-in) waiting. The restart of such an update
-ends no lease: the coordinator's next start leaves the participants a window to
-reconnect, and the bridge's next renewal inside it is enough.
+ends no lease: the coordinator's next start leaves the participants a window of 120
+seconds to reconnect, and the bridge's next renewal inside it is enough. The bridge has
+gone on asking while the daemon was away, so that holds also when the restart takes
+several minutes, as a switch of the [embedding model](#embedding-model) can.
 
 The daemon supports persona protocol 2 only. Transport migration does not
 rewrite client instructions. Follow [the routing protocol](routing_flow.md) when

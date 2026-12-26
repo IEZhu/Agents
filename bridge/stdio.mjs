@@ -70,29 +70,31 @@ const LEASE_INTERVAL_MS = 30_000; // until the daemon's answer names its own
 const LEASE_INTERVAL_MIN = 0.05; // seconds: the shortest interval an answer's renew_after may set
 const LEASE_INTERVAL_MAX = 60; // seconds: the longest
 const LEASE_TIMEOUT_MS = 10_000; // to wait for one renewal's answer
-// How long unanswered renewals go on after a binding call, until an answer says otherwise: the
-// longest the participant's own call keeps it live by itself, a work unit's window of 300 seconds.
-const LEASE_ARMED_MS = 300_000;
-const LEASE_LIVE_MAX = 3600; // the most seconds an answer's live_for may say
+// How long unanswered renewals go on after the last answer or the last binding call: as long as one
+// can still help, the 3600 seconds the coordinator lets a process carry a participant after its own
+// last call (LEASE_TTL_SECONDS in src/cooperation/service.py). A shorter silence proves nothing,
+// since the start that ends an absence opens a window in which a renewal counts (#901). A daemon
+// that is gone for good costs one local request per LEASE_INTERVAL_MS until then.
+const LEASE_UNANSWERED_MS = 3_600_000;
 const leaving = new AbortController(); // the client closed this bridge: stop vouching at once
-let armed = 0, renewing = false, renewTimer, leaseUntil = 0;
-let intervalUntil = Infinity; // the interval the daemon named holds for the time its answer named (renew_for)
+let armed = 0, renewing = false, renewTimer;
+let leaseUntil = 0; // from when an unanswered renewal ends the renewals
+let intervalUntil = 0; // until when unanswered renewals keep the interval an answer named (its renew_for)
 // The model's own calls used to be the only proof of life, and a model makes none while one of its
 // tools runs or waits for an approval. This process lives exactly as long as its client keeps it,
 // so it vouches instead; the daemon bounds how long that counts without a call of the model.
 // A refusal ends the renewals until the next cooperation_register or cooperation_apply, so a
 // session that never coordinates sends none. A renewal without an answer, or answered by a busy,
-// draining or failing daemon, proves nothing about the lease: the loop keeps its interval and ends
-// only once the time that the daemon's last answer gave this process's participants (live_for), or
-// that a binding call gave them before any answer, is over. After that a renewal can help only where
-// the coordinator was away and its next start gave them a window to reconnect (#901); their own next
-// cooperation_apply uses that window as well and starts the renewals again.
+// draining or failing daemon, proves nothing about the lease and ends nothing by itself: the
+// coordinator may only be away, and its next start gives the participants a window to reconnect
+// (#901), which a model inside one tool call cannot use and this process can. So the loop goes on
+// until LEASE_UNANSWERED_MS has passed since the last answer or the last binding call.
 // After an answer the interval counts from when its renewal was sent, since the daemon decided it
 // on the way and a slow answer would otherwise push the next renewal past a short deadline.
 function arm() {
   armed++; // also carries the renewals across a refusal that is already on its way
-  leaseUntil = Math.max(leaseUntil, performance.now() + LEASE_ARMED_MS);
-  if (!renewing) { renewing = true; intervalUntil = Infinity; renew(LEASE_INTERVAL_MS); }
+  leaseUntil = performance.now() + LEASE_UNANSWERED_MS;
+  if (!renewing) { renewing = true; renew(LEASE_INTERVAL_MS); }
 }
 async function renew(interval) {
   const seen = armed;
@@ -107,21 +109,13 @@ async function renew(interval) {
     status = response.status;
     if (response.ok) {
       const answer = await response.json().catch(() => ({}));
+      leaseUntil = performance.now() + LEASE_UNANSWERED_MS;
       // The daemon names the seconds to the next renewal; anything outside its bounds keeps the last interval.
       const named = answer?.renew_after;
       if (typeof named === 'number' && named >= LEASE_INTERVAL_MIN && named <= LEASE_INTERVAL_MAX) interval = named * 1000;
-      const live = answer?.live_for;
-      if (typeof live === 'number' && live >= 0 && live <= LEASE_LIVE_MAX) {
-        const until = performance.now() + live * 1000;
-        // Decided after the latest binding call, the answer is the daemon's word; one that crossed
-        // such a call cannot speak for what that call may have bound.
-        leaseUntil = seen === armed ? until : Math.max(leaseUntil, until);
-        intervalUntil = until;
-      } else {
-        intervalUntil = Infinity;
-      }
       const held = answer?.renew_for;
-      if (typeof held === 'number' && held >= 0 && held <= LEASE_LIVE_MAX) intervalUntil = performance.now() + held * 1000;
+      const holds = typeof held === 'number' && held >= 0 && held * 1000 <= LEASE_UNANSWERED_MS;
+      intervalUntil = performance.now() + (holds ? held * 1000 : 0);
     } else {
       await response.body?.cancel().catch(() => {}); // free the connection: nothing in it is read
     }
@@ -131,15 +125,15 @@ async function renew(interval) {
   if (leaving.signal.aborted) return;
   const answered = status >= 200 && status < 300;
   if ((status >= 400 && status < 500) || (!answered && performance.now() >= leaseUntil)) {
-    // Nothing of this process's is live, or no longer can be: end here, with no further wait, so
-    // that the next cooperation call starts over at once. One that finished while this renewal
-    // was on its way may have bound a participant after the daemon answered, so then ask again now.
+    // Nothing of this process's is live, or no renewal can help it any more: end here, with no
+    // further wait, so that the next cooperation call starts over at once. One that finished while
+    // a refused renewal was on its way may have bound a participant after the daemon decided, so
+    // then ask again now.
     if (seen === armed) { renewing = false; return; }
     return renew(interval);
   }
-  // Past the time the answer that named the interval gave, only a binding call's window carries
-  // unanswered renewals on, and they go at the default pace, not at the short one an answer names
-  // for a participant near its end.
+  // Past the time that the answer named for its interval, unanswered renewals go at the default
+  // pace, not at the short one an answer names for a participant near its end.
   const wait = answered ? Math.max(interval - (performance.now() - sent), 0)
     : performance.now() >= intervalUntil ? Math.max(interval, LEASE_INTERVAL_MS) : interval;
   renewTimer = setTimeout(() => renew(interval), wait);

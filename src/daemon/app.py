@@ -483,8 +483,8 @@ class Service:
         404 that this daemon runs no coordinator: the bridge stops until the next
         `cooperation_register` or `cooperation_apply` it forwards. 503 is a daemon that
         is not ready or draining, `MAX_RENEWALS` renewals already running or still
-        writing, or a busy journal, which the bridge retries for as long as the last
-        `live_for` it read leaves time.
+        writing, or a busy journal, which the bridge retries at its interval for up to
+        3600 seconds after the last answer it read or the last of those two calls.
         """
         if self.state != "ready":
             return JSONResponse({"error": self.state}, 503)
