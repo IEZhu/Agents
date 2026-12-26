@@ -2075,6 +2075,10 @@ def main(argv: list[str] | None = None) -> int:
             mode = "live"
         data = build_data(roadmap, source, repo, now, mode)
         written = write_site(args.out, data)
+        # The workflow builds once more soon after a build that still had an unknown merge state.
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                output.write(f"merge_pending={len(source['merge_pending'])}\n")
     except (RoadmapError, SourceError, OSError, ValueError) as error:
         print(f"roadmap_map: {error}", file=sys.stderr)
         return 1

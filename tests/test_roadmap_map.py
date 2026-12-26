@@ -50,9 +50,10 @@ class FakeTime:
 
 @pytest.fixture(autouse=True)
 def fake_time(monkeypatch):
-    """No test here really sleeps: the script waits on this clock."""
+    """No test here really sleeps: the script waits on this clock. Nor does one write a real workflow run's output."""
     timer = FakeTime()
     monkeypatch.setattr(rm, "time", timer, raising=False)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     return timer
 
 
@@ -2007,6 +2008,8 @@ def test_the_workflow_is_read_only_outside_its_deploy_job():
     assert jobs["build"]["permissions"] == {"checks": "read", "contents": "read", "issues": "read",
                                             "pull-requests": "read"}
     assert jobs["deploy"]["permissions"] == {"pages": "write", "id-token": "write"}
+    assert set(jobs) == {"build", "deploy", "build-again", "deploy-again"}
+    assert jobs["build-again"]["permissions"] == jobs["build"]["permissions"]
     assert jobs["deploy"]["environment"]["name"] == "github-pages" and jobs["deploy"]["needs"] == "build"
     assert jobs["deploy"]["if"] == "github.ref == 'refs/heads/main'"
     assert workflow["concurrency"]["cancel-in-progress"] == "false"
@@ -2052,7 +2055,8 @@ def test_the_map_rebuilds_on_the_events_that_change_it():
     # deleted: a deleted issue leaves the lists, and a deleted pipeline comment can change the state shown.
     assert triggers["issues"]["types"] == ["opened", "edited", "deleted", "closed", "reopened", "labeled", "unlabeled"]
     assert triggers["issue_comment"]["types"] == ["created", "edited", "deleted"]
-    assert triggers["workflow_run"] == {"workflows": ["Documentation"], "types": ["completed"]}
+    # Full suite: its jobs are the last checks of a pull request to end, so what stops its merge changes with them.
+    assert triggers["workflow_run"] == {"workflows": ["Documentation", "Full suite"], "types": ["completed"]}
     # CodeRabbit's check run often finishes last before a pull request waits for the owner. GitHub starts
     # no workflow for a check run that Actions created, so this never fires on the map's own jobs.
     assert triggers["check_run"] == {"types": ["completed"]}
@@ -2060,6 +2064,38 @@ def test_the_map_rebuilds_on_the_events_that_change_it():
     documentation = load_workflow(ROOT / ".github" / "workflows" / "documentation-quality.yml")
     assert documentation["name"] == "Documentation"
     assert documentation["on"]["pull_request"] == "" and {"dev", "main"} <= set(documentation["on"]["push"]["branches"])
+    suite = load_workflow(ROOT / ".github" / "workflows" / "full-suite.yml")
+    assert suite["name"] == "Full suite" and suite["on"]["pull_request"] == ""
+
+
+def test_a_run_that_leaves_a_merge_state_unknown_builds_and_publishes_once_more(tmp_path, monkeypatch):
+    # GitHub's schedule started 8 of the 144 slots of two days, so a state still unknown when the script stops asking
+    # is asked for again by the same run, once, whatever the second build finds.
+    jobs = load_workflow()["jobs"]
+    build_job, deploy, again, last = (jobs[name] for name in ("build", "deploy", "build-again", "deploy-again"))
+    assert build_job["outputs"] == {"merge_pending": "${{ steps.site.outputs.merge_pending }}"}
+    [site] = [step for step in build_job["steps"] if step.get("id") == "site"]
+    assert "scripts/roadmap_map.py" in site["run"]
+    # An empty output, as an older script leaves it, is no number above 0, so nothing is built again.
+    assert (again["needs"], again["if"]) == (["build", "deploy"], "needs.build.outputs.merge_pending > 0")
+    assert again["steps"] == build_job["steps"] and "outputs" not in again
+    assert last == deploy | {"needs": "build-again"}
+    # One run cannot hold two artifacts of one name: each build uploads its own, and each deploy job takes the one of
+    # the build before it.
+    [upload] = [step for step in build_job["steps"] if "upload-pages-artifact@" in step.get("uses", "")]
+    [publish] = [step for step in deploy["steps"] if "deploy-pages@" in step.get("uses", "")]
+    assert upload["with"]["name"] == "github-pages-${{ github.job }}"
+    assert publish["with"]["artifact_name"] == (
+        "github-pages-${{ github.job == 'deploy-again' && 'build-again' || 'build' }}")
+    # The script tells the workflow how many are pending, and nobody else: without a run's output file it writes none.
+    output = tmp_path / "output"
+    output.write_text("earlier=1\n", encoding="utf-8")
+    pending = rm.read_fixture(FIXTURE) | {"merge_pending": [823, 870]}
+    monkeypatch.setattr(rm, "read_fixture", lambda path: copy.deepcopy(pending))
+    arguments = ["--fixture", str(FIXTURE), "--out", str(tmp_path / "site")]
+    assert rm.main(arguments) == 0 and output.read_text(encoding="utf-8") == "earlier=1\n"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    assert rm.main(arguments) == 0 and output.read_text(encoding="utf-8") == "earlier=1\nmerge_pending=2\n"
 
 
 def test_only_a_pipeline_comment_builds_and_a_skipped_run_never_takes_the_pages_group():

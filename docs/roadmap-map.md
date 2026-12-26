@@ -6,10 +6,11 @@ each wave and task is, what waits for the owner, and what the cloud autodev pipe
 looks like the Agents-Core web UI, in both themes, because it is drawn with that UI's own styles.
 
 A workflow rebuilds it from `docs/roadmap.md` and read-only GitHub requests on most events that
-change what it shows, such as an issue's state, title or labels, a pipeline comment or a push, and
-every 20 minutes as a fallback, which also picks up the rest, such as a pull request's title or
-draft state changed without a push ([deployment](#deployment)). The page itself fetches only its
-own `data.json`; it never calls the GitHub API.
+change what it shows, such as an issue's state, title or labels, a pipeline comment, a push or the
+end of a pull request's checks. A schedule picks up the rest, such as a review thread resolved or a
+pull request's title changed without a push; it is set to every 20 minutes, and GitHub starts it
+every few hours ([deployment](#deployment)). The page itself fetches only its own `data.json`; it
+never calls the GitHub API.
 
 ## Zoom levels
 
@@ -138,7 +139,8 @@ asks again after 4, 8, 15 and 30 seconds, at most 5 requests, each for all pull 
 starts no pause that would end more than 90 seconds after the first request. On 2026-12-26 a push to
 `dev` left 22 open pull requests unknown, and the next question, five seconds later, found all of
 them known. One still unknown at the end is blocked with those words, no list calls it ready to
-merge, a note on the Map names it, and the next build asks again. A failed request is made again after the same pauses. A refused one is
+merge, a note on the Map names it, and the same run builds once more
+([deployment](#deployment)). A failed request is made again after the same pauses. A refused one is
 not, since asking again changes nothing, and the note gives its reason.
 
 ## For you
@@ -424,7 +426,8 @@ these reads. On 2026-12-26 a run took 62: 25 for the repository and the lists, 3
 requests, and one for the merges of 26, which took 2 seconds and cost 1 of the 1,000 GraphQL points
 that GitHub gives the token in an hour. That is as many as before the map read merge states: the
 last promotion adds one request, and GitHub's answer on the merge replaced the one that read the
-open pull requests again to confirm each head. On 2026-12-24 the repository
+open pull requests again to confirm each head. The token's 1,000 REST requests an hour are for all
+builds together, which decides the [events](#deployment) that start one. On 2026-12-24 the repository
 had 545 issue comments in the last 14 days and 32 close reports, more than the five pages of
 comments and the one page of 30 close reports read until then, and the comments grew by about 90 a
 week. The budget
@@ -463,7 +466,7 @@ view the levels above describe, `data.json` holds:
 | `stack` | The self-development pull requests from `dev` upward, as pull request records with their `depth` |
 | `autodev.gate` | The newest GATE line: `seven_day`, `five_hour`, `line`, `limit`, `reset`, `stage`, `reported` and `unknown`, with its `text`, `url`, `number` and `when`; null when no comment read has one |
 | `autodev.risks[].created_at` | When each risk issue was opened |
-| `source.merge_pending` | The open pull requests of which GitHub had not said whether they merge when the build stopped asking |
+| `source.merge_pending` | The open pull requests of which GitHub had not said whether they merge when the build stopped asking; the workflow builds once more while there are any |
 | `changes` | The [Changes](#changes) feed: `days` (7), `windows` (1, 3 and 7), `since`, `until` (the build's time), `counts` of each kind over the seven days, `cut`, and `events`, newest first, each with `kind` (`pull_merged`, `pull_opened`, `issue_opened`, `issue_closed`, `close_report`, `risk`, `pipeline`, `state_report` or `decision`), `at`, `number`, `title`, `url` and `pull` (true for a pull request: one the map read, or any other that a comment's own link names), and by kind `base` and `self_development` (pull requests), `draft` (opened ones), `reason` (closed issues), `issue` (close reports), `issues` (risk issues), `status`, `from` and `rounds` (pipeline changes and unverified state reports) or `text` (decisions) |
 | `rounds` | A row per open pull request toward `dev` ([Review rounds](#review-rounds)) with `number`, `title`, `url`, `base`, `stacked_on`, `draft`, `self_development`, `autodev`, `read`, `complete`, `why`, `limit` (on a self-development pull request the `max_bot_rounds` its state comment names, else 3; null on any other), `pipeline_rounds` (on a self-development pull request the `rounds` the newest readable state comment of its pipeline names, the count the gate compares with `limit`; null on any other, or when none names it), `count` (the rounds read), `repeat` (`path`, `kind` `file` or `directory`, `rounds`, `findings`, `first` and `last`, or null) and `rounds`, each round with `n`, `head`, `at`, `bots`, `findings` by band (`high`, `medium`, `low` and `unrated`), `total` and `files` (the findings in each file, for the 20 files with the most findings) |
 
@@ -517,22 +520,43 @@ needs another permission or another command line has to keep working with `main`
 next promotion. A build that fails publishes nothing, and a page that draws wrongly is taken back by
 a revert on `dev`. A manual run on another branch builds that branch and deploys nothing.
 
-The schedule is only a fallback: GitHub may start a scheduled run hours late or drop it, and on
-2026-12-06 none of the 20-minute slots ran in the six hours after the workflow reached `main`.
-The map therefore also rebuilds on the events that change what it shows: an issue opened,
-edited, deleted, closed, reopened, labeled or unlabeled, a pipeline comment created, edited or
-deleted, a
-finished run of the Documentation workflow, which follows every push to a pull request and to
-`dev` or `main`, so a merge too, and a successful CodeRabbit check run, often the last step before a
-pull request [waits for you](#pull-requests-waiting-for-you). GitHub runs these events from the
-default branch's copy of the workflow too, so their runs deploy. A pipeline comment is one whose body opens with the whole
+The schedule is only a fallback, and far slower than its 20 minutes: GitHub starts a scheduled run
+hours late or drops it. In the two days to 2026-12-26, 22:00 UTC, it started 8 of the 144 slots, four
+to eight hours apart. The other 174 of the 182 builds came from events, and from one build to the
+next it took 8 minutes in the median and 138 at the longest. After a push to `dev` it took 4 minutes
+in the median, and 39 at the longest, until the page was built again.
+
+| What changes | What starts a build |
+|---|---|
+| An issue opened, edited, deleted, closed, reopened, labeled or unlabeled | The event itself |
+| A pipeline comment created, edited or deleted | The event itself |
+| `dev` or `main` moves, a merge included, or a pull request is pushed to | The end of the Documentation run that follows |
+| The checks of a pull request | The end of its Documentation run and of its Full suite run |
+| CodeRabbit's review, often the last step before a pull request [waits for you](#pull-requests-waiting-for-you) | The success of its check run |
+| Any other review, a thread resolved, a pull request closed without a merge, or its title, body or draft state | None: the next build picks it up, the schedule's at the latest |
+
+GitHub runs these events from the default branch's copy of the workflow too, so their runs deploy.
+For the last row it has no such event. It starts no workflow for a check run that GitHub Actions
+created, so Copilot's review starts none; a review starts one only on the pull request's own merge
+ref, from which the deploy job publishes nothing; and a resolved thread starts none at all.
+
+Content checks, Release version and Vulnerability scan check a pull request too and start no build.
+On all 34 heads of those two days whose Full suite finished, it ended after every one of them, and
+most had ended before Documentation. A replay of the two days in which no build waits for a machine
+has 15 builds in the busiest hour as it is and 23 with these three, which at 62 requests each is more
+than the token has.
+
+A build that still has a merge state [unknown](#what-stops-a-merge) when it stops asking publishes
+the page as it is, and its run then builds and publishes once more, a few minutes after the first
+time. A shorter schedule would not do that: GitHub's shortest is five minutes, and it starts one slot
+in eighteen. It happens once in a run whatever the second build finds, since the builds of later
+events wait behind it.
+
+A pipeline comment is one whose body opens with the whole
 marker line, as the trust rule above reads it. Any other comment, from a bot or from a reader,
-a cancelled Documentation run, which a newer one replaced, and any other check run start a run that
-builds nothing; that run takes a concurrency group of its own, so it never replaces a build that
-waits. GitHub starts no workflow for a check run that GitHub Actions created, so Copilot's review
-and the other workflows' checks start none of these events. Nor does a pull request closed without a
-merge, or one whose title, body or draft state changes without a push; the schedule or the next
-event picks these up. The build job only reads; the deploy job alone holds `pages: write` and
+a cancelled Documentation or Full suite run, which a newer one replaced, and any other check run
+start a run that builds nothing; that run takes a concurrency group of its own, so it never replaces
+a build that waits. The build jobs only read; the deploy jobs alone hold `pages: write` and
 `id-token: write`, in the `github-pages` environment.
 
 The owner does this once: Settings > Pages > Build and deployment > Source: GitHub Actions. The
