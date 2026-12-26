@@ -4,8 +4,11 @@ Input: ``<config dir>/projects/<project>/<session id>.jsonl`` of every Claude Co
 directory, and ``<project>/<session id>/**/*.jsonl`` (subagents) for output tokens only. A directory
 found to be a link is not listed, and files are opened with ``open_in_store`` from their
 configuration directory, so a file is never read through a directory that became a link after it
-was checked. Nothing else in a configuration directory is opened. The transcript format is internal to Claude Code: a row that is missing,
-changed or odd leaves a field empty and never drops the thread or aborts the read.
+was checked. On POSIX ``projects`` and each project directory are listed the same way, through a
+descriptor (``_names_below``), so neither is listed through such a link; Windows lists them by path,
+and the subagents' directories are walked by path. Nothing else in a configuration directory is
+opened. The transcript format is internal to Claude Code: a row that is missing, changed or odd
+leaves a field empty and never drops the thread or aborts the read.
 
 Only identifiers, counters, times, model ids, open repositories and keyed digests leave this
 module. Titles, prompts, answers, folders, branches, file and project names, pull request URLs,
@@ -28,6 +31,7 @@ import subprocess
 from urllib.parse import urlsplit
 
 from src.environments import is_link
+from src.safe_store import plain_directory
 from src.thread_status import managed_status
 
 from . import records
@@ -37,18 +41,27 @@ GET_SESSION_SUFFIX = "ccd_session_mgmt__get_session"
 STARTED_VIA = ("launch", "fork", "subprocess")
 ENTRYPOINTS = {"claude-desktop": "desktop", "cli": "cli"}
 MAX_LINE_BYTES = 8 << 20
+#: Far more output tokens than any one response has: a larger count is malformed and counts as missing,
+#: so no sum of counts comes near the 4300 digits that ``str`` and ``json.dumps`` refuse to write.
+MAX_OUTPUT_TOKENS = 10**9
 EARLIEST = datetime.min.replace(tzinfo=timezone.utc)
-# The explicit port of a URL-form remote, which ``normalize_origin`` drops.
-REMOTE_PORT = re.compile(r"[a-z][a-z0-9+.-]*://(?:[^@/]*@)?[^/:]+:([0-9]+)/", re.I)
+# The explicit port of a URL-form remote, which ``normalize_origin`` drops: any decimal digits, as it
+# reads them, so that ``origin_identity`` sees every port it dropped.
+REMOTE_PORT = re.compile(r"[a-z][a-z0-9+.-]*://(?:[^@/]*@)?[^/:]+:(\d+)/", re.I)
 ODD = (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError, OverflowError,
        UnicodeError)
+#: Whether ``_children`` lists a directory through a descriptor (``_names_below``), as POSIX allows; where
+#: ``os.open`` takes no ``dir_fd`` and ``os.scandir`` no descriptor (Windows), it lists by path right after
+#: the check. A module flag, so tests can take either branch.
+_LIST_BY_HANDLE = (os.open in os.supports_dir_fd and os.scandir in os.supports_fd
+                   and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"))
 
 
 @dataclass
 class _Session:
     """What one session's own rows say, split into the day and everything up to the day's end."""
 
-    uuids: set = field(default_factory=set)
+    uuids: dict = field(default_factory=dict)  # uuid -> rank of the copy applied so far (``_own_row``)
     day_times: list = field(default_factory=list)
     day_activity: bool = False
     prompts: int = 0
@@ -57,8 +70,8 @@ class _Session:
     models: set = field(default_factory=set)
     messages_from: dict = field(default_factory=dict)
     entrypoints: list = field(default_factory=list)
-    first_entry: tuple | None = None  # (time, entrypoint) of the earliest own row that has one
-    first_cwd: tuple | None = None  # (time, folder) of the earliest own row that has one
+    entries: dict = field(default_factory=dict)  # row -> (time, entrypoint) of the copy applied (``_earliest``)
+    cwds: dict = field(default_factory=dict)  # row -> (time, folder) of the copy applied
     status: str | None = None
     status_at: datetime | None = None
     title_key: datetime | None = None
@@ -152,11 +165,86 @@ def _human_user(row) -> bool:
     return _origin(row).get("kind") == "human"
 
 
+def _output_tokens(message) -> int | None:
+    """``usage.output_tokens`` of a response when it is a count from 0 to ``MAX_OUTPUT_TOKENS``, else None."""
+    usage = message.get("usage")
+    tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
+    if isinstance(tokens, int) and not isinstance(tokens, bool) and 0 <= tokens <= MAX_OUTPUT_TOKENS:
+        return tokens
+    return None
+
+
 def _peer(origin: dict) -> str | None:
     """The sending thread's app id for a message from another thread, never a hand-back."""
     if origin.get("kind") != "peer" or "handback" in origin:
         return None
     return records.app_id(origin.get("from"))
+
+
+def _names_by_path(root: Path, folder: Path) -> list[str]:
+    """The names in ``folder``, a directory at or below ``root``, listed by path, where a directory cannot
+    be opened without following a link (Windows): the identity of each directory from ``root`` down to
+    ``folder`` is read before and after the listing, and a listing for which one of them was a link or a
+    junction either time, or another directory the second time, is refused. ``plain_directory`` tells a
+    junction, which Windows' ``lstat`` reports as a directory, by its reparse point. A swap there and
+    back while the listing runs is not caught this way, nor, on a file system that reports no file IDs,
+    a swap for another directory."""
+    directories = [root]
+    for part in folder.relative_to(root).parts:
+        directories.append(directories[-1] / part)
+    before = _identities(directories)
+    with os.scandir(folder) as entries:
+        names = [entry.name for entry in entries]
+    if _identities(directories) != before:
+        raise OSError(f"{folder.name} changed while it was listed")
+    return names
+
+
+def _identities(directories: list[Path]) -> list[tuple[int, int]]:
+    """``(st_dev, st_ino)`` of each of ``directories`` by ``lstat``; one that is no plain directory raises
+    ``NotADirectoryError``."""
+    found = []
+    for directory in directories:
+        info = os.lstat(directory)
+        if not plain_directory(info):
+            raise NotADirectoryError(f"{directory.name} is not a plain directory")
+        found.append((info.st_dev, info.st_ino))
+    return found
+
+
+def _names_below(root: Path, folder: Path) -> list[str]:
+    """The names in ``folder``, a directory at or below ``root``, listed through a descriptor that each
+    directory from ``root`` down was opened into without following a link, as ``open_in_store`` opens a
+    file. A link on the way fails with ``OSError`` (``ENOTDIR`` or ``ELOOP``, as the platform reports it),
+    so a directory swapped for one after its check is never listed through it. POSIX only (``_LIST_BY_HANDLE``)."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open(root, flags)
+    try:
+        for part in folder.relative_to(root).parts:
+            below = os.open(part, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = below
+        with os.scandir(descriptor) as entries:  # it lists a duplicate of the descriptor, closed below
+            return [entry.name for entry in entries]
+    finally:
+        os.close(descriptor)
+
+
+def _keep(found: dict, key, order: datetime, value) -> None:
+    """``value`` at ``order`` as what row ``key`` gives, in place of what an earlier copy gave; None gives nothing."""
+    if value is None:
+        found.pop(key, None)
+    else:
+        found[key] = (order, value)
+
+
+def _earliest(found: dict):
+    """The value of the earliest time among ``_keep``'s, the row found first among equal times, or None."""
+    best = None
+    for order, value in found.values():
+        if best is None or order < best[0]:
+            best = (order, value)
+    return None if best is None else best[1]
 
 
 class Reader:
@@ -185,17 +273,26 @@ class Reader:
             return False
 
     def _children(self, folder: Path):
-        """Entries of a directory that is not a link, without following links; an unreadable one counts as skipped."""
+        """Entries of a directory that is not a link, without following links; an unreadable one counts as skipped.
+
+        With ``_LIST_BY_HANDLE`` the listing goes through ``_names_below`` from the configuration directory,
+        so a directory swapped for a link after this check, or one above it, is not listed through the link
+        and counts as skipped; without it ``_names_by_path`` lists the directory by path and refuses the
+        listing when a directory from the configuration directory down to it was a link or a junction, or
+        changed its identity while the listing ran."""
         if self.link_check(folder):
             return []
         try:
-            with os.scandir(folder) as entries:
-                return sorted((Path(entry.path) for entry in entries), key=lambda p: p.name)
+            if _LIST_BY_HANDLE:
+                names = _names_below(self._root(folder), folder)
+            else:
+                names = _names_by_path(self._root(folder), folder)
         except FileNotFoundError:
             return []
         except OSError:
             self.skipped += 1
             return []
+        return [folder / name for name in sorted(names)]
 
     def _transcripts(self, since: float):
         """``(session id, main files, subagent files)`` for every session id, merged across directories.
@@ -252,6 +349,7 @@ class Reader:
 
     def read(self, day: date) -> Result:
         start, end = self.settings.bounds(day)
+        self.skipped = 0  # the result counts this read's skipped files only
         records_out, counted = [], {"headless": {"threads": 0, "out_tokens": 0},
                                     "scheduled": {"threads": 0, "out_tokens": 0}}
         for session_id, (main, sub) in sorted(self._transcripts(start.timestamp()).items()):
@@ -296,21 +394,27 @@ class Reader:
             return
         if moment is not None and moment >= end:
             return
+        in_day = moment is not None and start <= moment < end
         uuid = row.get("uuid")
         if isinstance(uuid, str):
-            if uuid in state.uuids:
+            # A row counts once, but a later copy that ranks higher applies it again, as if it were the copy
+            # read: 2 with a time in the day, 1 with a time before it, 0 with no time at all. So the row
+            # counts in the day whichever project directory is read first, and its folder and entry point
+            # count with that copy's time, which replaces the time an earlier copy gave them.
+            rank = 2 if in_day else 0 if moment is None else 1
+            applied = state.uuids.get(uuid)
+            if applied is not None and applied >= rank:
                 return
-            state.uuids.add(uuid)
-        in_day = moment is not None and start <= moment < end
+            state.uuids[uuid] = rank
+        key = uuid if isinstance(uuid, str) else object()  # a row without a uuid is never applied again
         kind = _kind(row)
         order = moment or EARLIEST
         entry = row.get("entrypoint")
         if isinstance(entry, str):
             state.entrypoints.append(entry)
-            if state.first_entry is None or order < state.first_entry[0]:
-                state.first_entry = (order, entry)
-        if isinstance(row.get("cwd"), str) and row["cwd"] and (state.first_cwd is None or order < state.first_cwd[0]):
-            state.first_cwd = (order, row["cwd"])
+        _keep(state.entries, key, order, entry if isinstance(entry, str) else None)
+        cwd = row.get("cwd")
+        _keep(state.cwds, key, order, cwd if isinstance(cwd, str) and cwd else None)
         if in_day:
             state.day_times.append(moment)
         if kind == "user":
@@ -375,9 +479,7 @@ class Reader:
         message_id = message.get("id")
         if not isinstance(message_id, str):
             return
-        usage = message.get("usage")
-        tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
-        tokens = tokens if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0 else 0
+        tokens = _output_tokens(message) or 0  # a missing or implausible count: the response, no tokens
         state.responses[message_id] = max(state.responses.get(message_id, 0), tokens)
         state.models.add(records.model_name(message.get("model")))
 
@@ -459,9 +561,8 @@ class Reader:
                 if _kind(row) != "assistant" or moment is None or not start <= moment < end:
                     continue
                 message = row["message"]
-                usage = message.get("usage")
-                tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
-                if isinstance(message.get("id"), str) and isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
+                tokens = _output_tokens(message)
+                if isinstance(message.get("id"), str) and tokens is not None:
                     key = message["id"]  # the same subagent file in two project directories counts once
                     state.subagent_tokens[key] = max(state.subagent_tokens.get(key, 0), tokens)
             except ODD:
@@ -496,11 +597,11 @@ class Reader:
         return {
             "thread": records.thread_id(session_id),
             "app": self._app(state),
-            "entry": ENTRYPOINTS.get(state.first_entry[1], "other") if state.first_entry else "other",
+            "entry": ENTRYPOINTS.get(_earliest(state.entries), "other"),
             "prompted": state.prompted,
             "status": state.status,
             "status_at": records.time_text(state.status_at) if state.status is not None and state.status_at else None,
-            "workspace": self._workspace(state.first_cwd[1] if state.first_cwd else None),
+            "workspace": self._workspace(_earliest(state.cwds)),
             "prs": prs,
             "started_by": state.started_by,
             "continues": state.continues,
@@ -548,11 +649,20 @@ def origin_identity(url: str) -> str | None:
 
     Two repositories that differ only by port must not share an identity, or one would be shown under
     the other's open name. ``normalize_origin`` itself drops the port, because repository flow
-    directories are named after what it returns."""
+    directories are named after what it returns. A port that ``urlsplit`` refuses in a pull request's
+    URL (``_pr``) names no repository here either: digits that are not ASCII, more digits than ``int``
+    converts, or a number above ``records.MAX_PORT``."""
     from src.user_flows import normalize_origin
     origin = normalize_origin(url)
     port = REMOTE_PORT.match(url.strip())
     if origin is None or port is None:
         return origin
+    digits = port.group(1)
+    try:
+        number = int(digits) if digits.isascii() else None
+    except ValueError:  # more digits than int() converts
+        number = None
+    if number is None or number > records.MAX_PORT:
+        return None
     host, _, path = origin.partition("/")
-    return f"{host}:{int(port.group(1))}/{path}"
+    return f"{host}:{number}/{path}"

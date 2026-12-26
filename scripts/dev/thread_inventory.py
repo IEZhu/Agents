@@ -236,7 +236,9 @@ CLIENT_LOCAL_TOOLS = {
     "mcp__ccd_connectors__session_connectors_status",
     "mcp__ccd_connectors__set_session_connector_enabled",
     # the user's own file manager, which is shown a path and nothing more
-    "mcp__ccd_host__reveal_path"}
+    "mcp__ccd_host__reveal_path",
+    # holds off this computer's idle sleep while the session works; no setting is changed
+    "mcp__ccd_host__request_keep_awake"}
 # Tools whose name starts with a write verb but which only return text or a verdict.
 READ_ONLY_TOOLS = {"run_flow", "validate_subagent_result"}
 TARGET_KEYS = ("trigger_id", "id", "task_id", "list_id", "doc_id", "url", "owner", "repo", "pullNumber",
@@ -1975,18 +1977,27 @@ def _user(entry: dict, message: dict, ts, cwd, sink: dict, actor: str) -> None:
     # A notification ends tasks; the same text pasted into a prompt does not.
     if origin_kind == "task-notification" or (origin_kind is None and text.lstrip().startswith("<task-notification>")):
         _notices(text, ts, sink["ended"])
-    for block in content if isinstance(content, list) else []:
-        if isinstance(block, dict) and block.get("type") == "tool_result":
-            result = _text(block.get("content"))
-            _scan_refs(result, sink["refs"], ts)
-            tool = sink["tools"].get(block.get("tool_use_id"), {})
-            if tool.get("tool") == "TaskStop":
-                for task_id in STOPPED.findall(result):
-                    sink["ended"][task_id] = {"status": "stopped", "ts": ts}
-            started = STARTED.get(tool.get("tool"))
-            match = started.match(result) if started else None
-            if match:
-                sink["started"].append({**tool, "id": match.group(1), "by": actor})
+    results = [block for block in content if isinstance(block, dict) and block.get("type") == "tool_result"] \
+        if isinstance(content, list) else []
+    # The client's own field belongs to the entry, not to a result, so it names a task only for a single one.
+    detail = entry.get("toolUseResult") if len(results) == 1 else None
+    named = detail.get("backgroundTaskId") if isinstance(detail, dict) else None
+    for block in results:
+        result = _text(block.get("content"))
+        _scan_refs(result, sink["refs"], ts)
+        tool = sink["tools"].get(block.get("tool_use_id"), {})
+        if tool.get("tool") == "TaskStop":
+            for task_id in STOPPED.findall(result):
+                sink["ended"][task_id] = {"status": "stopped", "ts": ts}
+        started = STARTED.get(tool.get("tool"))
+        match = started.match(result) if started else None
+        task_id = match.group(1) if match else None
+        if tool.get("tool") in SHELL_TOOLS and isinstance(named, str) and named:
+            # A command that printed before its timeout has that output in front of the message, and the
+            # output may hold the message's words itself. So the field goes first, and the output is never searched.
+            task_id = named
+        if task_id:
+            sink["started"].append({**tool, "id": task_id, "by": actor})
     if actor != "main" or entry.get("isMeta") or entry.get("isCompactSummary"):
         return
     stripped = text.strip()

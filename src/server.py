@@ -35,12 +35,13 @@ dotenv.load_dotenv(env_path)
 
 from src.utils.synchronized_cache import SynchronizedTTLCache as TTLCache
 from src.engine.fingerprint import configuration_revision
+from src import actuality
 from src import client_instructions
 from src import component_toggles
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import Context
 from mcp.types import TextContent, ToolAnnotations
-from typing import Annotated, Optional, List
+from typing import Annotated, Any, Optional, List
 from pydantic import Field, ValidationError, WithJsonSchema
 
 # Setup logging
@@ -65,15 +66,18 @@ from src.utils.prompt_loader import load_agent_prompt, get_agent_metadata
 from src.utils.debug_logger import debug_log
 from src.utils import debug_logger
 from src.memory.describer import RepoDescriber, describable_project
+from src.memory import entry_actuality
 from src.memory import fallback
 from src.memory import record as turn_record
-from src.memory.history import ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected
-from src.memory.history_results import listing, to_json
+from src.memory.history import (ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected, RangeError,
+                                range_bounds)
+from src.memory.history_results import dated, listing, to_json
 from src.memory import shared as shared_memory
 from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as claim_history_view,
                                view as claim_view)
 from src.workmap import binding as workmap_binding
 from src.workmap import view as workmap_text
+from src.workmap import stalls as workmap_stalls
 from src.workmap.store import WorkmapError, WorkmapStore
 from src.decisions import fold as decisions_fold
 from src.decisions import validation as decisions_validation
@@ -2008,6 +2012,7 @@ async def log_interaction(
         "false keeps this turn out of the journal: nothing is written, and a Stop hook that "
         "logs turns leaves it alone. With false pass placeholders, not the turn's text, as query "
         "and response_content: a server older than this parameter ignores it and writes them."))] = True,
+    actuality: Annotated[Any, WithJsonSchema({"type": "object", "description": entry_actuality.describe()})] = None,
 ) -> str:
     """End-of-turn logger: log the composed final answer, footer included, as
     response_content, then deliver it. query: the current user request verbatim. In
@@ -2046,6 +2051,18 @@ async def log_interaction(
             payload["record_errors"] = problems
             payload["record"] = {"status": "not_written"}
             return json.dumps(payload, ensure_ascii=False)
+    stored_actuality = None
+    if actuality is not None:
+        # Strict for the record's reason: the same text logged again is a duplicate, so an entry
+        # written without its dates or its `supersedes` could not get them later (#876).
+        stored_actuality, problems = entry_actuality.validate(actuality)
+        if problems:
+            payload = json.loads(error_response(ValueError("invalid_actuality"), request_id, instruction=(
+                "Nothing was logged. Correct actuality as actuality_errors says, or omit it, and call "
+                "log_interaction once more with the same other arguments.")))
+            payload["actuality_errors"] = problems
+            payload["actuality"] = {"status": "not_written"}
+            return json.dumps(payload, ensure_ascii=False)
     # Include all caller-controlled content, not the generated correlation id,
     # server timestamp or transport label. Ownership is never a tool argument.
     fingerprinted = {
@@ -2058,6 +2075,9 @@ async def log_interaction(
     if stored_record is not None:
         # Only when present, so a keyed receipt written before #584 keeps its hash.
         fingerprinted["record"] = stored_record
+    if stored_actuality:
+        # Only when it holds something, for the same reason (#876).
+        fingerprinted[entry_actuality.KEY] = stored_actuality
     payload_fingerprint = None if idempotency_key is None else hashlib.sha256(json.dumps(
         fingerprinted, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     if not request_id:
@@ -2081,6 +2101,7 @@ async def log_interaction(
         "persona_status": logged.status,
         "persona_action": persona_action,
         "record": stored_record is not None,
+        "actuality": bool(stored_actuality),
         "warnings": warnings,
     })
     client, unresolved = None, None
@@ -2184,6 +2205,9 @@ async def log_interaction(
             if stored_record is not None:
                 # Its own key, never merged: the server's keys beside it are trusted on read.
                 metadata[turn_record.RECORD_KEY] = stored_record
+            if stored_actuality:
+                # Its own key as well: what the entry says of itself, never the server's word.
+                metadata[entry_actuality.KEY] = stored_actuality
             result = writer.append_entry(
                 eff_intent, eff_action, eff_outcome, files, tags,
                 metadata, dedupe_action=dedupe_action,
@@ -2227,18 +2251,23 @@ async def log_interaction(
         **attribution,
     }
     instructions = []
+    written = history_result.get("status")
+    # An uncertain write is uncertain for what it carries too; a keyed retry settles both.
+    carried = ("written" if written == "recorded" else "duplicate" if written == "duplicate"
+               else "unknown" if history_result.get("state") == "unknown" else "not_written")
     if stored_record is not None:
-        written = history_result.get("status")
-        payload["record"] = {
-            # An uncertain write is uncertain for its record too; a keyed retry settles both.
-            "status": ("written" if written == "recorded" else "duplicate" if written == "duplicate"
-                       else "unknown" if history_result.get("state") == "unknown" else "not_written"),
-            "bytes": turn_record.size(stored_record),
-        }
+        payload["record"] = {"status": carried, "bytes": turn_record.size(stored_record)}
         if written == "duplicate":
             instructions.append(
                 "This text was already logged, so this call's record was not stored: the earlier entry "
                 "keeps its own record, if it has one. Do not retry to attach it.")
+    if stored_actuality:
+        payload[entry_actuality.KEY] = {"status": carried}
+        if written == "duplicate":
+            instructions.append(
+                "This text was already logged, so this call's actuality was not stored: the earlier entry "
+                "keeps its own, if it has one. An entry that replaces another is a new answer, not the "
+                "same text again.")
     if unresolved is not None:
         instructions.append(_fallback_instruction(unresolved))
     if warnings and history_result.get("status") != "error":
@@ -2432,6 +2461,28 @@ async def write_repo_summary(
         return json.dumps(payload, ensure_ascii=False)
 
 
+def _unsearched_note(oldest: str) -> str:
+    """What a bounded search says when entries in its range may lie in archives or a pending rotation
+    the semantic index does not hold: an empty or short page must not read as "nothing was recorded
+    then" (#867). ``oldest`` is the clock reading of the index's first entry, or "" when it holds
+    none. A recency read applies ``offset`` to its own order and lists the range newest first, so
+    the repeat starts at offset 0 and pages on by what each page shows, since the result budget can
+    cut a page below ``limit`` while more entries remain."""
+    held = f"whose entries start at {oldest}Z" if oldest else "which holds no entry now"
+    return (f"This search covers history.md alone, {held}: entries in the range may also lie in what rotation "
+            "moved out of history.md, which no search covers. Repeat the call without query and with offset 0: "
+            "it lists the range newest first, so raise offset by each page's total until a page comes back "
+            "with total 0.")
+
+
+def _server_clock() -> tuple[float, dict]:
+    """The server's clock, read once per answer, and the ``now`` every answer of ``read_history``,
+    ``read_shared_memory`` and ``claim_lookup`` carries, errors included: the time their rows'
+    ages are counted against (#867)."""
+    now = actuality.clock()
+    return now, {"now": actuality.utc(now)}
+
+
 @mcp.tool(**TOOL_HINTS["read_history"])
 @observe(name="read_history")
 async def read_history(
@@ -2444,41 +2495,39 @@ async def read_history(
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
     tag: ta.opt_str("Optional tag; only entries carrying exactly this tag, with or without its leading #.") = None,
+    until: ta.opt_str("Optional ISO8601 prefix; only entries at or before it: 2026-12-07 keeps that whole day. "
+                      "A bounded answer repeats its bounds in range; one without range was not bounded.") = None,
 ) -> str:
     """Read recent history entries, search them, or read one entry whole.
 
-    - Without ``query``: up to ``limit`` newest entries, archives included;
-      ``since`` (ISO8601 prefix) keeps entries at or after it.
-    - With ``query``: the semantically nearest entries with cosine distance;
-      the index is built on first use and rebuilt when history.md or the
-      embedding configuration changes.
+    - Without ``query``: up to ``limit`` newest entries, archives included.
+    - With ``query``: the semantically nearest entries by cosine distance; the index builds on first use
+      and rebuilds when history.md or the embedding setup changes.
+    - ``since`` and ``until`` (ISO8601 prefixes, UTC) keep the entries between them (``range`` repeats
+      them); a search counts those left out in ``range_excluded``.
     - ``tag`` keeps entries with exactly that tag, ``#`` optional.
-    - ``offset`` skips that many of the newest (or nearest) entries first.
-    - With ``entry_id``: that entry with its full text, also an archived one;
-      the other arguments are ignored.
+    - ``offset`` skips that many newest (or nearest) entries first.
+    - With ``entry_id``: that entry in full, archived ones too; the other arguments are ignored.
 
-    A listing stays under Claude Code's 50,000-character result limit: outcome
-    up to 600 characters, intent and action up to 300, files and tags up to 20
-    items, and ``truncated`` gives a shortened entry's full lengths. If that is
-    still too long, previews shrink and the last entries are left out
+    A listing stays under 50,000 characters: outcome up to 600 characters,
+    intent and action up to 300, files and tags up to 20 items, and ``truncated`` gives a shortened entry's
+    full lengths. Beyond that, previews shrink and the last entries are left out
     (``omitted``; ``instruction`` says how to read them).
 
-    With user library sync, the entries the user's machines shared for this
-    repository are merged in, one per entry hash; ``machine`` keeps one
-    machine label's entries, or ``local`` this checkout's own.
+    With user library sync, entries the user's machines shared for this repository are merged in, one
+    per entry hash; ``machine`` keeps one machine label's entries, or ``local`` this checkout's own.
+    Without a project it reads the fallback journal (#292): the same claimed directory's entries, ``query``
+    as a text match.
 
-    Without a project, it reads the installation's fallback journal (#292):
-    the entries kept for the same claimed directory, ``query`` as a text match.
-
-    Returns JSON: {entries, total, mode, omitted?, instruction?, workspace,
-    workspace_note? (a workspace argument outside the registered root was ignored),
-    pid, history_last_error?}; mode is recency, semantic or entry. Entries
-    (machine: null for this checkout's own):
-    - recency and entry: {id, timestamp, intent, action, outcome, files, tags, metadata, machine};
-      metadata.record is a turn's structured record (#584), whole.
-    - semantic: {id, distance, timestamp, intent, action, outcome, tags, machine}, no metadata.
+    Returns JSON: {entries, total, mode (recency, semantic or entry), now (server clock, UTC), omitted?,
+    instruction?, range?, range_excluded?, workspace, workspace_note? (a workspace outside the registered
+    root, ignored), pid, history_last_error?}. An entry: {id, timestamp, intent, action, outcome, tags,
+    machine (null: this checkout's own), as_of (its time), as_of_source, age_days (at now)}, plus
+    distance, copies? (a turn's folded answers), copies_total? and superseded_by? (its replacements) in a
+    search, and files and metadata otherwise; metadata.record is a turn's record (#584), whole.
     """
     client, unresolved = None, None
+    now, stamp = _server_clock()
     try:
         try:
             client = await resolve_client_context(ctx, workspace)
@@ -2502,10 +2551,29 @@ async def read_history(
         machine = (machine or "").strip() or None
         entry_id = (entry_id or "").strip().lower() or None
         tag = (tag or "").strip() or None
-        debug_log("read_history", "req", {"limit": limit, "since": since, "query": query, "machine": machine,
-                                           "offset": offset, "entry_id": entry_id, "tag": tag})
+        since = (since or "").strip() or None
+        until = (until or "").strip() or None
+        debug_log("read_history", "req", {"limit": limit, "since": since, "until": until, "query": query,
+                                           "machine": machine, "offset": offset, "entry_id": entry_id, "tag": tag})
+        bounds = {}
+        if not entry_id:
+            try:
+                first, last = range_bounds(since, until)
+            except RangeError as error:  # a bound that names no date is refused, never guessed at
+                payload = {"status": "error", "error": str(error), **stamp, **workspace_report}
+                debug_log("read_history", "error", payload)
+                return to_json(payload)
+            if first or last:
+                # The range as it was read, in the spelling of now: a bound without a zone was taken as
+                # UTC, and an answer without this key (an older server drops ``until``) was not bounded.
+                bounds = {"range": {"since": first and first + "Z", "until": last and last + "Z"}}
         loop = asyncio.get_running_loop()
         reader = HistoryReader(str(root / "history.md"), str(root / "history"))
+
+        def page(mode, rows, **counts):
+            """The listing of ``rows``, each with its dates, under the server clock they are counted against."""
+            return listing(mode, [dated(row, now) for row in rows],
+                           {**stamp, **bounds, **counts, **workspace_report}, offset)
 
         if unresolved is not None and not entry_id:
             def unresolved_recent():
@@ -2519,53 +2587,68 @@ async def read_history(
                         needle is None or needle in f"{entry.intent}\n{entry.action}\n{entry.outcome}".lower())
                 scan = FALLBACK_READ_LIMIT
                 while True:
-                    batch = reader.read_recent(limit=scan, since=since, machine=machine, tag=tag)
+                    batch = reader.read_recent(limit=scan, since=since, machine=machine, tag=tag, until=until)
                     entries = [entry.to_dict() for entry in batch if wanted(entry)]
                     if len(entries) >= offset + limit or len(batch) < scan:
                         break
                     scan *= 4
-                return listing("recency", entries[offset:offset + limit], workspace_report, offset)
+                return page("recency", entries[offset:offset + limit])
             payload = await loop.run_in_executor(None, unresolved_recent)
             payload["instruction"] = " ".join(filter(None, (payload.get("instruction"),
                                                              _fallback_instruction(unresolved, reading=True))))
         elif entry_id:
             if not ENTRY_ID.fullmatch(entry_id):
                 payload = {"status": "error", "error": "entry_id is an entry's id: 12 hexadecimal characters",
-                           **workspace_report}
+                           **stamp, **workspace_report}
                 debug_log("read_history", "error", payload)
                 return to_json(payload)
             entry = await loop.run_in_executor(None, reader.find, entry_id)
             if entry and unresolved is not None and not fallback.matches(entry.metadata, unresolved.claimed):
                 entry = None  # another claimed directory's turn
-            entries = [entry.to_dict()] if entry else []
-            payload = {"mode": "entry", "total": len(entries), "entries": entries, **workspace_report}
+            entries = [dated(entry.to_dict(), now)] if entry else []
+            payload = {"mode": "entry", "total": len(entries), "entries": entries, **stamp, **workspace_report}
         elif query:
             if (problem := await _readiness_problem("read_history")) is not None:
                 status = "warming_up" if problem == "warming_up" else "error"
                 return json.dumps({"status": status, "error": problem if status == "error" else _warming_up_hint(),
-                                   **workspace_report}, ensure_ascii=False)
+                                   **stamp, **workspace_report}, ensure_ascii=False)
 
             def search():
+                # The whole index is ranked, then arranged (#876): a copy of a turn or a replacement
+                # can rank anywhere below the page asked for. The range bounds the ranking itself.
+                counts: dict = {}  # range_excluded, when a bound left entries out
                 with _history_stores.acquire(client) as store:
-                    results = store.search(query, limit=offset + limit, machine=machine, tag=tag)
-                return listing("semantic", results[offset:], workspace_report, offset)
+                    results = store.search(query, limit=entry_actuality.WHOLE_INDEX, machine=machine, tag=tag,
+                                           since=since, until=until, counts=counts)
+                if results:  # nothing ranked, nothing to arrange: the journal is not read for it
+                    # The journal is read after the index: a row's metadata counts only in the revision it shows.
+                    entries, unmatched = entry_actuality.evidence(results, reader.search_entries())
+                    results = entry_actuality.arrange(results, entry_actuality.replacements(entries),
+                                                      turns=entry_actuality.turn_keys(entries), apart=unmatched)
+                unsearched = counts.pop("unsearched_before", None)
+                answer = page("semantic", results[offset:offset + limit], **counts)
+                if unsearched is not None:
+                    answer["instruction"] = " ".join(filter(None, (answer.get("instruction"),
+                                                                   _unsearched_note(unsearched))))
+                return answer
             payload = await loop.run_in_executor(None, search)
         else:
             def recent():
-                entries = reader.read_recent(limit=offset + limit, since=since, machine=machine, tag=tag)
-                return listing("recency", [e.to_dict() for e in entries[offset:]], workspace_report, offset)
+                entries = reader.read_recent(limit=offset + limit, since=since, machine=machine, tag=tag,
+                                             until=until)
+                return page("recency", [e.to_dict() for e in entries[offset:]])
             payload = await loop.run_in_executor(None, recent)
         debug_log("read_history", "res", {"mode": payload["mode"], "total": payload["total"],
                                           "omitted": payload.get("omitted", 0)})
         return to_json(payload)
     except WorkspaceError as e:
         # A known condition (no usable workspace): no traceback per call.
-        payload = {"status": "error", "error": str(e), **_workspace_error_details(workspace_inputs(ctx))}
+        payload = {"status": "error", "error": str(e), **stamp, **_workspace_error_details(workspace_inputs(ctx))}
         debug_log("read_history", "error", payload)
         return json.dumps(payload, ensure_ascii=False)
     except Exception as e:
         logger.error("read_history failed: %s", e, exc_info=True)
-        payload = {"status": "error", "error": str(e)}
+        payload = {"status": "error", "error": str(e), **stamp}
         debug_log("read_history", "error", payload)
         return json.dumps(payload, ensure_ascii=False)
 
@@ -2588,31 +2671,31 @@ async def read_shared_memory(
 ) -> str:
     """Read what the AI clients keep in their native memory on this machine, with each fact's source.
 
-    Claude Code's memory files and Codex's memories (when its memories feature is on) are read,
-    never written; a file in which a credential or key material is detected, a non-text or an
-    oversized file is skipped and only counted in ``skipped``. Detection is by pattern: a credential
-    in an unusual form can pass. A fact is one distinct file content: the same text in
-    two places is one fact with two ``sources`` ({client, store, project, file, path}).
+    Claude Code's memory files and Codex's memories (when that feature is on) are read, never written; a
+    file with a detected credential or key material, a non-text or an oversized file is skipped and counted
+    in ``skipped``. Detection is by pattern: a credential in an unusual form can pass. A fact is one
+    distinct file content: the same text in two places is one fact with two ``sources`` ({client, store,
+    project, file, path}).
 
     - Without ``query``: the newest facts, each with a preview of its text.
-    - With ``query``: lexical (BM25) and semantic matches fused per fact; ``match`` gives each
-      kind's rank. The semantic index builds in the background on first use and after changes;
-      ``index`` reports {state, covered, total} and until it is ready the search is partly or
-      wholly lexical (``mode``: lexical or hybrid). ``similar`` lists facts of another client or
-      project that say much the same, so disagreements surface instead of being merged.
-    - With ``fact_id``: that fact with as much of its text as fits the result limit; its source
-      file holds the rest.
+    - With ``query``: lexical (BM25) and semantic matches fused per fact; ``match`` gives each kind's rank. The
+      semantic index builds in the background on first use and after changes; ``index`` reports {state,
+      covered, total} and until it is ready the search is partly or wholly lexical (``mode``: lexical or
+      hybrid). ``similar`` lists facts of another client or project that say much the same.
+    - With ``fact_id``: that fact with as much text as fits; its source file holds the rest.
 
-    ``scope`` decides which projects' facts show: ``project`` keeps the registered workspace's
-    project (and, for a git worktree, its main checkout's) plus user-level facts; without a
-    resolved project only the user-level ones. ``client`` and ``memory_type`` narrow further.
+    ``scope`` decides which projects' facts show: ``project`` keeps the registered workspace's project (and,
+    for a git worktree, its main checkout's) plus user-level facts; without a resolved project only the
+    user-level ones. ``client`` and ``memory_type`` narrow.
 
-    Returns JSON: {mode (recency, lexical, hybrid or fact), total, facts, omitted?, instruction?,
-    scope, skipped?, index?, note?, workspace?, workspace_note? (a ``workspace`` argument outside
-    the registered root was ignored; that root was read)}. A fact: {id, name, description, type,
-    modified, scope, sources, text, truncated?, score?, match?, similar?}. The listing stays under
-    Claude Code's 50,000-character result limit: previews shrink, then the last facts are left out.
+    Returns JSON: {mode (recency, lexical, hybrid or fact), total, facts, now (server clock, UTC), omitted?,
+    instruction?, scope, skipped?, index?, note?, workspace?, workspace_note? (a ``workspace`` argument outside
+    the registered root, ignored)}. A fact: {id, name, description, type, modified, scope, sources, as_of
+    (``modified``, else its oldest copy's), as_of_source, age_days (at now), text, truncated?, score?,
+    match?, similar?, actuality?, superseded_by? (its replacements)}. A listing stays under 50,000 characters:
+    previews shrink, then the last facts are left out.
     """
+    now, stamp = _server_clock()
     try:
         root, workspace_report, unresolved = None, {}, None
         try:
@@ -2634,7 +2717,7 @@ async def read_shared_memory(
         elif fact_id is not None and not shared_memory.FACT_ID.fullmatch(fact_id):
             problem = "fact_id is a fact's id: 12 hexadecimal characters"
         if problem:
-            payload = {"status": "error", "error": problem, **workspace_report}
+            payload = {"status": "error", "error": problem, **stamp, **workspace_report}
             debug_log("read_shared_memory", "error", payload)
             return to_json(payload)
         limit = max(1, min(limit, 100))
@@ -2646,7 +2729,7 @@ async def read_shared_memory(
         semantic = readiness.is_ready()
         payload = await asyncio.get_running_loop().run_in_executor(None, lambda: shared_memory.read(
             root=root, scope=scope, client=client, memory_type=memory_type, query=query, limit=limit,
-            offset=offset, fact_id=fact_id, semantic=semantic))
+            offset=offset, fact_id=fact_id, semantic=semantic, now=now))
         if query and fact_id is None and not semantic:
             payload["index"] = {"state": readiness.state()}  # warming_up, or failed: lexical only
         if unresolved is not None:
@@ -2657,7 +2740,7 @@ async def read_shared_memory(
         return to_json(payload)
     except Exception as e:
         logger.error("read_shared_memory failed: %s", e, exc_info=True)
-        payload = {"status": "error", "error": str(e)}
+        payload = {"status": "error", "error": str(e), **stamp}
         debug_log("read_shared_memory", "error", payload)
         return json.dumps(payload, ensure_ascii=False)
 
@@ -2805,15 +2888,18 @@ async def claim_lookup(
     confidence_at_last_check, level (the strongest confirming level since the last
     refutation), families (of those confirmations), importance (the highest it was
     recorded for), usable_for, revalidate_at, checks, confirmed, refuted, last_verdict,
-    last_checked, last_surprise (the last verdict's predictive probability)}. States:
+    last_checked, last_surprise (the last verdict's predictive probability), as_of (its
+    last verdict), as_of_source, age_days (age at now), freshness (the share of the time
+    from that verdict to revalidate_at still ahead: 1 at the verdict, 0 once due)}. States:
     supported (confidence at least 0.75), refuted (at most 0.25), stale (decided at
     its last check, and time alone moved it back), contested (the last verdict was a
     contradiction), uncertain.
 
-    Returns JSON: {mode (claim or listing), total, claims, verdicts? (claim mode, newest
-    first), omitted?, workspace}. Errors: {status: error, code (invalid_request, unsafe_store,
-    workspace), error}.
+    Returns JSON: {mode (claim or listing), total, claims, now (server clock, UTC), verdicts?
+    (claim mode, newest first), omitted?, workspace}. Errors: {status: error, code
+    (invalid_request, unsafe_store, workspace), error, now}.
     """
+    now, stamp = _server_clock()
     try:
         store, workspace_report = await _claim_store(ctx, workspace)
         key = (key or "").strip().lower() or None
@@ -2832,31 +2918,31 @@ async def claim_lookup(
             wanted = key or claim_key(subject, claim)
             found = await loop.run_in_executor(None, store.get, wanted)
             if found is None:
-                payload = {"mode": "claim", "total": 0, "claims": [], "verdicts": [], **workspace_report}
+                payload = {"mode": "claim", "total": 0, "claims": [], "verdicts": [], **stamp, **workspace_report}
             else:
-                assessment = await loop.run_in_executor(None, found.assess, store.clock())
+                assessment = await loop.run_in_executor(None, found.assess, now)
                 payload = _fit_claims({"mode": "claim", "total": 1, "claims": [claim_view(found, assessment)],
                                        "verdicts": claim_history_view(found, CLAIM_HISTORY_MAX),
-                                       **workspace_report}, "verdicts")
+                                       **stamp, **workspace_report}, "verdicts")
         else:
-            matches = await loop.run_in_executor(None, lambda: store.search(query=query, state=state))
+            matches = await loop.run_in_executor(None, lambda: store.search(query=query, state=state, now=now))
             page = [claim_view(found, assessment) for found, assessment in matches[offset:offset + limit]]
             payload = _fit_claims({"mode": "listing", "total": len(matches), "claims": page,
-                                   **workspace_report}, "claims")
+                                   **stamp, **workspace_report}, "claims")
         debug_log("claim_lookup", "res", {"mode": payload["mode"], "total": payload["total"]})
         return to_json(payload)
     except ClaimError as error:
-        payload = {"status": "error", "code": error.code, "error": str(error)}
+        payload = {"status": "error", "code": error.code, "error": str(error), **stamp}
         debug_log("claim_lookup", "error", payload)
         return to_json(payload)
     except WorkspaceError as error:
-        payload = {"status": "error", "code": "workspace", "error": str(error),
+        payload = {"status": "error", "code": "workspace", "error": str(error), **stamp,
                    **_workspace_error_details(workspace_inputs(ctx), error)}
         debug_log("claim_lookup", "error", payload)
         return json.dumps(payload, ensure_ascii=False)
     except Exception as error:
         logger.error("claim_lookup failed: %s", error, exc_info=True)
-        payload = {"status": "error", "code": "internal", "error": str(error)}
+        payload = {"status": "error", "code": "internal", "error": str(error), **stamp}
         debug_log("claim_lookup", "error", payload)
         return json.dumps(payload, ensure_ascii=False)
 
@@ -2899,7 +2985,7 @@ async def _store_call(tool: str, ctx: Context | None, workspace: Optional[str], 
 @mcp.tool(**TOOL_HINTS["workmap_update"])
 async def workmap_update(
     task_id: Annotated[str, Field(description="The map's task ID, the one its packages use.")],
-    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all.",
+    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all. update_node's failure_class tags why a node's work failed (it needs attention, is disputed or stalled, or you refute or block it): specification_violation, step_repetition, context_loss, no_clarification, task_drift, reasoning_action_mismatch, premature_stop, no_verification, wrong_verification or infrastructure, defined in docs/workmap-plan.md#failure-classes. It is triage for a frequency report, never a gate. Set it before the node's next package, which clears it, as acceptance and done do; an accepted or done node takes none (invalid_transition).",
                          items={"type": "object"}),
     expected_revision: ta.unparsed_arg("integer", "Optional revision the map must be at.") = None,
     ctx: Context | None = None,
@@ -2909,21 +2995,29 @@ async def workmap_update(
 
     Operations: add_node {id, kind (goal, stage, decision, question), title, summary?, risk?
     (routine, load_bearing, critical)}; update_node {id, title?, summary?, risk?, status?,
-    reason?, level?}; add_edge and remove_edge {from, to, type (depends_on, verifies,
-    supersedes, contradicts)}; close {}. The parent sets only planned, accepted, refuted,
-    superseded and blocked (the last three with a reason), and level V4 only with accepted,
-    when the user accepted the node; a critical node below V3 is accepted only with that V4.
+    reason?, ref?, level?}; add_edge and remove_edge {from, to, type (depends_on, verifies,
+    supersedes, contradicts)}; close {}. The parent sets only planned, accepted, done, refuted,
+    superseded and blocked (the last four with a reason), and level V4 only with accepted or
+    done, when the user accepted the node; a critical node below V3 is accepted only with that
+    V4. done records work finished before the map or outside it, with a ref to check it by (a
+    commit or journal entry id in hex, owner/repo#12 or an https link). It goes only on a node
+    in a parent status that holds no result, never on a goal or a node that verifies others. It
+    settles dependants as accepted does, a node needing V3 only with that V4, and is never an
+    input or a verifier's target.
     prepared, validated, needs_attention, verified and
     disputed come from get_subagent_context and workmap_submit and are refused here
     with status_reserved. A depends_on cycle is refused, and so is a depends_on edge onto a
     goal, which never settles. The first call creates the map.
+
+    update_node also takes failure_class (see ops): triage, never a gate.
 
     The map is append-only in data/workmap/ of this workspace. A workspace argument outside
     the registered root is refused with workspace_mismatch, and nothing is written.
 
     Returns JSON: {status: applied, task_id, revision, changed, workspace}. Errors: {status:
     error, code (invalid_request, unknown_node, status_reserved, invalid_transition, cycle,
-    revision_conflict, map_closed, key_collision, store_full, unsafe_store, workspace), error}.
+    revision_conflict, map_closed, key_collision, store_full, unsafe_store,
+    update_in_progress, workspace), error}.
     """
     debug_log("workmap_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
     return await _workmap_call("workmap_update", ctx, workspace, writing=True,
@@ -2942,7 +3036,8 @@ def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget) -> 
         maps, total = store.list_maps()
         return {"status": "ok", "mode": "list", "total": total,
                 "view": workmap_text.render_list(maps, total=total)}
-    current = store.load(task_id)
+    history = store.history(task_id)  # one read for the map and for what its events say of each node
+    current = history.workmap
     if current is None:
         raise WorkmapError("unknown_map", f"no work map for task {task_id}")
     if detail is not None:
@@ -2969,7 +3064,8 @@ def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget) -> 
         if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
             raise WorkmapError("invalid_request", f"{name} is an integer")
     return {"status": "ok", "mode": "map", "revision": current.revision,
-            "view": workmap_text.render_map(current, budget=budget or workmap_text.DEFAULT_BUDGET, since=since)}
+            "view": workmap_text.render_map(current, budget=budget or workmap_text.DEFAULT_BUDGET, since=since,
+                                            stalls=workmap_stalls.signals(history, store.clock()))}
 
 
 @protocol_tool("workmap_view", meta=WORKMAP_VIEW_META)
@@ -2987,8 +3083,9 @@ async def workmap_view(
     - No task_id: the workspace's maps, one line each, the most recently changed first, as
       many as fit 3000 characters, then how many more there are; total counts them all.
     - task_id: the map within budget characters, one line per node in dependency order,
-      [status level] id: title (after ...) — summary, then the ready nodes and those that
-      need the parent. Summaries go first when the budget runs short.
+      [status level] id: title (after ...) — summary, then the ready nodes, those that
+      need the parent and those that loop or stall; check a prepared one's worker before
+      a new attempt. Summaries go first when the budget runs short.
     - since: only the nodes changed after that revision; read the map this way after each
       worker's one-line hand-back.
     - node: that node's record: relations, references, check and finding counts.
