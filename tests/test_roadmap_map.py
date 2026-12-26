@@ -40,11 +40,11 @@ def test_the_document_gives_ten_waves_with_their_dates_and_counts():
     waves = {wave["id"]: wave for wave in roadmap["waves"]}
     assert list(waves) == [f"W{index}" for index in range(10)]
     assert (waves["W0"]["start"], waves["W0"]["end"], waves["W0"]["planned"]) == ("2026-12-04", "2026-12-12", 8)
-    assert (waves["W9"]["start"], waves["W9"]["end"]) == ("2028-01-24", "2028-04-30")
+    assert (waves["W9"]["start"], waves["W9"]["end"]) == ("2029-06-18", "2030-02-24")
     assert waves["W0"]["title"] == "Hygiene" and waves["W0"]["level"] == "High"
     assert [lead["number"] for lead in waves["W0"]["lead"]][:2] == [640, 620]
-    assert waves["W1"]["carried"] == 2
-    assert (roadmap["snapshot"], roadmap["open_at_snapshot"], roadmap["rate_per_week"]) == ("2026-12-04", 263, 3.6)
+    assert waves["W1"]["carried"] == 52
+    assert (roadmap["snapshot"], roadmap["open_at_snapshot"], roadmap["rate_per_week"]) == ("2026-12-04", 263, 2.3)
     assert roadmap["notes"] == []
 
 
@@ -54,13 +54,15 @@ def test_w0_takes_its_named_issues_and_other_waves_their_themes_minus_w0():
     themes = {theme["name"]: theme for theme in roadmap["themes"]}
     w0 = [640, 620, 539, 790, 796, 666, 180, 410]
     assert roadmap["w0"] == w0 and waves["W0"]["issues"] == w0
-    cooperation = set(themes["Cooperation between sessions"]["issues"])
-    assert set(waves["W1"]["issues"]) == cooperation - set(w0) and len(waves["W1"]["issues"]) == 14
-    assert waves["W5"]["themes"] == ["Peer delegation (/2)", "Review lenses"]
-    assert len(waves["W7"]["themes"]) == 2 and len(waves["W8"]["themes"]) == 2
-    assert waves["W6"]["issues"] == [] and waves["W6"]["themes"] == [] and waves["W6"]["planned"] == 45
+    assert waves["W1"]["themes"] == ["Cooperation between sessions", "Day map", "Self-development console",
+                                     "Results that hold up"]
+    first = set().union(*(set(themes[name]["issues"]) for name in waves["W1"]["themes"]))
+    assert set(waves["W1"]["issues"]) == first - set(w0) and len(waves["W1"]["issues"]) == 80
+    assert waves["W7"]["themes"] == ["MCP proxy", "Peer delegation (/2)", "Review lenses"]
+    assert len(waves["W8"]["themes"]) == 2 and len(waves["W9"]["themes"]) == 3
+    assert waves["W6"]["issues"] == [] and waves["W6"]["themes"] == [] and waves["W6"]["planned"] == 99
     every = [number for wave in roadmap["waves"] for number in wave["issues"]]
-    assert len(every) == len(set(every)) == sum(theme["planned"] for theme in roadmap["themes"]) == 263
+    assert len(every) == len(set(every)) == sum(theme["planned"] for theme in roadmap["themes"]) == 380
     assert all(len(theme["issues"]) == theme["planned"] for theme in roadmap["themes"])
 
 
@@ -73,7 +75,7 @@ def test_the_map_follows_the_text_rather_than_constants():
     assert (waves["W0"]["start"], waves["W0"]["end"]) == ("2026-12-07", "2026-12-19")
     assert waves["W0"]["issues"] == [640, 493]
     assert 493 not in waves["W1"]["issues"] and 9001 in waves["W1"]["issues"] and 620 in waves["W1"]["issues"]
-    assert any("lists 19 issues" in note for note in roadmap["notes"])
+    assert any("lists 26 issues" in note for note in roadmap["notes"])
 
 
 @pytest.mark.parametrize("heading", ["## Waves", "## Themes and coverage", "## What the numbers say"])
@@ -227,14 +229,14 @@ def test_the_fixture_build_gives_each_case_its_stage_and_rule():
     assert [pull["number"] for pull in issues["620"]["prs"]] == [832]  # #794 merged before the lookback window
     assert issues["738"]["prs"][0]["autodev"]["unreadable"] is True
     assert issues["679"]["prs"][0]["autodev"] is None  # the complete state there is not trusted
-    assert issues["739"]["close_report"]["number"] == 826
+    assert issues["739"]["close_report"]["number"] == 9826
     assert [risk["number"] for risk in issues["633"]["risks"]] == [825] and issues["640"]["risks"] == []
     assert data["promotion"]["number"] == 830
-    assert [issue["number"] for issue in data["unplaced"]] == [818, 819, 825]
-    assert sum(data["counts"]["mapped"].values()) == 263
+    assert [issue["number"] for issue in data["unplaced"]] == [819, 825, 9818]
+    assert sum(data["counts"]["mapped"].values()) == 380
     assert {wave["id"]: sum(wave["counts"].values()) for wave in data["waves"]}["W6"] == 0
     autodev = data["autodev"]
-    assert [report["number"] for report in autodev["close_reports"]] == [826]
+    assert [report["number"] for report in autodev["close_reports"]] == [9826]
     assert [risk["number"] for risk in autodev["risks"]] == [825]
     assert autodev["step"]["step"] == "state" and autodev["latest"]["number"] == 823
     assert autodev["trusted_comments"] == 8 and autodev["selections"][0]["number"] == 782
@@ -409,8 +411,10 @@ def test_a_live_run_stays_under_its_request_budget_and_reports_truncation():
     github = rm.GitHub("token", opener=endless)
     data = rm.read_live(github, REPO, "2026-12-04", NOW)
     # The repository twice, every list at its bound, three reads for each pull request checked, and one page of
-    # the open pull requests read again to confirm their heads.
-    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 3 * rm.CHECKED_PULLS + 1 <= rm.MAX_REQUESTS == 64
+    # the open pull requests read again to confirm their heads: 68 requests, which leaves 12 of the budget for
+    # redirects; a client refusing the request past its budget is tested below.
+    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 3 * rm.CHECKED_PULLS + 1 == 68
+    assert data["requests"] <= rm.MAX_REQUESTS == 80
     # The twelve of the fourteen with the highest numbers: all were updated at once.
     checked = [26, 25, 24, 23, 22, 21, 20, 16, 15, 14, 13, 12]
     assert sorted(data["reviews"], key=int, reverse=True) == [str(number) for number in checked]
@@ -419,6 +423,36 @@ def test_a_live_run_stays_under_its_request_budget_and_reports_truncation():
     # so was every answer about a checked pull request.
     assert set(data["truncated"]) == set(rm.PAGE_BOUNDS) | {f"{kind} of #{number}" for number in checked
                                                             for kind in ("check runs", "reviews", "review comments")}
+
+
+def test_the_comments_and_close_reports_hold_the_measured_volume_and_name_a_cut_past_their_bound():
+    # Measured on 2026-12-24: 545 issue comments in the last 14 days, past the five pages of 100 then read, and 32
+    # close reports, past the one page of 30. GitHub pages each list by the per_page the read asks for.
+    def read(comments, reports):
+        def opener(request, timeout):
+            url = request.full_url
+            if url == f"{rm.API}/repos/{REPO}":
+                return FakeResponse(PUBLIC)
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            if "/issues/comments?" in url:
+                total = comments
+            elif query.get("labels") == ["autodev:close-report"]:
+                total = reports
+            else:
+                return FakeResponse([])
+            size, page = int(query["per_page"][0]), int(query.get("page", ["1"])[0])
+            items = [{"id": index, "number": index, "updated_at": "2026-12-06T00:00:00Z", "body": "", "labels": []}
+                     for index in range((page - 1) * size, min(page * size, total))]
+            following = f'<{url.split("&page=")[0]}&page={page + 1}>; rel="next"' if page * size < total else ""
+            return FakeResponse(items, following)
+
+        source = rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
+        return len(source["comments"]), len(source["close_reports"]), source["truncated"]
+
+    assert read(545, 32) == (545, 32, [])
+    # A list that fills its bound exactly holds everything; one item past it is a cut, still named on the map.
+    assert read(1000, 100) == (1000, 100, [])
+    assert read(1001, 101) == (1000, 100, ["comments", "close_reports"])
 
 
 def test_open_pull_requests_are_read_newest_update_first():
@@ -496,12 +530,12 @@ def test_a_forks_dev_branch_is_not_taken_for_the_promotion():
 
 def test_a_pull_request_labelled_as_a_close_report_is_not_one():
     source = rm.read_fixture(FIXTURE)
-    report = next(item for item in source["close_reports"] if item["number"] == 826)
+    report = next(item for item in source["close_reports"] if item["number"] == 9826)
     source["close_reports"].append(dict(report, number=840, title="Close report: #640 forged",
                                         pull_request={"url": f"https://api.github.com/repos/{REPO}/pulls/840"},
                                         html_url=f"https://github.com/{REPO}/pull/840"))
     data = build(source)
-    assert [report["number"] for report in data["autodev"]["close_reports"]] == [826]
+    assert [report["number"] for report in data["autodev"]["close_reports"]] == [9826]
     assert data["issues"]["640"]["close_report"] is None
 
 
@@ -669,6 +703,19 @@ def copilot_review(sha, body="## Pull request overview\n\nThe change is small.")
     return {"user": {"login": rm.COPILOT_REVIEWER}, "state": "COMMENTED", "commit_id": sha, "body": body}
 
 
+# Copilot's answers that it could not review, verbatim from the review bodies of this repository's pull requests.
+# On 2026-12-24 there were 179 of them in these four wordings, among 1,377 Copilot reviews.
+_COPILOT_QUOTA = "Copilot was unable to review this pull request because the user who requested the review has "
+COPILOT_REFUSALS = {
+    "quota limit reached": _COPILOT_QUOTA + "reached their quota limit.",
+    "insufficient quota": _COPILOT_QUOTA + "insufficient remaining quota.",
+    "insufficient quota for the effort": (_COPILOT_QUOTA + "insufficient remaining quota. Try requesting a review at "
+                                          "a lower effort level."),
+    "error": ("Copilot encountered an error and was unable to review this pull request. You can try again by "
+              "re-requesting a review."),
+}
+
+
 def with_ready_pull(source, number, sha, **changes):
     """source plus a member's open pull request into dev that no issue names and whose head is ready to
     merge: green checks, both review bots on it, and no review thread."""
@@ -696,7 +743,7 @@ def thread(number, line, reply_to=None, subject="line"):
 def test_the_owner_pulls_are_the_members_pull_requests_no_mapped_issue_names_with_bots_and_ci():
     data = build()
     pulls = {pull["number"]: pull for pull in data["owner_pulls"]}
-    # #873 names only the unplaced #818, so it is listed; the fixture's other open pull requests are
+    # #873 names only the unplaced #9818, so it is listed; the fixture's other open pull requests are
     # self-development ones, drafts, into another branch, or name an issue in a wave.
     assert list(pulls) == [873, 836, 835]
     assert (pulls[835]["ready"], pulls[835]["head"], pulls[835]["why"]) == (True, READY, (
@@ -704,7 +751,7 @@ def test_the_owner_pulls_are_the_members_pull_requests_no_mapped_issue_names_wit
         "open on its current lines"))
     assert (pulls[836]["ready"], pulls[836]["why"]) == (False, "Copilot has not reviewed its head with a body")
     assert (pulls[873]["ready"], pulls[873]["why"]) == (False, "1 review thread open on its current lines")
-    assert (pulls[873]["issues"], pulls[873]["base"], pulls[873]["stacked_on"]) == ([818], "dev", None)
+    assert (pulls[873]["issues"], pulls[873]["base"], pulls[873]["stacked_on"]) == ([9818], "dev", None)
     assert pulls[835]["ci"] == {"read": True, "total": 5, "complete": True, "state": "green", "success": 4,
                                 "skipped": 1, "failed": 0, "cancelled": 0, "running": 0, "queued": 0, "other": 0}
     assert pulls[836]["bots"] == {"coderabbit": True, "copilot": False}
@@ -782,6 +829,36 @@ def test_an_outdated_thread_leaves_a_pull_request_ready_and_unread_threads_do_no
         False, "its review comments fill more than the page read")
 
 
+@pytest.mark.parametrize("refusal", sorted(COPILOT_REFUSALS))
+def test_a_copilot_refusal_is_no_review_of_the_head_and_the_reason_names_it(refusal):
+    # GitHub records the refusal as a COMMENTED review of the head with a body, like a finished review.
+    body = COPILOT_REFUSALS[refusal]
+    source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
+    source["reviews"]["840"] = [copilot_review(SHA840, body)]
+    data = build(copy.deepcopy(source))
+    pull = next(pull for pull in data["owner_pulls"] if pull["number"] == 840)
+    assert 840 not in [item["number"] for item in data["owner"]["ready"]]
+    assert (pull["ready"], pull["bots"]) == (False, {"coderabbit": True, "copilot": False})
+    assert pull["why"] == "Copilot answered that it was unable to review its head"
+    # A refusal of an earlier head says nothing about this one.
+    source["reviews"]["840"] = [copilot_review(SHA841, body)]
+    assert rm.merge_ready(SHA840, source["check_runs"][SHA840], source["reviews"]["840"], []) == (
+        False, "Copilot has not reviewed its head with a body")
+
+
+def test_a_copilot_review_of_the_head_counts_beside_a_refusal_and_when_it_quotes_one():
+    runs, refusals = green_runs(SHA840), [copilot_review(SHA840, body) for body in COPILOT_REFUSALS.values()]
+    review = copilot_review(SHA840)
+    # A repeated request refused after the review, or one answered after a refusal, leaves the head reviewed.
+    for reviews in ([review], [review, *refusals], [*refusals, review]):
+        assert rm.bot_state(SHA840, runs, reviews) == {"coderabbit": True, "copilot": True}
+        assert rm.merge_ready(SHA840, runs, reviews, [])[0]
+    # Only an answer that opens with the refusal is one: a review of a change to these texts may quote them.
+    for body in COPILOT_REFUSALS.values():
+        quoting = [copilot_review(SHA840, f"## Pull request overview\n\nThe map stops counting this answer:\n\n{body}")]
+        assert rm.merge_ready(SHA840, runs, quoting, [])[0]
+
+
 @pytest.mark.parametrize("changes", [
     {"draft": True},
     {"head": {"ref": "agent/x", "repo": {"full_name": "someone/Agents"}, "sha": SHA840}},
@@ -799,7 +876,7 @@ def test_a_draft_a_fork_or_a_pull_request_not_toward_dev_or_by_another_account_i
 
 @pytest.mark.parametrize(("changes", "listed_too"), [
     ({}, True),
-    ({"body": "Fixes #818"}, True),
+    ({"body": "Fixes #9818"}, True),
     ({"draft": True}, True),
     ({"body": "Closes #640"}, False),
     ({"body": "Part of #640"}, False),
@@ -1248,7 +1325,7 @@ def test_the_for_you_level_lists_decisions_ready_pull_requests_waiting_close_rep
     assert (owner["decisions"][0]["comment"], owner["decisions"][0]["issues"]) == (BLOCKED_COMMENT, [548])
     assert owner["decisions"][1]["why"].startswith("labelled autodev:blocked") and owner["decisions"][1]["stage"] == "blocked"
     assert [pull["number"] for pull in owner["ready"]] == [835]
-    assert [report["number"] for report in owner["close_reports"]] == [826]
+    assert [report["number"] for report in owner["close_reports"]] == [9826]
     assert [risk["number"] for risk in owner["risks"]] == [825]
     assert (owner["count"], owner["risk_days"]) == (5, 7)
     # A closed close report no longer waits, and a risk issue opened more than a week ago is not new.
@@ -1477,8 +1554,13 @@ def test_the_workflow_is_read_only_outside_its_deploy_job():
 def test_the_workflow_names_the_request_budget_the_builder_enforces():
     # The build step's name said 40 after the budget had grown to 64 (Copilot on #960).
     step = next(step for step in load_workflow()["jobs"]["build"]["steps"] if "roadmap_map.py" in step.get("run", ""))
-    assert f"at most {rm.MAX_REQUESTS} requests" in step["name"] and rm.MAX_REQUESTS == 64
-    assert f"a budget of {rm.MAX_REQUESTS} requests" in (ROOT / "docs" / "roadmap-map.md").read_text(encoding="utf-8")
+    assert f"at most {rm.MAX_REQUESTS} requests" in step["name"] and rm.MAX_REQUESTS == 80
+    text = _words((ROOT / "docs" / "roadmap-map.md").read_text(encoding="utf-8"))
+    assert f"a budget of {rm.MAX_REQUESTS} requests" in text
+    # The count at every bound, and its share for the repository and the lists, as the bounds give them.
+    lists = 2 + sum(rm.PAGE_BOUNDS.values())
+    count = lists + 3 * rm.CHECKED_PULLS + 1
+    assert f"at every bound it makes {count}: {lists} for the repository and the lists" in text
 
 
 def _words(expression: str) -> str:
@@ -1572,20 +1654,20 @@ def test_a_theme_in_a_wave_the_table_lacks_stops_the_build():
 
 def test_an_issue_labelled_as_a_close_report_that_is_not_one_stays_unplaced():
     source = rm.read_fixture(FIXTURE)
-    report = next(item for item in source["open_issues"] if item["number"] == 826)
+    report = next(item for item in source["open_issues"] if item["number"] == 9826)
     stray = dict(report, number=841, title="Not a close report", html_url=f"https://github.com/{REPO}/issues/841")
     source["open_issues"].append(stray)
     source["close_reports"].append(stray)
     data = build(source)
     assert 841 not in [report["number"] for report in data["autodev"]["close_reports"]]
     unplaced = [issue["number"] for issue in data["unplaced"]]
-    assert 841 in unplaced and 826 not in unplaced
+    assert 841 in unplaced and 9826 not in unplaced
 
 
 def test_an_old_close_report_outside_the_report_window_is_not_unplaced():
     source = rm.read_fixture(FIXTURE)
-    report = next(item for item in source["open_issues"] if item["number"] == 826)
-    source["close_reports"] = [item for item in source["close_reports"] if item["number"] != 826]
+    report = next(item for item in source["open_issues"] if item["number"] == 9826)
+    source["close_reports"] = [item for item in source["close_reports"] if item["number"] != 9826]
     data = build(source)
     assert report["number"] not in [issue["number"] for issue in data["unplaced"]]
 
@@ -1691,7 +1773,7 @@ def test_the_changes_feed_holds_each_kind_with_its_time_and_link():
         ("pull_opened", 873): ("2026-12-06T09:30:00Z", f"{page}/pull/873"),
         ("issue_opened", 819): ("2026-12-06T07:30:00Z", f"{page}/issues/819"),
         ("issue_closed", 180): ("2026-12-05T12:00:00Z", f"{page}/issues/180"),
-        ("close_report", 826): ("2026-12-04T18:00:00Z", f"{page}/issues/826"),
+        ("close_report", 9826): ("2026-12-04T18:00:00Z", f"{page}/issues/9826"),
         ("risk", 825): ("2026-12-05T12:00:00Z", f"{page}/issues/825"),
         ("pipeline", 870): ("2026-12-06T09:45:00Z", f"{page}/pull/870#issuecomment-9010"),
         ("state_report", 823): ("2026-12-06T11:30:00Z", f"{page}/pull/823#issuecomment-9006"),
@@ -1705,7 +1787,7 @@ def test_the_changes_feed_holds_each_kind_with_its_time_and_link():
     assert (found[("pull_merged", 830)]["base"], found[("pull_merged", 831)]["base"]) == ("main", "dev")
     assert found[("pull_opened", 872)]["base"] == "claude/autodev-549-replay-liveness"
     assert found[("issue_closed", 180)]["reason"] == "not_planned"
-    assert (found[("close_report", 826)]["issue"], found[("risk", 825)]["issues"]) == (739, [633, 697])
+    assert (found[("close_report", 9826)]["issue"], found[("risk", 825)]["issues"]) == (739, [633, 697])
     assert {key: found[("pipeline", key)]["status"] for key in (870, 871, 872)} == {
         870: "blocked", 871: "complete", 872: "waiting_bots"}
     assert (found[("pipeline", 870)]["from"], found[("pipeline", 870)]["rounds"]) == (None, 3)
@@ -1716,7 +1798,7 @@ def test_the_changes_feed_holds_each_kind_with_its_time_and_link():
     assert found[("decision", 870)]["text"] == ("Owner's decision on the blocked round: take the first option in the "
                                                "description, a revision per claim, and keep the round limit at three.")
     # A close report and a risk issue are their own kinds; a forged one is an opened issue like any other.
-    assert {("issue_opened", 826), ("issue_opened", 825)}.isdisjoint(found) and ("issue_opened", 833) in found
+    assert {("issue_opened", 9826), ("issue_opened", 825)}.isdisjoint(found) and ("issue_opened", 9833) in found
     # Only the owner's decision is one: not the owner's other comment, nor a pipeline comment, nor a quoted
     # state; an untrusted state changes no pull request.
     assert [event["number"] for event in events if event["kind"] == "decision"] == [870]
@@ -1816,7 +1898,7 @@ process.stdout.write(JSON.stringify({{ words: Object.fromEntries(Object.entries(
     assert words["pull_opened 821"] == ["opened", "busy", "into dev, a draft"]
     assert words["issue_opened 819"] == ["new issue", "", ""]
     assert words["issue_closed 180"] == ["closed", "ok", "as not planned"]
-    assert words["close_report 826"] == ["close report", "", "of #739"]
+    assert words["close_report 9826"] == ["close report", "", "of #739"]
     assert words["risk 825"] == ["risk issue", "warn", "names #633, #697"]
     assert words["pipeline 870"] == ["pipeline", "warn", "blocked, round 3"]
     assert words["pipeline 872"] == ["pipeline", "busy", "waiting for the bots, round 0"]
@@ -2124,6 +2206,51 @@ def test_only_the_review_bots_count_and_a_reply_starts_no_finding():
     assert rm.review_rounds(None, comments) is None
 
 
+@pytest.mark.parametrize("refusal", sorted(COPILOT_REFUSALS))
+def test_a_head_that_copilot_only_refused_to_review_is_no_round(refusal):
+    coderabbit, copilot = {"id": 136622811, "type": "Bot"}, {"id": 175728472, "type": "Bot"}
+
+    def review(number, user, head, body):
+        return {"id": number, "user": user, "commit_id": head, "submitted_at": f"2026-12-06T0{number}:00:00Z",
+                "body": body}
+
+    def rounds(*reviews, comments=()):
+        return [(item["n"], item["head"], item["at"][11:13], item["bots"])
+                for item in rm.review_rounds(list(reviews), list(comments))]
+
+    body = COPILOT_REFUSALS[refusal]
+    refused = review(1, copilot, SHA840, body)
+    assert rounds(refused) == []
+    # Another bot's review makes the head a round, from the time of that review and without Copilot.
+    assert rounds(refused, review(2, coderabbit, SHA840, "Review.")) == [(1, SHA840, "02", ["coderabbit"])]
+    # So does Copilot's own once it answers a later request, and one that quotes the refusal.
+    assert rounds(refused, review(3, copilot, SHA840, f"## Overview\n\nNo longer a round:\n\n{body}")) == [
+        (1, SHA840, "03", ["copilot"])]
+    # The words are Copilot's: another bot's review that opens with them is a review.
+    assert rounds(review(4, coderabbit, SHA840, body)) == [(1, SHA840, "04", ["coderabbit"])]
+
+
+def test_a_refused_head_between_rounds_does_not_hide_a_repeated_path():
+    # Findings landed in one file in each of the three rounds. The head after the second, which Copilot refused to
+    # review and nobody else did, counted as a round without findings and broke the run.
+    coderabbit, copilot = {"id": 136622811, "type": "Bot"}, {"id": 175728472, "type": "Bot"}
+    reviews, comments = [], []
+    for n in (1, 2, 3, 4):
+        head, at = str(n) * 40, f"2026-12-0{n}T08:00:00Z"
+        if n == 3:
+            reviews.append({"id": n, "user": copilot, "commit_id": head, "submitted_at": at,
+                            "body": COPILOT_REFUSALS["insufficient quota"]})
+            continue
+        reviews.append({"id": n, "user": coderabbit, "commit_id": head, "submitted_at": at, "body": "Review."})
+        comments.append({"id": 10 * n, "user": coderabbit, "pull_request_review_id": n, "path": "a/x.py",
+                         "body": "_Potential issue_ | _Minor_", "created_at": at})
+    source = rm.read_fixture(FIXTURE)
+    source["reviews"]["836"], source["review_comments"]["836"] = reviews, comments
+    row = {row["number"]: row for row in build(source)["rounds"]}[836]
+    assert (row["count"], [item["head"][0] for item in row["rounds"]]) == (3, ["1", "2", "4"])
+    assert row["repeat"] == {"path": "a/x.py", "kind": "file", "rounds": 3, "findings": 3, "first": 1, "last": 3}
+
+
 def test_each_bots_severity_is_read_from_its_own_words():
     assert rm.coderabbit_severity("<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img alt=\"\"></picture> Major** · "
                                   "**Functional Correctness**\n\n**Fix a minor slip.**") == "major"
@@ -2167,6 +2294,13 @@ def test_the_review_bots_are_the_accounts_the_autodev_gate_allowlists():
     # the pipeline's, which opens the self-development pull requests and writes their state comments.
     ids = {int(found) for found in re.findall(r'"user":\s*\{\s*"id":\s*(\d+)', FIXTURE.read_text(encoding="utf-8"))}
     assert ids == set(rm.REVIEW_BOTS) | {PIPELINE["id"]}
+
+
+def test_the_gate_and_the_map_recognise_the_same_copilot_refusal():
+    # The script imports nothing of src, so each keeps the pattern and the login, and this holds them together.
+    from src.schedules import gate
+    assert (gate.COPILOT_REVIEWER, gate.COPILOT_REFUSAL.pattern, gate.COPILOT_REFUSAL.flags) == (
+        rm.COPILOT_REVIEWER, rm.COPILOT_REFUSAL.pattern, rm.COPILOT_REFUSAL.flags)
 
 
 def test_every_read_is_a_get_and_the_closed_issues_reach_back_over_the_widest_window():
