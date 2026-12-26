@@ -135,9 +135,10 @@ A planned node other than a goal is **ready** when every `depends_on` target is 
 inputs a verifier's package could take. A node is **stale** when anything it depends on is
 `refuted`, `superseded` or `disputed`. The view's `needs attention:` list names the
 `needs_attention` and `disputed` nodes and every `validated`, `verified` or `accepted`
-node below the level it needs (an `accepted` `critical` node below V3 without V4 can
-appear only on a map written before that acceptance was refused), which readies no
-dependant and does not change on its own. The parent has three ways out: a verifier for a
+node below the level it needs (an `accepted` `critical` node below V3 without V4 comes
+from a risk raised after the acceptance, or from a map written before that acceptance was
+refused), which readies no dependant and does not change on its own. The parent has
+three ways out: a verifier for a
 `validated`, `verified` or `disputed` node, acceptance where acceptance settles the node (a
 `routine` or `load_bearing` one, or a `critical` one with the user's V4), or a new attempt. A `validated` node is not preparable, so a new
 attempt starts by setting it back with `workmap_update` to `planned`, which the map takes
@@ -186,15 +187,40 @@ never the raw event log.
   `· closed` after the revision of a closed map, as many as fit 3,000 characters, then
   `… <n> more maps: name a task_id to read one`; `total` counts them all.
 - With `task_id`: the top-down view within `budget` characters (3,000 by default, 500 to
-  8,000): a header `map <task_id> · revision <n>`, then one line per node in dependency
-  order, `[<status> <level>] <id>: <title> (after <ids>) (verifies <ids>) — <summary>`
+  8,000): a header `map <task_id> · revision <n>`, the outcome line below it, then one
+  line per node in dependency order,
+  `[<status> <level>] <id>: <title> (after <ids>) (verifies <ids>) — <summary>`
   with `stale` after the level of a stale node, then the `ready:` and `needs attention:`
   lists, each naming at most ten nodes and counting the rest (`and <n> more`). When the
   budget runs short the summaries go first, then the last nodes, counted in
   `… <n> more nodes: read them with since or node`.
+- The outcome line says how much of the map's outcome rests on the parent's own
+  judgement:
+
+  ```text
+  outcome: <a> of <n> accepted at their needed level (<w> on the worker's check, <v> verified), <b> below it on the parent's judgement, <u> accepted by the user (V4); <d> parent decision nodes feed <s> stages; <x> set aside
+  ```
+
+  `n` counts the nodes in status `accepted`. Of them, `a` reached the level their
+  dependants need (V2, or V3 for a `critical` node or one ever prepared with
+  `complexity=high`): `w` at V2, the worker's own passed check, and `v` at V3, accepted
+  after a verifier's clean verdict. `b` counts those accepted below that level, which no
+  check or verifier brought there: the parent's acceptance alone settles them, except a
+  `critical` one, which stays under `needs attention:`. `u` counts those accepted with the
+  user's V4, which counts in neither `a` nor `b`. `d` counts the `decision` nodes, in
+  any status, that at least one `stage` depends on, and `s` the distinct stages that
+  depend on them; `x` counts the `refuted`, `superseded` and `blocked` nodes. The line is
+  computed from the fold, so nothing new is stored, and like the two lists it covers the
+  whole map, also under `since`. It is left out while nothing is accepted or set aside.
+  It counts against the budget like the header: when the budget cannot hold it beside the
+  header, the note on nodes left out and the shortest form of the two lists,
+  `outcome: read the map with a larger budget` stands in for it, so a view without the
+  line always means that nothing is accepted or set aside.
 - With `since`, a revision: only the nodes changed after it, under a second header line
-  `changed after revision <since>: <k> of <n> nodes`. The parent re-reads the map this
-  way after each hand-back instead of paying for the whole view again.
+  `changed after revision <since>: <k> of <n> nodes`. A `since` below 0 or past the map's
+  revision is held at that end, which selects the same nodes and keeps the header short
+  enough for the outcome line or its stand-in at the smallest budget. The parent re-reads
+  the map this way after each hand-back instead of paying for the whole view again.
 - With `node`: that node's record within 2,000 characters, opening with
   `node <id> (<kind>, risk <risk>, needs <V2 or V3>) [<status> <level>]`, then its title,
   summary, reason, relations, references (`contract_revision`, `attempt_id`, the pinned
