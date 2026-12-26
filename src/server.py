@@ -80,6 +80,7 @@ from src.workmap import view as workmap_text
 from src.workmap import stalls as workmap_stalls
 from src.workmap.store import WorkmapError, WorkmapStore
 from src.decisions import fold as decisions_fold
+from src.decisions import gate as decisions_gate
 from src.decisions import installed as decisions_installed
 from src.decisions import validation as decisions_validation
 from src.decisions.heads import HeadBook
@@ -3109,7 +3110,11 @@ async def workmap_view(
 
 @mcp.tool(**TOOL_HINTS["decision_update"])
 async def decision_update(
-    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all.",
+    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all. To act about a person (rule "
+                                  "human-decides), ask {key, context, action: {tool, input}}: the exact call you want to "
+                                  "make, with no title, question or options, one per update. The server writes the "
+                                  "question from it, the answer's action.next says how the human approves it, and in "
+                                  "Claude Code a hook holds the call until then.",
                          items={"type": "object"}),
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
@@ -3133,14 +3138,15 @@ async def decision_update(
     outside the registered root is refused with workspace_mismatch, and nothing is written.
 
     Returns JSON: {status (applied or unchanged), results [{key, id, revision, status,
-    change}], workspace}. Errors: {status: error, code, error}.
+    change}], action?, workspace}. Errors: {status: error, code, error}.
     """
     debug_log("decision_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
     return await _store_call("decision_update", ctx, workspace, writing=True, make_store=_decision_store,
-                             work=lambda store: store.apply(ops, origin="agent", memory=_decision_memory(store)))
+                             work=lambda store: decisions_gate.update(store, ops, memory=_decision_memory(store)))
 
 
-# How this installation opens a workspace's queue and holds the daemon's memory of heads for a write of it.
+# How this installation opens a workspace's queue and holds the daemon's memory of heads for a write of it, shared with
+# the gate for decisions about people (src/decisions/gate.py), which reads the same queue in a process of its own.
 _decision_store = decisions_installed.open_queue
 _decision_memory = decisions_installed.memory
 
