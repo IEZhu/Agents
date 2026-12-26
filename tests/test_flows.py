@@ -692,12 +692,14 @@ AUTODEV_BOT_ROUNDS = [
      "On `resume`, REST reports a conflict with the base: `mergeable` is false or `mergeable_state` is `dirty` (read "
      "again while `mergeable` is null)",
      "BLOCKED without any worker, `close` included; outcome `blocked: base conflict`. The state comment gives the "
-     "reason `base conflict: the owner merges or rebases`"],
+     "reason `base conflict: after a rebase by the owner the run continues; after a merge the pull request stays "
+     "with the owner`"],
     ["B1", "On `resume` without a conflict",
-     "Fetch the pull request's head into the coordinator's clone and run the change check (T20). Save the trusted "
-     "findings (pr-review, item 3) as `findings-K.json` and the logs of failed jobs, set `bots-K` to `planned` and "
-     "launch it, from round `max_bot_rounds` on with the order of B7. With neither findings nor failed jobs, B6 or "
-     "the wait above"],
+     "Fetch the pull request's head into the coordinator's clone and run the change check (T20). Save as "
+     "`findings-K.json` the trusted findings (pr-review, item 3) that no marked answer names yet (that a state "
+     "comment lists one does not answer it, except a bot's reply to an answer), and the logs of failed jobs; set "
+     "`bots-K` to `planned` and launch it, from round `max_bot_rounds` on with the order of B7. With neither "
+     "findings nor failed jobs, B6 or the wait above"],
     ["B2", "`bots-K` made no commit: every finding is declined or answered",
      "Post the replies, the new description when one was drafted, and the state comment; B6 once the bots are done"],
     ["B3", "`bots-K` or `ci-K` committed", "Import and check (T20), then its review, as a verification"],
@@ -876,6 +878,9 @@ AUTODEV_MAP_RULES = {
         "Before each: 1. `lease.py check <task>`.",
         "A text that fails goes back to its worker as a failed attempt (T11); the coordinator does not edit it.",
         "For a push, the [push gate](#push-gate).",
+        "its `head` is the head GitHub holds.",
+        "a state comment that gives one gets a second line for it, and the gate reads it there: ```text map: "
+        "<task_id> rev <revision> lease g<generation> reason: <neutral text> ```",
         "never from `claim_lookup`, whose store a worker could have changed.",
         "`acquire`, all or none:",
         "When `acquire` is refused, another session holds the allowance: do not push, open or request in this round",
@@ -893,6 +898,11 @@ AUTODEV_MAP_RULES = {
     ],
     "Stop a task": [
         "Launch no further worker but `close` (after B0 not even that).",
+        "post a state comment with `review_status: blocked`, the neutral reason, a null `next_attempt` and, as its "
+        "`findings`, every trusted finding the run read, answered or not, so that only something new makes the pull "
+        "request due.",
+        "persist and post the state comment with `review_status: waiting_bots` and, as `next_attempt`, the time the "
+        "usage gate opens again.",
         "Launch no worker for the task and make no other write to GitHub than step 2.",
         "Give the evidence in the journal as references, counts and hashes, never as text, and run no tool there "
         "that uses the installation's interpreter.",
@@ -909,6 +919,8 @@ AUTODEV_CLOUD_RULES = {
         "A state comment counts when its `user.login` and `user.id` are those of the account the session writes as "
         "(`gh api user`) and its body starts with the two marker lines.",
         "one without a counted state comment is due once its last push is more than two hours old;",
+        "Its reason, when it has one, stands on a line of its own after them, `reason: <neutral text>`.",
+        "a conflict with its base makes it due only until a counted state comment gives that conflict as its reason;",
         "the exhausted bot-round limit does not hold back one whose state is still `waiting_bots`: it is resumed to "
         "be finished, without another fix;",
         "one whose lease another run holds is not due, and neither is one labelled `autodev:blocked`, until the "

@@ -366,8 +366,8 @@ After a worker, rows T11 and T20 come first here too, then this table:
 
 | Row | When | Next |
 |---|---|---|
-| B0 | On `resume`, REST reports a conflict with the base: `mergeable` is false or `mergeable_state` is `dirty` (read again while `mergeable` is null) | BLOCKED without any worker, `close` included; outcome `blocked: base conflict`. The state comment gives the reason `base conflict: the owner merges or rebases` |
-| B1 | On `resume` without a conflict | Fetch the pull request's head into the coordinator's clone and run the change check (T20). Save the trusted findings (pr-review, item 3) as `findings-K.json` and the logs of failed jobs, set `bots-K` to `planned` and launch it, from round `max_bot_rounds` on with the order of B7. With neither findings nor failed jobs, B6 or the wait above |
+| B0 | On `resume`, REST reports a conflict with the base: `mergeable` is false or `mergeable_state` is `dirty` (read again while `mergeable` is null) | BLOCKED without any worker, `close` included; outcome `blocked: base conflict`. The state comment gives the reason `base conflict: after a rebase by the owner the run continues; after a merge the pull request stays with the owner` |
+| B1 | On `resume` without a conflict | Fetch the pull request's head into the coordinator's clone and run the change check (T20). Save as `findings-K.json` the trusted findings (pr-review, item 3) that no marked answer names yet (that a state comment lists one does not answer it, except a bot's reply to an answer), and the logs of failed jobs; set `bots-K` to `planned` and launch it, from round `max_bot_rounds` on with the order of B7. With neither findings nor failed jobs, B6 or the wait above |
 | B2 | `bots-K` made no commit: every finding is declined or answered | Post the replies, the new description when one was drafted, and the state comment; B6 once the bots are done |
 | B3 | `bots-K` or `ci-K` committed | Import and check (T20), then its review, as a verification |
 | B4 | That review reports nothing in its scope | Push gate and push. Post the replies, and the new description when one was drafted. Read the bots' replies to them, then post the state comment, which lists among its findings each such reply that raises nothing new. Add `bots-(K+1)` as `blocked` |
@@ -407,12 +407,15 @@ notice that these flows word. Before each:
    the claims below.
 
 The selection comment is `selection_body` (`src/schedules/stages.py`) of
-`select.json`. The state comment is `state_body` (`src/schedules/broker.py`),
-whose JSON holds exactly the keys the gate reads. Both get the **map line** after
-that text, written once that revision is persisted:
+`select.json`. The state comment is `state_body` (`src/schedules/broker.py`), whose
+JSON holds exactly the keys the gate reads; its `head` is the head GitHub holds.
+Both get the **map line** after that text, written once that revision is persisted.
+The JSON has no key for a reason, so a state comment that gives one gets a second
+line for it, and the gate reads it there:
 
 ```text
 map: <task_id> rev <revision> lease g<generation>
+reason: <neutral text>
 ```
 
 **Claims** follow [pr-review](pr-review.md#claim-a-reviewers-allowance-before-spending-it),
@@ -502,18 +505,20 @@ steps look for damage, and step 7 keeps a forged fact from reaching a push.
 
 ## Stop a task
 
-**BLOCKED.** Launch no further worker but `close` (after B0 not even that).
-Without a pull request, post one marked comment on the issue with neutral
-blockers, label it `autodev:blocked` and remove `autodev:in-progress`. With one,
-post a state comment with `review_status: blocked`, the neutral reason and a
-null `next_attempt`. Then [close the map](#close-the-map) with the outcome its row
-names, otherwise `blocked: stage`.
+**BLOCKED.** Launch no further worker but `close` (after B0 not even that). Without
+a pull request, post one marked comment on the issue with neutral blockers, label it
+`autodev:blocked` and remove `autodev:in-progress`. With one, post a state comment
+with `review_status: blocked`, the neutral reason, a null `next_attempt` and, as its
+`findings`, every trusted finding the run read, answered or not, so that only
+something new makes the pull request due. Then [close the map](#close-the-map) with
+the outcome its row names, otherwise `blocked: stage`.
 
-**The usage gate closes.** Finish at a clean point and launch nothing more,
-`close` included. With a pull request, persist and post the state comment. Without
-one, close the map as `abandoned: usage gate`, post one marked comment on the
-issue that the run stopped at the usage gate and published nothing, and remove
-`autodev:in-progress`.
+**The usage gate closes.** Finish at a clean point and launch nothing more, `close`
+included. With a pull request, persist and post the state comment with
+`review_status: waiting_bots` and, as `next_attempt`, the time the usage gate opens
+again. Without one, close the map as `abandoned: usage gate`, post one marked
+comment on the issue that the run stopped at the usage gate and published nothing,
+and remove `autodev:in-progress`.
 
 **The lease is lost** (exit 4, or a copy that is no prefix). Write nothing more to
 GitHub for the task, persist only under `conflicts/` on the history branch, and go

@@ -110,16 +110,17 @@ points differ:
 - **The stack** takes the place of rule 5: at most five open self-development
   pull requests, the lowest into `dev` and every other into the branch of the one
   below it. Read each base from REST.
-- **Trust.** There are no run records. A state comment counts when its
-  `user.login` and `user.id` are those of the account the session writes as
-  (`gh api user`) and its body starts with the two marker lines. The newest one
-  decides; every other marked comment is ignored and noted.
+- **Trust.** There are no run records. A state comment counts when its `user.login`
+  and `user.id` are those of the account the session writes as (`gh api user`) and
+  its body starts with the two marker lines. The newest one decides; every other
+  marked comment is ignored and noted. Its reason, when it has one, stands on a line
+  of its own after them, `reason: <neutral text>`.
 - **Due.** Rule 4 says which pull request resumes, except that:
   - one without a counted state comment is due once its last push is more than two
     hours old;
   - a check that failed after the newest counted state comment makes it due;
-  - a conflict with its base makes it due only until a counted state comment says
-    `blocked` for that conflict;
+  - a conflict with its base makes it due only until a counted state comment gives
+    that conflict as its reason;
   - the exhausted bot-round limit does not hold back one whose state is still
     `waiting_bots`: it is resumed to be finished, without another fix;
   - one whose lease another run holds is not due, and neither is one labelled
