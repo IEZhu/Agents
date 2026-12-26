@@ -633,6 +633,17 @@ def test_autodev_push_check_reads_the_head_from_the_branch():
     assert ("`<head>` being the full SHA the checks below printed as `checked head`") in autodev
 
 
+def test_orchestrate_tags_failures_and_reprepares_an_ended_sessions_node():
+    from src.workmap import store
+
+    step = FlowCatalog().load("orchestrate").content.split("4. **Handle what needs you.**", 1)[1].split("\n5. ", 1)[0]
+    step = " ".join(step.split())
+    for anchor in ("`failure_class`", "docs/workmap-plan.md#failure-classes", "never a gate",
+                   "A node that a session left `prepared` when it ended gets a new attempt under a new `attempt_id`"):
+        assert anchor in step, anchor
+    assert "one of the ten" in step and len(store.FAILURE_CLASSES) == 10
+
+
 def test_delegated_step_flows_defer_to_the_prepared_package():
     """Design 8.5: a prepared worker follows its package, not the flow's persona and activation."""
     catalog = FlowCatalog()
