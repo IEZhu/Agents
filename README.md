@@ -6,11 +6,9 @@ Agents-Core is one local [MCP](https://modelcontextprotocol.io) server for Claud
 
 **Documentation**: [documentation map](docs/README.md) · [agent guide](docs/agent-guide.md) · [features and client support](docs/features.md) · [install and connect](docs/install.md) · [install in another MCP client](llms-install.md)
 
-[![Shared runtime (dev)](https://github.com/IEZhu/Agents/actions/workflows/shared-runtime.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/shared-runtime.yml?query=branch%3Adev+event%3Apush)
-[![Instruction signing tests (dev)](https://github.com/IEZhu/Agents/actions/workflows/instruction-signing.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/instruction-signing.yml?query=branch%3Adev+event%3Apush)
+[![Full suite (dev)](https://github.com/IEZhu/Agents/actions/workflows/full-suite.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/full-suite.yml?query=branch%3Adev+event%3Apush)
 [![Documentation checks (dev)](https://github.com/IEZhu/Agents/actions/workflows/documentation-quality.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/documentation-quality.yml?query=branch%3Adev+event%3Apush)
 [![MCP API reference coverage](docs/badges/mcp-api-docs.svg)](docs/mcp-tools.md)
-[![User sync (dev)](https://github.com/IEZhu/Agents/actions/workflows/user-sync.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/user-sync.yml?query=branch%3Adev+event%3Apush)
 [![Vulnerability scan (dev)](https://github.com/IEZhu/Agents/actions/workflows/vulnerability-scan.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/vulnerability-scan.yml?query=branch%3Adev+event%3Apush)
 
 ```bash

@@ -3,10 +3,8 @@
 The Stop hook (``src.memory.turn_log_hook``) shares nothing itself: it records the entries it replaces
 or withdraws, so the next reconcile of a process that shares the repository's history takes them out
 of what this machine shared. These tests run the hook against the two machines and the local bare
-repository of tests/test_user_sync_history.py. The hook needs the runtime's dependencies (pydantic,
-numpy), which the User sync workflow does not install, so they live in their own file, which the
-Workspace bindings workflow runs on Linux, macOS and Windows with requirements.txt installed (#701
-review: in tests/test_user_sync_history.py they failed that workflow on every system).
+repository of tests/test_user_sync_history.py. They live in their own file because the hook needs the
+runtime's dependencies (pydantic, numpy) and the sync tests do not.
 """
 from __future__ import annotations
 

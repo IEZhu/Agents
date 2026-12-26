@@ -886,5 +886,7 @@ question, the settings page on a fake daemon, background sync with a fake schedu
 kept from child processes, `.env` ignored, exit codes, reruns, replacing a setup (a deploy key
 moved on a fake GitHub), the pending summary and loopback calls that skip an HTTP proxy. The real
 Keychain, Credential Manager and Secret Service are used only when `AGENTS_TEST_REAL_SECRET_STORE=1`.
-The [User sync workflow](../.github/workflows/user-sync.yml) runs these tests on Linux, Windows and
-macOS, and sets `AGENTS_TEST_REAL_SECRET_STORE` on the Windows and macOS jobs.
+The [Full suite workflow](../.github/workflows/full-suite.yml) runs these tests on Linux, Windows and
+macOS and sets that variable; its Linux runner has no Secret Service session, so the store's test
+skips itself there. It also sets `AGENTS_TEST_REAL_SCHEDULER=1`, with which
+`tests/test_user_sync_schedule.py` installs, queries and removes a real scheduled job on each system.
