@@ -71,11 +71,11 @@ marks `true`.
 ## As a work-map worker
 
 This section is for the workers of the nodes `impl` and `risks` in a cloud run
-([autodev](autodev.md#run-it-on-a-work-map)); every other session skips it. The stage
-is then several workers, and you are one of them: your package and its worker rules
-govern, not this file's persona. One attempt does one unit of work and ends. `impl`
-builds the slice, or in a later round fixes what a review left open; `risks` decides
-the pre-mortem's risks. You start no review, no pre-mortem and no other worker, you
+([autodev-map](autodev-map.md)); every other session skips it. The stage is then
+several workers, and you are one of them: your package and its worker rules govern,
+not this file's persona. One attempt does one unit of work and ends. `impl` builds
+the slice, or in a later round fixes what a review left open; `risks` decides the
+pre-mortem's risks. You start no review, no pre-mortem and no other worker, you
 never push, and you reach GitHub only to read. The reviews, the rounds and their
 limits belong to the coordinator, the session that runs the map. The steps below
 apply with these changes:

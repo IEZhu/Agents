@@ -504,6 +504,7 @@ def test_pr_queue_pins_the_steps_a_single_review_cannot_know():
 # and delegated step declares its agent with exact skills and implants (design 8.5, 9.1).
 AUTODEV_PERSONAS = {
     "autodev": None,
+    "autodev-map": None,
     "autodev-gate": None,
     "autodev-select": {
         "agent": "product_manager",
@@ -638,10 +639,17 @@ def test_autodev_push_check_reads_the_head_from_the_branch():
 AUTODEV_MAP_MARKER = "<!-- autodev-map: 1 -->"
 
 
-def _autodev_map() -> str:
-    """The section of flows/autodev.md that a cloud run in map mode executes, with its line breaks."""
-    return (FlowCatalog().load("autodev").content.split("\n## Run it on a work map\n", 1)[1]
-            .split("\n## Review the pipeline\n", 1)[0])
+def _autodev_map(heading: str | None = None) -> str:
+    """The flow a cloud run in map mode executes, or one section of it, with its line breaks."""
+    text = FlowCatalog().load("autodev-map").content
+    if heading is None:
+        return text
+    assert text.count(f"\n## {heading}\n") == 1, heading
+    return text.split(f"\n## {heading}\n", 1)[1].split("\n## ", 1)[0]
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
 
 
 def _table(section: str, header: str) -> list[list[str]]:
@@ -652,29 +660,32 @@ def _table(section: str, header: str) -> list[list[str]]:
     return rows[2:]
 
 
-def test_autodev_names_the_map_marker_once_and_keeps_thread_mode_beside_map_mode():
+def test_the_map_flow_carries_the_marker_and_the_dispatcher_keeps_thread_mode():
     """A cloud run picks its mode by the prompt and by this marker, so an installation without the procedure
-    must not carry it, and every other run must find its steps where they were."""
+    must not carry it, and every other run must find its steps in the dispatcher."""
     catalog = FlowCatalog()
     flows = {flow_id: catalog.load(flow_id).content for flow_id in catalog.ids()}
-    assert {flow_id for flow_id, text in flows.items() if "autodev-map:" in text} == {"autodev"}
-    assert flows["autodev"].splitlines().count(AUTODEV_MAP_MARKER) == flows["autodev"].count("autodev-map:") == 1
-    section = _autodev_map()
-    assert section.strip().startswith(AUTODEV_MAP_MARKER)
-    opening = " ".join(section.split("\n### ", 1)[0].split())
-    for anchor in ('`MODE = "map"`', "[readiness check](#readiness-check)", "Every other run skips it: a runner "
-                   "session, an interactive run, and a cloud run with another `MODE` or a failed check",
-                   "**thread mode**, the interactive procedure above"):
+    assert {flow_id for flow_id, text in flows.items() if "<!-- autodev-map:" in text} == {"autodev-map"}
+    title, blank, marker = flows["autodev-map"].splitlines()[:3]
+    assert title.startswith("# ") and not blank and marker == AUTODEV_MAP_MARKER  # what the readiness check reads
+    assert flows["autodev-map"].count("<!-- autodev-map:") == 1
+    opening = _flat(flows["autodev-map"].split("\n## ", 1)[0])
+    for anchor in ('`MODE = "map"`', "[readiness check](#readiness-check)",
+                   "**thread mode**, the [interactive procedure](autodev.md#run-it-interactively)"):
         assert anchor in opening, anchor
-    assert "`map mode unavailable: <missing>`" in section
+    assert "`map mode unavailable: <missing>`" in _autodev_map("Readiness check")
     # The one session that holds the credentials reads none of the text that could steer it.
-    assert "it keeps untrusted text out of its context" in " ".join(section.split())
-    # The interactive procedure and the runner's clients keep their place outside the section.
-    outside = flows["autodev"].replace(section, "")
+    assert "it keeps untrusted text out of its context" in _flat(_autodev_map("What the coordinator trusts"))
+    # The dispatcher leads there and holds thread mode: the interactive procedure and the runner's clients.
+    mode = _flat(flows["autodev"].split("\n## Run it on a work map\n", 1)[1].split("\n## ", 1)[0])
+    for anchor in ('`MODE = "map"`', "`builtin:autodev-map`", "Every other run skips that flow: a runner session, an "
+                   "interactive run, and a cloud run with another `MODE` or a failed [readiness check]",
+                   "**thread mode**, the interactive procedure above"):
+        assert anchor in mode, anchor
     for anchor in ("\n## Run it interactively\n", "run-now --mode dry-run", "| `{worker_cmd}` | A prepared worker",
                    "| `{heavy_cmd}` | Heavy checks one at a time", "| `{gh_cmd} push` | `git push` with the owner's",
                    "kept current by a rebase, not a merge", "the path lists read at\n   `<pinned>`"):
-        assert anchor in outside, anchor
+        assert anchor in flows["autodev"], anchor
 
 
 #: The part of each flow that says what changes in a cloud run (its first words, and what follows it), so that every
@@ -711,10 +722,10 @@ def test_a_flow_says_in_one_part_what_changes_in_a_cloud_run(flow_id):
     assert text.count(first) == 1
     before, rest = text.split(first, 1)
     part, after = rest.split(following, 1)
-    assert "autodev.md#" in part[:400]  # it leads to the procedure it belongs to
+    assert "](autodev-map.md" in part[:450]  # it leads to the procedure it belongs to
     assert not PRIVATE_PLACE.search(part)
     if flow_id in ("autodev-implement", "code-review-pass", "change-premortem"):
-        assert "`head <sha>`" in " ".join(part.split())  # what node_facts.py compares
+        assert "`head <sha>`" in _flat(part)  # what node_facts.py compares
     # The new part may name the runner's clients to replace them; the steps that use them stay outside it.
     for anchor in kept:
         assert anchor in before + after, anchor
@@ -773,6 +784,9 @@ def test_autodev_map_tables_hold_every_row_once_and_name_known_nodes():
     assert {name for row in rounds for name in re.findall(r"`([a-z-]+)`", row[1])} == known
     # Both limits are the flow's own inputs, never a second number here.
     assert "`max` is `max_reviews`" in section and "`max_bot_rounds` rounds are over" in section
+    inputs = dict(row[:2] for row in _table(FlowCatalog().load("autodev").content, "| Input | Default |"))
+    assert inputs["`max_reviews`"] == inputs["`max_bot_rounds`"] == "3"
+    assert "[autodev's inputs](autodev.md#inputs), 3 each unless the prompt says otherwise" in _flat(section)
 
 
 def test_autodev_map_and_gate_name_code_that_exists():
@@ -800,7 +814,7 @@ def test_autodev_map_describes_the_kit_without_owning_or_locating_it():
     tools = [row[0].strip("`") for row in _table(section, "| Tool | Call |")]
     assert tools == ["map_ready.py", "lease.py", "cgit", "code_import.py", "marker.py", "tripwire.py", "node_facts.py",
                      "map_ledger.py", "post_check.py", "thread_check_rest.py"]
-    assert "None of it is a file of this repository" in " ".join(section.split())
+    assert "None of it is a file of this repository" in _flat(section)
     # A file here under a tool's name would be taken for the tool, so the flow has to tell the two apart.
     for tool in tools:
         for folder in ("src", "scripts", "bridge", "plugins"):
@@ -815,22 +829,20 @@ def test_autodev_map_push_gate_holds_the_path_rules_and_the_procedure_is_a_contr
     control = (root / ".github" / "autodev-control-paths").read_text(encoding="utf-8").splitlines()
     protected = (root / ".github" / "autodev-protected-paths").read_text(encoding="utf-8").splitlines()
     assert "flows/autodev*" in control and "flows/**" in protected
-    gate = " ".join(_autodev_map().split("\n### Push gate\n", 1)[1].split("\n### ", 1)[0].split())
+    gate = _flat(_autodev_map("Push gate"))
     for anchor in ("`check_changes`", "the path lists read at the tip of `origin/dev`", "only the labels the owner applied",
                    "`recheck-K`", "`lease.py check`", "never by remote name and never with force",
                    "No run merges anything into a branch or rebases one."):
         assert anchor in gate, anchor
-    selection = " ".join(_autodev_map().split("\n### Selection\n", 1)[1].split("\n### ", 1)[0].split())
-    assert "Keep an issue only when the owner applied its pool label" in selection
+    assert "Keep an issue only when the owner applied its pool label" in _flat(_autodev_map("Selection"))
     # The interactive check beside it keeps today's form.
-    interactive = " ".join(FlowCatalog().load("autodev").content.split("\n## Run it on a work map\n", 1)[0].split())
-    assert "with the path lists read at `<pinned>` and the issue's labels" in interactive
+    assert "with the path lists read at `<pinned>` and the issue's labels" in _flat(FlowCatalog().load("autodev").content)
 
 
 def test_autodev_map_claims_work_without_a_cooperation_service():
     """A cloud installation is a standalone stdio server, which answers store_unavailable to every cooperation
     call (src/server.py): a rule that stops every write without a claim would then never push."""
-    writes = " ".join(_autodev_map().split("\n### Writes to GitHub\n", 1)[1].split("\n### ", 1)[0].split())
+    writes = _flat(_autodev_map("Writes to GitHub"))
     refused, absent = writes.split("When `acquire` is refused", 1)[1].split("An installation without", 1)
     assert "do not push, open or request in this round" in refused
     for anchor in ("`store_unavailable`", "there is nothing to claim", "pr-review's rules for that case hold",
@@ -843,15 +855,15 @@ def test_autodev_map_claims_work_without_a_cooperation_service():
 def test_autodev_map_stops_say_what_may_still_be_written():
     """Each stop names its outcome, and a tripwire keeps the next run off the pull request until the owner acts."""
     section = _autodev_map()
-    stops = " ".join(section.split("\n### Stop a task\n", 1)[1].split("\n### ", 1)[0].split())
+    stops = _flat(_autodev_map("Stop a task"))
     for anchor in ("**BLOCKED.**", "**The usage gate closes.**", "**The lease is lost**", "**A tripwire**", "`conflicts/`",
                    "make no other write to GitHub than step 2", "until the owner removes it",
                    "with the outcome its row names, otherwise `blocked: stage`"):
         assert anchor in stops, anchor
-    gate = " ".join(FlowCatalog().load("autodev-gate").content.split("### In a cloud run", 1)[1].split())
+    gate = _flat(FlowCatalog().load("autodev-gate").content.split("### In a cloud run", 1)[1])
     assert "one labelled `autodev:blocked`, until the owner removes the label" in gate
     outcomes = " ".join(row[2] for row in _table(section, "| The task | Its map | Outcome |"))
-    for outcome in re.findall(r"outcome `([^`]+)`", " ".join(section.split())):
+    for outcome in re.findall(r"outcome `([^`]+)`", _flat(section)):
         assert f"`{outcome}`" in outcomes, outcome
 
 

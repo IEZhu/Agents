@@ -940,13 +940,13 @@ reports them, and it pushes only a head that a validated independent review
 covered (item 1). Merging, closing and deleting stay with the owner
 ([autodev, run it interactively](autodev.md#run-it-interactively)).
 
-**In a cloud run on a work map** ([autodev](autodev.md#run-it-on-a-work-map)) no
-session holds this whole mode. The run's coordinating session makes every write: it
-pushes, opens and edits the pull request, replies in the threads, requests reviews
-and posts the state comment, by
-[the rows B0 to C2 there](autodev.md#bot-rounds-ci-and-completion). Prepared workers
-do the rest from files; they reach GitHub only to read, and their package governs,
-not this file's persona:
+**In a cloud run on a work map** ([autodev-map](autodev-map.md)) no session holds
+this whole mode. The run's coordinating session makes every write: it pushes, opens
+and edits the pull request, replies in the threads, requests reviews and posts the
+state comment, by
+[the rows B0 to C2 there](autodev-map.md#bot-rounds-ci-and-completion). Prepared
+workers do the rest from files; they reach GitHub only to read, and their package
+governs, not this file's persona:
 
 - The reader of `pr` writes item 2's title and description to `pr-title.txt` and
   `pr-body.md`.
@@ -965,14 +965,14 @@ not this file's persona:
   under `needs_fix` each finding that item 8 does not let it move.
 
 Three items change for such a run. Item 1's conditions are the
-[push gate](autodev.md#push-gate). Item 5 also claims an allowance
-([claims](autodev.md#writes-to-github)): that of every bot that reviews the base
+[push gate](autodev-map.md#push-gate). Item 5 also claims an allowance
+([claims](autodev-map.md#writes-to-github)): that of every bot that reviews the base
 automatically before a pull request is opened into it, and that of the asked bot
 before an explicit request. Item 10's check runs over REST, which does not show
 whether a thread is resolved: when only answered threads are left, the run ends
-`review_status: blocked` with the reason `thread check: <n> answered threads need
-resolving by the owner or an interactive run`, and leaves the owner a `threads`
-decision on the map.
+`review_status: blocked` with the reason
+`thread check: <n> answered threads need resolving by the owner or an interactive run`,
+and leaves the owner a `threads` decision on the map.
 
 1. **Every push needs a validated review of exactly that head.**
    `{gh_cmd} push` accepts only a head imported from the session's handover

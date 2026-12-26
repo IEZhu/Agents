@@ -325,7 +325,7 @@ after about seven days, or earlier when the field changes, for example by editin
 a comment line in it. The cloud run of autodev on a work map depends on this: it needs
 an installation that holds the commit its prompt names, checks that at its start and
 otherwise falls back to its thread mode
-([readiness check](../flows/autodev.md#readiness-check)), so edit the field after the
+([readiness check](../flows/autodev-map.md#readiness-check)), so edit the field after the
 release that brings that commit to `main`.
 The standalone auto-updater stays off, because each session starts
 from the snapshot and would fetch and rebuild indexes in every new VM.

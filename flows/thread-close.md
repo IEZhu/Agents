@@ -90,16 +90,17 @@ thread only from the transcript and the live state, and its report must say so.
     directly when available, otherwise reconstruct the thread from the
     conversation and the live state. State in the report which source you used.
 - **As a worker.** A parent can hand its close to a prepared worker, as a cloud
-  autodev run does for its `close` node ([autodev](autodev.md#close-the-map)). The
-  worker runs this flow in `draft` mode from the transcript its package names and from
-  what the parent saved for it as files: the inventory helper's output and the live
-  state of the repositories, issues and pull requests. It starts no verifier, writes
-  nothing outside its directory and makes no `log_interaction` call. It writes the
-  report of step 9 to `close-report.md` and the `record` to `close-record.json`, leaves
-  what it could not check at its level or marks it `?`, and says in the report that no
+  autodev run does for its `close` node
+  ([autodev-map](autodev-map.md#close-the-map)). The worker runs this flow in
+  `draft` mode from the transcript its package names and from what the parent saved
+  for it as files: the inventory helper's output and the live state of the
+  repositories, issues and pull requests. It starts no verifier, writes nothing
+  outside its directory and makes no `log_interaction` call. It writes the report of
+  step 9 to `close-report.md` and the `record` to `close-record.json`, leaves what
+  it could not check at its level or marks it `?`, and says in the report that no
   independent verifier ran. The parent publishes the report only where its own
-  authority allows, and makes step 9's closing call with that report, that record and
-  the tags.
+  authority allows, and makes step 9's closing call with that report, that record
+  and the tags.
 - **Scope.** Every repository and system the thread touched; the user can narrow it.
 - **Authority.** Invoking the flow allows reading everything the thread touched
   and, in `apply` mode, the writes named above. Everything else needs the user's

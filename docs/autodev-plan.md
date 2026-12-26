@@ -1,6 +1,6 @@
 # Self-development: flow pipelines with contracts, execution profiles and local scheduled runs
 
-**Status:** proposal of 2026-10-12, version 5, partially implemented, with the owner's answers to all questions ([section 13](#13-questions-for-the-owner)). Phase 0 is done and the phase 1a code is implemented (#338 to #348), the phase 1b code too (#350, the automatic mode); the acceptance runs of both wait for the owner, and the later phases are not implemented. The checklist plan is in [section 14](#14-implementation-plan); the owner's guide to what exists is [autodev.md](autodev.md). Unattended cloud runs, which this design leaves out ([section 16](#16-out-of-scope)), follow the [autodev flow](../flows/autodev.md#run-it-on-a-work-map) without this runner.
+**Status:** proposal of 2026-10-12, version 5, partially implemented, with the owner's answers to all questions ([section 13](#13-questions-for-the-owner)). Phase 0 is done and the phase 1a code is implemented (#338 to #348), the phase 1b code too (#350, the automatic mode); the acceptance runs of both wait for the owner, and the later phases are not implemented. The checklist plan is in [section 14](#14-implementation-plan); the owner's guide to what exists is [autodev.md](autodev.md). Unattended cloud runs, which this design leaves out ([section 16](#16-out-of-scope)), follow [autodev on a work map](../flows/autodev-map.md) or, without a map, the interactive procedure, never this runner.
 
 Document history:
 

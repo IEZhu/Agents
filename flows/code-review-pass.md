@@ -34,9 +34,9 @@ returned `persona_activation` as a switch first.
 
 ### As a work-map reader
 
-In a cloud run on a work map ([autodev](autodev.md#run-it-on-a-work-map)) the
-coordinator, the session that runs the map, prepares the package for a review node,
-and the reader has no Bash:
+In a cloud run on a work map ([autodev-map](autodev-map.md)) the coordinator, the
+session that runs the map, prepares the package for a review node, and the reader
+has no Bash:
 
 - The tree the package names is the code at the head under review, which the
   coordinator checked out. Read a changed file there: there is no `head/` directory
