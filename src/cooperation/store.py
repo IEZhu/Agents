@@ -147,8 +147,12 @@ WINDOWS_TABLE = """CREATE TABLE IF NOT EXISTS participant_windows (
     participant_id TEXT PRIMARY KEY REFERENCES participants(id), generation INTEGER NOT NULL,
     checkpoint_due REAL NOT NULL)"""
 
-#: Which session process may renew a participant's window (#900). ``holder``
-#: is the SHA-256 of the lease key that process sends, never the key itself.
+#: Which session processes may renew a participant's window (#900). ``holder``
+#: is the SHA-256 of the lease key that process sends, never the key itself. A
+#: participant has at most two rows: ``relayed`` 0 names the process of its own
+#: latest accepted call, and ``relayed`` 1 the process through which its parent
+#: registered it or relayed its latest call for it. They stand side by side, so
+#: a relayed call takes no lease away from the child's own process.
 #: The time a renewal gives is in the window table, so a grant holds none. It
 #: stays out of the participant body and carries no schema version for the
 #: reasons given there: an older coordinator ignores it. Like a window, a row
@@ -157,8 +161,8 @@ WINDOWS_TABLE = """CREATE TABLE IF NOT EXISTS participant_windows (
 #: call that starts the new generation comes through the same process and binds
 #: it again. A coordinator start changes no generation, so it ends no grant (#901).
 LEASES_TABLE = """CREATE TABLE IF NOT EXISTS participant_leases (
-    participant_id TEXT PRIMARY KEY REFERENCES participants(id), holder TEXT NOT NULL,
-    generation INTEGER NOT NULL)"""
+    participant_id TEXT NOT NULL REFERENCES participants(id), relayed INTEGER NOT NULL,
+    holder TEXT NOT NULL, generation INTEGER NOT NULL, PRIMARY KEY(participant_id, relayed))"""
 
 
 class Store:
@@ -222,9 +226,10 @@ class Store:
             db.execute(WINDOWS_TABLE)
             db.execute(LEASES_TABLE)
             columns = [column["name"] for column in db.execute("PRAGMA table_info(participant_leases)")]
-            if columns != ["participant_id", "holder", "generation"]:
-                # Written by an earlier build of #900, whose grants held the time of the last renewal
-                # or named no generation: the next binding call through each process writes its grant again.
+            if columns != ["participant_id", "relayed", "holder", "generation"]:
+                # Written by an earlier build of #900, whose grants held the time of the last renewal, named no
+                # generation or knew one process per participant: the next binding call through each process
+                # writes its grant again.
                 db.execute("DROP TABLE participant_leases")
                 db.execute(LEASES_TABLE)
         if os.name != "nt":

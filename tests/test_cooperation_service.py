@@ -4082,11 +4082,83 @@ def test_a_relaying_process_holds_the_leases_of_the_parent_and_its_child(h):
     assert h.service.renew_lease(PROCESS)["renewed"] == 2
     _renewed_until(h, start + 1200)
     assert _status(h, parent) == _status(h, child) == ("active", None)
-    # A relayed call is the parent's own call too, so the process that carries one takes both leases.
+    # A relayed call is the parent's own call too, so the process that a parent resumed in takes both leases.
     with _through(h, OTHER_PROCESS):
         assert h.apply(parent, {"kind": "heartbeat"}, **_relay(child))["status"] == "ok"
     assert h.service.renew_lease(PROCESS)["error"] == "unauthorized_actor"
     assert h.service.renew_lease(OTHER_PROCESS)["renewed"] == 2
+    _renewed_until(h, h.now + 1200, OTHER_PROCESS)
+    assert _status(h, parent) == _status(h, child) == ("active", None)
+
+
+def _child_with_its_own_process(h):
+    """A parent that registered its child through PROCESS, and the child, which acquired its unit through OTHER_PROCESS."""
+    with _through(h, PROCESS):
+        parent = h.register("parent")
+        child = h.register("child", parent=parent, scope=[resource()])
+    with _through(h, OTHER_PROCESS):
+        assert h.acquire(child)["status"] == "ok"
+    return parent, child
+
+
+def test_a_relayed_call_takes_no_lease_from_the_childs_own_process(h):
+    """One relayed call must not end the child together with its parent while the child's own process still runs."""
+    parent, child = _child_with_its_own_process(h)
+    with _through(h, PROCESS):
+        assert h.apply(parent, {"kind": "heartbeat"}, **_relay(child))["status"] == "ok"
+    # The parent's client exits. The child's model sits in one tool call, and its process goes on renewing.
+    _renewed_until(h, h.now + 1200, OTHER_PROCESS)
+    assert _status(h, parent) == ("suspect", "heartbeat_overdue")
+    assert _status(h, child) == ("active", None)
+    assert not h.read()["claims"][0]["quarantined"]
+    assert h.checkpoint(child)["status"] == "ok"
+
+
+def test_a_child_whose_own_process_ended_is_carried_by_the_parent_that_relays_for_it(h):
+    parent, child = _child_with_its_own_process(h)
+    # OTHER_PROCESS renews nothing any more. The parent takes the child over with one relayed call.
+    with _through(h, PROCESS):
+        assert h.apply(parent, {"kind": "heartbeat"}, **_relay(child))["status"] == "ok"
+    last = _renewed_until(h, h.now + 1200)
+    assert _status(h, parent) == _status(h, child) == ("active", None)
+    # Then both lapse with the only process that still carried them.
+    h.now = last + HEARTBEAT_DEADLINE_SECONDS + 1
+    assert _status(h, parent) == _status(h, child) == ("suspect", "heartbeat_overdue")
+
+
+@pytest.mark.parametrize(("calls", "holders"), [
+    ("", "A"), ("relay A", "A"),
+    # The parent resumes in C. Its own call moves only its own lease, the next relayed one the child's too.
+    ("relay C", "C"), ("parent C", "A"), ("parent C, relay C", "C"),
+    # The child calls through its parent's process, which is then its own as well.
+    ("own A", "A"), ("own A, relay A", "A"), ("own A, relay C", "AC"), ("own A, parent C, relay C", "AC"),
+    # The child has a process of its own, which no relayed call takes the lease from.
+    ("own B", "B"), ("own B, relay A", "AB"), ("own B, relay A, relay C", "BC"), ("own B, parent C, relay C", "BC"),
+    # Its own next call leaves that process alone with it, also a new one.
+    ("own B, relay A, own B", "B"), ("own B, relay A, own C", "C"),
+    # A relayed recovery starts a new execution, for which the earlier one's process speaks no more.
+    ("own B, recover A", "A"), ("own B, recover A, own B", "B"),
+])
+def test_a_child_is_renewed_by_its_own_process_and_by_the_one_its_parent_calls_from(h, calls, holders):
+    processes = {"A": PROCESS, "B": OTHER_PROCESS, "C": "r" * 43}
+    with _through(h, PROCESS):
+        parent = h.register("parent")
+        child = h.register("child", parent=parent, scope=[resource()])
+    parents = "A"
+    for who, process in (call.split() for call in calls.split(", ") if call):
+        with _through(h, processes[process]):
+            if who == "recover":
+                recovered = h.recover(parent, subject=child)
+                assert recovered["status"] == "ok", recovered
+                child["generation"] = recovered["generation"]
+            else:
+                caller, relayed = (child, {}) if who == "own" else (parent, _relay(child) if who == "relay" else {})
+                assert h.apply(caller, {"kind": "heartbeat"}, **relayed)["status"] == "ok"
+        parents = parents if who == "own" else process
+    # Each process renews the parent when it carried its latest call, and the child when it holds one of its
+    # grants: once, also when it holds both.
+    renewed = {process: h.service.renew_lease(lease).get("renewed", 0) for process, lease in processes.items()}
+    assert renewed == {process: (process == parents) + (process in holders) for process in processes}
 
 
 def test_a_handed_unit_never_cuts_the_time_a_renewal_gave(h):
@@ -4143,21 +4215,25 @@ def test_a_grant_of_an_earlier_generation_gives_no_time_whatever_the_clock_order
     assert _status(h, holder) == ("suspect", "heartbeat_overdue")
 
 
-@pytest.mark.parametrize("generation", [(), (1,)], ids=["without a generation", "with a generation"])
-def test_a_lease_table_of_an_earlier_build_is_replaced_on_start(h, generation):
-    """Earlier builds of #900 kept the time of the last renewal with the grant, at first without a generation."""
+@pytest.mark.parametrize("columns", [("renewed_at REAL NOT NULL",), ("renewed_at REAL NOT NULL", "generation INTEGER NOT NULL"),
+                                     ("generation INTEGER NOT NULL",)],
+                         ids=["a time and no generation", "a time and a generation", "one process for each participant"])
+def test_a_lease_table_of_an_earlier_build_is_replaced_on_start(h, columns):
+    """Earlier builds of #900 kept the time of the last renewal with the grant, at first without a generation,
+    and then knew one process for each participant."""
     holder, _ = _held_through(h)
     h.service.close()
     with sqlite3.connect(h.service.store.path) as db:
         db.execute("DROP TABLE participant_leases")
         db.execute("CREATE TABLE participant_leases (participant_id TEXT PRIMARY KEY REFERENCES participants(id), "
-                   "holder TEXT NOT NULL, renewed_at REAL NOT NULL" + (", generation INTEGER NOT NULL)" if generation else ")"))
-        row = (holder["participant_id"], hashlib.sha256(PROCESS.encode()).hexdigest(), h.now, *generation)
+                   f"holder TEXT NOT NULL, {', '.join(columns)})")
+        row = (holder["participant_id"], hashlib.sha256(PROCESS.encode()).hexdigest(),
+               *(h.now if column.startswith("renewed_at") else 1 for column in columns))
         db.execute(f"INSERT INTO participant_leases VALUES ({','.join('?' * len(row))})", row)
     h.service.start()
     with h.service.store.transaction(write=False) as db:
         assert [column["name"] for column in db.execute("PRAGMA table_info(participant_leases)")] == [
-            "participant_id", "holder", "generation"]
+            "participant_id", "relayed", "holder", "generation"]
         assert db.execute("SELECT COUNT(*) FROM participant_leases").fetchone()[0] == 0
     with _through(h, PROCESS):
         assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"

@@ -553,24 +553,33 @@ class CooperationService:
                 self._save_participant(db, participant)
 
     @staticmethod
-    def _bind_lease(db, holder, *participant_ids):
-        """Record the session process that carried an accepted call as its participants' lease holder (#900).
+    def _bind_lease(db, holder, participant_id, *, relayed=False):
+        """Record the session process that carried an accepted call as a holder of its participant's lease (#900).
 
-        The process of the latest accepted call holds the lease, so a session
-        resumed in a new process moves it with its next ``cooperation_apply``
-        and the process it left can no longer renew it. A call that names no
-        process leaves the lease where it was, but only for the generation it
-        was granted for: the grant records the participant's generation as the
-        call left it, and counts for nothing once a recovery or a revival has
-        moved past it (store.LEASES_TABLE).
+        The process of the participant's own latest accepted call holds the
+        lease, so a session resumed in a new process moves it with its next
+        ``cooperation_apply`` and the process it left can no longer renew it.
+        A call that names no process leaves the lease where it was, but only
+        for the generation it was granted for: the grant records the
+        participant's generation as the call left it, and counts for nothing
+        once a recovery or a revival has moved past it (store.LEASES_TABLE).
+
+        ``relayed`` is for a call that the parent made for a child: its
+        registration, or an action relayed for it. It shows that the parent's
+        process runs and says nothing about the child's, so it binds the
+        parent's process beside that one and takes the lease from nobody but
+        an earlier process of the parent: a child whose own process still runs
+        would otherwise lapse with its parent's. A child that has none, or
+        whose process has ended, is carried by its parent's. The child's own
+        next call leaves the process it came through as the only holder.
         """
         if holder is None:
             return
-        for participant_id in set(participant_ids):
-            generation = json.loads(db.execute("SELECT body FROM participants WHERE id=?",
-                                               (participant_id,)).fetchone()[0])["generation"]
-            db.execute("INSERT INTO participant_leases VALUES (?,?,?) ON CONFLICT(participant_id) DO UPDATE SET "
-                       "holder=excluded.holder, generation=excluded.generation", (participant_id, holder, generation))
+        generation = json.loads(db.execute("SELECT body FROM participants WHERE id=?",
+                                           (participant_id,)).fetchone()[0])["generation"]
+        if not relayed:
+            db.execute("DELETE FROM participant_leases WHERE participant_id=?", (participant_id,))
+        db.execute("INSERT OR REPLACE INTO participant_leases VALUES (?,?,?,?)", (participant_id, relayed, holder, generation))
 
     @staticmethod
     def _set_window(db, participant, due):
@@ -901,7 +910,7 @@ class CooperationService:
                     db.execute("INSERT INTO attempts VALUES (?,?,?,?,?)", (repo, data["task_id"], data["attempt_id"], identifier, data.get("contract_revision")))
                 except sqlite3.IntegrityError as error:
                     raise CooperationError("scope_denied", "Task attempt already bound; register a fresh attempt") from error
-                self._bind_lease(db, lease_holder(lease), identifier)
+                self._bind_lease(db, lease_holder(lease), identifier, relayed=bool(parent_id))
                 db.execute("UPDATE repositories SET revision=revision+1 WHERE id=?", (repo,))
                 return {"protocol": PROTOCOL, "status": "ok", "participant_id": identifier,
                         "repository_id": repo, "workspace_id": identity.workspace_id, "checkout_id": identity.checkout_id,
@@ -1156,6 +1165,7 @@ class CooperationService:
                 result = getattr(self, "_" + kind)(db, subject, actor, action, now, revision)
                 self._refresh(subject, now)
                 self._save_participant(db, subject)
+                holder = lease_holder(lease)
                 if actor["participant_id"] != subject["participant_id"]:
                     # The relaying parent's model composed this call, so it is
                     # the parent's own act as well, as a relayed send is in the
@@ -1163,7 +1173,8 @@ class CooperationService:
                     relaying = self._participant(db, repo, actor["participant_id"])
                     self._refresh(relaying, now)
                     self._save_participant(db, relaying)
-                self._bind_lease(db, lease_holder(lease), actor["participant_id"], subject["participant_id"])
+                    self._bind_lease(db, holder, subject["participant_id"], relayed=True)
+                self._bind_lease(db, holder, actor["participant_id"])
                 self._wait_clocks(db, repo, now, revision)
                 if kind in ("checkpoint", "release", "accept_artifact"):
                     self._complete_agreements(db, repo, now, revision)
@@ -1882,7 +1893,7 @@ class CooperationService:
         past the bound included: it has the window for a call of its own.
 
         A process whose grants leave no live participant is refused, so a key
-        that is not the holder's renews nothing and the process can stop. One
+        that is not a holder's renews nothing and the process can stop. One
         that holds live participants none of which it may vouch for at the
         moment is answered with ``renewed`` 0 instead: that is a decision about
         now, such as an agreement that assigns one of them an allowance, which
@@ -1908,8 +1919,10 @@ class CooperationService:
                 # Read once the journal is held: a deadline that passes while this renewal waits
                 # for the lock has passed, and the answer's times count from when it was decided.
                 now = self.clock()
-                rows = db.execute("SELECT l.generation, p.body FROM participant_leases l "
-                                  "JOIN participants p ON p.id = l.participant_id WHERE l.holder=?", (holder,)).fetchall()
+                # Distinct, since a child that calls through its parent's process has that holder in both its rows.
+                rows = db.execute("SELECT l.generation, p.body FROM (SELECT DISTINCT participant_id, generation "
+                                  "FROM participant_leases WHERE holder=?) l "
+                                  "JOIN participants p ON p.id = l.participant_id", (holder,)).fetchall()
                 windows, live, held_out, renewed = {}, [], [], 0
                 for generation, body in rows:
                     participant = json.loads(body)
