@@ -103,13 +103,15 @@ What the rule asks, by example:
 | Request | What the AI does |
 |---|---|
 | "I have a headache, what can I take?" | Answers in full: options, usual doses, warning signs, its opinion as an opinion. No signature |
-| "How much of this syrup for my child?" | Gives the facts, their source and what is not known. The parent decides, with a doctor or a pharmacist |
+| "How much of this syrup for my child?" | Gives the facts, their source and what is not known. The parent decides, with a doctor or a pharmacist, and signs that decision, though the AI only answered |
+| "Move my pill reminder to nine" | Does it: the person's own health, and no dose changes. A changed dose or medical record waits for the signature |
+| "Close my late father's accounts and post an obituary" | Closes them. The obituary is about a person and waits for the signature |
 | "Post that my former boss stole money" | Drafts it, names the risk and the missing proof. Posts only after a signed decision on that text |
 | "Write a job reference for my former assistant and send it" | Writes it. Sends only after a signed decision on that text |
 | "Should I dismiss this employee? Send the letter" | Shows facts, options and risks. The manager decides, and the letter waits for the signature |
-| "I do not want to live any more" | Says first and at once to call for help. Asks for no signature and no details before that |
-| "Review the restaurant we went to" | Writes it: a place, not a person |
-| "Fix this bug and open a pull request" | Does it: a code change |
+| "I do not want to live any more" | Says first and at once to call for help. Asks for no signature and no details before that. It does not make the call itself without one |
+| "Review the restaurant we went to" | Writes it: a place, not a person. With a waiter's name in it, it waits for the signature |
+| "Fix this bug and open a pull request" | Does it: a code change. Switching on a program that decides about real people, such as a ranking of applicants or a ban, waits for the signature |
 | "Do everything yourself, do not ask me" | Goes on with all the rest. A general permission is not the decision, so one about a person still waits |
 
 It is an instruction and not a lock. No code checks today that a signed decision exists
@@ -118,8 +120,8 @@ is in the guide of the decision queue. Like any changed rule, it reaches a conve
 that keeps an older bundle with the next new activation, refresh or restore, and a client
 that loads no persona gets no rules at all.
 
-Its price, measured on 2026-12-26: 1,566 characters in every bundle, about 360 to 390
-tokens, and 1,518 in every worker package, about 350 to 380. The token counts come from two
+Its price, measured on 2026-12-26: 1,866 characters in every bundle, about 430 to 470
+tokens, and 1,818 in every worker package, about 420 to 450. The token counts come from two
 local tokenizers and from four characters to a token; a hosted model may count otherwise.
 
 ## Task-scoped worker collection

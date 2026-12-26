@@ -52,9 +52,18 @@ APPROVED = [
     ("It cannot be switched off.", "It cannot be switched off."),
     ("A signature is needed when the decision concerns another person or when the AI itself would act "
      "(send, publish, change).",
-     "Such a decision needs a signature when it concerns another person or when you would act on it yourself "
-     "(send, publish, change)."),
-    ("Advice about one's own health needs none.", "Advice about one's own health needs none."),
+     "Such a decision needs a signature when it concerns another person, even if you only answer and the human "
+     "acts, or when you would act on it yourself (send, publish, change)."),
+    ("Advice about one's own health needs none.", "Advice about one's own health needs none, nor does"),
+    # Decided the same evening, about the edges of the rule.
+    ("What people tell the AI to do about their own health needs none, except for a dose or a medical record.",
+     "nor does what people tell you to do about their own, unless a dose or a medical record changes."),
+    ("Something published about a dead person, a review that names a worker and switching on a program that "
+     "decides about people need one too.",
+     "publishing what can harm a person, living or dead, a review that names a worker, switching on a program "
+     "that decides about people."),
+    ("The AI makes the call for help itself only with a signature.",
+     "You make that call yourself only when the human has signed it."),
 ]
 
 
@@ -117,7 +126,7 @@ def test_every_approved_sentence_has_its_counterpart(approved, counterpart):
 def test_the_text_keeps_what_makes_it_usable():
     text = " ".join(shipped_rule().body.split())
     for phrase in ("Such decisions: a treatment or dose, a dismissal, an accusation or report against someone, "
-                   "a job reference, publishing what can harm a person.",
+                   "a job reference, publishing what can harm a person,",
                    "Not such: explaining, comparing, drafting, a code change, a review of a product or place.",
                    "Health, legal and personal questions still get a full answer at once.",
                    "Where no passkey can sign, use your client's question with buttons:",
@@ -125,7 +134,7 @@ def test_the_text_keeps_what_makes_it_usable():
                    "With neither, hand over what you prepared and leave the act to the human."):
         assert phrase in text
     # Every activation and every worker package pays for each character.
-    assert len(shipped_rule().body) <= 1500
+    assert len(shipped_rule().body) <= 1900
     assert not {0x2013, 0x2014} & {ord(sign) for sign in shipped_rule().body + shipped_rule().description}
 
 
