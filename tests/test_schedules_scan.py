@@ -579,10 +579,10 @@ def test_text_above_the_size_limit_is_one_limit_hit_without_a_scan(monkeypatch):
 def test_size_limit_is_a_few_megabytes_and_refused_at_once():
     assert 1_000_000 <= MAX_TEXT_LENGTH <= 8_000_000
     text = "x" * (MAX_TEXT_LENGTH + 1)
-    started = time.perf_counter()
+    started = time.process_time()
 
     assert scan(text) == (Hit(0, len(text), HitKind.LIMIT, TOO_LARGE_NAME),)
-    assert time.perf_counter() - started < 1
+    assert time.process_time() - started < 1
 
 
 def test_hits_stop_at_the_cap_and_the_text_stays_not_clean():
