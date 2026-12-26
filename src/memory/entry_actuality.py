@@ -190,7 +190,7 @@ def replacements(entries: Iterable[Any]) -> Dict[str, Tuple[str, ...]]:
     times = {entry.id: _seconds(entry.timestamp) for entry in entries if entry.id in touched}
     found: Dict[str, List[Tuple[float, str]]] = {}
     for entry, named in declared:
-        later = times[entry.id]
+        later = _seconds(entry.timestamp)  # the declaring copy's own time, not another copy's of its id
         for replaced in named:
             earlier = times.get(replaced)
             if replaced == entry.id:
@@ -250,10 +250,15 @@ def evidence(rows: Sequence[Mapping[str, Any]], entries: Iterable[Any]) -> Tuple
     row only in the revision the row shows, with its id and its time; another revision of that id
     is left out. A row without its revision is unmatched: it stands for an entry at the row's own
     time that declares nothing and names no turn, and ``arrange`` folds it with no other row.
-    Entries no row shows count as read: a filter or a later write kept them out of the rows.
+    Entries no row shows count as read, each id in its latest copy, the one a read shows: a filter,
+    a range or a later write kept them out of the rows, and an earlier copy of the same id, which
+    may declare what the latest no longer does, never speaks for it.
     """
     shown = {row.get("id"): row.get("timestamp") for row in rows}
-    kept = [entry for entry in entries if entry.id not in shown or entry.timestamp == shown[entry.id]]
+    entries = list(entries)
+    latest = {entry.id: index for index, entry in enumerate(entries)}  # the journal's order: the last copy wins
+    kept = [entry for index, entry in enumerate(entries)
+            if (entry.timestamp == shown[entry.id] if entry.id in shown else latest[entry.id] == index)]
     unmatched = set(shown) - {entry.id for entry in kept}
     kept.extend(SimpleNamespace(id=entry_id, timestamp=shown[entry_id], metadata=None) for entry_id in unmatched)
     return kept, unmatched

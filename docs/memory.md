@@ -830,9 +830,10 @@ semantic read ranks its whole index and then arranges the rows (`src/memory/entr
   length of the longest chain of replacements leading from it up to a listed one that replaces
   it, zero when none does, the shorter first, then its own rank. Rows that are in order stay,
   and a row tied to no other row keeps its rank. The replaced row names its replacements in
-  `superseded_by` (ids, newest first, at most ten), also one that `tag` or `machine` kept out
-  of the rows, which then moves nothing unless a listed entry replaces it in turn. Nothing is
-  hidden. Entries that replace one another in a circle, which dated entries cannot, keep their
+  `superseded_by` (ids, newest first, at most ten), also one that `tag`, `machine`, `since` or
+  `until` kept out of the rows, which then moves nothing unless a listed entry replaces it in
+  turn. An entry kept out speaks through its latest copy only, the one a read shows, so an
+  earlier copy of its id declares nothing. Nothing is hidden. Entries that replace one another in a circle, which dated entries cannot, keep their
   ranks, and so do the rows they replace.
 
 After either rule the rows are no longer strictly ordered by `distance`. Pages (`offset`, `limit`)

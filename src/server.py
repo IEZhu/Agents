@@ -2619,10 +2619,11 @@ async def read_history(
                 with _history_stores.acquire(client) as store:
                     results = store.search(query, limit=entry_actuality.WHOLE_INDEX, machine=machine, tag=tag,
                                            since=since, until=until, counts=counts)
-                # The journal is read after the index: a row's metadata counts only in the revision it shows.
-                entries, unmatched = entry_actuality.evidence(results, reader.search_entries())
-                results = entry_actuality.arrange(results, entry_actuality.replacements(entries),
-                                                  turns=entry_actuality.turn_keys(entries), apart=unmatched)
+                if results:  # nothing ranked, nothing to arrange: the journal is not read for it
+                    # The journal is read after the index: a row's metadata counts only in the revision it shows.
+                    entries, unmatched = entry_actuality.evidence(results, reader.search_entries())
+                    results = entry_actuality.arrange(results, entry_actuality.replacements(entries),
+                                                      turns=entry_actuality.turn_keys(entries), apart=unmatched)
                 unsearched = counts.pop("unsearched_before", None)
                 answer = page("semantic", results[offset:offset + limit], **counts)
                 if unsearched is not None:

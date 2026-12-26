@@ -132,6 +132,25 @@ def test_two_entries_of_one_second_never_replace_each_other():
     assert found == {A: (B,)}
 
 
+def test_a_declaration_is_dated_by_its_own_copy():
+    """Two copies of one id, the earlier declaring a replacement of an entry written between them:
+    the time rule reads the declaring copy's time, not the later copy's."""
+    found = replacements([
+        entry(A, "2026-12-07T10:00:00+00:00", [B]),
+        entry(B, "2026-12-07T11:00:00+00:00"),
+        entry(A, "2026-12-09T10:00:00+00:00"),
+    ])
+    assert found == {}
+
+
+def test_evidence_reads_an_id_no_row_shows_in_its_latest_copy():
+    copies = [entry(A, "2026-12-07T10:00:00+00:00", [B]), entry(B, "2026-12-07T11:00:00+00:00"),
+              entry(A, "2026-12-09T10:00:00+00:00")]
+    kept, unmatched = evidence([{"id": B, "timestamp": "2026-12-07T11:00:00+00:00"}], copies)
+    assert [(found.id, found.timestamp) for found in kept] == [
+        (B, "2026-12-07T11:00:00+00:00"), (A, "2026-12-09T10:00:00+00:00")] and unmatched == set()
+
+
 # --- a replaced row below its replacement -------------------------------------------------------
 
 def rows_of(order, stands_for):
@@ -870,6 +889,23 @@ async def test_a_bounded_search_arranges_the_rows_in_range_and_names_a_replaceme
     assert result["entries"][0]["copies"] == [{"id": E[1], "timestamp": "2026-12-07T10:00:00+00:00"}]
     assert result["entries"][1]["superseded_by"] == [E[7]]
     assert all(found["as_of_source"] == "entry_time" for found in result["entries"])
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_copy_of_an_entry_the_range_left_out_declares_nothing(searched):
+    """A read shows one copy per id, the latest. When the range leaves that copy out, an earlier
+    copy of the same id does not speak for it: here only the earlier copy declares a replacement,
+    of an entry written after it, and the latest copy declares none."""
+    notes = "a" * 12
+    put(Path(os.environ["AGENTS_CLIENT_REPO_ROOT"]) / "history.md", "".join([
+        block(notes, "2026-12-07T10:00:00+00:00", "deploy notes", "the notes angle=50",
+              actuality={"supersedes": [E[2]]}),
+        block(E[2], "2026-12-07T11:00:00+00:00", "how do we deploy", "the answer angle=5"),
+        block(notes, "2026-12-09T10:00:00+00:00", "deploy notes", "the notes angle=50"),
+    ]))
+    result = json.loads(await searched.read_history(query="deploy", until="2026-12-08"))
+    assert ids(result["entries"]) == [E[2]] and result["range_excluded"] == 1
+    assert "superseded_by" not in result["entries"][0]
 
 
 @pytest.mark.asyncio
