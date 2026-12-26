@@ -942,7 +942,7 @@ def test_an_unlistable_subagent_directory_counts_only_for_days_its_session_is_li
     target = {"folder": nested.parent, "file": agent}.get(failing)
 
     def scandir(path):
-        if failing == "list" and Path(os.fspath(path)) == nested:
+        if failing == "list" and not isinstance(path, int) and Path(os.fspath(path)) == nested:
             raise PermissionError(13, "cannot list", os.fspath(path))
         return real_scandir(path)
 

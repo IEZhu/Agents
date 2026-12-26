@@ -286,8 +286,10 @@ An earlier `open-repo add` dropped a clone URL's port: for the URL above it save
 So `open-repo remove` takes both names of a clone URL off the list, with and without its port, or
 the one without it when the port names no repository. Add the repository on the default port again
 if it is still to be shown by name; a name given as `host/owner/name` or `host:port/owner/name`
-removes only itself. `open-repo remove` prints each name it took off, and when none of them is on the
-list it says so, writes nothing and exits with status 2. After going back to an earlier version,
+removes only itself. `open-repo remove` prints each name it took off with the number of saved
+days it rewrote. When none of them is on the list, it still rewrites the saved days that name a
+repository no longer listed, as after an interrupted removal; when no day does either, it says so,
+changes nothing and exits with status 2. After going back to an earlier version,
 whose `open-repo remove` drops the port too, remove `host.example:8443/owner/name` by that name.
 
 ## Verification

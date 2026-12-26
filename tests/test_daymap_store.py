@@ -223,7 +223,7 @@ def test_privacy_no_planted_text_is_saved_under_the_state_directory(tmp_path, mo
     lines[5]["customTitle"] = "🙋 " + PLANT
     lines[6].update(prRepository=f"owner/{PLANT}", prUrl=f"https://github.com/owner/{PLANT}/pull/7")
     config, state = tmp_path / "config", tmp_path / "state"
-    write(config, f"-work-{PLANT}", s, lines)
+    os.utime(write(config, f"-work-{PLANT}", s, lines))  # modified now: the commands scan the current day
     (config / "projects" / f"-work-{PLANT}" / (sid(31) + ".jsonl")).mkdir()  # unreadable
     monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs", lambda directory=None: [config])
     monkeypatch.setattr("src.daymap.transcripts._git_origin", lambda folder: f"github.com/owner/{PLANT}")
@@ -350,6 +350,25 @@ def test_open_repo_remove_rewrites_every_readable_day_and_names_the_others(tmp_p
     output = capsys.readouterr()
     assert "rewritten: 1" in output.out and str(earlier) in output.err
     assert "owner/name" not in (state / "daymap" / "days" / f"{DAY}.json").read_text(encoding="utf-8")
+
+
+def test_open_repo_remove_again_finishes_an_interrupted_removal(tmp_path, capsys):
+    """A removal killed after the list changed leaves days that name the repository: the same command again
+    rewrites them although the name is no longer listed, and once no day names it the command is an error."""
+    state, config = enabled(tmp_path / "state", REPO), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    run(state, config, git=lambda folder: REPO)
+    settings_module.update(state, lambda s: settings_module.with_repository(s, REPO, present=False))
+    path = state / "daymap" / "days" / f"{DAY}.json"
+    assert "owner/name" in path.read_text(encoding="utf-8")
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 0
+    assert capsys.readouterr().out == f"not on the open list: {REPO}; saved days rewritten: 1\n"
+    written = path.read_bytes()
+    assert b"owner/name" not in written
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 2
+    output = capsys.readouterr()
+    assert output.out == "" and "nothing was removed" in output.err and "state directory" not in output.err
+    assert path.read_bytes() == written
 
 
 def test_open_repo_remove_names_a_linked_or_other_entry_with_a_days_name(tmp_path, capsys):

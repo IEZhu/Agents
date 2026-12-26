@@ -161,7 +161,12 @@ def _removed(text: str) -> list[str]:
 
 
 def _remove(state: Path, names: list[str]) -> int:
-    """Takes each of ``names`` that is listed off the list; when none is, an error, and nothing is written."""
+    """Takes each of ``names`` that is listed off the list and replaces it by its digest in the saved days.
+
+    When none is listed, the saved days are still rewritten, since a removal interrupted after the list
+    changed leaves days that name the repository; when no day named one either, an error, and nothing is
+    written."""
+    from .store import DAYS, forget_repository
 
     def listed(current: settings_module.Settings) -> list[str]:
         found = [name for name in names if name in current.open_repositories]
@@ -169,7 +174,15 @@ def _remove(state: Path, names: list[str]) -> int:
             raise SettingsError("not on the open list: " + ", ".join(names) + "; nothing was removed")
         return found
 
-    listed(settings_module.load(state))  # before the lock, so a refused remove creates no directory
+    current = settings_module.load(state)
+    if not any(name in current.open_repositories for name in names) and (
+            settings_module.directory(state) / DAYS).is_dir():
+        rewritten, refused, _ = forget_repository(state, settings_module.digest_key(state), names[0])
+        if rewritten or refused:
+            _note_write(state)
+            print(f"not on the open list: {', '.join(names)}; saved days rewritten: {rewritten}")
+            return _refused_days(refused)
+    listed(current)  # before the lock, so a refused remove creates no directory
     _note_write(state)  # after that check, so a refused remove prints only its error
     removed: list[str] = []
 
@@ -180,21 +193,25 @@ def _remove(state: Path, names: list[str]) -> int:
         return current
 
     settings_module.update(state, change)
-    from .store import forget_repository
-    key, failed = settings_module.digest_key(state), False
+    key, failed = settings_module.digest_key(state), 0
     for name in removed:
         rewritten, refused, superseded = forget_repository(state, key, name)
         if superseded:
             print(f"error: {name} was added to the open list again before the saved days were rewritten; "
                   "they still name it", file=sys.stderr)
-            failed = True
+            failed = 1
             continue
         print(f"removed {name}; saved days rewritten: {rewritten}")
-        if refused:
-            print("error: these saved days or their temporary copies could not be rewritten or deleted and may "
-                  "still name it: " + ", ".join(refused), file=sys.stderr)
-            failed = True
-    return 1 if failed else 0
+        failed = _refused_days(refused) or failed
+    return failed
+
+
+def _refused_days(refused: list[str]) -> int:
+    """The exit status after a rewrite of the saved days: 1, and an error that names them, when some were refused."""
+    if refused:
+        print("error: these saved days or their temporary copies could not be rewritten or deleted and may "
+              "still name it: " + ", ".join(refused), file=sys.stderr)
+    return 1 if refused else 0
 
 
 def _open_repo(state: Path, arguments) -> int:
