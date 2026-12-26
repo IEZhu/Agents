@@ -1,8 +1,10 @@
 """Installed workflow discovery, confinement and fresh instruction delivery."""
 import hashlib
+import re
 
 import pytest
 
+from src.cooperation import quota
 from src.flows import FlowCatalog, FlowError, execution_bundle
 
 
@@ -249,6 +251,53 @@ def test_pr_review_reads_an_allowance_with_quota_keys():
                    "with a published pause on it",
                    "read your own record with a `cooperation_read` whose `participant_ids` name only you"):
         assert phrase in review, phrase
+
+
+#: The matcher table names a reviewer the way people do; quota.py keys it by its slug.
+_MATCHER_BOTS = {"CodeRabbit": "coderabbitai", "Copilot": "copilot"}
+
+
+def _pr_review_matcher_rows():
+    """The rows of the matcher table under "Quota, rate limits and errors", keyed by its header."""
+    review = FlowCatalog().load("pr-review").content
+    section = review.split("\n### Quota, rate limits and errors\n", 1)[1].split("\n### ", 1)[0]
+    header, *rows = ([cell.strip() for cell in line.strip().strip("|").split("|")]
+                     for line in section.splitlines() if line.startswith("| "))
+    assert header == ["Bot", "Evidence", "Meaning", "Next action"]
+    assert all(len(row) == len(header) for row in rows)
+    return [dict(zip(header, row)) for row in rows]
+
+
+def _quoted(cell):
+    """The wordings a cell quotes, with the placeholder N read as a number."""
+    return [re.sub(r"\bN\b", "23", quote) for quote in re.findall(r'"([^"]+)"', cell)]
+
+
+def test_pr_review_matcher_table_agrees_with_the_machine_rows():
+    """#1068: quota.py matched a second Copilot wording and left out a lower-effort offer; this table knew neither."""
+    rows = _pr_review_matcher_rows()
+    for rule in quota.WAIT_RULES:
+        own = [row for row in rows if rule.reviewer is None or _MATCHER_BOTS.get(row["Bot"]) == rule.reviewer]
+        # A session without quota.observed_pause follows the table, so each machine row has a row there.
+        assert any(rule.wait(quote) for row in own for cell in row.values() for quote in _quoted(cell)), rule.rule_id
+        if rule.fixed_seconds is None:
+            continue
+        # A fixed reset is knowledge of wordings: its rows quote every wording the rule
+        # matches and none it misses, and they state the same reset.
+        fixed = [row for row in own if any(rule.wait(quote) for quote in _quoted(row["Evidence"]))]
+        refusals = [quote for row in fixed for quote in _quoted(row["Evidence"])]
+        assert all(rule.wait(quote) for quote in refusals), rule.rule_id
+        for wording in rule.pattern.split("|"):
+            assert any(wording in quote for quote in refusals), (rule.rule_id, wording)
+        assert all(f"{rule.fixed_seconds / 3600:g} hours" in row["Next action"] for row in fixed), rule.rule_id
+        # What a row of the same reviewer sends to the default backoff, the rule leaves out
+        # after any of its wordings, and what the rule leaves out has such a row.
+        defaults = [row for row in own if "`quota.DEFAULT_BACKOFF_SECONDS`" in row["Next action"]]
+        left_out = [quote for row in defaults for quote in _quoted(row["Evidence"])]
+        for quote in left_out:
+            assert all(rule.wait(f"{refusal} {quote}") is None for refusal in refusals), (rule.rule_id, quote)
+        if rule.exclude is not None:
+            assert any(re.search(rule.exclude, quote, re.IGNORECASE) for quote in left_out), rule.rule_id
 
 
 def test_pr_review_hands_ci_to_the_host_monitor_and_reads_the_review_summary():
