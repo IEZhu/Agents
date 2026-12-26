@@ -103,8 +103,8 @@ so a job per topic and shard made pull requests wait for each other.
 One process would take up to three and a half hours, so `run_shards.py` runs the suite
 as parallel pytest processes on the job's machine, one for each shard of the opt-in
 `tests.ci_shard` plugin, which assigns each node ID to exactly one shard; ordinary
-pytest runs stay unchanged. The launcher prints the shards' progress every minute,
-each shard's log in a group of its own and a closing summary that names every
+pytest runs stay unchanged. The launcher prints the shards' progress every minute and,
+once all have ended, each shard's log in a group of its own and a closing summary that names every
 failed test. A shard counts as passed only when its pytest came to its own end with
 every selected test run to its end, so a test that ends the process or the session with
 status 0 fails the run.
@@ -144,9 +144,13 @@ one with this layout.
 |---|---|---|---|---|---|---|
 | Linux | 4 CPUs, 16 GB | 27 min | 4 | 17 min | 20 min | 30 min |
 | macOS | 3 CPUs, 7 GB | 119 min | 5 | 59 min | 60 min | 90 min |
-| Windows | 4 CPUs, 16 GB | about 220 min | 4 | 70 min, and 8 min for the listed files | 86 min | 110 min, and 30 min |
+| Windows | 4 CPUs, 16 GB | about 220 min | 4 | 70 min, and 8 min for the listed files | 86 min | 130 min, and 30 min |
 
 The Linux job has taken 25 minutes since it also runs library sync with PyYAML alone.
+A later run of the same day needed 92 minutes for the suite on Windows and 61 on macOS
+([run 51978781861](https://github.com/IEZhu/Agents/actions/runs/51978781861)).
+A test that code stays linear measures `time.process_time()`: the wall clock also counts the
+wait for a CPU that the other processes use.
 The sums of the 14 runs before the first one differ by up to 28%, so keep at least that
 much room above a new measurement. More processes than CPUs help little: a test
 that starts git or another interpreter already uses a second CPU. One test,

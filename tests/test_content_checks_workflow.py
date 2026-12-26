@@ -636,7 +636,7 @@ def unreadable_positionals(args):
                    and normalised_option(arg) in POSITIONALS_ARE_NOT_PATHS})
 
 
-def reading_of(argv, test_file, literal=False, selects=names_the_file):
+def reading_of(argv, test_file, literal=False, selects=names_the_file, *, written=False):
     """What this reader can say about this argv over this file.
 
     Three answers, as `(verdict, options)`. `RUNS` when the argv is a pytest run
@@ -651,8 +651,10 @@ def reading_of(argv, test_file, literal=False, selects=names_the_file):
     An unreadable positional comes next, because everything after it reads the
     values as paths -- a whole-file `--deselect` included, which compares a node
     id built from one.
+
+    ``written`` says that the argv is text of a script, whose quotes are still there.
     """
-    args = None if argv is None else pytest_arguments(argv)
+    args = None if argv is None else pytest_arguments(argv, written=written)
     if args is None:
         return None, ()
     if not any(selects(path, test_file, literal)
@@ -708,7 +710,7 @@ def read_invocations(script, test_file, selects=names_the_file):
     credited, unclassified = [], []
     for fragment in script_fragments(script):
         verdict, options = reading_of(
-            fragment.command.split(), test_file, selects=selects)
+            fragment.command.split(), test_file, selects=selects, written=True)
         if verdict is None:
             continue
         if verdict == UNREADABLE:
@@ -2590,6 +2592,14 @@ def test_a_quote_left_in_a_recorded_launcher_name_belongs_to_the_name():
     assert pytest_arguments(["python", "tests/run_shards.py", path]) == [path]
     assert pytest_arguments(["python", "'tests/run_shards.py'", path]) is None
     assert pytest_invocation(f"python 'tests/run_shards.py' {path}") == [path]
+
+
+def test_a_quoted_launcher_name_hides_no_masked_failure():
+    path = "tests/test_skill_freshness.py"
+    for launcher in ("tests/run_shards.py", "'tests/run_shards.py'", '"./tests/run_shards.py"'):
+        assert read_invocations(f"python {launcher} {path}", path).credited, launcher
+        script = f"python {launcher} {path} || true"
+        assert read_invocations(script, path).credited == [] and refused_invocations(script, path), launcher
 
 
 # Every whole word that starts or installs pytest in a script, found in the raw text.
