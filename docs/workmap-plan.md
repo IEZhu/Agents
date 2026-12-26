@@ -197,7 +197,7 @@ that holds a result, on one in a server status or on one that `verifies` others 
 `invalid_transition`, `done` without a reason or a valid `ref`, or a `ref` with any other
 status, with `invalid_request`, a `depends_on` cycle with `cycle`, a
 `depends_on` edge onto a goal or a `verifies` edge from a done node with `invalid_request`,
-`done` while the shared service's update has not committed with `update_in_progress` (see
+`done` or `carry` while the shared service's update has not committed with `update_in_progress` (see
 the rollout of `done` under Rollback), and any write to a closed map with
 `map_closed`. The parent sets level `V4` only together with `accepted` or `done`. `update_node` also
 takes a [`failure_class`](#failure-classes): one outside the closed set is refused with
@@ -276,7 +276,9 @@ open or closed, and never writes it.
   between would otherwise be stranded, its result refused on the closed map while this
   map holds no contract for it. Then read the other map, settle what changed as before
   the carry, bring this map's copies of the nodes it changed in line, and close it at its
-  new revision before launching anything here. After a carry in parts (below), close it
+  new revision before launching anything here. A settled node left behind has no copy: when
+  the other map refuted or disputed it since, block the copies of the nodes that depend on
+  it there (`needed by` in its record), which look ready here, until they are planned again. After a carry in parts (below), close it
   at the first part's `carried.revision`, the lowest, so that a write made there between
   the parts refuses the close as well.
 - **What it refuses.** A `from` that names no map (`unknown_map`) or this map itself, an
@@ -285,7 +287,10 @@ open or closed, and never writes it.
   nothing, and a call that carries and would write more than 1 MiB, a twentieth of the
   log's 20 MiB cap: all `invalid_request` unless a code is given. Carry such a map in
   parts: part of it with the rest named in `except`, then the rest in another call that
-  names the first part in `except`. No edge between the two parts is copied, of any
+  names the first part in `except`. A carry whose answer was lost and that is sent again is
+  refused because its nodes are here; the refusal names the lowest revision they were
+  copied at, the one to close the other map at. A `carry` is also refused with
+  `update_in_progress` while the shared service's update has not committed ([rollback](#rollback)). No edge between the two parts is copied, of any
   type, and the answers only count them in `edges_left_out`; a node that loses a
   dependency or the node it verifies to the other part arrives blocked and is named in
   `replan`, as in "Edges that are cut", while a `contradicts` or `supersedes` edge is
@@ -971,8 +976,10 @@ The daemon's own update keeps to this rule. The new version serves from its prob
 until the update commits, a failed probation or `recover` puts the previous version back over
 the same logs. So while the service's state directory holds `transaction.json` or
 `maintenance.json`, `workmap_update` refuses `done` with `update_in_progress`, and the parent
-marks the node done once the update has finished; every other write keeps the form the
-previous version reads. The update writes `transaction.json`, the journal a rollback reads,
+marks the node done once the update has finished. It refuses `carry` as well: the previous
+version would take the level a copied node needs from its risk alone, as above, and work
+launched there under the lower level is not undone when this version returns. Every other
+write keeps the form and the meaning the previous version reads. The update writes `transaction.json`, the journal a rollback reads,
 first and removes it last, so an interrupted one leaves it for `recover`, which then removes
 both; a `maintenance.json` an earlier version left without it, `recover` removes as well. A
 downgrade, or a server of another checkout that runs an older version, is still the owner's

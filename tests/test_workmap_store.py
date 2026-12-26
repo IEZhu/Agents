@@ -2271,6 +2271,25 @@ def test_a_carry_leaves_done_work_behind_and_blocks_the_copy_that_waits_for_the_
     assert is_ready(copy, copy.nodes["next"])
 
 
+def test_a_carry_sent_again_after_its_answer_was_lost_names_the_revision_to_close_at(store):
+    """Two parts, and the other map changed between them: the first part's revision is the one that refuses a close."""
+    store.apply(TASK, [{"op": "add_node", "id": name, "title": name} for name in ("a", "b", "c")])
+    first = store.apply(NEXT, [{"op": "carry", "from": TASK, "except": ["c"]}])["carried"]["revision"]
+    store.apply(TASK, [{"op": "update_node", "id": "a", "summary": "Changed"}])
+    second = store.apply(NEXT, [{"op": "carry", "from": TASK, "except": ["a", "b"]}])["carried"]["revision"]
+    assert second > first
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(NEXT, [{"op": "carry", "from": TASK}])
+    assert raised.value.code == "invalid_request"
+    assert f"copied 3 of them from revision {first}" in str(raised.value)
+    assert f"close {TASK} with expected_revision={first}" in str(raised.value)
+    # A node of this map's own under the same id came from no carry, so nothing is said of one.
+    store.apply("task-3", [{"op": "add_node", "id": "a", "title": "Another a"}])
+    with pytest.raises(WorkmapError) as raised:
+        store.apply("task-3", [{"op": "carry", "from": TASK}])
+    assert "earlier carry" not in str(raised.value)
+
+
 # Work done before the map or outside it (#808): the parent marks it done with a reason and a reference.
 DONE = {"op": "update_node", "id": "map-code", "status": "done", "reason": "Merged before the map",
         "ref": "IEZhu/Agents#912"}
@@ -2566,6 +2585,11 @@ def test_done_waits_until_the_shared_services_update_commits(store, service_stat
     with pytest.raises(WorkmapError) as raised:  # nor does a new map open with a done node
         store.apply("task-2", [{"op": "add_node", "id": "merged", "title": "Merged"}, {**DONE, "id": "merged"}])
     assert raised.value.code == "update_in_progress" and store.load("task-2") is None
+    # Nor does a carry: the previous version would let a dependant of a carried node start at too low a level.
+    with pytest.raises(WorkmapError) as raised:
+        store.apply("task-2", [{"op": "add_node", "id": "own", "title": "Own"}, {"op": "carry", "from": TASK}])
+    assert raised.value.code == "update_in_progress" and str(raised.value).startswith("ops[1]: ")
+    assert "at V2 where this one asks for V3" in str(raised.value) and store.load("task-2") is None
     # Every other write keeps the form the previous version reads, so it is taken meanwhile.
     store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "blocked", "reason": "Merging"}])
     assert (target(store)["status"], store.load(TASK).revision) == ("blocked", 6)

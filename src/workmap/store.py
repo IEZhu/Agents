@@ -492,12 +492,19 @@ def _done_problem(workmap: WorkMap, node: dict) -> str | None:
     return None
 
 
-def _refuse_done_during_update(where: str) -> None:
-    """Refuse done while the shared service's update has not committed (UPDATE_FILES).
+# What the version an update may put back does with a write, for the refusal that names it.
+UPDATE_REFUSED = {"done": "cannot read done; mark the node done", "carry": "lets a dependant of a carried node "
+                  "start at V2 where this one asks for V3; carry the map"}
+
+
+def _refuse_during_update(where: str, write: str) -> None:
+    """Refuse done and carry while the shared service's update has not committed (UPDATE_FILES).
 
     A version before done cannot read a map that holds one: its fold stops at the revision before, and
     what it writes to that map afterwards reuses revisions this version holds, so this version skips it
-    (docs/workmap-plan.md, "Rollout of done"). Every other write keeps the form that version reads. The
+    (docs/workmap-plan.md, "Rollout of done"). A version before carry reads a carried node without the
+    complexity it was prepared with elsewhere, so it readies a dependant at V2 that needs V3 here, and work
+    launched then is not undone when this version returns. Every other write keeps its meaning there. The
     daemon names its state directory in AGENTS_SERVICE_DIR (src/daemon/bootstrap.py); no stdio server
     of the installation serves beside an update, since one refuses to start while these files exist
     (src/startup.py) and a running one holds the session lease the update takes exclusively."""
@@ -505,8 +512,8 @@ def _refuse_done_during_update(where: str) -> None:
     if directory and any(os.path.lexists(os.path.join(directory, name)) for name in UPDATE_FILES):
         raise WorkmapError("update_in_progress", f"{where}: the shared service is in an update that has not "
                                                  "committed, and until it commits a failed update puts back a "
-                                                 "version that cannot read done; mark the node done once the "
-                                                 "update has finished (an interrupted one needs "
+                                                 f"version that {UPDATE_REFUSED[write]} once the update has "
+                                                 "finished (an interrupted one needs "
                                                  "`python -m src.daemon recover`)")
 
 
@@ -1499,8 +1506,13 @@ class WorkmapStore:
         taken = [node["id"] for node in kept if node["id"] in draft.nodes]
         if taken:
             more = f" and {len(taken) - CARRY_NAMED} more" if len(taken) > CARRY_NAMED else ""
+            # A carry whose answer was lost is sent again: its nodes are here and hold the revision to close at.
+            origins = [(draft.nodes[node_id].get("carried") or {}) for node_id in taken]
+            earlier = sorted(origin["revision"] for origin in origins if origin.get("from") == source_id)
+            told = (f"; an earlier carry copied {len(earlier)} of them from revision {earlier[0]}, so if its answer was "
+                    f"lost, close {source_id} with expected_revision={earlier[0]}") if earlier else ""
             raise WorkmapError("invalid_request", f"{where}: this map already has {', '.join(taken[:CARRY_NAMED])}"
-                                                  f"{more}; name them in except to carry the others")
+                                                  f"{more}; name them in except to carry the others{told}")
         was = {status: [node["id"] for node in kept if node["status"] == status] for status in CARRY_WAS}
         report = {"from": source_id, "revision": source.revision, "closed": source.closed,
                   "nodes": len(kept), "edges": len(edges), "edges_left_out": len(source.edges) - len(edges),
@@ -1541,12 +1553,13 @@ class WorkmapStore:
                 if kind == "carry":
                     if carried is not None:
                         raise WorkmapError("invalid_request", f"{where}: one call carries from one map")
+                    _refuse_during_update(where, "carry")
                     written, carried = self._carry(draft, op, where)
                     carry_at = where
                 else:
                     written = [_parent_event(draft, kind, op, where)]
                     if written[0].get("status") == "done":
-                        _refuse_done_during_update(where)
+                        _refuse_during_update(where, "done")
                     named.extend(written)
                 for event in written:
                     revision += 1
