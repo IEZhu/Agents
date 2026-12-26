@@ -315,12 +315,19 @@ The human has taken and signed the decision when `decision_view` shows all of th
 
 An answer recorded from the chat keeps the user's words and is never signed, so the action
 goes on waiting. It also waits after an unsigned answer in the tab, an earlier decision or a
-general permission. Without the web UI, which the shared service serves, or without an enrolled
-passkey nothing can be signed: the agent hands over what it prepared, and the user acts.
+general permission.
+
+Where no passkey can sign, because there is no web UI, no enrolled passkey or no fingerprint
+reader, a button takes its place: the agent asks with the client's own question that has
+buttons, such as `AskUserQuestion` in Claude Code, and names the exact action in it. The client
+shows the question and returns the answer, so the model cannot press the button, while a typed
+yes could answer anything. The button counts for this one action and on this machine only: where
+a passkey is enrolled, the passkey signs. A client with neither leaves the act to the user, and
+the agent hands over what it prepared.
 
 No code holds the action back today. The rule is an instruction to the model and not a lock:
 the queue shows whether a signed decision exists, and it is the model that has to look. Code
-that refuses the action without one would be a separate change, and it would read the three
+that refuses the action without one would be a separate change, and it would read the
 conditions above.
 
 ## Outcomes and reviews

@@ -120,8 +120,9 @@ def test_the_text_keeps_what_makes_it_usable():
                    "a job reference, publishing what can harm a person.",
                    "Not such: explaining, comparing, drafting, a code change, a review of a product or place.",
                    "Health, legal and personal questions still get a full answer at once.",
-                   "a yes in the chat is not signed",
-                   "If nobody can sign here, hand over what you prepared and leave the act to the human."):
+                   "Where no passkey can sign, use your client's question with buttons:",
+                   "a button pressed under this exact action is the signature, a typed yes is not.",
+                   "With neither, hand over what you prepared and leave the act to the human."):
         assert phrase in text
     # Every activation and every worker package pays for each character.
     assert len(shipped_rule().body) <= 1500

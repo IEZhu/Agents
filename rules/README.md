@@ -118,8 +118,8 @@ is in the guide of the decision queue. Like any changed rule, it reaches a conve
 that keeps an older bundle with the next new activation, refresh or restore, and a client
 that loads no persona gets no rules at all.
 
-Its price, measured on 2026-12-26: 1,467 characters in every bundle, about 340 to 370
-tokens, and 1,419 in every worker package, about 330 to 355. The token counts come from two
+Its price, measured on 2026-12-26: 1,566 characters in every bundle, about 360 to 390
+tokens, and 1,518 in every worker package, about 350 to 380. The token counts come from two
 local tokenizers and from four characters to a token; a hosted model may count otherwise.
 
 ## Task-scoped worker collection
