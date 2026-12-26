@@ -18,8 +18,9 @@
 // for "workmap", what the Work map tab summarizes in its slots, draws, opens and polls from a #workmap
 // link, and when it refits, or, for "workmap_signout", that a revoked session stops it, or, for
 // "workmap_routes", how the layout orders and places a map and how its edges run, checked by geometry
-// over synthetic boxes, or, for "workmap_names", how the select, the header, the browser tab and Present name
-// a map, or, for the "decisions*" scenarios, what the Decisions tab shows (a full and an
+// over synthetic boxes, or, for "workmap_link", which map a link that names one by its task id opens, also in
+// a page that is open already, and what the page says of an id it does not know, or, for "workmap_names", how
+// the select, the header, the browser tab and Present name a map, or, for the "decisions*" scenarios, what the Decisions tab shows (a full and an
 // empty queue) and sends (an answer, a deferral, a comment, the batch acceptance and a revision conflict),
 // and how it enrolls a passkey and signs with it against a stubbed navigator.credentials, at localhost and
 // at 127.0.0.1, with the review, stats, visibility and integrity parts of the tab.
@@ -188,6 +189,10 @@ let workmapRevision = 9, workmapExtra = false, workmapServedSha = null;
 // workmap_retry, workmap_choice: the first read of the linked map fails as a draining daemon answers it;
 // workmap_choice also holds the reads of `holdMapTask` until the scenario releases them.
 const WORKMAP_RETRIED = ["workmap_retry", "workmap_choice"];
+// workmap_link: a map that no repository holds until the scenario writes it, and how task:1 answers, a status
+// for the reads that fail, and whether the list still names it.
+const WORKMAP_LATER = "thread-0badc0de";
+let workmapWritten = false, workmapRefused = null, workmapListed = true;
 // workmap_names: a title of 120 characters with markup in it, and one of emoji, which UTF-16 counts twice.
 const WORKMAP_MARKUP = ("<img src=x onerror=alert(1)> <b>Release</b> " + "of the week ".repeat(8)).slice(0, 119) + ".";
 const WORKMAP_EMOJI = "\u{1f680}".repeat(100);
@@ -252,7 +257,7 @@ function workmapData(path) {
     // workmap_picker: the open map is older than the maps its repository lists, so the list leaves it out.
     return [200, { workspaces: [{ workspace: "ws-1", name: "agents", total: 3, skipped: 0, too_large: 0, maps: [
       { ...summary, task_id: "task:old", title: "Older work", closed: true, updated: "2026-11-27T11:00:00Z" },
-      ...(scenario === "workmap_picker" ? [] : [summary]),
+      ...(scenario === "workmap_picker" || !workmapListed ? [] : [summary]),
       ...(scenario === "workmap_names" ? [{ ...summary, task_id: "task:markup", title: WORKMAP_MARKUP },
         { ...summary, task_id: "task:emoji", title: WORKMAP_EMOJI }, { ...summary, task_id: "task:bare", title: null }] : [])] },
       { workspace: "ws-2", name: "other", total: 1, skipped: 0, too_large: 0, maps: [
@@ -262,14 +267,17 @@ function workmapData(path) {
     const task = params.get("task_id");
     const other = (over) => [200, { ...summary, task_id: task, workspace: "ws-2", name: "other", nodes: workmapNodes(), edges,
                                     verdicts: WORKMAP_VERDICTS, last_change: [], ...over }];
-    if (WORKMAP_RETRIED.includes(scenario) && task === "task:2") {
+    if ([...WORKMAP_RETRIED, "workmap_link"].includes(scenario) && task === "task:2") {
       if (workmapRetryFailures > 0) { workmapRetryFailures -= 1; return [503, { error: "draining" }]; }
-      return other({ title: "Other work" });
+      return other({ title: "Other work", ...(params.get("workspace") ? {} : { candidates: 1 }) });
     }
+    if (workmapWritten && task === WORKMAP_LATER) return other({ title: null });
     if (scenario === "workmap_names" && task !== "task:1") {
       return other({ title: { "task:markup": WORKMAP_MARKUP, "task:emoji": WORKMAP_EMOJI }[task] || null });
     }
-    if (task !== "task:1") return [404, { status: "error", error: "unknown_map: no work map for task x" }];
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(task)) return [400, { status: "error", error: "invalid_request: task_id is 1 to 128 letters" }];
+    if (workmapRefused === 503) return [503, { error: "draining" }];
+    if (task !== "task:1" || workmapRefused) return [404, { status: "error", error: "unknown_map: no registered workspace has a work map for task " + task }];
     const last = workmapExtra ? ["extra", "docs"] : workmapRevision > 9 ? ["build"] : ["docs", "old"];
     return [200, { ...summary, workspace: "ws-1", name: "agents", nodes: workmapNodes(), edges, verdicts: WORKMAP_VERDICTS,
                    last_change: last, ...(params.get("workspace") ? {} : { candidates: 2 }) }];
@@ -1432,6 +1440,7 @@ const context = vm.createContext({
   location: { hash: scenario === "used_code" ? "#code=used-code" : scenario === "autodev_link" ? "#autodev"
                 : ["workmap", "workmap_refit", "workmap_present", "workmap_resize"].includes(scenario) ? "#workmap"
                 : ["workmap_signout", "workmap_picker", "workmap_names"].includes(scenario) ? "#workmap/ws-1/task%3A1"
+                : scenario === "workmap_link" ? "#workmap/task%3A2"
                 : ["workmap_retry", "workmap_choice"].includes(scenario) ? "#workmap/ws-2/task%3A2" : "",
               pathname: "/ui", ...(isDecisions ? { hostname: dqLocal ? "localhost" : "127.0.0.1", port: "8765" } : {}) },
   history: { replaceState(...args) { replacedUrls.push(args); } },
@@ -4154,6 +4163,87 @@ if (scenario === "workmap_choice") {
   for (const release of heldMaps.splice(0)) release();
   await sleep(80);
   await finish({ state: byId("workmap-page").dataset.state, url: replacedUrls.at(-1)[2], reads: mapReads().slice(before) });
+}
+
+// workmap_link: a chat's footer names its map by the task id (#1132). The page opens that map, not the open
+// one that changed later; a page that is open already changes to the map of the link that is followed, from
+// another tab, from under another page and while an earlier link's map is on its way; and an id that no
+// repository holds is said to be unknown, beside the list, while no other map opens in its place.
+if (scenario === "workmap_link") {
+  const page = byId("workmap-page"), select = byId("wm-map");
+  const follow = async (hash, wait = 60) => {
+    context.location.hash = hash;
+    for (const handler of windowHandlers.hashchange || []) handler({});
+    await sleep(wait);
+  };
+  const poll = async (times = 1) => { for (let i = 0; i < times; i++) { await fireTimers(5000); await sleep(40); } };
+  const mapReads = () => requests.filter((path) => path.startsWith("/ui/api/workmap/map?")).map((path) => path.split("?")[1]);
+  const options = () => select.children.flatMap((child) => (child.tag === "optgroup" ? child.children : [child]))
+    .map((option) => [option.textContent, option.selected]);
+  const shown = () => ({ state: page.dataset.state, title: byId("wm-goal").textContent,
+    on_screen: !page.classes.has("hidden") && byId("landing").classes.has("hidden"),
+    tab: documentStub.title, url: replacedUrls.at(-1)[2], select: select.value, list: !byId("wm-pick-row").hidden,
+    note: byId("wm-pick-note").textContent });
+  await sleep(40);
+  const out = { opened: { ...shown(), reads: mapReads() } };
+  await follow("#workmap/task%3A1");
+  out.followed = shown();
+  // An id no repository holds: the page says so, the list stays, and the polls ask for that map only.
+  let before = mapReads().length;
+  await follow("#workmap/" + WORKMAP_LATER);
+  const first = select.children[0];
+  out.unknown = { ...shown(), named: byId("wm-missing-task").textContent, where: byId("wm-missing-where").textContent, options: options(),
+                  hint: !byId("wm-missing-list").hidden };
+  await poll();
+  out.select_kept = select.children[0] === first;  // the reader may have it open: a poll does not rebuild it
+  await poll(6);
+  out.unknown_later = { ...shown(), reads: [...new Set(mapReads().slice(before))] };
+  workmapWritten = true;  // a session writes the map: the page that waits for it opens it
+  await poll();
+  out.written = shown();
+  workmapWritten = false;
+  await follow("#workmap/thread-00000000");
+  select.children.at(-1).children[0].selected = true;  // the reader picks another repository's map in the list
+  fire(select, "change");
+  await sleep(60);
+  out.picked = shown();
+  // The map of the link is the last one shown, but another tab, or another page, is on screen.
+  await openTab("flows");
+  out.left = shown();
+  await follow("#workmap/task%3A2");
+  out.from_tab = shown();
+  context.showLanding(false);
+  await sleep(20);
+  out.covered = shown();
+  await follow("#workmap/ws-2/task%3A2");
+  out.from_landing = shown();
+  // Another link's map is on its way when the reader goes back to the one on screen: the last link wins.
+  holdMapTask = "task:1";
+  await follow("#workmap/task%3A1", 20);
+  await follow("#workmap/task%3A2", 20);
+  holdMapTask = null;
+  for (const release of heldMaps.splice(0)) release();
+  await sleep(80);
+  out.last_link = shown();
+  // An id cut short in the middle of an escape is refused for its form, never read as a link that names no map.
+  before = mapReads().length;
+  await follow("#workmap/task%3");
+  await poll();
+  out.garbled = { ...shown(), error: byId("wm-error-text").textContent, reads: [...new Set(mapReads().slice(before))] };
+  // A link that names no map leaves the choice to the page. The map it chose opens once its read succeeds, with
+  // the note that says so; one that is refused makes room for the next choice.
+  workmapRefused = 503;
+  await follow("#workmap");
+  workmapRefused = null;
+  await poll();
+  out.chosen = shown();
+  workmapRefused = 404;
+  await follow("#workmap");
+  out.chosen_gone = shown();
+  workmapListed = false;
+  await poll();
+  out.chosen_next = shown();
+  await finish(out);
 }
 
 // workmap_names: a map goes by its title, then its task id, and by the task id alone without a title (#1133):

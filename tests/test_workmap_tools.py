@@ -201,13 +201,19 @@ async def test_answers_carry_no_link_to_the_page(under_daemon):
 
 @pytest.mark.asyncio
 async def test_the_view_tells_the_parent_to_link_the_map_in_its_footer():
+    from pathlib import Path
+
     tools = {tool.name: tool for tool in await server.mcp.list_tools()}
     description = " ".join(tools["workmap_view"].description.split())
     assert description.startswith("Read work maps without their stage results")
-    assert ("end each answer's footer with ` · [Work map](<url>#workmap)`, <url> being the footer's "
-            "Agents-Core link; add nothing if it has none.") in description
+    # The link names a map (#1132): a bare #workmap opened the one that any thread changed last.
+    assert ("end each answer's footer with ` · [Work map](<url>#workmap/<task id>)`, <url> being the footer's "
+            "Agents-Core link and <task id> the thread's own map (thread-<first 8 characters of the session id>) if it "
+            "has one, else the map it changed last; add nothing if the footer has no such link.") in description
     assert "map_url" not in description and "map_url" not in tools["workmap_update"].description
     assert "one line each with its title" in description
+    plan = (Path(__file__).resolve().parents[1] / "docs" / "workmap-plan.md").read_text(encoding="utf-8")
+    assert "` · [Work map](<url>#workmap/<task id>)`" in plan and "[Work map](<url>#workmap)" not in plan
     assert len(tools["workmap_view"].description) + _stripped_indent(tools["workmap_view"].description) < 2_048
 
 

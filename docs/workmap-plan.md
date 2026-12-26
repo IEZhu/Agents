@@ -764,9 +764,13 @@ opens over the canvas and the refresh alert stands in the summary's first row, i
 place of the revision line, so neither rescales the graph.
 `/ui#workmap/<workspace id>/<task id>` opens one map and the address bar keeps that link;
 `/ui#workmap/<task id>` finds the most recently written map of that task id among the
-registered workspaces; `/ui#workmap` opens the open map that changed last among each
-repository's 20 most recently written maps, the ones the list reads, so an open map with 20
-more recently written maps in its repository is not chosen. When the page
+registered workspaces. Such a link opens the map it names and no other: when there is none, the
+page says so beside the list, asks for it again with every poll and opens it once it is written.
+A map too large to draw, one that cannot be read and an id that no map can have are refused with
+their reason, beside the list as well. A link followed while the page is open changes the page
+to its map, also from another of its tabs. `/ui#workmap` opens the open map that changed last
+among each repository's 20 most recently written maps, the ones the list reads, so an open map
+with 20 more recently written maps in its repository is not chosen. When the page
 chose among several (more than one open map, or one task id in several repositories), a
 line beside the select says so and the select stays ringed until the viewer picks. The
 select always names the open map, also one older than the maps a repository lists.
@@ -828,22 +832,23 @@ changed-since-your-last-visit dot and the narrow layout's graph toggle; the list
 panel carry what they would show.
 
 **Footer link.** While a thread works on an open map, each answer's footer ends with
-` · [Work map](<url>#workmap)`, where `<url>` is the footer's own Agents-Core link, the
-bare UI link the persona footer carries under the daemon; a footer without that link (a
-stdio server, which has no page) gets nothing. The rule lives in the description of
-`workmap_view`. The link is the same for every map, so no tool answer carries a URL: the
-page opens the open map changed last, which is the thread's own while it alone writes a
-map, and the select switches. With two open maps the link may open the other thread's;
-the page then says which one it chose and of how many, and rings the select. A link
-naming the task (`#workmap/<task id>`) would avoid that at 27 more characters per footer
-for this task; it is left out to keep the footer's cost below. Measured against the first version, which returned a per-map
-`map_url` in every answer about a map and linked it in the footer:
+` · [Work map](<url>#workmap/<task id>)`, where `<url>` is the footer's own Agents-Core link,
+the bare UI link the persona footer carries under the daemon; a footer without that link (a
+stdio server, which has no page) gets nothing. `<task id>` names the thread's own map,
+`thread-<first 8 characters of the session id>`, if it has one, else the map the thread changed
+last. The rule lives in the description of `workmap_view`, so no tool answer carries a URL.
 
-| Model-side cost | First version | Now |
-|---|---|---|
-| Tool descriptions (`workmap_update`, `workmap_view`), against dev | +435 characters | +175 characters |
-| Each `workmap_update` or `workmap_view` answer about a map | +111 characters | 0 |
-| Each answer's footer | +111 characters | +47 characters |
+Until #1132 the link was a bare `#workmap` for every map, which opens the open map changed last.
+That saved the task id in each footer, and with several threads at work it opened another
+thread's map, so each click cost its reader a search in the list. The name is worth its
+characters. Measured against the first version, which returned a per-map `map_url` in every
+answer about a map and linked it in the footer:
+
+| Model-side cost | First version | Bare `#workmap` | Now |
+|---|---|---|---|
+| The rule in the tool descriptions (`workmap_update`, `workmap_view`) | +435 characters | +175 characters | +329 characters |
+| Each `workmap_update` or `workmap_view` answer about a map | +111 characters | 0 | 0 |
+| Each answer's footer | +111 characters | +47 characters | +63 characters for `thread-` and 8 characters |
 
 The persona footer itself is unchanged, since it belongs to an activation and a map to a
 task.
@@ -892,11 +897,11 @@ to keep to the rule.
   would cost what the results did. `since` keeps a routine re-read to the changed nodes.
 - **Workers.** A worker now makes at least one more tool call. Its correction rounds move
   from the parent's context, where every later request pays for them again, to its own.
-- **Titles.** Measured on 2026-12-26 as Python 3.11 serves the tools: `set_title` adds 29
-  characters to the description of `workmap_update`, 1,945 of the 2,048 at which Claude Code
-  cuts one, and 223 to its `ops` argument. The description of `workmap_view` grows by 17 to
-  1,614 for the title in the list. That is 269 characters in all, for a session that loads
-  both tools.
+- **Titles and the footer's link.** Measured on 2026-12-26 as Python 3.11 serves the tools:
+  `set_title` adds 29 characters to the description of `workmap_update`, 1,945 of the 2,048 at
+  which Claude Code cuts one, and 223 to its `ops` argument. The description of `workmap_view`
+  grows by 170 to 1,767: 153 for the longer footer rule and 17 for the title in the list. That
+  is 422 characters in all, for a session that loads both tools.
 
 ## Evaluation
 

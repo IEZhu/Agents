@@ -203,10 +203,23 @@ async def test_a_node_carries_the_time_of_its_status_and_counts_its_attempts(dae
 
 @pytest.mark.asyncio
 async def test_a_link_without_a_workspace_finds_the_map(daemon):
+    """The form a chat's footer uses (#1132): the map it names, though another open one changed later."""
     http, ids, _, _ = daemon
     await login(http)
     graph = (await http.get("/ui/api/workmap/map?task_id=older-task", headers=UI)).json()
     assert graph["workspace"] == ids["other"] and graph["task_id"] == "older-task"
+    assert graph["candidates"] == 1 and graph["closed"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_link_to_a_map_too_large_to_draw_never_calls_it_unknown(daemon, monkeypatch):
+    http, _, project, _ = daemon
+    await login(http)
+    monkeypatch.setattr(web, "WEB_MAX_BYTES", 100)
+    response = await http.get(f"/ui/api/workmap/map?task_id={TASK}", headers=UI)
+    assert response.status_code == 413 and "map_too_large" in response.text and str(project) not in response.text
+    response = await http.get("/ui/api/workmap/map?task_id=thread-0badc0de", headers=UI)
+    assert response.status_code == 404 and "unknown_map" in response.text  # another map's size says nothing of this one
 
 
 @pytest.mark.asyncio
