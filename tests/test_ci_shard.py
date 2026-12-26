@@ -164,6 +164,8 @@ def test_each_environment_is_complete_when_its_checks_run():
         assert pytest_alone < _index(steps, file) < pyyaml, file
     assert pyyaml < requirements < extras < steps["steps"].index(suite)
     assert "--collect-only" in steps["steps"][pyyaml]["run"] and "--collect-only" in steps["steps"][requirements]["run"]
+    # model-signing imports OpenSSL without declaring it, and its tests skipped for two months.
+    assert "pyOpenSSL" in steps["steps"][extras]["run"]
     # The project goes again after its extras: an installation does not have it.
     assert "pip uninstall -y agents-private" in steps["steps"][extras]["run"]
     # Tests skip without the signing reference or Node, and a skip reads as green.

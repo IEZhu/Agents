@@ -160,7 +160,7 @@ warning. Every other failure on Windows fails the job. Take a file off the list 
 the fix of its failures.
 
 The suite runs offline with `requirements.txt`, what the `evals` and `signing-tests`
-extras add, `markdown-it-py` and the embedding model from the Actions cache, which the
+extras add, `pyOpenSSL`, `markdown-it-py` and the embedding model from the Actions cache, which the
 job downloads and saves when the key is new. The project itself is not installed, as
 in a real installation, so a script that does not find `src` by itself fails here too.
 The job sets the switches that opt a test in to the runner's own services:

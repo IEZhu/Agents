@@ -179,12 +179,14 @@ jobs:
           python -m pip install -r requirements.txt
           python -B -m pytest tests/ --collect-only -qq -p no:cacheprovider --ignore=tests/test_check_docs.py --ignore=tests/test_openrouter_provider.py
       # The project itself goes again: an installation does not have it, and with it a hook or script
-      # would find src from any directory.
+      # would find src from any directory. model-signing imports OpenSSL without declaring it, and
+      # sigstore brought it only until 4.5.0. It is named here and not in the signing-tests extra,
+      # because a changed extra makes every installation build a new environment at its next update.
       - name: Install runtime and test dependencies
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          python -m pip install -r requirements.txt -e ".[evals,signing-tests]" 'markdown-it-py>=3,<5'
+          python -m pip install -r requirements.txt -e ".[evals,signing-tests]" pyOpenSSL 'markdown-it-py>=3,<5'
           python -m pip uninstall -y agents-private
       - name: The signing reference and Node are there; without them their tests would skip
         if: ${{ !cancelled() }}
