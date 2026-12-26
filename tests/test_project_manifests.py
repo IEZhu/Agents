@@ -12,9 +12,10 @@ pytest's command line to tell an invocation from a mention -- and three review
 rounds each found another gap in the emulation, the fix for one round becoming
 the subject of the next (#555). Neither parser is here any more.
 
-A `paths:` entry now has to name the file verbatim, and an exclusion after that
-entry cancels it, because GitHub reads the list in order and takes the last
-pattern that matches. No glob is interpreted, so no glob can be interpreted
+A `pull_request` trigger that filters nothing is cover for every path. A `paths:`
+entry has to name the file verbatim, and an exclusion after that entry cancels
+it, because GitHub reads the list in order and takes the last pattern that
+matches. No glob is interpreted, so no glob can be interpreted
 wrongly; a file covered only by a glob, or named before an exclusion, fails
 with the remedy in the message, which is to name it after the line that would
 cancel it -- what a reader of the workflow wants anyway. A `run` command is
@@ -98,6 +99,7 @@ import yaml
 
 from tests.test_content_checks_workflow import (  # the #632 harness, not a second one
     EXECUTES_STEPS,
+    could_run_pytest,
     effective_shell,
     pytest_arguments,
     recorded_argv,
@@ -335,8 +337,21 @@ def starts_a_run(entries: list[str], path: str) -> bool | None:
     return None if unmeasured else credited
 
 
+def every_pull_request_starts_it(document) -> bool:
+    """Whether this workflow's `pull_request` trigger filters nothing at all.
+
+    Such a run is cover for every path, with no list to read. A filter of any
+    kind, `branches` and `types` as much as `paths`, leaves pull requests the
+    workflow does not start for, and then only a `paths:` entry below is cover.
+    """
+    triggers = document.get("on") or {}
+    if not isinstance(triggers, dict):
+        return "pull_request" in ([triggers] if isinstance(triggers, str) else triggers)
+    return "pull_request" in triggers and not triggers["pull_request"]
+
+
 def triggered_by(path: str, documents: dict) -> list[str]:
-    """The workflows a change to `path` starts, by a verbatim `paths:` entry.
+    """The workflows a change to `path` starts: unfiltered, or by a verbatim entry.
 
     Verbatim, because the glob syntax of a `paths:` filter is GitHub's and a
     translation of it here has to agree with GitHub about every spelling: `**/`
@@ -356,7 +371,8 @@ def triggered_by(path: str, documents: dict) -> list[str]:
     not read instead of reporting that nothing names the file.
     """
     return [name for name, document in documents.items()
-            if any(starts_a_run(entries, path) is True
+            if every_pull_request_starts_it(document)
+            or any(starts_a_run(entries, path) is True
                    for entries in trigger_filters(document))]
 
 
@@ -373,12 +389,12 @@ def unmeasured_triggers(path: str, documents: dict) -> list[str]:
 
 
 def pytest_candidates(document) -> list[tuple]:
-    """Every `(job name, job, step)` whose script mentions pytest at all.
+    """Every `(job name, job, step)` whose script mentions pytest or its launcher.
 
     A mention narrows which steps are worth executing and decides nothing: `echo
     pytest x.py` mentions it and runs nothing, and reading a mention as a run was
-    the second gap of #555. A step that never writes the word cannot call the
-    shim under any of the eight bypasses #632 recorded.
+    the second gap of #555. The narrowing is the other module's
+    `could_run_pytest`, which says why it drops nothing.
     """
     found = []
     for job_name, job in (document.get("jobs") or {}).items():
@@ -386,7 +402,7 @@ def pytest_candidates(document) -> list[tuple]:
             continue
         for step in job.get("steps") or []:
             if (isinstance(step, dict) and isinstance(step.get("run"), str)
-                    and "pytest" in step["run"]):
+                    and could_run_pytest(step["run"])):
                 found.append((job_name, job, step))
     return found
 
@@ -1087,6 +1103,20 @@ def test_an_ignored_path_is_not_a_trigger():
     assert trigger_paths(triggering) == {"scripts/install_x.py"}
 
 
+def test_only_a_pull_request_trigger_without_a_filter_covers_every_path():
+    """The Full suite names no path, and that is cover only while it filters nothing."""
+    wanted = "scripts/install_x.py"
+    for triggers in ("pull_request", ["push", "pull_request"], {"pull_request": ""},
+                     {"pull_request": {}, "push": {"branches": ["dev"]}}):
+        assert triggered_by(wanted, {"w.yml": {"on": triggers}}) == ["w.yml"], triggers
+    for triggers in ("push", ["push"], {"push": ""}, {"workflow_dispatch": ""},
+                     {"pull_request": {"branches": ["dev", "main"]}},
+                     {"pull_request": {"types": ["closed"]}},
+                     {"pull_request": {"paths": ["src/**"]}},
+                     {"pull_request": {"paths-ignore": ["docs/**"]}}):
+        assert triggered_by(wanted, {"w.yml": {"on": triggers}}) == [], triggers
+
+
 @EXECUTES_STEPS
 def test_a_path_entry_is_not_a_run_command():
     """A test named under `paths:` is one that starts the job, not one it runs."""
@@ -1259,9 +1289,10 @@ def test_a_real_invocation_counts_however_it_is_spelt():
     A guard of this kind fails by blocking correct work as readily as by missing
     a bypass, so each form below is one a workflow here commits or `tests/README.md`
     prescribes, and each is executed rather than recognised: the shell expands the
-    glob against real names, `python -B -m pytest` reaches pytest through the
-    interpreter, a leading assignment is the documented form, and a `;` ends
-    the command before it without touching the one after it.
+    glob against real names, the launcher's arguments are the ones its pytest
+    processes get, `python -B -m pytest` reaches pytest through the interpreter,
+    a leading assignment is the documented form, and a `;` ends the command
+    before it without touching the one after it.
 
     The `&&` spelling of that last case was asserted to count and does not any
     more: the conservative rule refuses either side of an `&&` list, so a
@@ -1277,6 +1308,7 @@ def test_a_real_invocation_counts_however_it_is_spelt():
     wanted = "tests/test_install_setup_options.py"
     for command in (
         "pytest tests/test_install_*.py",
+        "python -B tests/run_shards.py tests/ -q -p no:cacheprovider -rfEs",
         f"python -B -m pytest {wanted} -q -p no:cacheprovider",
         f"LANGFUSE_TRACING_ENABLED=false pytest {wanted}",
         f"ls tests > /dev/null; pytest {wanted}",

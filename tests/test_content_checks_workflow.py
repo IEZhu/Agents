@@ -192,6 +192,10 @@ PYTHON_EXECUTABLE = re.compile(r"^(?:\S*/)?python[\d.]*$")
 # Interpreter options that take the next token, so `python -W error -m pytest`
 # and `python -X dev -m pytest` are still pytest.
 PYTHON_VALUE_OPTIONS = frozenset({"-W", "-X", "-c", "-m"})
+# The launcher that runs a selection as parallel shards. It hands its own arguments
+# to every pytest process it starts (tests/test_run_shards.py), so an interpreter
+# running it is a pytest run with those arguments.
+SHARD_LAUNCHER = "tests/run_shards.py"
 # pytest options that take the next token, so their value is not a path pytest
 # will collect. An option missing here keeps its value in the path list, which
 # can only make this guard readier to believe a file runs, and only if that
@@ -439,7 +443,9 @@ def pytest_arguments(tokens):
     assignments; and `uv run` or `uvx`, with uv already in this CI. What has to
     follow is `pytest`, a path ending in it, or a Python interpreter whose `-m`
     names pytest. `python -m pip install pytest` fails on that `-m`, which is
-    the one other place these workflows write the word.
+    the one other place these workflows write the word. An interpreter running
+    `SHARD_LAUNCHER` is the fourth form, with the launcher's arguments for
+    pytest's own.
     """
     index = command_position(tokens)
     if index >= len(tokens):
@@ -451,7 +457,8 @@ def pytest_arguments(tokens):
     index += 1
     while index < len(tokens) and tokens[index] != "-m":
         if not tokens[index].startswith("-"):
-            return None
+            launched = unquoted(tokens[index]).removeprefix("./") == SHARD_LAUNCHER
+            return tokens[index + 1 :] if launched else None
         index += 2 if tokens[index] in PYTHON_VALUE_OPTIONS else 1
     if tokens[index + 1 : index + 2] != ["pytest"]:
         return None
@@ -764,6 +771,16 @@ def refused_invocations(script, test_file, selects=names_the_file):
     return read_invocations(script, test_file, selects).unclassified
 
 
+def could_run_pytest(script):
+    """True when this script names pytest or the launcher that starts it.
+
+    The narrowing both guards make before they execute a step: a script that
+    writes neither word cannot call the shim under any of the eight bypasses
+    #632 recorded. A mention decides nothing else.
+    """
+    return "pytest" in script or SHARD_LAUNCHER in script
+
+
 def run_steps(workflow):
     """Every `(job name, job, step)` of this parsed workflow that runs a script.
 
@@ -994,13 +1011,24 @@ def effective_shell(workflow, job, step):
     return run_default(workflow, job, step, "shell")
 
 
+def runs_unless_cancelled(condition):
+    """True for `${{ !cancelled() }}`, the one step condition that excludes nothing.
+
+    It names no event, and a step under it is reached in more runs than one that
+    carries no condition, which an earlier failure skips: the Full suite puts it
+    on every check, so that one run shows them all.
+    """
+    return re.sub(r"\s+", "", condition) == "${{!cancelled()}}"
+
+
 def skip_reasons(workflow, job_name, step):
     """Every reason a scheduled run might not reach this step, or an empty list.
 
-    An `if:` is the obvious one and every one of them disqualifies the step,
+    An `if:` is the obvious one and every other one disqualifies the step,
     harmless or not, because deciding which conditions exclude the `schedule`
-    event is the judgement this guard exists to avoid making. The rest came out
-    of attacking it, and each was verified to leave the guard green:
+    event is the judgement this guard exists to avoid making; what
+    `runs_unless_cancelled` lets through needs no such decision. The rest came
+    out of attacking it, and each was verified to leave the guard green:
 
     * `needs:` on a job gated to pull requests takes this job with it, because
       GitHub skips every job that needs a skipped one, so the whole dependency
@@ -1022,7 +1050,7 @@ def skip_reasons(workflow, job_name, step):
     """
     jobs = workflow.get("jobs") or {}
     reasons = []
-    if "if" in step:
+    if "if" in step and not runs_unless_cancelled(step["if"]):
         reasons.append("the step carries an `if:`")
     if step.get("continue-on-error") not in (None, "false"):
         reasons.append("the step is `continue-on-error`, so its failure is not the run's")
@@ -2175,6 +2203,9 @@ def test_the_calendar_check_runs_on_a_schedule_nothing_can_skip():
     'python -m pytest "tests/test_skill_freshness.py" -q',
     "python -W error -m pytest tests/test_skill_freshness.py",
     "python -X dev -m pytest tests/test_skill_freshness.py",
+    # The launcher of the Full suite, which hands these arguments to pytest.
+    "python -B tests/run_shards.py tests/test_skill_freshness.py -q",
+    "AGENTS_TEST_SHARD_COUNT=4 python ./tests/run_shards.py tests/test_skill_freshness.py",
 ])
 def test_the_matcher_accepts_a_real_pytest_invocation(command):
     """The forms this repository actually writes: python -m, bare, mid-list, absolute."""
@@ -2193,6 +2224,9 @@ def test_the_matcher_accepts_a_real_pytest_invocation(command):
     "echo python -m pytest tests/test_skill_freshness.py",
     "python -m pip install pytest tests/test_skill_freshness.py",
     "ls pytest tests/test_skill_freshness.py",
+    # The launcher itself is a file like any other, and another script is no launcher.
+    "ls tests/run_shards.py tests/test_skill_freshness.py",
+    "python -B tests/other.py tests/test_skill_freshness.py",
 ])
 def test_the_matcher_rejects_what_does_not_run_the_file(command):
     """Naming it is not running it: an echo, a neighbouring path, a suffix, another tool."""
@@ -2522,6 +2556,9 @@ def test_a_shorthand_trigger_is_reported_instead_of_raising(triggers, problem_wo
     ({"if": "github.event_name == 'pull_request'"}, {"run": "pytest x"}, False),
     ({}, {"run": "pytest x", "if": "github.event_name != 'schedule'"}, False),
     ({"if": "always()"}, {"run": "pytest x", "if": "always()"}, False),
+    ({}, {"run": "pytest x", "if": "${{ !cancelled() }}"}, True),
+    ({}, {"run": "pytest x", "if": "${{ !cancelled() && runner.os == 'Linux' }}"}, False),
+    ({"if": "${{ !cancelled() }}"}, {"run": "pytest x"}, False),
 ])
 def test_a_condition_on_the_job_or_the_step_disqualifies_it(job, step, expected):
     """An `if:` may be harmless, but it may also exclude the scheduled event.
@@ -2533,42 +2570,53 @@ def test_a_condition_on_the_job_or_the_step_disqualifies_it(job, step, expected)
     assert is_unconditional(job, step) is expected
 
 
+# Every whole word that starts or installs pytest in a script, found in the raw text.
+PYTEST_WRITTEN = re.compile(r"(?<!\S)(?:pytest|tests/run_shards\.py)(?!\S)")
+
+
 def test_every_pytest_command_in_this_repository_is_recognised():
     """An anchor that rejected a real form would turn every case above into a lie.
 
-    A `pytest` token appears in exactly two kinds of command in these workflows:
-    one that runs it, and `pip install pytest`, which does not. Each is read by
-    its own reader, over the committed files rather than over examples, so a
-    command this file cannot read is counted as neither and the count moves.
+    A `pytest` token, or the launcher that starts it, appears in exactly two
+    kinds of command in these workflows: one that runs it, and `pip install
+    pytest`, which does not. Each is read by its own reader, over the committed
+    files rather than over examples, so a command this file cannot read is
+    counted as neither and the count moves.
 
-    The floor is a floor, not an alarm. With 22 invocations against it, one
-    migrated step does not trip it, and the earlier version of this docstring
-    claiming otherwise was wrong: review measured seven steps of headroom. What
-    the floor catches is a reader that stops reading -- a regression that drops
-    the count to nothing, which is how every other case here becomes vacuous.
-    The mistake it does catch exactly is the two readers agreeing on one
-    command, which is the assertion inside the loop.
+    The count is held against the raw text of the scripts, with no reader in
+    between: each word found there has to be one command that a reader
+    recognised. A floor of 15 commands stood here before, when the workflows
+    wrote 32, and it could only catch a reader that had stopped reading more than
+    half of them. This catches one that loses a single command, a step or a form,
+    and the four names below catch the loss of the text itself, which would leave
+    nothing on either side. The two readers agreeing on one command is the
+    assertion inside the loop.
     """
-
-    invocations, installs, unreadable = 0, 0, []
+    written, invocations, installs, unreadable = 0, {}, 0, []
     for path in WORKFLOWS:
+        for _, _, step in run_steps(load_workflow(path)):
+            written += len(PYTEST_WRITTEN.findall(re.sub(r"(?m)(?<!\S)#.*$", "", step["run"])))
         for command in run_commands(path):
             tokens = command.split()
-            if "pytest" not in tokens and not any(t.endswith("/pytest") for t in tokens):
+            if not {"pytest", SHARD_LAUNCHER} & set(tokens) and not any(t.endswith("/pytest") for t in tokens):
                 continue
             runs = pytest_invocation(command) is not None
             installing = bool(PIP_INSTALL.match(command))
             assert not (runs and installing), (
                 f"{path.name}: read as both a pytest run and an install: {command!r}"
             )
-            invocations += runs
+            if runs:
+                invocations[path.name] = invocations.get(path.name, 0) + 1
             installs += installing
             if not (runs or installing):
                 unreadable.append(f"{path.name}: {command}")
-    assert invocations >= 15 and installs >= 3, (
-        "too few pytest commands found to prove anything about the readers: "
-        f"{invocations} invocations, {installs} installs. Unread: {unreadable}"
+    assert unreadable == [] and sum(invocations.values()) + installs == written, (
+        f"the scripts name pytest or its launcher {written} times, and the readers recognised "
+        f"{invocations} invocations and {installs} installs. Unread: {unreadable}"
     )
+    assert installs >= 3 and {
+        "content-checks.yml", "documentation-quality.yml", "full-suite.yml", "release-version.yml",
+    } <= set(invocations), invocations
 
 
 @pytest.mark.parametrize("jobs, step, reason_words", [
@@ -2577,6 +2625,7 @@ def test_every_pytest_command_in_this_repository_is_recognised():
      "its job carries an `if:`"),
     ({"content": {}}, {"run": "pytest x", "if": "github.event_name != 'schedule'"},
      "the step carries an `if:`"),
+    ({"content": {}}, {"run": "pytest x", "if": "${{ !cancelled() }}"}, None),
     ({"content": {"needs": "gate"}, "gate": {"if": "github.event_name == 'pull_request'"}},
      {"run": "pytest x"}, "`gate`, which it needs carries an `if:`"),
     ({"content": {"needs": ["lint", "gate"]}, "lint": {},
@@ -3423,11 +3472,11 @@ def test_the_cheap_ways_round_the_shims_are_refused(name, script, words, tmp_pat
 def test_every_step_this_guard_executes_stays_inside_what_it_confines():
     """And the line is held by an assertion on every leg, not where steps run.
 
-    Both guards execute every step whose script mentions pytest, so what the
-    executor refuses is a claim about those steps. One third of that claim was
-    asserted here -- the programs -- and the other two thirds nowhere; and the
-    CI job that executes steps for the manifests guard does not run this module
-    at all, so even that third was asserted on one leg only. This reads the
+    Both guards execute every step whose script mentions pytest or its launcher,
+    so what the executor refuses is a claim about those steps. One third of that
+    claim was asserted here -- the programs -- and the other two thirds nowhere;
+    and the CI job that executed steps for the manifests guard did not run this
+    module at all, so even that third was asserted on one leg only. This reads the
     committed steps with the executor's own reader, on every leg and without
     starting anything, so a workflow edit that reaches outside the tree breaks
     the build loudly instead of turning a guard into a skip. Today every such
@@ -3440,7 +3489,7 @@ def test_every_step_this_guard_executes_stays_inside_what_it_confines():
                 continue
             for step in job.get("steps") or []:
                 if not (isinstance(step, dict) and isinstance(step.get("run"), str)
-                        and "pytest" in step["run"]):
+                        and could_run_pytest(step["run"])):
                     continue
                 reasons = why_this_guard_refuses(step["run"])
                 if reasons:
