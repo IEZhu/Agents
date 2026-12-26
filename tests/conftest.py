@@ -233,6 +233,15 @@ def persona_components(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def patient_git(monkeypatch):
+    """Library sync stops a local git command after 10 seconds, so that the service stays responsive. With
+    a suite on every CPU of a Windows runner, a plain ``git read-tree`` took longer in ten tests of one run,
+    and none of them is about the limit. A test that is sets its own."""
+    from src.user_sync import gitcmd
+    monkeypatch.setattr(gitcmd, "LOCAL_TIMEOUT", 120)
+
+
+@pytest.fixture(autouse=True)
 def scheduled_sync_calls(monkeypatch):
     """Tests never reach the OS scheduler (#168) through the daemon.
 
