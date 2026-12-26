@@ -68,6 +68,65 @@ findings, it sets the `security` mark itself by the runner's rules
 `SECURITY_KEYWORDS` in `src/schedules/broker.py` for a risk), and when in doubt
 marks `true`.
 
+## As a work-map worker
+
+This section is for the workers of the nodes `impl` and `risks` in a cloud run
+([autodev-map](autodev-map.md)); every other session skips it. The stage is then
+several workers, and you are one of them: your package and its worker rules govern,
+not this file's persona. One attempt does one unit of work and ends. `impl` builds
+the slice, or in a later round fixes what a review left open; `risks` decides the
+pre-mortem's risks. You start no review, no pre-mortem and no other worker, you
+never push, and you reach GitHub only to read. The reviews, the rounds and their
+limits belong to the coordinator, the session that runs the map. The steps below
+apply with these changes:
+
+- **Inputs.** The package gives `{repository}`, `{branch}`, `{commit_author}`,
+  `{pinned}` (the merge base with the pull request's base), the head to start from,
+  your node directory and the files in it: `criteria.md`, the issue's body and the
+  owner's comments that count, and `open-findings.json`, the findings and risks to
+  decide, each with its key, level, `security` mark and text. `{worktree}` is the
+  checkout you run in. There is no `{worker_cmd}`, `{gh_cmd}`, `{heavy_cmd}`,
+  `{exchange_dir}` or `{state_copy}`: run each check directly, one heavy process at
+  a time, with the Bash timeout above.
+- **Step 0.** After a context loss, read your package, your node directory and
+  `git log --oneline {pinned}..{branch}` again.
+- **Step 1.** Earlier workers used the same checkout. Remove what they left
+  uncommitted with `git restore --staged --worktree .` and `git clean -fd`, never
+  with `-x`, because the ignored `data/` holds the work map. Then switch to the
+  branch at the head your package names,
+  `git switch -C {branch} --no-track <head>`, after a `git fetch` when that commit
+  is missing. Take the requirements from `criteria.md`, and read the two path lists
+  at the tip of `origin/dev`, as the coordinator's change check does.
+- **Step 3.** Hand over once, at the end, also when this attempt added no commit to a
+  branch that has some:
+  `git bundle create <node directory>/commits.bundle {branch} ^{pinned}`. Every
+  commit has exactly one parent; add new commits on top of the head you started
+  from, and never amend, rebase, reset or merge.
+- **Step 4.** Your attempt ends at its last commit, and the review comes after it.
+  Decide every entry of `open-findings.json` by items 3, 4 and 6, and write the
+  decisions to `decisions-aN.json` in place of `{worker_cmd} decide`:
+  `[{"key": "<16 hex>", "decision": "fixed", "reason": "..."}]`, with `fixed` or
+  `declined`, a reason for every `declined`, and `[]` when there is nothing to
+  decide.
+- **Step 5.** In `risks`, `open-findings.json` holds the pre-mortem's risks and the
+  `low` and `info` findings still to decide. Decide each risk by items 2 and 4 and
+  each finding by step 4's item 4, and write the decisions to `decisions-risks.json`
+  in the form above: a risk with `fixed`, `mitigated` or `known_risk`, a finding
+  with `fixed` or `declined`, and a reason for every decision but `fixed`. Then make
+  every edit, run the checks and commit; item 3's verification review is the
+  coordinator's. For each `known_risk` of level `medium` or higher with
+  `security: false`, write `risk-<key>.md`: the issue's title on the first line,
+  then its body. A risk with `security: true` stands in no file but the decisions.
+- **Step 6 and the result.** Write the object of [Result](#result) to `impl-aN.json`,
+  or to `risks.json`, whose `pr_sections` are the final ones. N is the number of your
+  attempt, and `reviews` stays empty, since the coordinator keeps them. Then submit
+  the text result your package describes: it lists your files under `artifacts`, and
+  its summary starts with `head <sha>`, the full SHA of the bundle's tip. When the
+  stage has to stop, for a closed path or a regular suite that cannot run, the JSON
+  file says `blocked: true` and the text result is still `completed`. `partial` and
+  `failed` mean that the attempt itself did not finish. Decide instead of asking:
+  `input_required` ends the task.
+
 ## 0. Recover the run state first
 
 At the start and after any context loss, re-read the run state instead of

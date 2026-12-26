@@ -100,6 +100,68 @@ runs with their `decision` and `decision_reason`. Do not reproduce the gate by
 hand from the rules above when the runner can run: the rules explain a
 decision, the code makes it.
 
+### In a cloud run
+
+An unattended cloud session cannot start the runner. It applies the rules above by
+hand to what it reads over REST, every list with `--paginate`, and executes the
+actions itself, both [on a work map](autodev-map.md) and in thread mode. A map run
+reads only the fields that
+[its trust rules](autodev-map.md#what-the-coordinator-trusts) allow. These points
+differ:
+
+- **The stack** takes the place of rule 5: at most five open self-development
+  pull requests, the lowest into `dev` and every other into the branch of the one
+  below it. Read each base from REST.
+- **Trust.** There are no run records. A state comment counts when its `user.login`
+  and `user.id` are those of the account the session writes as (`gh api user`) and
+  its body starts with the two marker lines. The newest one decides; every other
+  marked comment is ignored and noted. A run writes and reads its reason, when it
+  has one, on a line of its own after them, `reason: <neutral text>`.
+- **Due.** Rule 4 says which pull request resumes, except that:
+  - one without a counted state comment is due once its last push is more than two
+    hours old;
+  - a check that failed after the newest counted state comment makes it due;
+  - a conflict with its base makes it due only until a counted state comment gives
+    that conflict as its reason;
+  - the exhausted bot-round limit does not hold back one whose state is still
+    `waiting_bots`: it is resumed to be finished, without another fix;
+  - one whose lease another run holds is not due, and neither is one labelled
+    `autodev:blocked`, until the owner removes the label.
+- **Order.** The cleanups of rules 2 and 3 come first. Then `resume` the lowest pull
+  request of the stack that is due. Otherwise `select` when the stack holds fewer
+  than five and no issue has `autodev:in-progress` without a pull request. Otherwise
+  `wait`. When the round of a resumed pull request has ended, decide once more,
+  between `select` and stopping.
+- **Leases.** The cloud installation's `lease.py` keeps one run at a time on a task
+  and on the selection ([the lease](autodev-map.md#lease-persist-and-restore)). It
+  needs nothing of Agents-Core, so a run in thread mode takes the leases as well,
+  the task's before it resumes and `select` before it selects, and releases them in
+  its journal. While another run holds `select`, the decision is `wait`; after
+  acquiring it, apply the conditions for `select` again. Where the installation has
+  no `lease.py`, a run works as before, without leases, says so in its journal, and
+  must never run beside a map run.
+- **Maps.** To close the map of a task it did not work on, a map run loads it under
+  the task's lease with `persist.py <task> --restore`
+  ([the tools](autodev-map.md#the-kits-tools)) and applies no other step of the
+  restore. A run in thread mode closes a map by its files alone, with
+  `persist.py <task> --close <outcome>`, and does so before it resumes a pull
+  request whose map is open, with the outcome `abandoned: thread mode`; the close
+  releases the lease, so it acquires it again. Its state comments carry no map line,
+  so the next map run takes the pull request over under a new map. A map that it
+  cannot close stays, with a note in the journal.
+- **Stale claims** (rule 3). A claim older than 6 hours is stale only when the lease
+  of its task is absent or has expired, so a live run never loses its claim to a
+  cleanup. Find the task in the map line of the issue's selection comment, or by the
+  issue number in the lease files. Acquire that lease, remove the label with
+  `STALE_CLAIM_COMMENT` (`src/schedules/gate.py`), and then close the task's map
+  with the outcome `abandoned: stale claim`, which releases the lease; without a
+  map, release it. A claim that names no task has no lease: remove it as rule 3
+  says. An open map that names neither an issue nor a pull request is left from a
+  selection that was lost: close it the same way, under the lease `select`.
+- **Merged and closed pull requests** (rule 2) also end their map, if one is open:
+  acquire its lease, remove the claim, and then close it as
+  [Close the map](autodev-map.md#close-the-map) says, without a `close` worker.
+
 ## Done
 
 The decision, its reason, the actions it wants and the notes are reported. In a

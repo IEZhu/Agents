@@ -7,7 +7,8 @@ that only the owner merges. This file is the dispatcher: it has no persona of
 its own, names the stages and their conditions, and says what happens between
 them. The runner (`python -m src.schedules`, [autodev-runner.md](../docs/autodev-runner.md))
 reads it as the description of its run sequence; an interactive session follows
-it as written below.
+it as written below, and an unattended cloud run follows that procedure or
+[its own flow](#run-it-on-a-work-map).
 
 **Current state.** The runner executes the whole sequence
 ([autodev-sequence.md](../docs/autodev-sequence.md)): the schedule runs
@@ -25,7 +26,7 @@ stage flows below.
 | `mode` | `run` | `run`; `dry-run` (the gate and the selection only, nothing written); `resume` (the submit stage right away for `pr`) |
 | `pr` | none | With `resume`: the self-development pull request |
 | `max_reviews` | 3 | Reviews in the implementation stage, at most two rounds of fixes |
-| `max_bot_rounds` | 3 | Bot rounds per pull request over its whole history |
+| `max_bot_rounds` | 3 | Heads of a pull request that the bots review, over its whole history; findings on the last one go to Follow-ups |
 | `max_wait_minutes` | 120 | The longest single wait for a bot before the next attempt |
 
 The limits come from `limits` in `autodev.json`, which the owner edits; a session
@@ -33,18 +34,19 @@ can neither read nor change it.
 
 ## Stages
 
-| Stage | Flow | Persona | Runs when | Outputs |
-|---|---|---|---|---|
-| Gate | [autodev-gate](autodev-gate.md) | none (runner code) | always | `decision` (`select`, `resume`, `wait`), `pr`, `resume_branch`, `reason` |
-| Selection | [autodev-select](autodev-select.md) | `product_manager`, read-only | the gate says `select` | `decision` (`task`, `none`), `issue`, `slice`, `criteria_refs`, `scores`, `rationale` |
-| Implementation | [autodev-implement](autodev-implement.md) | `software_engineer`, local git only | the selection says `task` and the mode is not `dry-run` | `branch`, `head_sha`, `changes`, `checks`, `reviews`, `blocked`, `blockers`, `pr_sections` |
-| └ review | [code-review-pass](code-review-pass.md) | `code_reviewer`, a worker | the implementation session asks | `ReviewPayload` |
-| └ pre-mortem | [change-premortem](change-premortem.md) | `sysadmin` (Q2), a worker | the implementation session asks | `ReviewPayload`, one `Finding` per risk |
-| Submit | [pr-review, autodev mode](pr-review.md#autodev-mode) | `code_reviewer`, writes through the broker | the implementation completed with `blocked: false`, or the gate says `resume` | `pr_url`, `head_sha`, `review_status`, `bots`, `followups`, `next_attempt` |
+| Stage | Flow | Persona | Runs when | Outputs | Map node |
+|---|---|---|---|---|---|
+| Gate | [autodev-gate](autodev-gate.md) | none (runner code) | always | `decision` (`select`, `resume`, `wait`), `pr`, `resume_branch`, `reason` | none: the coordinator applies the rules itself |
+| Selection | [autodev-select](autodev-select.md) | `product_manager`, read-only | the gate says `select` | `decision` (`task`, `none`), `issue`, `slice`, `criteria_refs`, `scores`, `rationale` | `select` |
+| Implementation | [autodev-implement](autodev-implement.md) | `software_engineer`, local git only | the selection says `task` and the mode is not `dry-run` | `branch`, `head_sha`, `changes`, `checks`, `reviews`, `blocked`, `blockers`, `pr_sections` | `impl`, then `risks` |
+| └ review | [code-review-pass](code-review-pass.md) | `code_reviewer`, a worker | the implementation session asks | `ReviewPayload` | `review-K`, `verify`, `recheck-K` |
+| └ pre-mortem | [change-premortem](change-premortem.md) | `sysadmin` (Q2), a worker | the implementation session asks | `ReviewPayload`, one `Finding` per risk | `premortem` |
+| Submit | [pr-review, autodev mode](pr-review.md#autodev-mode) | `code_reviewer`, writes through the broker | the implementation completed with `blocked: false`, or the gate says `resume` | `pr_url`, `head_sha`, `review_status`, `bots`, `followups`, `next_attempt` | `pr`, `bots-K`, `ci-K` and their reviews |
 
 A stage whose condition is false is skipped. Each stage that runs ends with its
 structured output; the runner validates it before the next stage uses it, and a
-missing or invalid output stops the run.
+missing or invalid output stops the run. The last column names the nodes of a
+cloud run [on a work map](autodev-map.md#the-map-and-its-nodes).
 
 ## Between the stages
 
@@ -83,7 +85,8 @@ details stay local.
 
 **Never:** merge, close an issue, delete a branch, push to `main`, set or remove
 the owner's labels (`autodev:ready`, `autodev:next`, `autodev:skip`), or start
-the issue agent. The broker cannot do any of these.
+the issue agent. The broker cannot do any of these, and a cloud run does none of
+them.
 
 ## Stage personas
 
@@ -104,6 +107,8 @@ the issue agent. The broker cannot do any of these.
 - **A delegated step** (review, pre-mortem) gets a compact role from its
   prepared package; the flow's exact lists and personal overlays do not apply
   ([Delegated workers](README.md#delegated-workers)).
+- **A work-map worker** does a whole stage, or one round of it, in the same way
+  ([packages](autodev-map.md#packages-and-tiers)).
 
 ## Run it interactively
 
@@ -175,6 +180,15 @@ With the owner present, in a checkout of Agents-Core:
    interactively with [pr-review in autodev mode](pr-review.md#autodev-mode)
    until the owner merges or closes it.
 
+## Run it on a work map
+
+An unattended cloud run whose prompt sets `MODE = "map"` executes
+[autodev-map](autodev-map.md) (`builtin:autodev-map`): one coordinating session keeps
+a work map and launches one prepared worker at a time. Every other run skips that
+flow: a runner session, an interactive run, and a cloud run with another `MODE` or a
+failed [readiness check](autodev-map.md#readiness-check), which works in **thread
+mode**, the interactive procedure above in one session.
+
 ## Review the pipeline
 
 After every ten or so runs, the owner runs [autodev-retro](autodev-retro.md):
@@ -184,7 +198,8 @@ pull requests, shows where runs stall and what they cost, and proposes changes
 to limits, profiles, roles and flows. The first one with ten real runs proposes
 the target values. It changes no settings, existing labels or pull requests and
 starts no runs; at the owner's request, and after the owner confirms its text, it
-opens one issue with the proposals and labels only that issue.
+opens one issue with the proposals and labels only that issue. For cloud runs, which
+leave no run record, it reads their maps, their journal and their close reports.
 
 ## Done
 
@@ -193,3 +208,5 @@ The run ended at one of: the gate's `wait`; the selection's `none` or a
 `review_status` `waiting_bots` (the gate continues it at `next_attempt`),
 `complete` or `complete_with_followups`. The report says which, with the
 evidence above.
+
+A run on a work map ends as [autodev-map](autodev-map.md#done) says.

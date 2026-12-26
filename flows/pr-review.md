@@ -940,6 +940,40 @@ reports them, and it pushes only a head that a validated independent review
 covered (item 1). Merging, closing and deleting stay with the owner
 ([autodev, run it interactively](autodev.md#run-it-interactively)).
 
+**In a cloud run on a work map** ([autodev-map](autodev-map.md)) no session holds
+this whole mode. The run's coordinating session makes every write: it pushes, opens
+and edits the pull request, replies in the threads, requests reviews and posts the
+state comment, by
+[the rows B0 to C2 there](autodev-map.md#bot-rounds-ci-and-completion). Prepared
+workers do the rest from files; they reach GitHub only to read, and their package
+governs, not this file's persona:
+
+- The reader of `pr` writes item 2's title and description to `pr-title.txt` and
+  `pr-body.md`.
+- The coder of `bots-K` or `ci-K` handles one round. It checks the findings of
+  `findings-K.json`, which come only from item 3's sources, and the logs of failed
+  jobs, fixes or declines each as in [step 4](#4-resolve-findings-and-repeat), and
+  hands its commits over as
+  [autodev-implement](autodev-implement.md#as-a-work-map-worker) says. It never
+  rebases the branch or merges anything into it, so
+  [keeping the branch current](#keep-the-branch-current-and-git-healthy) does not
+  apply. `bots-K.json` (or `ci-K.json`) holds `replies`, one for each finding it was
+  given: `{"finding": "<comment:id or review:id>", "body_file": "reply-<id>.md"}`,
+  whose body starts with the marker line and, for a review, links it. A description
+  that no longer fits goes to `pr-body.md`. In the last round, which the package
+  names, the coder commits nothing, moves what remains to Follow-ups, and lists
+  under `needs_fix` each finding that item 8 does not let it move.
+
+Three items change for such a run. Item 1's conditions are the
+[push gate](autodev-map.md#push-gate). Item 5 also claims an allowance
+([claims](autodev-map.md#writes-to-github)): that of every bot that reviews the base
+automatically before a pull request is opened into it, and that of the asked bot
+before an explicit request. Item 10's check runs over REST, which does not show
+whether a thread is resolved: when only answered threads are left, the run ends
+`review_status: blocked` with the reason
+`thread check: <n> answered threads need resolving by the owner or an interactive run`,
+and leaves the owner a `threads` decision on the map.
+
 1. **Every push needs a validated review of exactly that head.**
    `{gh_cmd} push` accepts only a head imported from the session's handover
    bundle that equals the last head a validated independent review covered,
@@ -1025,12 +1059,13 @@ covered (item 1). Merging, closing and deleting stay with the owner
 7. **Follow-ups** are only listed under "Follow-ups" in the description, with
    their links; no follow-up issue is opened.
 8. **The bot-round limit** is `max_bot_rounds` per pull request over its whole
-   history, counted as in [Keep the cycle converging](#keep-the-cycle-converging).
-   At the limit, the remaining findings go to Follow-ups and, once item 10's
-   thread check passes, the result is `review_status: complete_with_followups`;
-   the runner notifies the owner. A remaining finding that needs a fix
-   (security, or `critical`/`high` from a trusted bot) is not a follow-up: the
-   result is `review_status: blocked` with a neutral reason, for the owner.
+   history, counted as in [Keep the cycle converging](#keep-the-cycle-converging):
+   every head the bots reviewed is one round. The last round commits nothing for its
+   findings: the remaining ones go to Follow-ups and, once item 10's thread check
+   passes, the result is `review_status: complete_with_followups`; the runner
+   notifies the owner. A remaining finding that needs a fix (security, or
+   `critical`/`high` from a trusted bot) is not a follow-up: the result is
+   `review_status: blocked` with a neutral reason, for the owner.
 9. **No waiting inside the session.** When the current head waits for a bot
    review (queued, running or paused), end the session with
    `review_status: waiting_bots` and `next_attempt`, the earliest time to look

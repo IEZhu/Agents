@@ -205,7 +205,11 @@ def test_protected_paths_with_the_current_lists(path):
 
 
 @pytest.mark.parametrize("path", ["pyproject.toml", "docs/cloud-runs.md", "CLAUDE.md", ".claude/x.json",
-                                  "src/schemas/protocol.py", "scripts/run_tests.sh"])
+                                  "src/schemas/protocol.py", "scripts/run_tests.sh",
+                                  # what a cloud run on a work map copies and runs, and what that imports
+                                  "src/workmap/store.py", "src/workmap/view.py", "src/safe_store.py",
+                                  "src/cooperation/quota.py", "src/estimation/rate.py", "src/memory/record.py",
+                                  "src/transcript_usage.py", "src/user_sync/scope.py", "src/flows.py"])
 def test_protected_but_not_control_paths(path):
     assert CURRENT.classify(path) is PathClass.PROTECTED
 
@@ -253,7 +257,7 @@ def _name_of(path: Path) -> str:
 def _imported(path: Path) -> set[Path]:
     """The files of the ``src`` modules ``path`` imports anywhere, inside functions too."""
     package = _name_of(path) if path.name == "__init__.py" else _name_of(path).rpartition(".")[0]
-    names = set()
+    names = {_name_of(path)}  # its own packages run first
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
@@ -273,6 +277,16 @@ def _imported(path: Path) -> set[Path]:
     return found
 
 
+def _closure(files) -> list[str]:
+    """``files`` and every ``src`` module file that any of them imports, however deep."""
+    todo, seen = list(files), set()
+    while todo:
+        if (file := todo.pop()) not in seen:
+            seen.add(file)
+            todo.extend(_imported(file))
+    return sorted(file.relative_to(ROOT).as_posix() for file in seen)
+
+
 def runner_import_closure() -> list[str]:
     """Every ``src`` module file the runner process can run: what ``python -m src.schedules`` loads
     with every module of src/schedules (a fresh interpreter), and from there every ``src`` module
@@ -281,12 +295,7 @@ def runner_import_closure() -> list[str]:
                           env={**os.environ, "PYTHONPATH": str(ROOT)}, timeout=300, check=True)
     files = {Path(name).resolve() for name in json.loads(done.stdout)}
     assert all(file.is_relative_to(ROOT) for file in files), "the modules came from another checkout"
-    todo, seen = list(files), set()
-    while todo:
-        if (file := todo.pop()) not in seen:
-            seen.add(file)
-            todo.extend(_imported(file))
-    return sorted(file.relative_to(ROOT).as_posix() for file in seen)
+    return _closure(files)
 
 
 def test_every_module_the_runner_imports_is_a_control_path():
@@ -296,6 +305,21 @@ def test_every_module_the_runner_imports_is_a_control_path():
     assert {"src/schedules/sequence.py", "src/daemon/state.py", "src/file_lock.py", "src/flow_execution.py"} <= \
         set(closure)
     assert [path for path in closure if CURRENT.classify(path) is not PathClass.CONTROL] == []
+
+
+def test_what_a_map_run_copies_is_protected_with_everything_it_imports():
+    """An import can undo a check as well as the module that makes it: the record of a close is refused by the secret
+    patterns of src/user_sync/scope.py, which src/memory/record.py imports (flows/autodev-map.md)."""
+    listed = PROTECTED_TEXT.split("# What the coordinator of a cloud run on a work map copies and runs", 1)[1]
+    listed = [line for line in listed.split("\ninstall.sh\n", 1)[0].splitlines() if line.startswith("src/")]
+    assert {"src/workmap/**", "src/memory/record.py"} <= set(listed)
+    block = PathClasses.from_text("\n".join(listed), "no-control-path\n")
+    copied = {file for file in ROOT.glob("src/**/*.py") if block.classify(file.relative_to(ROOT).as_posix())}
+    # The server's half of the exchange runs from the installation, never from the copy.
+    copied.remove(ROOT / "src" / "workmap" / "binding.py")
+    closure = _closure(copied)
+    assert {"src/memory/__init__.py", "src/user_sync/scope.py", "src/engine/config.py"} <= set(closure)
+    assert [path for path in closure if CURRENT.classify(path) is None] == []
 
 
 def _plan_section() -> str:
