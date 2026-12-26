@@ -58,6 +58,10 @@ OBSERVATION_SKEW_SECONDS = 300
 RECONNECT_WINDOW_SECONDS = 120
 #: Agreement states that bind nobody any more.
 TERMINAL_AGREEMENT_STATES = frozenset({"completed", "cancelled", "expired", "rejected", "superseded"})
+#: Agreement states in which an agreement keeps the resources it assigns for
+#: the owners it names. A proposal keeps nothing yet: it can name participants
+#: that never agreed to it.
+ASSIGNING_AGREEMENT_STATES = frozenset({"committed", "active", "checkpointed", "suspended"})
 #: Actions on the caller's own work unit. Their ``expected_revision`` is
 #: checked against the journal events that concern the caller, not against
 #: every write to the journal (#797); every other action keeps the exact check.
@@ -1421,7 +1425,7 @@ class CooperationService:
                 else:
                     self._claim_conflicts(db, repo, owner, [resource], now)
             for other in bodies(db, "agreements", repo):
-                if other["agreement_id"] == agreement["agreement_id"] or other["state"] not in ("committed", "active", "checkpointed", "suspended"):
+                if other["agreement_id"] == agreement["agreement_id"] or other["state"] not in ASSIGNING_AGREEMENT_STATES:
                     continue
                 for resource in agreement["terms"]["resources"]:
                     competing = [prior for prior in other["terms"]["resources"]
@@ -1483,7 +1487,7 @@ class CooperationService:
         holders = {held["participant_id"]: held for held in bodies(db, "participants", repo)}
         windows = self._windows(db, repo)
         for other in bodies(db, "agreements", repo):
-            if other["state"] in ("committed", "active", "checkpointed", "suspended"):
+            if other["state"] in ASSIGNING_AGREEMENT_STATES:
                 for owned in other["terms"]["resources"]:
                     if owned["owner"] == subject["participant_id"]:
                         continue
@@ -1809,18 +1813,21 @@ class CooperationService:
         participant inside a work unit that holds no external allowance, since
         its claims exclude other sessions while quarantined anyway, and one
         that holds nothing and waits for nothing. It never vouches for an
-        external allowance, held or assigned by an agreement that is still
-        open: an allowance excludes every other session only while its holder
-        is live, so an abandoned one has to lapse as it did before. Nor for a
-        declared next unit, whose place in the ready queue refuses the
-        acquires behind it.
+        external allowance, held or assigned by an agreement: an allowance
+        excludes every other session only while its holder is live, so an
+        abandoned one has to lapse as it did before. Only an agreement in a
+        state that assigns counts (``ASSIGNING_AGREEMENT_STATES``). A proposal
+        excludes nobody, so if it counted, one call of any peer that names a
+        file holder as an allowance's owner would end that holder's renewals.
+        Nor does a process vouch for a declared next unit, whose place in the
+        ready queue refuses the acquires behind it.
         """
         repo, identifier = participant["repository_id"], participant["participant_id"]
         held = [claim["resource"]["resource_type"] for claim in bodies(db, "claims", repo)
                 if claim["participant_id"] == identifier]
         if EXTERNAL_QUOTA in held or (not held and participant.get("intent")):
             return False
-        return not any(agreement["state"] not in TERMINAL_AGREEMENT_STATES
+        return not any(agreement["state"] in ASSIGNING_AGREEMENT_STATES
                        and any(owned["owner"] == identifier and owned["resource_type"] == EXTERNAL_QUOTA
                                for owned in agreement["terms"]["resources"])
                        for agreement in bodies(db, "agreements", repo))
@@ -1851,10 +1858,10 @@ class CooperationService:
         that is not the holder's renews nothing and the process can stop. One
         that holds live participants none of which it may vouch for at the
         moment is answered with ``renewed`` 0 instead: that is a decision about
-        now, such as an agreement still open that would assign one of them an
-        allowance, which a rejection can lift while the participant is still
-        live, so the process keeps asking until a refusal says nothing it holds
-        is live any more. ``live_for`` says for how many more seconds the
+        now, such as an agreement that assigns one of them an allowance, which
+        another party can cancel while the participant is still live, so the
+        process keeps asking until a refusal says nothing it holds is live any
+        more. ``live_for`` says for how many more seconds the
         longest-lived of them stays live with no further renewal reaching this
         coordinator, so a process whose renewals go unanswered knows how long
         another attempt can still help while this coordinator runs; its next

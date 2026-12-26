@@ -3808,7 +3808,7 @@ def test_an_abandoned_allowance_does_not_block_its_own_successor_in_the_same_pro
         assert h.acquire(successor, allowance)["status"] == "ok"
 
 
-def test_a_session_process_does_not_vouch_for_an_allowance_an_open_agreement_assigns(h):
+def test_a_session_process_does_not_vouch_for_an_allowance_a_committed_agreement_assigns(h):
     allowance = _allowance(UNKNOWN_REVIEWER)
     with _through(h, PROCESS):
         proposer, owner = h.register("proposer", scope=[allowance]), h.register("owner", scope=[allowance])
@@ -3831,6 +3831,83 @@ def test_a_session_process_does_not_vouch_for_an_allowance_an_open_agreement_ass
     assert h.service.renew_lease(PROCESS)["renewed"] == 2
 
 
+@pytest.mark.parametrize("state", ["committed", "active", "checkpointed", "suspended"])
+def test_an_agreement_holds_the_owner_of_its_allowance_out_in_every_state_that_assigns(h, state):
+    # The owner works on the file the agreement assigns it as well, so what holds it out is the
+    # assignment of the allowance and never a claim on one.
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    with _through(h, PROCESS):
+        owner = h.register("owner", scope=[resource("agreed.py"), allowance])
+    peer = h.register("peer", scope=[resource("agreed.py"), allowance])
+    proposal = h.apply(peer, h.proposal([peer, owner], owner=owner, resources=[
+        {**resource("agreed.py"), "owner": owner["participant_id"]}, {**allowance, "owner": owner["participant_id"]}]))["agreement"]
+    h.ack(peer, proposal)
+    assert h.ack(owner, proposal)["agreement"]["state"] == "committed"
+    if state != "committed":
+        assert h.acquire(owner, resource("agreed.py"), agreement_id="agreement")["status"] == "ok"
+    if state == "checkpointed":
+        assert h.checkpoint(owner, agreement_id="agreement")["status"] == "ok"
+    if state == "suspended":
+        h.now += HEARTBEAT_DEADLINE_SECONDS + 1  # the peer goes quiet, the owner works inside its unit's window
+        assert _status(h, peer) == ("suspect", "heartbeat_overdue")
+    assert (_agreement_state(h), _status(h, owner)) == (state, ("active", None))
+    assert h.service.renew_lease(PROCESS)["renewed"] == 0
+    # Once the agreement binds nobody any more, the owner is carried like any holder of a file.
+    assert h.apply(owner, {"kind": "cancel", "agreement_id": "agreement", "reason": "round over"})["status"] == "ok"
+    assert h.service.renew_lease(PROCESS)["renewed"] == 1
+
+
+@pytest.mark.parametrize("acknowledged", [False, True], ids=["unseen by the holder", "acknowledged by the holder"])
+@pytest.mark.parametrize("timeout", [86400, 60], ids=["still open", "expired with nobody to record it"])
+def test_a_proposal_nobody_committed_does_not_stop_a_holders_renewals(h, timeout, acknowledged):
+    """Any registered session can propose, so naming a holder as an allowance's owner must cost it nothing."""
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    holder, start = _held_through(h, scope=[resource(), allowance])
+    _renewed_until(h, start + 600)
+    peer = h.register("peer", scope=[resource(), allowance])
+    proposal = h.apply(peer, h.proposal([peer, holder], owner=holder, acknowledgement_timeout_seconds=timeout,
+                                        resources=[{**allowance, "owner": holder["participant_id"]}]))["agreement"]
+    if acknowledged:
+        assert h.ack(holder, proposal)["agreement"]["state"] == "proposed"
+    # The holder's model then sits in one tool call for twenty minutes, and every renewal carries it.
+    for _ in range(1200 // LEASE_RENEW_SECONDS):
+        h.now += LEASE_RENEW_SECONDS
+        assert h.service.renew_lease(PROCESS)["renewed"] == 1, h.now
+    assert _status(h, holder) == ("active", None)
+    assert _agreement_state(h) == ("proposed" if timeout > 1200 else "expired")
+    assert not h.read()["claims"][0]["quarantined"]
+    # Nothing was kept for the holder meanwhile: a third session takes the allowance.
+    third = h.register("third", scope=[allowance])
+    assert h.acquire(third, allowance)["status"] == "ok"
+    assert h.checkpoint(holder)["status"] == "ok"
+
+
+def test_a_commit_ends_the_renewals_of_an_assignee_that_fell_silent(h):
+    # Carried while the agreement was only proposed, the assignee is live when the last party
+    # commits it. From then on no renewal extends it, so the allowance is kept for it no longer
+    # than the last renewal before the commit gave.
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    peer, other = h.register("peer", scope=[allowance]), h.register("other", scope=[allowance])
+    with _through(h, PROCESS):
+        owner = h.register("owner", scope=[allowance])
+    proposal = h.apply(peer, h.proposal([peer, owner], owner=owner,
+                                        resources=[{**allowance, "owner": owner["participant_id"]}]))["agreement"]
+    h.ack(owner, proposal)
+    for _ in range(6):
+        last = _renewed_until(h, h.now + 90)
+        for actor in (peer, other):
+            assert h.apply(actor, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.ack(peer, proposal)["agreement"]["state"] == "committed"
+    for at in (LEASE_RENEW_SECONDS, HEARTBEAT_DEADLINE_SECONDS):
+        h.now = last + at
+        assert h.service.renew_lease(PROCESS)["renewed"] == 0
+        assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+        assert h.acquire(other, allowance)["error"] == "claim_conflict"
+    h.now = last + HEARTBEAT_DEADLINE_SECONDS + 1
+    assert h.acquire(other, allowance)["status"] == "ok"
+    assert _status(h, owner) == ("suspect", "heartbeat_overdue")
+
+
 def test_an_answer_names_the_time_of_the_longest_lived_participant(h):
     # One process carries an allowance holder inside its unit, which it may not vouch for, and an
     # idle participant it renews. Unanswered renewals can help as long as either is live, so the
@@ -3851,40 +3928,44 @@ def test_an_answer_names_the_time_of_the_longest_lived_participant(h):
     assert (_status(h, holder), _status(h, idle)) == (("active", None), ("active", None))
 
 
-def test_a_participant_a_proposal_stops_excluding_is_carried_again(h):
-    # Not vouching for an assignee is a decision about now: a rejection lifts it while the
-    # assignee is still live, and the process, which holds nothing else, must not have
-    # stopped asking in the meantime.
+def _assigned_allowance(h, peer, owner, allowance):
+    """Commit an agreement of the two that assigns ``owner`` the allowance; when the owner made its last call for it."""
+    proposal = h.apply(peer, h.proposal([peer, owner], owner=owner,
+                                        resources=[{**allowance, "owner": owner["participant_id"]}]))["agreement"]
+    h.ack(peer, proposal)
+    assert h.ack(owner, proposal)["agreement"]["state"] == "committed"
+    return h.now
+
+
+def test_a_participant_an_agreement_stops_assigning_is_carried_again(h):
+    # Not vouching for an assignee is a decision about now: another party's cancel lifts it while
+    # the assignee is still live, and the process, which holds nothing else, must not have stopped
+    # asking in the meantime.
     allowance = _allowance(UNKNOWN_REVIEWER)
-    proposer, reviewer = h.register("proposer", scope=[allowance]), h.register("reviewer", scope=[allowance])
+    peer = h.register("peer", scope=[allowance])
     with _through(h, PROCESS):
         owner = h.register("owner", scope=[allowance])
-    registered = h.now
-    proposal = h.apply(proposer, h.proposal([proposer, owner, reviewer], owner=owner,
-                                            resources=[{**allowance, "owner": owner["participant_id"]}]))["agreement"]
-    h.ack(proposer, proposal)
-    h.now = registered + LEASE_RENEW_SECONDS
+    assigned = _assigned_allowance(h, peer, owner, allowance)
+    h.now = assigned + LEASE_RENEW_SECONDS
     waiting = h.service.renew_lease(PROCESS)
     assert (waiting["status"], waiting["renewed"]) == ("ok", 0), waiting
     assert waiting["live_for"] == HEARTBEAT_DEADLINE_SECONDS - LEASE_RENEW_SECONDS
-    rejected = h.apply(reviewer, {"kind": "reject", "agreement_id": "agreement",
-                                  "proposal_revision": proposal["proposal_revision"], "reason": "not now"})
-    assert rejected["agreement"]["state"] == "rejected", rejected
-    h.now = registered + 2 * LEASE_RENEW_SECONDS
+    assert h.apply(peer, {"kind": "cancel", "agreement_id": "agreement", "reason": "round over"})["status"] == "ok"
+    h.now = assigned + 2 * LEASE_RENEW_SECONDS
     assert h.service.renew_lease(PROCESS)["renewed"] == 1
-    _renewed_until(h, registered + 1200)
+    _renewed_until(h, assigned + 1200)
     assert _status(h, owner) == ("active", None)
 
 
 @pytest.mark.parametrize("companion", [None, "idle", "holder"])
 def test_a_lift_late_in_the_window_still_finds_the_process_asking(h, companion):
     # The process follows the waits the answers name, each answer arriving half a second
-    # after its wait. A rejection 20 seconds before the owner's deadline, inside the last
+    # after its wait. A peer's cancel 20 seconds before the owner's deadline, inside the last
     # 30-second interval, is in time only because the answers name shorter waits near the end,
     # also beside a longer-lived participant in the same process: an idle one, which every
     # answer extends, or an allowance holder inside its unit, which none does.
     allowance, other = _allowance(UNKNOWN_REVIEWER), _allowance("Other-Reviewer[bot]")
-    proposer, reviewer = h.register("proposer", scope=[allowance]), h.register("reviewer", scope=[allowance])
+    peer = h.register("peer", scope=[allowance])
     with _through(h, PROCESS):
         owner = h.register("owner", scope=[allowance])
         if companion == "idle":
@@ -3892,27 +3973,23 @@ def test_a_lift_late_in_the_window_still_finds_the_process_asking(h, companion):
         elif companion == "holder":
             holder = h.register("holder", scope=[other])
             assert h.acquire(holder, other)["status"] == "ok"
-    registered = h.now
-    proposal = h.apply(proposer, h.proposal([proposer, owner, reviewer], owner=owner,
-                                            resources=[{**allowance, "owner": owner["participant_id"]}]))["agreement"]
-    h.ack(proposer, proposal)
-    lift_at, lifted, carried = registered + HEARTBEAT_DEADLINE_SECONDS - 20, False, 1 + (companion == "idle")
+    assigned = _assigned_allowance(h, peer, owner, allowance)
+    lift_at, lifted, carried = assigned + HEARTBEAT_DEADLINE_SECONDS - 20, False, 1 + (companion == "idle")
     for _ in range(20):
         answer = h.service.renew_lease(PROCESS)
-        assert answer["status"] == "ok", (h.now - registered, answer)
+        assert answer["status"] == "ok", (h.now - assigned, answer)
         if answer["renewed"] == carried:
             break
         assert answer["renewed"] == carried - 1, answer
         arrival = h.now + answer["renew_after"] + 0.5
         if not lifted and arrival >= lift_at:
             h.now = lift_at
-            rejected = h.apply(reviewer, {"kind": "reject", "agreement_id": "agreement",
-                                          "proposal_revision": proposal["proposal_revision"], "reason": "not now"})
-            assert rejected["agreement"]["state"] == "rejected", rejected
+            cancel = {"kind": "cancel", "agreement_id": "agreement", "reason": "round over"}
+            assert h.apply(peer, cancel)["agreement"]["state"] == "cancelled"
             lifted = True
         h.now = arrival
     assert lifted and answer["renewed"] == carried, answer
-    assert h.now <= registered + HEARTBEAT_DEADLINE_SECONDS
+    assert h.now <= assigned + HEARTBEAT_DEADLINE_SECONDS
     _renewed_until(h, h.now + 600)
     assert _status(h, owner) == ("active", None)
 
