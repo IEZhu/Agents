@@ -654,6 +654,308 @@ def test_readme_catalog_lists_every_builtin_flow():
     assert [flow_id for flow_id in catalog.ids() if f"]({flow_id}.md)" not in table] == []
 
 
+@pytest.mark.asyncio
+async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
+    """Issue #1004: the storm uses only today's tools and agents, and its caps follow the pin limit."""
+    import re
+
+    import src.server as server
+    from src import flow_persona
+    from typing import get_args
+
+    from src.schemas.subagent import Check, PreparationRequest
+    from src.workmap import store
+
+    catalog = FlowCatalog()
+    text = catalog.load("event-storming").content
+    flat = " ".join(text.split())
+    assert flow_persona.declared(text)["agent"] == "system_architect"
+    agents = catalog.directory.parent / "agents"
+
+    # Every agent the flow names runs a worker, and get_subagent_context reads both its system prompt
+    # and its compact profile (read_agent, then read_profile), so a worker agent needs both files.
+    workers = {path.name for path in agents.iterdir()
+               if (path / "system_prompt.mdc").is_file() and (path / "subagent.mdc").is_file()}
+
+    # Every backticked snake_case name is a registered tool, one of its parameters, a worker agent, a
+    # worker check status, or a work-map operation, edge type, risk or status: nothing is invented.
+    # One-word names are checked where the flow calls them an edge.
+    tools = await server.mcp.list_tools()
+    registered = {tool.name for tool in tools}
+    parameters = {name for tool in tools for name in tool.inputSchema.get("properties", {})}
+    known = (registered | parameters | set(store.OPERATIONS) | set(store.EDGE_TYPES) | set(store.RISKS)
+             | set(store.PARENT_STATUSES) | set(store.SERVER_STATUSES)
+             | set(get_args(Check.model_fields["status"].annotation)) | workers)
+    named = set(re.findall(r"`([a-z][a-z0-9]*_[a-z0-9_]+)", text))
+    assert {"workmap_update", "workmap_view", "get_subagent_context"} <= named & registered
+    assert sorted(named - known) == []
+    edges = set(re.findall(r"`([a-z_]+)` edges?\b", text))
+    assert {"depends_on", "supersedes", "verifies"} <= edges <= set(store.EDGE_TYPES), edges
+
+    # Every worker's agent exists and its result type is one the exchange accepts; a verifier is a review.
+    table = text.split("## The map", 1)[1].split("\n**", 1)[0]
+    rows = [[cell.strip() for cell in line.split("|")[1:-1]] for line in table.splitlines()
+            if line.startswith("| ") and not line.startswith("| Stage") and "---" not in line]
+    assert len(rows) == 13, [row[1] for row in rows]
+
+    def max_items(schema):
+        """The pin limit wherever the schema of the optional list places it."""
+        values = schema.values() if isinstance(schema, dict) else schema if isinstance(schema, list) else ()
+        if isinstance(schema, dict) and "maxItems" in schema:
+            return schema["maxItems"]
+        return next((found for value in values if (found := max_items(value)) is not None), None)
+
+    limit = max_items(PreparationRequest.model_json_schema()["properties"]["workmap_inputs"])
+    assert isinstance(limit, int), limit
+    numbers = {word: n for n, word in enumerate(
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+        "seventeen eighteen nineteen twenty".split(), 1)}
+
+    def cap(pattern):
+        """The number a sentence of the flow names, written as a word."""
+        found = re.search(pattern, flat)
+        assert found, pattern
+        return numbers[found.group(1)]
+
+    # Every row's pins fit the limit: a pins cell names nodes only in backticks, each a node the map
+    # defines or a group at its cap, or through the one phrase below; any other word fails the test.
+    roles = cap(r"A storm has at most (\w+) roles")
+    caps = {"chaos-*": roles, "story-*": roles, "vote-*": roles}
+    for nodes in (row[1] for row in rows):
+        group = re.match(r"`(actors|report)-", nodes)
+        if group:
+            caps[f"{group.group(1)}-*"] = numbers[re.search(r"at most (\w+)", nodes).group(1)]
+    assert set(caps) == {"actors-*", "report-*", "chaos-*", "story-*", "vote-*"}, caps
+    singles = {name for name in (re.match(r"`([^`]+)`", row[1]).group(1) for row in rows)
+               if "<" not in name}
+
+    def pin_count(pins):
+        """The most nodes a pins cell can name: one per name, a group's cap per group."""
+        names = re.findall(r"`([^`]+)`", pins)
+        assert all(name in caps or name in singles for name in names), (pins, singles)
+        serving = caps["report-*"] if "the reports that serve the role" in pins else 0
+        rest = re.sub(r"`[^`]+`|the reports that serve the role|\b(?:none|every|and)\b|,", "", pins)
+        assert not rest.strip(), (pins, rest)
+        return sum(caps.get(name, 1) for name in names) + serving
+
+    for stage, nodes, worker, depends_on, pins in rows:
+        assert pin_count(pins) <= limit, (nodes, pins, pin_count(pins))
+        names = re.findall(r"`([a-z_]+)`", worker)
+        if names:
+            agent, result_type = names if len(names) == 2 else (None, names[0])
+            assert agent is None or agent in workers, (stage, agent)
+            assert result_type in {"generic", "review", "implementation", "research"}, (stage, result_type)
+        if "`verifies`" in nodes:
+            assert worker.endswith("`review`"), nodes
+        # A decision never settles without a worker result: nothing depends on one or pins one.
+        assert not re.search(r"`(?:roles|role-[^`]*|mark-[^`]*)`", depends_on + pins), (nodes, pins)
+        # The brief pins every actors node, and a role package pins the brief and its reports.
+        for every, extra in (("chaos-*", "brief"), ("story-*", "brief"), ("vote-*", "timeline")):
+            if f"every `{every}`" in pins:
+                assert set(re.findall(r"`([^`]+)`", pins)) == {every, extra}, (nodes, pins)
+        if nodes.startswith("`actors-"):
+            assert numbers[re.search(r"at most (\w+)", nodes).group(1)] <= limit, nodes
+        if nodes.startswith("`report-"):
+            assert numbers[re.search(r"at most (\w+)", nodes).group(1)] <= limit - 1, nodes
+    examples = flat.split("**The closest canonical agent per role,**", 1)[1].split("with the role's brief", 1)[0]
+    for agent in re.findall(r"`([a-z_]+)`", examples):
+        assert agent in workers, agent
+
+    # The tally pins the timeline and one ballot per role, so the role cap is one below the pin limit.
+    assert roles <= limit - 1 and cap(r"Propose at most (\w+) roles") == roles
+    assert cap(r"pins at most (\w+) work-map nodes \(`workmap_inputs`\)") <= limit
+    assert "Never draw a `depends_on` edge onto one" in flat
+    # A role brief becomes a worker's task, so it comes from the parent's own record, never from a
+    # result drawn from the sources; a merge checks each role's stickies arrive unchanged; and a rule
+    # a role cannot meet goes to the user after the second failed attempt instead of looping.
+    assert "copied from its `role-<slug>` node, which only the parent writes" in flat
+    assert "appears exactly once with its text, mark, reference and flag unchanged" in flat
+    assert "After the second failed attempt of the same role on the same rule" in flat
+    assert "stop retrying and ask the user whether to waive that rule for that role" in flat
+    assert "both report a waived check as `not_run`, citing the mark, instead of failing it" in flat
+    # A lost sticky is the merge worker's fault: the merge is retried with the role results kept,
+    # its preservation check is never waived, and a check left unrun without a mark is no waiver.
+    assert "keep them all and prepare `merge-chaos` again with a new `attempt_id`" in flat
+    assert "`preserved` is never waived" in flat
+    assert "A check left unrun is not a waiver." in flat
+    # Staleness reaches only a replaced node's direct dependants, so a redo launches nothing behind one,
+    # and a ballot the user leaves out is set aside so that the tally can still run.
+    assert "Launch nothing that depends on a stale node, directly or through others" in flat
+    assert ("set that `vote-<role>` `blocked` with the mark as its reason whatever its result, "
+            "remove the tally's `depends_on` edge") in flat
+    assert "No later stage uses a blocked ballot, so its own checks need no mark" in flat
+    assert "After the second attempt that leaves a check unrun without its mark, stop" in flat
+    # Round 2 of #1037: each unrun check needs its own mark, never one shared with another check
+    # or with `preserved`; replacement verifiers are bounded; a role change and the brief's
+    # replacement land in one revision; and the report counts launches from a log, not packages.
+    assert "match each `not_run` check to its own mark" in flat
+    assert "A mark covers one check of a node, and no mark covers `preserved`." in flat
+    assert "The second verifier of the same timeline result that does not cover it ends the retries" in flat
+    assert ("keep stage 8 unstarted and the report unwritten, and report the timeline's verification to the "
+            "user as a blocker") in flat
+    assert ("Write the changed `role-*` nodes and the brief's replacement in one `workmap_update` call, "
+            "which applies its operations together or not at all") in flat
+    assert "That log, and for an unlogged attempt a result on its node, give the workers that ran" in flat
+    assert "from the launch log, as orchestrate asks" in flat
+    # The review of that commit: the verifier bound counts by the timeline's current result and
+    # yields to the user's acceptance, a dropped role's nodes are set aside, a logged-less attempt
+    # that holds a result still ran, and the catalog names the launch log.
+    assert ("Once the user accepted the timeline at V4, as orchestrate's step 6 allows, stage 8 and the report "
+            "use it without reading a verifier's result, and no verifier is added for it") in flat
+    assert "count the superseded verifier nodes whose record pins the timeline's current result" in flat
+    assert ("A dropped role's `chaos-`, `story-` and `vote-` nodes are set `superseded` with the reason, "
+            "never replaced") in flat
+    assert ("An attempt with no launch line ran if a shortfall line names it or its node record holds a result "
+            "for that attempt: count it.") in flat
+    assert "for the tally's check of that role's ballot, leaves that role out of the vote" in flat
+    assert ("the replacement merges and tally depend on only the nodes of the roles that remain and, "
+            "beside the brief or the timeline, pin only those, so no `depends_on` edge reaches") in flat
+    assert "or a `not run` check, to match each to its mark" in flat
+    assert "marks the reports stale in the same call" in flat
+    # An independent review of 3c41f96: no depends_on edge marks a verifier stale, so a redo sets the
+    # replaced timeline's open verifiers aside, at once and after a context loss; a kept chaos node
+    # waits for the replacement report's roles; the vote count takes the hot spots from the
+    # timeline's summary and a timeline without one skips the vote; no worker searches the web; and
+    # a verifier is rated standard, since one rated high would need V3 itself.
+    assert ("each verifier of the old timeline that is not settled or set aside is set `superseded` "
+            "with the reason") in flat
+    assert ("A verifier has no `after` list: one that verifies a node set aside, and is neither settled "
+            "nor set aside itself, was left behind by a replaced timeline") in flat
+    assert ("only once the replacement report has settled and its `roles:` line still leaves the role "
+            "out") in flat
+    assert "The result's summary starts with `hot spots: <n>`" in flat
+    assert "or the number of hot spots in the timeline's summary times that maximum" in flat
+    assert ("A timeline with no hot spots leaves nothing to vote on: set every `vote-<role>` and the "
+            "`tally` `blocked` with that reason") in flat
+    assert "which also forbid web search and any other request to the internet" in flat
+    assert "`standard` for the research, role, merge, timeline and verifier nodes" in flat
+    # The second review of 7468527: `blocked` marks no dependant stale, so a vote or tally blocked
+    # only because an earlier timeline had no hot spots is replaced once a replacement timeline has
+    # some, in stage 8, at once (Redo item 2) and after a context loss (Redo item 5), where only a
+    # block whose reason still holds is skipped.
+    stage8 = flat.split("### 8. Hot spot vote", 1)[1].split("## Redo", 1)[0]
+    redo = flat.split("## Redo", 1)[1].split("## Rules", 1)[0]
+    item2 = redo.split("2. Replace each stale node", 1)[1].split("3. A stale node that did not pin", 1)[0]
+    item5 = redo.split("5. Launch nothing that depends on a stale node", 1)[1].split("The fix of a failed", 1)[0]
+    for name, part in (("stage 8", stage8), ("redo item 2", item2), ("redo item 5", item5)):
+        assert "blocked only because an earlier timeline had no hot spots" in part, name
+    assert "is set `superseded` with the reason and replaced, as [Redo](#redo) says" in stage8
+    assert "A stale node `blocked` for a reason that still holds" in item2
+    assert "set it `superseded` with the reason and replace it too, the ballots before the tally" in item2
+    assert ("That tally shows no stale mark until its ballots are set `superseded`, since `blocked` marks no "
+            "dependant stale") in item2
+    assert "not itself `superseded` or `refuted`, nor `blocked` for a reason that still holds" in item5
+    assert "has lost it once the current timeline has hot spots, counted as stage 8 says, so replace it" in item5
+    # The same review: the verifier's third check also covers the hot spot count that stage 8 reads
+    # from the timeline's summary, so the checks stay three, and a count the summary does not give is
+    # read from the timeline's result, never taken as zero.
+    verify = flat.split("- **Verify:** `verify-timeline`", 1)[1].split("- **Redo:**", 1)[0]
+    assert ("and that the hot spots are sound: each names existing stickies, and the result's summary "
+            "starts with `hot spots: <n>` giving their number") in verify
+    assert "its package names the three checks in `acceptance_criteria`" in verify
+    assert ("When the summary does not start with `hot spots: <n>`, or its `<n>` is not a number, read the "
+            "timeline's result") in stage8
+    assert "count its hot spots before you launch or block a ballot: a missing count is never zero" in stage8
+    assert "the timeline also for its hot spot count when its summary does not give one" in flat
+    # CodeRabbit's review of 2523804: a node's record counts checks and never names them, so the parent
+    # matches the verifier's checks to its three criteria by ID and a merge's or the tally's to the set
+    # it owes, a check missing or repeated counting as one left unrun.
+    stage4 = flat.split("### 4. Chaos round", 1)[1].split("### 5. Story mining", 1)[0]
+    rules = flat.split("## Rules", 1)[1].split("## Report", 1)[0]
+    assert "named `<slug>: <rule>` for each rule its package lists in `acceptance_criteria`" in stage4
+    assert "One of them per role, on the rule `preserved`, checks that every sticky" in stage4
+    assert "A check left out is no pass either." in stage4
+    assert ("The map counts a result's checks by status and never compares them with the checks the result "
+            "owes") in stage4
+    assert "read its result as well, the reason being to match its checks to the set it owes" in stage4
+    assert ("for the tally, exactly one for each ballot it pins and one `not_run` citing its mark for each "
+            "role a mark leaves out of the vote") in stage4
+    assert "A check missing or repeated counts as an unrun check without its mark" in stage4
+    assert "A `not_run` check of the set is matched to its mark as above." in stage4
+    assert "it reports each as one check of its result, named by that criterion's ID" in verify
+    assert "read the result of the verifier that pins the timeline's current result and is not set aside" in verify
+    assert "a record counts checks and never names them" in verify
+    assert "Unless each of the three criteria has exactly one check named by its ID, and that check passed" in verify
+    assert "and use the timeline once a verifier's checks match its three criteria" in verify
+    assert "fewer than three passed checks" not in flat
+    assert "checks each ballot in one check named by its role" in stage8
+    assert ("the timeline's verifier, each merge and the tally before their use, to match their checks to the "
+            "checks they owe") in rules
+    # The same review: a new attempt clears the last one's checks, so each shortfall goes into the launch
+    # log before the next package, and after a context loss the bounds count from those lines.
+    packages = flat.split("**Every package**", 1)[1].split("## Stages", 1)[0]
+    assert "A new attempt clears the last one's checks from the node's record" in packages
+    assert ("So when a result holds a check that failed, was left unrun without its mark, or is missing or "
+            "repeated, append one more line to that log before you prepare any node again") in packages
+    assert "That line records no launch, though the attempt it names ran." in packages
+    assert ("After a context loss, take each bound's count from these shortfall lines, and from a node's own "
+            "result while no shortfall line names its current attempt.") in packages
+    # The same review: a ballot the user leaves out is set aside in one call, and stays aside through a
+    # timeline without hot spots, both when the ballots are blocked and when they are replaced.
+    assert ("A ballot that a `mark-<n>` already set aside is not blocked again: it keeps the mark as its "
+            "reason") in stage8
+    assert ("read the `mark-*` nodes: a role that a mark leaves out of the vote gets no new ballot, whatever "
+            "its ballot's reason says") in stage8
+    assert "a ballot whose mark a later reason replaced is set `blocked` with the mark as its reason again" in stage8
+    assert "except the ballot of a role that a `mark-<n>` leaves out of the vote, as stage 8 says" in item2
+    assert ("Write the mark, the block and the edge's removal in one `workmap_update` call, which applies them "
+            "together or not at all") in stage8
+    assert "the tally's next package pins the timeline and only the ballots its `after` list names" in stage8
+    # The fourth independent review of cdc040a: a summary saying "hot spots: 0" skipped the match of the
+    # verifier's checks, which now comes before stage 8 or the report uses the timeline at all.
+    assert "before stage 8 or the report uses the timeline at all, its hot spot count included" in verify
+    assert "before launching a ballot" not in flat
+    # The same review: a record names no failed check, so the parent reads a result whose summary does not
+    # name its failed check, the tally names a rejected ballot's rule, and each shortfall is logged once, for
+    # the node whose own result fell short, and counted only for the live nodes of its own stage.
+    assert ("a role, merge or tally result whose record shows a `failed` check its summary does not name, to "
+            "name it in the log and the next package") in rules
+    assert "Its summary names each rejected ballot as `<slug>: <rule>`, shortest first" in stage8
+    assert "or by its role alone for a tally check left unrun, missing or repeated" in packages
+    assert ("Write one line per node and attempt, for the node whose own result fell short: when a merge or the "
+            "tally fails a role's check, the line names the merge or the tally, not the role.") in packages
+    assert ("Count only the lines and result of the node at hand and, for a role, of its stage's merge or tally, "
+            "none of them set aside: a superseded node or one of another stage keeps its own count.") in packages
+    assert ("A role's count also takes each failed check of that merge or tally on one of the role's rules, "
+            "`preserved` aside; every other check of a merge or the tally counts for that node alone.") in packages
+    assert "the missing or repeated checks in `context`" in stage4
+    # The same review: Redo items 2 and 5 revive a ballot by the hot spot count stage 8 takes, which falls
+    # back on the timeline's result; and, for CodeRabbit, no sentence anywhere says that a blocked ballot or
+    # tally is never replaced, which would contradict stage 8 and both items.
+    assert "loses its reason once the replacement timeline has hot spots, counted as stage 8 says" in item2
+    assert "summary shows hot spots" not in flat
+    for sentence in re.split(r"(?<=\.)\s+", flat):
+        lower = sentence.lower()
+        if "blocked" in lower and re.search(r"\b(?:vote|ballot|tally)", lower):
+            assert not re.search(r"\b(?:never|not) (?:be )?(?:replaced|revived)\b", lower), sentence
+    # The fifth review of ab9623b: the map writes `verify-timeline` with the rest and a replaced timeline gets
+    # its verifier at once, so the call that accepts a timeline at V4, which takes no verdict, sets each open
+    # verifier of it aside, in stage 7 and in Redo item 2 alike, and Done waits for none of them.
+    assert ("An accepted timeline takes no verdict, so in the `workmap_update` call that accepts it, set "
+            "`superseded` with the reason each verifier of it that is not settled or set aside") in verify
+    assert "such as the `verify-timeline` written with the map; [Done](#done) then waits for none of them." in verify
+    assert "so is each such verifier of the replacement once the user accepts it at V4, as stage 7 says" in item2
+    # CodeRabbit's review of df9f25e: a partial, failed or input_required review gives no verdict, so the
+    # timeline kept an earlier verifier's V3 while three matching checks let stage 8 start; the timeline is
+    # now used only after a completed review with no critical or high finding, and an incomplete one counts
+    # under the verifier bound as a review that did not cover it.
+    assert ("and use the timeline once a verifier's checks match its three criteria in a completed result that "
+            "holds no `critical` or `high` finding") in verify
+    assert ("A partial, failed or input_required result does not cover it either, whatever its checks: it gives "
+            "no verdict, so the timeline keeps any verdict an earlier verifier gave it") in verify
+    # The same review: once every ballot is left out, the tally keeps no edge to the timeline it pins, so a
+    # replaced timeline marks it stale nowhere, and the report checks the tally's pin of the timeline in use.
+    assert ("The tally pins the timeline but has no `depends_on` edge to it, so once every ballot is left out, "
+            "the view never marks the tally stale when the timeline is replaced") in stage8
+    assert ("before the report uses the tally, check that its record pins the current result of the timeline in "
+            "use (its `inputs` name that timeline and the start of that result's `result_sha256`), and replace a "
+            "tally that pins another as [Redo](#redo) says") in stage8
+    readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
+    row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
+    assert ("a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that "
+            "ran) beside the log of the workers launched") in row, row
+
+
 def test_protocol_runs_a_named_flow_before_improvising():
     """A flow the user asked for by name was improvised; the protocol now names that trigger."""
     from pathlib import Path
