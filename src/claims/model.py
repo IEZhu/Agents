@@ -197,6 +197,22 @@ def days_until_below(p: float, threshold: float, rate: float) -> float | None:
     return math.log((p - 0.5) / (threshold - 0.5)) / (2.0 * rate)
 
 
+def freshness(last_at: float, revalidate_at: float | None, now: float) -> float:
+    """The share of a claim's time to its due date that is still ahead.
+
+    1.0 at the last verdict, falling in a straight line to 0.0 at ``revalidate_at`` and
+    staying there: the due date read against the clock, so a reader need not subtract
+    dates. A claim that was due at its last verdict (contested, or never confirmed at the
+    level its importance needs) is 0.0, and one with no due date is 1.0.
+    """
+    if revalidate_at is None:
+        return 1.0
+    window = revalidate_at - last_at
+    if window <= 0:
+        return 0.0
+    return min(1.0, max(0.0, (revalidate_at - now) / window))
+
+
 @dataclass(frozen=True)
 class Verdict:
     """One recorded verdict, as the filter needs it."""

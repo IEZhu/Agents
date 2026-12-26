@@ -8,10 +8,11 @@ import sys
 
 import pytest
 
+from src import actuality
 from src.engine import config as engine_config
 from src.memory import record as turn_record
 from src.memory.history import HistoryReader, HistoryStore, HistoryWriter, MachineHistory, set_sync
-from src.memory.history_results import LIST_ITEMS, RESULT_BUDGET, TEXTS, listing, preview, to_json
+from src.memory.history_results import LIST_ITEMS, RESULT_BUDGET, TEXTS, dated, listing, preview, to_json
 from src.result_size import INLINE_LIMIT, shown_size
 
 # Each character class Claude Code's second JSON escape treats differently: Cyrillic, quotes,
@@ -198,9 +199,12 @@ async def test_a_short_history_is_listed_as_before(client_root):
     writer = HistoryWriter(str(client_root / "history.md"), str(client_root / "history"))
     writer.append_entry("short intent", "short action", "short outcome", tags=["t"])
     result = json.loads(await server.read_history())
-    assert set(result) == {"mode", "total", "entries", "workspace", "pid"}
+    # The dates of #867 are additions: every key from before is there, with the value it had.
+    assert set(result) == {"mode", "total", "entries", "workspace", "pid"} | {"now"}
     [entry] = result["entries"]
-    assert entry == HistoryReader(str(client_root / "history.md")).read_all()[0].to_dict()
+    stored = HistoryReader(str(client_root / "history.md")).read_all()[0].to_dict()
+    assert {name: entry[name] for name in stored} == stored
+    assert set(entry) - set(stored) == {"as_of", "as_of_source", "age_days"}
 
 
 @pytest.mark.asyncio
@@ -225,6 +229,223 @@ async def test_a_semantic_listing_previews_its_outcomes(client_root, monkeypatch
         assert entry["id"] == f"{index:012x}"
         assert entry["truncated"] == {"outcome": 8_000, "intent": 900}
         assert entry["distance"] == pytest.approx(0.1 * index) and entry["tags"] == ["#t"]
+
+
+# --- dates and the range (#867) -------------------------------------------------------------------
+
+# 2026-12-23T12:00:00Z, the clock the dated tests read.
+NOON = 1_798_027_200.0
+
+
+@pytest.fixture
+def at_noon(monkeypatch):
+    monkeypatch.setattr(actuality, "clock", lambda: NOON)
+
+
+def journal(root, *rows) -> None:
+    """``history.md`` with one hand-dated block per ``(id, timestamp, intent)``."""
+    (root / "history.md").write_text("---\nrepo: r\n---\n" + "".join(
+        f"\n## {timestamp} | {entry_id}\n**Intent:** {intent}\n**Action:** a\n**Outcome:** o\n"
+        for entry_id, timestamp, intent in rows), encoding="utf-8")
+
+
+PROBE = (("aaaaaaaaaaa1", "2026-11-14T09:00:00+00:00", "release plan one"),
+         ("bbbbbbbbbbb2", "2026-11-24T18:30:00+00:00", "release plan two"),
+         ("ccccccccccc3", "2026-12-07T00:00:00+00:00", "bake bread"),
+         ("ddddddddddd4", "2026-12-09T12:00:00+00:00", "release plan three"))
+
+
+@pytest.mark.asyncio
+async def test_every_answer_carries_the_server_clock(client_root, at_noon, monkeypatch):
+    import src.server as server
+
+    async def warming(name):
+        return "warming_up"
+
+    journal(client_root, *PROBE)
+    monkeypatch.setattr(server, "_readiness_problem", warming)
+    answers = [await server.read_history(), await server.read_history(entry_id="ccccccccccc3"),
+               await server.read_history(entry_id="0123456789ab"), await server.read_history(entry_id="not-an-id"),
+               await server.read_history(query="anything")]
+    assert [json.loads(text).get("status") for text in answers] == [None, None, None, "error", "warming_up"]
+    assert all(json.loads(text)["now"] == "2026-12-23T12:00:00Z" for text in answers)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_still_carries_the_server_clock(client_root, at_noon, monkeypatch):
+    import src.server as server
+
+    def broken(self, *args, **kwargs):
+        raise OSError("the journal cannot be read")
+
+    monkeypatch.setattr(HistoryReader, "read_recent", broken)
+    failed = json.loads(await server.read_history())
+    assert (failed["status"], failed["now"]) == ("error", "2026-12-23T12:00:00Z")
+
+
+@pytest.mark.asyncio
+async def test_every_row_says_what_time_it_speaks_of_and_how_old_that_is(client_root, at_noon):
+    import src.server as server
+
+    journal(client_root, *PROBE, ("eeeeeeeeeee5", "2026-12-23T09:36:00+00:00", "this morning"),
+            ("fffffffffff6", "2026-12-24T12:00:00+00:00", "a clock ahead of the server's"))
+    listed = json.loads(await server.read_history())
+    rows = {entry["id"]: entry for entry in listed["entries"]}
+    assert [rows[key]["age_days"] for key in ("ddddddddddd4", "ccccccccccc3", "eeeeeeeeeee5", "fffffffffff6")] == [
+        14.0, 16.5, 0.1, 0.0]
+    assert all(entry["as_of_source"] == "entry_time" for entry in rows.values())
+    assert rows["ccccccccccc3"]["as_of"] == "2026-12-07T00:00:00Z"
+    assert rows["ccccccccccc3"]["timestamp"] == "2026-12-07T00:00:00+00:00"  # the stored spelling stays
+    whole = json.loads(await server.read_history(entry_id="aaaaaaaaaaa1"))["entries"][0]
+    assert (whole["as_of"], whole["as_of_source"], whole["age_days"]) == ("2026-11-14T09:00:00Z", "entry_time", 39.1)
+
+
+@pytest.mark.asyncio
+async def test_an_entry_whose_heading_is_no_time_is_undated(client_root, at_noon):
+    import src.server as server
+
+    journal(client_root, ("aaaaaaaaaaa1", "sometime-in-2026", "a hand-edited heading"))
+    [entry] = json.loads(await server.read_history())["entries"]
+    assert entry["timestamp"] == "sometime-in-2026"
+    assert (entry["as_of"], entry["as_of_source"], entry["age_days"]) == (None, None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_recency_read_honours_until(client_root, at_noon):
+    import src.server as server
+
+    journal(client_root, *PROBE)
+    # The probe of #867 in a recency read: nothing from November.
+    probe = json.loads(await server.read_history(since="2026-12-07"))
+    assert [entry["id"] for entry in probe["entries"]] == ["ddddddddddd4", "ccccccccccc3"]
+    until = json.loads(await server.read_history(until=" 2026-11-24 "))
+    assert [entry["id"] for entry in until["entries"]] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"]
+    window = json.loads(await server.read_history(since="2026-11-24", until="2026-12-07T00:00:00Z"))
+    assert [entry["id"] for entry in window["entries"]] == ["ccccccccccc3", "bbbbbbbbbbb2"]
+    assert "range_excluded" not in until and "range_excluded" not in window  # a recency read does not count them
+    # Every bounded answer repeats the range as it was read: a bound without a zone was taken as UTC.
+    assert probe["range"] == {"since": "2026-12-07T00:00:00Z", "until": None}
+    assert until["range"] == {"since": None, "until": "2026-11-24T23:59:59Z"}
+    assert window["range"] == {"since": "2026-11-24T00:00:00Z", "until": "2026-12-07T00:00:00Z"}
+    zoned = json.loads(await server.read_history(since="2026-12-07T03:00+03:00", until="2026-12-09T15+03:00"))
+    assert zoned["range"] == {"since": "2026-12-07T00:00:00Z", "until": "2026-12-09T12:59:59Z"}
+    assert [entry["id"] for entry in zoned["entries"]] == ["ddddddddddd4", "ccccccccccc3"]
+    # An unbounded read, and an entry read by its id (which ignores the bounds), carry no range.
+    assert "range" not in json.loads(await server.read_history())
+    assert "range" not in json.loads(await server.read_history(entry_id="ccccccccccc3", until="2026-11-24"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", [{"until": "yesterday"}, {"since": "20261207"}, {"since": "2026-12-07", "until": "now"},
+                                       {"query": "release plan", "until": "Dec 7"}])
+async def test_a_bound_that_names_no_date_is_refused_in_every_mode(client_root, at_noon, monkeypatch, arguments):
+    import src.server as server
+
+    journal(client_root, *PROBE)
+    monkeypatch.setattr(server, "_readiness_problem", pytest.fail)  # refused before a search is prepared
+    refused = json.loads(await server.read_history(**arguments))
+    wrong = "since" if arguments.get("since") == "20261207" else "until"
+    assert refused["status"] == "error" and refused["error"].startswith(f"{wrong} is an ISO 8601 date or time")
+    assert arguments[wrong] in refused["error"] and "entries" not in refused
+    assert refused["now"] == "2026-12-23T12:00:00Z" and refused["workspace"]["root"] == str(client_root)
+
+
+@pytest.mark.asyncio
+async def test_an_entry_read_by_its_id_ignores_the_bounds_like_every_other_argument(client_root, at_noon):
+    import src.server as server
+
+    journal(client_root, *PROBE)
+    whole = json.loads(await server.read_history(entry_id="ccccccccccc3", since="yesterday", until="2020"))
+    assert whole["mode"] == "entry" and [entry["id"] for entry in whole["entries"]] == ["ccccccccccc3"]
+
+
+@pytest.fixture
+def fake_model(monkeypatch):
+    """The embedder a search loads, replaced by one axis per known phrase: no model is started."""
+    import numpy as np
+
+    import src.engine.embedder as embedder
+    import src.server as server
+
+    def vector(text):
+        out = np.zeros(4, dtype=np.float32)
+        out[0 if "release plan" in text.lower() else 1] = 1.0
+        return out
+
+    async def ready(name):
+        return None
+
+    monkeypatch.setattr(embedder, "embed_query", vector)
+    monkeypatch.setattr(embedder, "embed_texts", lambda texts: np.array([vector(text) for text in texts]))
+    monkeypatch.setattr(embedder, "_model_fingerprint", "fake-model")
+    monkeypatch.setattr(server, "_readiness_problem", ready)
+    monkeypatch.setattr(server, "_history_stores", type(server._history_stores)())
+
+
+@pytest.mark.asyncio
+async def test_a_search_honours_since_and_reports_what_the_range_left_out(client_root, at_noon, fake_model):
+    """The probe of #867: ``since=2026-12-07`` used to return entries from 14 to 24 November."""
+    import src.server as server
+
+    journal(client_root, *PROBE)
+    unbounded = json.loads(await server.read_history(query="release plan", limit=2))
+    assert unbounded["mode"] == "semantic" and "range_excluded" not in unbounded
+    assert {entry["timestamp"][:7] for entry in unbounded["entries"]} >= {"2026-11"}
+    probe = json.loads(await server.read_history(query="release plan", since="2026-12-07"))
+    assert [entry["id"] for entry in probe["entries"]] == ["ddddddddddd4", "ccccccccccc3"]
+    assert all(entry["timestamp"] >= "2026-12-07" for entry in probe["entries"])
+    assert probe["range_excluded"] == 2 and probe["now"] == "2026-12-23T12:00:00Z"
+    assert probe["range"] == {"since": "2026-12-07T00:00:00Z", "until": None} and "range" not in unbounded
+    assert "instruction" not in probe  # nothing was rotated away, so the search covered the whole journal
+    assert [entry["age_days"] for entry in probe["entries"]] == [14.0, 16.5]
+    assert all(entry["as_of_source"] == "entry_time" and "distance" in entry for entry in probe["entries"])
+    until = json.loads(await server.read_history(query="release plan", until="2026-11-30", offset=1))
+    assert until["total"] == 1 and until["entries"][0]["timestamp"] < "2026-12" and until["range_excluded"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_search_whose_range_reaches_into_rotated_months_says_what_it_did_not_cover(client_root, at_noon,
+                                                                                         fake_model):
+    """The pre-mortem of #867: without library sync a search covers history.md alone, and a bounded
+    search that finds nothing in rotated months must say so, not read as an empty period."""
+    import src.server as server
+
+    journal(client_root, *PROBE[2:])  # December in history.md
+    (client_root / "history").mkdir()
+    (client_root / "history" / "2026-11.md").write_text("".join(
+        f"\n## {timestamp} | {entry_id}\n**Intent:** {intent}\n**Action:** a\n**Outcome:** o\n"
+        for entry_id, timestamp, intent in PROBE[:2]), encoding="utf-8")
+    searched = json.loads(await server.read_history(query="release plan", until="2026-11-30"))
+    assert (searched["total"], searched["range_excluded"]) == (0, 2)
+    assert "history.md alone, whose entries start at 2026-12-07T00:00:00Z" in searched["instruction"]
+    assert "without query and with offset 0" in searched["instruction"] and "unsearched_before" not in searched
+    assert "raise offset by each page's total until a page comes back with total 0" in searched["instruction"]
+    listed = json.loads(await server.read_history(until="2026-11-30"))  # what the note tells the caller to do
+    assert [entry["id"] for entry in listed["entries"]] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"] and "instruction" not in listed
+    inside = json.loads(await server.read_history(query="release plan", since="2026-12-07"))
+    assert inside["total"] == 2 and "instruction" not in inside
+    # The note joins the listing's own instruction instead of replacing it.
+    journal(client_root, PROBE[2], ("ddddddddddd4", "2026-12-09T12:00:00+00:00", "release plan " + "x" * 2_000))
+    long = json.loads(await server.read_history(query="release plan", since="2026-11-01"))
+    assert "truncated gives each cut field's full length" in long["instruction"]
+    assert "history.md alone" in long["instruction"] and long["total"] == 2
+
+
+def test_dated_rows_keep_a_listing_within_its_budget():
+    rows = [dated(row, NOON) for row in entries(500)]
+    payload = listing("recency", rows, {"now": actuality.utc(NOON), "pid": 1})
+    assert shown_size(to_json(payload)) <= RESULT_BUDGET
+    shown = payload["total"]
+    assert 0 < shown < 500 and payload["omitted"] == 500 - shown
+    assert all(entry["as_of_source"] == "entry_time" and entry["age_days"] > 70 for entry in payload["entries"])
+
+
+def test_a_stub_keeps_its_dates():
+    rows = [dated(row, NOON) for row in entries(3)]
+    rows[0]["metadata"] = {"_raw": "x" * 60_000}
+    [first] = listing("recency", rows, {"pid": 1})["entries"]
+    assert (first["as_of"], first["as_of_source"]) == ("2026-10-07T00:00:00Z", "entry_time")
+    assert first["age_days"] == rows[0]["age_days"] and not {"as_of", "as_of_source", "age_days"} & set(first["truncated"])
 
 
 @pytest.mark.asyncio
