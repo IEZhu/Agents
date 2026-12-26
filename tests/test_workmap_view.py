@@ -297,6 +297,19 @@ def test_a_since_outside_the_revisions_keeps_the_outcome_line_within_the_smalles
         text = render_map(wide, budget=500, since=since)
         assert len(text) <= 500 and outcome_lines(text) == [OUTCOME_UNFIT], since
 
+def test_the_outcome_line_and_the_loops_and_stalls_together_keep_the_view_within_the_budget():
+    """Both take room beside the two lists, the outcome line in the header and the stall lines under
+    the lists, so the room the outcome line needs counts the stall heading as well."""
+    workmap = wide_map("t" * 128, 150)
+    stalls = {node_id: ["failed 3 attempts in a row", "no change for 26 hours"]
+              for node_id in list(workmap.nodes)[:12]}
+    for budget in range(500, 2001, 10):
+        for since in (None, 0):
+            assert len(render_map(workmap, budget=budget, since=since, stalls=stalls)) <= budget, (budget, since)
+    roomy = render_map(workmap, budget=8000, stalls=stalls).splitlines()
+    assert outcome_lines("\n".join(roomy)) != [OUTCOME_UNFIT] and "loops and stalls: 12 nodes" in roomy
+
+
 def test_a_node_record_shows_its_relations(store):
     text = render_node(store.load(TASK), "map-code")
     assert text.splitlines()[0] == "node map-code (stage, risk routine, needs V2) [planned V0]"

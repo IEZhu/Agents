@@ -897,12 +897,21 @@ def _require_open(workmap: WorkMap, node: dict, contract_revision: str) -> None:
 
 @dataclass
 class History:
-    """A map file as the web view reads it (``WorkmapStore.fold_file``); empty when it holds no map."""
+    """A map file as the views read it (``WorkmapStore.fold_file``); empty when it holds no map."""
 
     workmap: WorkMap | None = None
     steps: dict[str, list[dict]] = field(default_factory=dict)
     touched: list[str] = field(default_factory=list)
     verdicts: dict[tuple[str, str], dict] = field(default_factory=dict)
+    # Per node, each invalid submission in order as (its contract, its codes): a step dates a change
+    # of status, and an invalid submission below the limit changes none.
+    invalid: dict[str, list[tuple[str, tuple[str, ...]]]] = field(default_factory=dict)
+    # Per node, each verdict given on it in order as (the result hash it judged, disputed or
+    # verified), whichever verifier gave it and whatever that verifier did afterwards.
+    judged: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    # The revisions of the ``prepared`` steps that issued the contract their node last ran once more
+    # after a change of status: a step, since the status changed, but the same attempt.
+    reissued: set[int] = field(default_factory=set)
 
 
 class WorkmapStore:
@@ -1033,17 +1042,23 @@ class WorkmapStore:
 
     def fold_file(self, name: str) -> History:
         """One map file folded for the views: the map, each node's committed changes of status or
-        level, the nodes its last commit touched and the verdicts of each verifier's current attempt.
+        level, the nodes its last commit touched, the verdicts of each verifier's current attempt, and
+        each node's invalid submissions and the verdicts given on it.
 
         A change is {rev, at, op, by, status, level}: the revision and time of the event that made
         it and the node's status and level right after that event, even when the same commit
         changes the node again, as the fold applied it, so a skipped or torn commit shows no step
         either; ``at`` and
         ``by`` only in the form the writers give them, else None. A ``prepared`` event is a step even
-        when it leaves a prepared node prepared, since it starts a new attempt, so the steps count the
-        attempts and date the current one; the same package issued again under the contract the
-        node already runs is no new attempt and no step. A verdict counts while its verifier still
+        when it leaves a prepared node prepared, since it starts a new attempt, so the prepared steps
+        outside ``reissued`` count the attempts and date the current one; the same package issued
+        again under the contract the node already runs is no new attempt and no step. Issued again
+        after a change of status, as when the parent set the node back to ``planned``, it is a step,
+        since the status changed, but still no new attempt, and ``reissued`` holds its revision.
+        A verdict counts while its verifier still
         runs the attempt that gave it: {verdict: clean or found, result_sha256: the result it judged}.
+        An invalid submission is (contract revision, codes) and a verdict on a node (result_sha256,
+        status), every one the fold applied, in order, also when its verifier was prepared again.
         A file whose map is another task's is folded all the same; ``history`` refuses it.
         """
         if not MAP_FILE.fullmatch(name):
@@ -1081,12 +1096,19 @@ class WorkmapStore:
                 node = workmap.nodes.get(event.get("id")) if isinstance(event.get("id"), str) else None
                 if node is None:
                     continue
+                if event.get("op") == "invalid":  # checked when it applied: a contract, and codes if any
+                    history.invalid.setdefault(node["id"], []).append(
+                        (event["contract_revision"], tuple(event.get("codes", ()))))
+                elif event.get("op") == "verdict":  # checked too: the hash its target holds, and a status
+                    history.judged.setdefault(node["id"], []).append((event["result_sha256"], event["status"]))
                 status, level = states.get(id(event), (node["status"], node["level"]))
                 steps = history.steps.setdefault(node["id"], [])
                 if event.get("op") == "prepared":
                     contract = event.get("contract_revision")
-                    if steps and steps[-1]["status"] == "prepared" and running.get(node["id"]) == contract:
-                        continue
+                    if running.get(node["id"]) == contract:
+                        if steps and steps[-1]["status"] == "prepared":
+                            continue
+                        history.reissued.add(event["rev"])
                     running[node["id"]] = contract
                 elif steps and (steps[-1]["status"], steps[-1]["level"]) == (status, level):
                     continue
