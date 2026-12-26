@@ -5,7 +5,7 @@ The block is appended to the agent's base system prompt. Composition order
 
     1. base agent prompt (from ``agents/<name>/system_prompt.mdc`` body)
     2. **Rules** — always-on universal directives from ``rules/`` (no retrieval,
-       no opt-out). Skipped only when ``RULES_ENABLED=0``.
+       no opt-out). ``RULES_ENABLED=0`` leaves only ``config.MANDATORY_RULES``.
     3. **Skills** — 3-tier per-agent model:
         - core (mandatory)     loaded unconditionally
         - preferred (boost)    in semantic pool with distance × boost_factor

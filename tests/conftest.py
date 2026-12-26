@@ -221,7 +221,10 @@ def persona_components(tmp_path, monkeypatch):
     for relative, text in (("skills/skill-a.mdc", "---\ndescription: A\n---\nA\n"),
                            ("implants/implant-b.mdc", "---\ndescription: B\n---\nB\n"),
                            ("rules/rule-truth.mdc",
-                            "---\nname: truth\ndescription: T\ncategory: honesty\npriority: 1\n---\nT\n")):
+                            "---\nname: truth\ndescription: T\ncategory: honesty\npriority: 1\n---\nT\n"),
+                           # No bundle is issued without the mandatory rule.
+                           ("rules/rule-human-decides.mdc",
+                            "---\nname: human-decides\npriority: 0\n---\nA human decides\n")):
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         (root / relative).write_text(text, encoding="utf-8")
     monkeypatch.setattr(prompt_loader, "REPO_ROOT", str(root))

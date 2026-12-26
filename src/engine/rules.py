@@ -22,7 +22,13 @@ paths use it:
   file with a logged error and memoizes the loaded set in a process-local cache
   until ``invalidate_cache()`` is called (e.g. by tests).
 
-``RULES_ENABLED=0`` makes ``get_rules()`` return an empty list on both paths.
+``config.MANDATORY_RULES`` (priority zero: ``human-decides``) come first in every result
+of ``get_rules()`` and ``load_selected_rules()``: no switch, setting, client profile or
+exact list described below leaves them out. When their file is missing or invalid, every
+strict load raises, so no persona bundle or worker package is issued without them; the
+lenient load logs an error.
+
+``RULES_ENABLED=0`` makes ``get_rules()`` return the mandatory rules alone on both paths.
 Persona bundles also honor the per-rule switches of the web UI and include
 enabled cached URL subscriptions (``get_rules(apply_toggles=True)``); the
 per-query evaluation path ignores both. Subscription reads never fetch a URL.
@@ -44,7 +50,7 @@ import yaml
 
 from src import component_toggles
 from src.engine import config
-from src.engine.config import RULES_DIR, RULES_ENABLED
+from src.engine.config import MANDATORY_RULES, RULES_DIR, RULES_ENABLED
 from src.utils.prompt_loader import process_imports, resolve_path, split_frontmatter
 
 logger = logging.getLogger(__name__)
@@ -82,6 +88,14 @@ class Rule:
 
 
 _cache: Optional[List[Rule]] = None
+
+
+def rule_order(rule: Rule) -> tuple[bool, int, str]:
+    """The sort key of every rules list: the mandatory rules, then ``priority``, then ``name``.
+
+    A user rule may carry priority 0 as well; it still follows the mandatory ones.
+    """
+    return (rule.name not in MANDATORY_RULES, rule.priority, rule.name)
 
 
 def _parse_rule_file(path: str, *, strict: bool = False) -> Optional[Rule]:
@@ -167,16 +181,15 @@ def _strict_rule(path: str, rule: Optional[Rule], loaded: List[Rule]) -> Rule:
 
 
 def load_selected_rules(names) -> List[Rule]:
-    """Strictly load only the named rules, in priority order; for a flow's exact list.
+    """Strictly load the named and the mandatory rules, in order; for a flow's exact list.
 
     Unselected rule files are read leniently to find names, so a broken rule the
     flow does not use cannot block it. A missing or invalid selected rule raises,
-    also with ``RULES_ENABLED=0``, which then delivers no rules as ``get_rules()`` does.
+    also with ``RULES_ENABLED=0``, which then delivers the mandatory rules alone, as
+    ``get_rules()`` does. An empty list selects them alone too.
     Named ``user:`` subscriptions must be enabled and have a valid cached snapshot.
     """
-    wanted = set(names)
-    if not wanted:
-        return []
+    wanted = MANDATORY_RULES.union(names)
     user_names = {name for name in wanted if name.startswith("user:")}
     rules: List[Rule] = []
     if user_names:
@@ -191,9 +204,9 @@ def load_selected_rules(names) -> List[Rule]:
     missing = wanted - {rule.name for rule in rules}
     if missing:
         raise ValueError(f"Unknown or invalid rules: {', '.join(sorted(missing))}")
-    if not RULES_ENABLED:
-        return []  # Validated above, so a stale choice is still caught while rules are off.
-    rules.sort(key=lambda r: (r.priority, r.name))
+    if not RULES_ENABLED:  # Validated above, so a stale choice is still caught while rules are off.
+        rules = [rule for rule in rules if rule.name in MANDATORY_RULES]
+    rules.sort(key=rule_order)
     return rules
 
 
@@ -201,9 +214,9 @@ def load_all_rules(*, strict: bool = False) -> List[Rule]:
     """Read every ``rules/rule-*.mdc`` and return a list sorted by priority.
 
     Always reads from disk; only the lenient ``get_rules()`` call is memoized.
-    With ``strict=True`` an invalid or duplicate rule raises instead of being
-    skipped. Rejects rules with ``applies_to`` or ``exclude_agents`` (architectural
-    invariant — see module docstring).
+    With ``strict=True`` an invalid or duplicate rule, or a missing mandatory one,
+    raises instead of being skipped or logged. Rejects rules with ``applies_to`` or
+    ``exclude_agents`` (an architectural invariant, see the module docstring).
     """
     rules: List[Rule] = []
 
@@ -222,9 +235,13 @@ def load_all_rules(*, strict: bool = False) -> List[Rule]:
         if rule is not None:
             rules.append(rule)
 
-    if strict and not rules:
-        raise ValueError(f"No mandatory rules found in {RULES_DIR}")
-    rules.sort(key=lambda r: (r.priority, r.name))
+    missing = MANDATORY_RULES - {rule.name for rule in rules}
+    if missing:
+        message = f"Mandatory rules missing or invalid in {RULES_DIR}: {', '.join(sorted(missing))}"
+        if strict:
+            raise ValueError(message)
+        logger.error(message)
+    rules.sort(key=rule_order)
     logger.info("Loaded %d rules from %s", len(rules), RULES_DIR)
     return rules
 
@@ -235,13 +252,13 @@ def get_rules(
     """Entry point for persona bundles and per-query enrichment.
 
     The default lenient call is memoized. ``fresh`` or ``strict`` bypasses the
-    cache and reads the files again; persona bundles pass both. Returns an
-    empty list when ``RULES_ENABLED=0`` so the layer can be disabled for
-    diagnostics without removing files.
+    cache and reads the files again; persona bundles pass both. Returns the
+    mandatory rules alone when ``RULES_ENABLED=0``, so the rest of the layer can be
+    disabled for diagnostics without removing files.
 
     ``apply_toggles=True`` also drops the rules switched off in the web UI
     (``src.component_toggles``), after the files were validated, so switching
-    every rule off gives an empty list instead of the strict-load error. Only
+    every rule off leaves the mandatory ones instead of the strict-load error. Only
     persona bundles ask for it; the per-query evaluation path ignores the
     switches and cached user subscriptions on purpose, so evaluation results do
     not depend on local settings. User rules are read fresh from the local library
@@ -251,7 +268,7 @@ def get_rules(
     """
     global _cache
     if not RULES_ENABLED:
-        return []
+        return load_selected_rules(())
     if fresh or strict:
         rules = load_all_rules(strict=strict)
     else:
@@ -263,9 +280,9 @@ def get_rules(
         if config.headless_profile():
             off = off | HEADLESS_OMITTED_RULES
         from src.user_rules import RuleLibrary
-        rules = [rule for rule in rules if rule.name not in off]
+        rules = [rule for rule in rules if rule.name in MANDATORY_RULES or rule.name not in off]
         rules.extend(RuleLibrary().rules())
-        rules.sort(key=lambda rule: (rule.priority, rule.name))
+        rules.sort(key=rule_order)
     return rules
 
 

@@ -601,6 +601,15 @@ def test_user_rule_toggle_uses_displayed_revision_and_reloads_a_conflict():
     assert result["retry"] == {"puts": [first, {**first, "expected_revision": "r2"}], "enabled": True}
 
 
+def test_the_mandatory_rule_has_no_switch_and_loads_with_any_choice():
+    result = run("ui_mandatory_rule")
+    assert result["rule"] == {
+        "disabled": True, "label": "Always on", "writes": [], "notice_hidden": True,
+        "warning": "This rule has no switch: every bundle and every worker package carries it."}
+    assert result["option"] == ["human-decides (always loads)", "human-decides", True]  # not to be chosen or left out
+    assert result["summary"] == "code_reviewer · skills none, rules none chosen"
+
+
 def test_damaged_user_rule_is_visible_but_cannot_be_toggled():
     result = run("ui_user_rule_error")
     assert result["damaged"] == {"disabled": True, "writes": [], "body": "",

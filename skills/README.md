@@ -312,8 +312,8 @@ default). The bundle uses the tier budgets above, even when the intent classifie
 is enabled. Request
 `refresh_persona_context` when a continuing task needs a different skill selection.
 
-Universal rules are a separate layer: every bundle carries all enabled rules (or a
-flow persona's exact list), without semantic retrieval. See the [rules reference](../rules/README.md).
+Universal rules are a separate layer: every bundle carries `human-decides` and all enabled
+rules (or a flow persona's exact list), without semantic retrieval. See the [rules reference](../rules/README.md).
 
 ## Creating a New Skill
 

@@ -28,6 +28,9 @@ and uncertainty, while excluding `answer-timestamp`, `language-match` and
 `thread-status`.
 It excludes universal `agent-cooperation` with the reason `worker_equivalent`
 because the mandatory worker rule supplies its equivalent within the assignment.
+The universal [`human-decides`](../README.md#priority-zero-human-decides) is in every package,
+whatever the switches and `RULES_ENABLED` say. A worker that meets such a decision does not ask
+the user: it returns `input_required` with the decision, and the parent asks.
 Turning conversation rules off does not remove `worker-cooperation`; if mandatory
 instructions exceed the character budget, preparation returns an error instead
 of dropping or cropping them.

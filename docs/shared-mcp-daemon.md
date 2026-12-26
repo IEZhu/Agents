@@ -1114,8 +1114,11 @@ The switches are one installation-wide state in `flows/.user/components.json`
 damaged file means everything is on). A switched-off component is left out of
 persona bundles: its block, `*_loaded` list, footer entry and therefore
 `bundle_revision`. Switching off a rule, a core skill or a preferred implant is
-never an error; with every rule off the `rules_block` is empty and the footer
-shows `—`, as with `RULES_ENABLED=0`. The `load_implants` tool also leaves out
+never an error, except for the rule
+[`human-decides`](../rules/README.md#priority-zero-human-decides), which has no switch: its
+page says **Always on**, a request to switch it off is refused with `component_mandatory`
+(403), and its name in the file is ignored. With every other rule off, the `rules_block`
+and the footer hold it alone, as with `RULES_ENABLED=0`. The `load_implants` tool also leaves out
 switched-off implants. The per-query path (`_load_and_enrich` and the enrichment, which only the
 evaluation harnesses use) ignores the switches on purpose, so evaluation results do not depend on local
 settings. A change applies to the next bundle the server builds (a new

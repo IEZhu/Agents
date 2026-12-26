@@ -5,7 +5,9 @@ overrides the directory, as for personal flows)::
 
     {"disabled": {"rules": ["no-fabrication"], "skills": [], "implants": []}}
 
-Only disabled IDs are stored, so everything is enabled by default.
+Only disabled IDs are stored, so everything is enabled by default. The rules in
+``config.MANDATORY_RULES`` have no switch: ``set_enabled`` refuses to turn one off, and
+one that the file names anyway (edited by hand, synced from another machine) stays on.
 A file that is not valid as a whole is ignored as a whole. Rules use their
 ``name``; skills and implants use the file name without ``.mdc``. The file is read
 fresh on every call, so a change made in the web UI reaches the next bundle that any
@@ -22,7 +24,7 @@ import re
 from pathlib import Path
 
 from src import user_library
-from src.engine.config import FLOWS_DIR
+from src.engine.config import FLOWS_DIR, MANDATORY_RULES
 from src.file_lock import file_lock
 
 KINDS = ("rules", "skills", "implants")
@@ -30,7 +32,12 @@ _ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class ToggleError(ValueError):
-    """The request names an unknown kind or an invalid component ID."""
+    """The request names an unknown kind, an invalid component ID or a rule without a switch."""
+
+
+def is_mandatory(kind: str, component_id: str) -> bool:
+    """Whether the component has no switch: nothing turns it off."""
+    return kind == "rules" and component_id in MANDATORY_RULES
 
 
 def _path() -> Path:
@@ -55,7 +62,7 @@ def _read() -> dict[str, set[str]]:
             if not isinstance(values, list) or not all(
                     isinstance(v, str) and _ID.fullmatch(v) for v in values):
                 raise ValueError(f"{kind} must be a list of component IDs")
-            result[kind] = set(values)
+            result[kind] = {value for value in values if not is_mandatory(kind, value)}
         return result
     except (OSError, ValueError, KeyError, TypeError):
         return {kind: set() for kind in KINDS}
@@ -73,11 +80,16 @@ def is_enabled(kind: str, component_id: str) -> bool:
 
 
 def set_enabled(kind: str, component_id: str, enabled: bool) -> None:
-    """Switch one component on or off. Raises ``ToggleError`` for a bad kind or ID."""
+    """Switch one component on or off.
+
+    Raises ``ToggleError`` for a bad kind or ID, and for turning a mandatory rule off.
+    """
     if kind not in KINDS:
         raise ToggleError(f"unknown component kind: {kind!r}")
     if not isinstance(component_id, str) or not _ID.fullmatch(component_id):
         raise ToggleError(f"invalid component ID: {component_id!r}")
+    if not enabled and is_mandatory(kind, component_id):
+        raise ToggleError(f"component_mandatory: the rule {component_id} cannot be switched off")
     path = _path()
     root = path.parent
     root.mkdir(parents=True, exist_ok=True, mode=0o700)

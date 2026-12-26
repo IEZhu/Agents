@@ -104,7 +104,7 @@ async def build(agent="engineer"):
 async def test_disabling_a_component_changes_the_bundle_and_enabling_restores_it(bundle_tree):
     base = await build()
     assert base.skills_loaded == ["skill-core"] and base.implants_loaded == ["Focus"]
-    assert base.rules_loaded == ["truth"]
+    assert base.rules_loaded == ["human-decides", "truth"]
     cases = (("rules", "truth", "rules_loaded", "rules_block", "truth"),
              ("skills", "skill-core", "skills_loaded", "skills_block", "skill-core"),
              ("implants", "implant-focus", "implants_loaded", "implants_block", "Focus"))
@@ -126,7 +126,7 @@ async def test_disabling_everything_never_fails_an_activation(bundle_tree):
         for component_id in ids:
             component_toggles.set_enabled(kind, component_id, False)
     bundle = await build()
-    assert bundle.rules_block == "" and bundle.rules_loaded == []
+    assert bundle.rules_loaded == ["human-decides"]  # it has no switch
     assert bundle.skills_loaded == [] and bundle.implants_loaded == []
     assert (tree / "rules/rule-truth.mdc").exists()  # files are never touched
 
@@ -147,9 +147,9 @@ async def test_disabled_semantic_hit_is_skipped_not_an_error(bundle_tree):
 def test_per_query_rules_path_ignores_toggles(bundle_tree):
     component_toggles.set_enabled("rules", "truth", False)
     rules.invalidate_cache()
-    assert [r.name for r in rules.get_rules()] == ["truth"]
-    assert rules.get_rules(fresh=True, strict=True, apply_toggles=True) == []
-    assert rules.get_rules(apply_toggles=True) == []  # the cached path filters too
+    assert [r.name for r in rules.get_rules()] == ["human-decides", "truth"]
+    assert [r.name for r in rules.get_rules(fresh=True, strict=True, apply_toggles=True)] == ["human-decides"]
+    assert [r.name for r in rules.get_rules(apply_toggles=True)] == ["human-decides"]  # the cached path filters too
     rules.invalidate_cache()
 
 
@@ -184,7 +184,8 @@ def test_catalog_lists_every_component_file(bundle_tree, monkeypatch):
     assert skills["skill-extra"]["enabled"] is False and skills["skill-core"]["enabled"] is True
     implant = component_catalog.list_components("implants")[0]
     assert implant["short_name"] == "Focus" and implant["body"] == "Focus body"
-    assert component_catalog.list_components("rules")[0]["id"] == "truth"
+    assert [(item["id"], item["mandatory"]) for item in component_catalog.list_components("rules")] == [
+        ("human-decides", True), ("truth", False)]
 
 
 def test_agent_content_is_normalized_and_both_modes_list_the_same_agents(tmp_path, monkeypatch):
@@ -294,6 +295,21 @@ async def test_component_endpoints_need_session_origin_and_header(editor):
     assert component_toggles.disabled("skills") == {"skill-a"}
     listing = (await http.get("/ui/api/components", params={"kind": "skills"})).json()
     assert listing["items"][0]["id"] == "skill-a" and listing["items"][0]["enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_the_mandatory_rule_has_no_switch_in_the_editor(editor, tmp_path, toggle_dir):
+    http, _ = editor
+    write_mdc(tmp_path / "rules/rule-human-decides.mdc", {"name": "human-decides", "priority": 0}, "A human decides")
+    await login(http)
+    body = {"kind": "rules", "id": "human-decides", "enabled": False}
+    refused = await http.put("/ui/api/component", json=body, headers=UI)
+    assert refused.status_code == 403 and refused.json()["error"].startswith("component_mandatory:")
+    assert not (toggle_dir / "components.json").exists()
+    listing = (await http.get("/ui/api/components", params={"kind": "rules"})).json()["items"]
+    assert [(item["id"], item["enabled"], item["mandatory"]) for item in listing] == [
+        ("human-decides", True, True), ("truth", True, False)]
+    assert (await http.put("/ui/api/component", json={**body, "id": "truth"}, headers=UI)).status_code == 200
 
 
 @pytest.mark.asyncio

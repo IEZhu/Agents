@@ -12,7 +12,7 @@ import yaml
 from src import component_toggles
 from src.engine import clock, model_tiers
 from src.engine.persona_bundle import _declared_ids, _fresh_component, read_agent
-from src.engine.rules import get_rules
+from src.engine.rules import get_rules, rule_order
 from src.engine.subagent_text import render_assignment, render_result_format
 from src.engine.subagent_validation import (ContractError, bounded_object, canonical_json,
                                            contract_fingerprint, diagnostics, fingerprint)
@@ -92,10 +92,11 @@ def _rules(*, artifact_manifest: bool = False) -> tuple[list[tuple[str, str]], l
     from src.engine import rules as rules_module
 
     user_rules = RuleLibrary().rules() if rules_module.RULES_ENABLED else []
-    common_rules = sorted([*get_rules(fresh=True, strict=True), *user_rules],
-                          key=lambda rule: (rule.priority, rule.name))
+    common_rules = sorted([*get_rules(fresh=True, strict=True), *user_rules], key=rule_order)
     for rule in common_rules:
-        reason = ("worker_equivalent" if rule.name in WORKER_EQUIVALENT_RULE_IDS
+        # Priority zero first: no exclusion below may take a mandatory rule out of a package.
+        reason = ("mandatory_common_rule" if component_toggles.is_mandatory("rules", rule.name)
+                  else "worker_equivalent" if rule.name in WORKER_EQUIVALENT_RULE_IDS
                   else "presentation_rule" if rule.name in PRESENTATION_RULE_IDS
                   else "disabled" if rule.name in off else "mandatory_common_rule")
         enabled = reason == "mandatory_common_rule"

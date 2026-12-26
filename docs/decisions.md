@@ -294,6 +294,42 @@ same way. A process of the same OS user can still write the signer file or enrol
 first passkey before the user does, so the fingerprint the tab shows is what the user
 compares with their own passkey's.
 
+## A decision about a person
+
+The rule [`human-decides`](../rules/README.md#priority-zero-human-decides) leaves a decision
+on which a person's life, health or reputation depends to a human, and the queue is where
+such a decision is recorded. The agent prepares it and asks with `ask`: the `question` names
+the exact action, whom it concerns and the text to be sent or the change to be made, the
+`options` and the `context` hold the facts, the risks and what is not known, and
+`recommendation` holds the agent's opinion. The user answers in the Decisions tab and signs
+with the passkey. The signed statement names the hash of the question as the card showed it,
+so an action with another text or another addressee needs a decision of its own.
+The log is append-only and keeps every text, so the question says no more about the person
+than the decision needs.
+
+The human has taken and signed the decision when `decision_view` shows all of this:
+
+- `status` is `answered`, and `integrity.ok` is true;
+- the answer's `by` is `ui` and its `signer_enrolled` is true;
+- the question names exactly the action that is about to be taken.
+
+An answer recorded from the chat keeps the user's words and is never signed, so the action
+goes on waiting. It also waits after an unsigned answer in the tab, an earlier decision or a
+general permission.
+
+Where no passkey can sign, because there is no web UI, no enrolled passkey or no fingerprint
+reader, a button takes its place: the agent asks with the client's own question that has
+buttons, such as `AskUserQuestion` in Claude Code, and names the exact action in it. The client
+shows the question and returns the answer, so the model cannot press the button, while a typed
+yes could answer anything. The button counts for this one action and on this machine only: where
+a passkey is enrolled, the passkey signs. A client with neither leaves the act to the user, and
+the agent hands over what it prepared.
+
+No code holds the action back today. The rule is an instruction to the model and not a lock:
+the queue shows whether a signed decision exists, and it is the model that has to look. Code
+that refuses the action without one would be a separate change, and it would read the
+conditions above.
+
 ## Outcomes and reviews
 
 An outcome records what an answered decision led to: a verdict, a note and links. Agents

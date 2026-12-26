@@ -230,7 +230,9 @@ the agent's declared skills and implants, minus components switched off in the
 web UI). A list is exact: nothing is retrieved or added, the agent's skill policy
 does not restrict it, an empty list loads nothing, and components switched off
 in the web UI still load when a flow names them, except
-[URL-subscribed user rules](../docs/user-rules.md), which must be enabled.
+[URL-subscribed user rules](../docs/user-rules.md), which must be enabled. One rule is
+always added, to an empty list as well:
+[`human-decides`](../rules/README.md#priority-zero-human-decides).
 Rules are named as in the footer (`no-fabrication`, `user:team-conventions`),
 skills and implants by file ID (`skill-web-search`, `implant-iteration-budget`);
 unknown IDs are rejected on save. `user:` IDs are valid only in the rules list.
@@ -257,7 +259,9 @@ Markdown rule (`---`); a block that mentions `persona:` but is not valid YAML is
 The persona is role guidance under the flow, not a replacement for it: the
 flow's steps, permissions and required outputs (comments, reports, reply style)
 take precedence over the persona's own workflow rules, clarifying questions and
-`## Output Format`. The persona contributes domain expertise and judgment.
+`## Output Format`. The persona contributes domain expertise and judgment. The rule
+`human-decides` stands above the flow as well: no step of a flow takes a decision about a
+person's life, health or reputation.
 
 `run_flow` then also returns `persona_activation`, a protocol 2 response for that
 persona built from the flow's title and `request`. Pass `current_persona` to
@@ -302,8 +306,9 @@ this order and each without its frontmatter:
 2. each `skills/<id>.mdc` from `persona.skills`, else the agent's `core_skills`;
 3. each `implants/<id>.mdc` from `persona.implants`, else the agent's
    `preferred_implants`;
-4. each rule from `persona.rules` (`rules/rule-<name>.mdc`), else every
-   `rules/rule-*.mdc`, in the rules' `priority` order.
+4. `rules/rule-human-decides.mdc`, whatever the flow lists; then each rule from
+   `persona.rules` (`rules/rule-<name>.mdc`), else every `rules/rule-*.mdc`, in the
+   rules' `priority` order.
 
 Follow them as role guidance under the flow, the user's request and the target
 repository's instructions (see the precedence above). Keep the framing the MCP

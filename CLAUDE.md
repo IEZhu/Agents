@@ -356,7 +356,10 @@ none and states its state in prose.
   implants. General rules are versioned bundle content, governed by
   `src/engine/rules.py`; the configuration can disable them with `RULES_ENABLED=0`,
   and the web UI switches single rules, skills and implants off for the
-  installation (`src/component_toggles.py`).
+  installation (`src/component_toggles.py`). The priority-zero rule `human-decides`
+  (`MANDATORY_RULES` in `src/engine/config.py`) stays in every bundle and worker
+  package whatever those say; its text is the owner's
+  ([rules/README.md](rules/README.md#priority-zero-human-decides)).
 - The separator rule of the plain-text worker result has one source too:
   `SEPARATORS` in `src/engine/subagent_text.py`, from which `separator_rule`
   composes the sentences that both the rendered package and the block between the

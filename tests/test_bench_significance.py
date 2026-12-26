@@ -85,6 +85,13 @@ class TestRulesState:
         runs = [_run("q1", "mcp", rules_loaded=[]), _run("q2", "tie", rules_loaded=[])]
         assert _rules_state(runs) == "OFF"
 
+    def test_off_when_only_the_mandatory_rule_loaded(self):
+        # What RULES_ENABLED=0 leaves is not the layer: the arm without rules must not read as ON.
+        runs = [_run("q1", "mcp", rules_loaded=["human-decides"]), _run("q2", "tie", rules_loaded=["human-decides"])]
+        assert _rules_state(runs) == "OFF"
+        runs.append(_run("q3", "mcp", rules_loaded=["human-decides", "no-fabrication"]))
+        assert _rules_state(runs) == "ON"
+
     def test_unknown_when_field_absent(self):
         runs = [_run("q1", "mcp"), _run("q2", "tie")]
         assert _rules_state(runs) == "unknown"

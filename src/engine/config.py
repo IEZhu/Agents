@@ -578,8 +578,15 @@ SESSION_CACHE_TTL_SECONDS = 600
 AGENTS_DEBUG = os.getenv("AGENTS_DEBUG", "").lower() in ("1", "true")
 
 # Rules layer — universal directives loaded into every enriched prompt.
-# Disable with RULES_ENABLED=0 to compare behavior with/without the layer.
+# Disable with RULES_ENABLED=0 to compare behavior with/without the layer; the
+# mandatory rules below stay in that run too.
 RULES_ENABLED = os.getenv("RULES_ENABLED", "1").lower() in ("1", "true")
+
+# Priority zero: the rules nothing leaves out of a bundle or a worker package:
+# neither RULES_ENABLED=0 nor a switch, the headless profile or a flow's exact list.
+# Not a setting, on purpose: no environment variable changes it. It stands here
+# because both src/component_toggles.py and src/engine/rules.py need it.
+MANDATORY_RULES = frozenset({"human-decides"})
 
 # --- Client profile (#734) ---------------------------------------------------
 # "interactive" (default) keeps today's behaviour. "headless" is for one-shot runs
