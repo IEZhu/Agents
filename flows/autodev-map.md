@@ -460,17 +460,19 @@ that head. Then [close](#close-the-map).
 ## Writes to GitHub
 
 The coordinator makes every write itself, only those its prompt allows, and posts
-only texts that a worker or `post_body.py` wrote into a file. It never merges,
-closes an issue, deletes a branch, pushes to a branch other than the task's own, or
-sets or removes the owner's labels (`autodev:ready`, `autodev:next`,
-`autodev:skip`). Before each write:
+only texts that a worker or `post_body.py` wrote into a file, and the fixed ones
+named below. It never merges, closes an issue, deletes a branch, pushes to a branch
+other than the task's own, or sets or removes the owner's labels (`autodev:ready`,
+`autodev:next`, `autodev:skip`). Before each write:
 
 1. `lease.py check <task>`.
 2. For a text, `post_check.py`. The texts of a round are checked before its push. A
    text that fails goes back to its worker as a failed attempt (T11); the
    coordinator does not edit it. One that no worker wrote is BLOCKED, with the
-   outcome as its only reason. A bot request is the exact text of
-   [pr-review](pr-review.md#autodev-mode), item 5, and needs no check.
+   outcome as its only reason. A fixed text needs no check: a bot request
+   ([pr-review](pr-review.md#autodev-mode), item 5), the comment of a
+   [tripwire](#stop-a-task) and that of a
+   [stale claim](autodev-gate.md#in-a-cloud-run).
 3. For a push, the [push gate](#push-gate).
 4. For a push to an open pull request, for opening one into a base that a bot
    reviews automatically, and for every explicit review request or re-request,
@@ -608,13 +610,13 @@ which writes only under `conflicts/`, and go to the journal.
 refusal of `marker.py end`, a hash that differs from the printed one, or a call of
 the coordinator that the guard hook refuses because the marker file is missing:
 
-1. Launch no worker for the task and make no other write to GitHub than step 2.
-2. Label the task's issue or pull request `autodev:blocked`, and every other one
-   the comparison names, each with a marked comment: the neutral blocker
-   `an integrity check stopped the run`, and the request that the owner review
-   that head before merging it.
-3. Give the evidence in the journal as references, counts and hashes, never as
-   text, and run no tool there that uses the installation's interpreter.
+1. Launch no worker for the task and make no other write to GitHub than step 2. Of
+   the kit's tools run only `lease.py`, `persist.py` and `cgit`, which do not use
+   the installation's interpreter: it may be what changed.
+2. Label the task's issue or pull request `autodev:blocked`, and every other one the
+   comparison names, each with a comment of two lines, `<!-- autodev -->` and
+   `An integrity check stopped the run. Please review the branch before merging it.`
+3. Give the evidence in the journal as references, counts and hashes, never as text.
 4. `persist.py <task> --conflict "blocked: tripwire"` keeps your copy of the map
    under `conflicts/`, never over the branch's copy, moves that one under `closed/`
    with the outcome, and releases the lease.

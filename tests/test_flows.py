@@ -971,13 +971,14 @@ AUTODEV_MAP_RULES = {
         "- a finding in one is not dealt with: B1 again, in the same round;",
     ],
     "Writes to GitHub": [
-        "posts only texts that a worker or `post_body.py` wrote into a file. It never merges, closes an issue, "
-        "deletes a branch, pushes to a branch other than the task's own, or sets or removes the owner's labels "
-        "(`autodev:ready`, `autodev:next`, `autodev:skip`).",
+        "posts only texts that a worker or `post_body.py` wrote into a file, and the fixed ones named below. It "
+        "never merges, closes an issue, deletes a branch, pushes to a branch other than the task's own, or sets or "
+        "removes the owner's labels (`autodev:ready`, `autodev:next`, `autodev:skip`).",
         "Before each write: 1. `lease.py check <task>`.",
         "A text that fails goes back to its worker as a failed attempt (T11); the coordinator does not edit it.",
-        "One that no worker wrote is BLOCKED, with the outcome as its only reason. A bot request is the exact text "
-        "of [pr-review](pr-review.md#autodev-mode), item 5, and needs no check.",
+        "One that no worker wrote is BLOCKED, with the outcome as its only reason. A fixed text needs no check: a "
+        "bot request ([pr-review](pr-review.md#autodev-mode), item 5), the comment of a [tripwire](#stop-a-task) and "
+        "that of a [stale claim](autodev-gate.md#in-a-cloud-run).",
         "For a push, the [push gate](#push-gate).",
         "its `head` is the head GitHub holds, and its `findings` are all that are [dealt "
         "with](#bot-rounds-ci-and-completion), or with `blocked` every trusted finding on the pull request, so that "
@@ -1014,15 +1015,18 @@ AUTODEV_MAP_RULES = {
         "post a state comment with `review_status: blocked`, the neutral reason and a null `next_attempt`.",
         "persist and post the state comment with `review_status: waiting_bots` and, as `next_attempt`, the time the "
         "usage gate opens again.",
-        "Launch no worker for the task and make no other write to GitHub than step 2.",
-        "Give the evidence in the journal as references, counts and hashes, never as text, and run no tool there "
-        "that uses the installation's interpreter.",
+        "Launch no worker for the task and make no other write to GitHub than step 2. Of the kit's tools run only "
+        "`lease.py`, `persist.py` and `cgit`, which do not use the installation's interpreter: it may be what "
+        "changed.",
+        "Give the evidence in the journal as references, counts and hashes, never as text.",
         "post one marked comment on the issue with neutral blockers and the task's ID, under which the history "
         "branch keeps its commits for the owner,",
         "remove `autodev:in-progress`, and close the map as `abandoned: usage gate`.",
         "Write nothing more to GitHub for the task, keep your copy of the map with `persist.py <task> --conflict`, "
         "which writes only under `conflicts/`, and go to the journal.",
         "The label keeps the gate from resuming the pull request until the owner removes it.",
+        "each with a comment of two lines, `<!-- autodev -->` and `An integrity check stopped the run. Please review "
+        "the branch before merging it.`",
     ],
     "Close the map": [
         "The closing log gets the record that `node_facts.py` prints and, as its text, the coordinator's own final "
