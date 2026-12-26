@@ -341,7 +341,7 @@ def test_a_shard_that_crashes_fails_the_run_and_shows_where_it_was(tmp_path, cap
 
 
 @pytest.mark.parametrize("leave, ended", [("os._exit(0)", "exit 0 before its end"), ("os._exit(5)", "exit 5 before its end"),
-                                          ("pytest.exit('enough', returncode=0)", "passed")])
+                                          ("pytest.exit('enough', returncode=0)", "exit 0 before every test ran to its end")])
 def test_a_shard_that_leaves_early_with_a_good_status_fails_the_run(tmp_path, capsys, leave, ended):
     # os._exit ends the process without a word from pytest, so a failure before it is in no summary of
     # pytest's; pytest.exit ends the session, and the tests after it never run.
@@ -376,7 +376,151 @@ def test_b():
     pytest.exit('enough', returncode=0)
 """)
     assert run_shards.run(1, arguments) == 1
-    assert "shard 0/1: failed, 2 of 2 tests, 1 failed" in summary(capsys.readouterr().out)
+    assert "shard 0/1: exit 0 before every test ran to its end, 2 of 2 tests, 1 failed" in summary(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("status", [0, 5])
+def test_a_last_test_that_ends_the_session_with_a_good_status_fails_the_run(tmp_path, capsys, status):
+    # It has begun, and pytest reports neither a failure nor its end.
+    arguments = sample(tmp_path, f"""
+def {in_shard(0, prefix="test_a")}():
+    pass
+
+def {in_shard(0, prefix="test_b")}():
+    pytest.exit('enough', returncode={status})
+
+def {in_shard(1)}():
+    pass
+""")
+    assert run_shards.run(2, arguments) == 1
+    end = summary(capsys.readouterr().out)
+    assert f"shard 0/2: exit {status} before every test ran to its end, 2 of 2 tests" in end and "shard 1/2: passed" in end
+
+
+def busy(directory, count=2):
+    """A sample whose test in each shard leaves a process behind and hangs, and the files that they grow."""
+    return sample(directory, "\n".join(f"""
+def {in_shard(index)}():
+    orphan("alive-{index}")
+    time.sleep({4 * WAIT})
+""" for index in range(count))), [directory / f"alive-{index}" for index in range(count)]
+
+
+def test_a_shard_whose_end_the_system_does_not_tell_is_stopped_all_the_same(tmp_path, monkeypatch, capsys):
+    arguments, alive = busy(tmp_path)
+
+    def refuse(shard):
+        if not all(file.exists() for file in alive):
+            return False
+        raise OSError("too many open files")
+    monkeypatch.setattr(run_shards.Shard, "ended", refuse)
+    with pytest.raises(OSError, match="too many open files"):
+        run_shards.run(2, arguments, now=lambda: 125.0 if all(file.exists() for file in alive) else 0.0)
+    assert capsys.readouterr().out.count(": stopped with its launcher, 1 of 1 tests, 2m 05s") == 2
+    assert still_growing(*alive) == []
+
+
+def test_an_error_after_the_stop_stops_no_shard_twice_and_shows_the_other_logs(tmp_path, monkeypatch, capsys):
+    arguments, alive = busy(tmp_path)
+    stopped, shown, stop, show = [], [], run_shards.Shard.stop, run_shards.show_log
+
+    def count_stops(shard, why):
+        stopped.append(shard.index)
+        stop(shard, why)
+
+    def fail_once(shard):
+        shown.append(shard.index)
+        if len(shown) == 1:
+            raise MemoryError
+        show(shard)
+    monkeypatch.setattr(run_shards.Shard, "stop", count_stops)
+    monkeypatch.setattr(run_shards, "show_log", fail_once)
+    with pytest.raises(MemoryError):
+        run_shards.run(2, arguments, minutes=1, now=lambda: 60.0 if all(file.exists() for file in alive) else 0.0)
+    assert sorted(stopped) == shown == [0, 1]
+    assert "shard 1/2: stopped at the limit of 1 minutes" in capsys.readouterr().out and still_growing(*alive) == []
+
+
+def test_a_log_that_cannot_be_read_hides_no_other(tmp_path, monkeypatch, capsys):
+    arguments = sample(tmp_path, "\n".join(f"def {in_shard(index)}():\n    pass\n" for index in range(2)))
+    stop = run_shards.Shard.stop
+
+    def lose_the_first(shard, why):
+        stop(shard, why)
+        if shard.index == 0:
+            shard.log.unlink()
+    monkeypatch.setattr(run_shards.Shard, "stop", lose_the_first)
+    assert run_shards.run(2, arguments) == 0
+    output = capsys.readouterr().out
+    assert output.count("its log could not be shown: ") == 1 and output.count("1 passed") == 1
+
+
+def test_without_a_thread_the_shards_stop_one_after_the_other(tmp_path, monkeypatch, capsys):
+    class NoThread:
+        def __init__(self, **_):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(run_shards, "threading", type("Threading", (), {"Thread": NoThread}))
+    arguments = sample(tmp_path, "\n".join(f"def {in_shard(index)}():\n    orphan('left-{index}')\n" for index in range(2)))
+    assert run_shards.run(2, arguments) == 0
+    assert summary(capsys.readouterr().out).count(": passed, 1 of 1 tests") == 2
+    assert still_growing(tmp_path / "left-0", tmp_path / "left-1") == []
+
+
+def test_a_signal_while_the_shards_start_starts_no_further_one(tmp_path, monkeypatch, capsys):
+    start = run_shards.Shard.start
+
+    def interrupted(shard, arguments):
+        signal.raise_signal(signal.SIGINT)
+        return start(shard, arguments)
+    monkeypatch.setattr(run_shards.Shard, "start", interrupted)
+    assert run_shards.run(2, busy(tmp_path)[0]) == 128 + signal.SIGINT
+    end = summary(capsys.readouterr().out)
+    assert "shard 0/2: stopped by SIGINT" in end and "shard 1/2: never started, no test collected" in end
+
+
+def test_a_signal_while_one_shard_is_swept_delays_the_others_no_further(tmp_path, monkeypatch, capsys):
+    arguments = sample(tmp_path, f"""
+def {in_shard(0)}():
+    wait_for(HERE / "hangs")
+
+def {in_shard(1)}():
+    (HERE / "hangs").touch()
+    time.sleep({4 * WAIT})
+""")
+    stop, seen = run_shards.Shard.stop, []
+
+    def interrupted(shard, why):
+        stop(shard, why)
+        if shard.index == 0:
+            signal.raise_signal(signal.SIGINT)
+            seen.append("signal")
+
+    def delay(*_):
+        seen.append("delay")
+        return ""
+    monkeypatch.setattr(run_shards, "PROGRESS_SECONDS", 0)
+    monkeypatch.setattr(run_shards, "progress", delay)
+    monkeypatch.setattr(run_shards.Shard, "stop", interrupted)
+    assert run_shards.run(2, arguments) == 128 + signal.SIGINT
+    assert seen[-1] == "signal" and "delay" in seen
+    end = summary(capsys.readouterr().out)
+    assert "shard 0/2: passed" in end and "shard 1/2: stopped by SIGINT" in end
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the job object is Windows' own")
+def test_a_job_that_cannot_be_asked_is_closed_all_the_same(tmp_path, monkeypatch, capsys):
+    from src.windows_job import Job
+
+    def refuse(job):
+        raise OSError("access is denied")
+    monkeypatch.setattr(Job, "active", refuse)
+    arguments = sample(tmp_path, "def test_leaves_a_process():\n    orphan('left')\n")
+    assert run_shards.run(1, arguments) == 1
+    assert "could not be ended: access is denied" in summary(capsys.readouterr().out)
+    assert still_growing(tmp_path / "left") == []
 
 
 def test_what_a_test_leaves_behind_ends_with_its_shard(tmp_path):

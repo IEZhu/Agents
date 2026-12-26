@@ -125,11 +125,13 @@ def test_a_failed_check_never_hides_the_ones_after_it():
         def minutes(value):
             return int(entry[name.group(1)] if (name := re.fullmatch(r"\$\{\{ matrix\.(\w+) \}\}", value)) else value)
         spent = 0
-        for step in filter(_runs_a_check, job["steps"]):
+        for step in job["steps"]:
+            if not _runs_a_check(step) and "timeout-minutes" not in step:
+                continue  # setup without a limit, which the half hour below is for
             limit = minutes(step["timeout-minutes"])
             if "tests/run_shards.py" in step["run"]:  # a launcher that hangs itself ends too, but never first
                 assert limit - minutes(step["env"]["AGENTS_TEST_SHARD_MINUTES"]) >= 10, step["name"]
-            else:
+            elif _runs_a_check(step):
                 assert limit <= 15, step["name"]
             only, excluded = (re.search(rf"runner\.os {sign} '(\w+)'", step.get("if", "")) for sign in ("==", "!="))
             if not (only and only.group(1) != names[system]) and not (excluded and excluded.group(1) == names[system]):
@@ -207,7 +209,7 @@ def test_no_check_beside_the_suite_is_lost(system, needed):
         if re.search(rf"runner\.os == '(?!{system}')", condition) or f"runner.os != '{system}'" in condition:
             continue
         for tool in ("python-version", "node-version"):
-            if tool in step.get("with", {}) and "id" not in step:  # the interpreter with an id is only a path
+            if tool in step.get("with", {}):
                 versions[tool] = f"{tool}: {step['with'][tool]}"
         text = " ".join([*versions.values(), step.get("run", ""), *step.get("env", {})])
         if all(part in text for part in needed):

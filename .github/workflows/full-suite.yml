@@ -44,9 +44,9 @@ jobs:
         include:
           # The launcher stops at suite_minutes and shows what still ran. GitHub's own limit of the
           # step, 10 minutes later, is for a launcher that hangs itself.
-          - {os: ubuntu-latest, processes: 4, suite_minutes: 30, step_minutes: 40, job_minutes: 150}
+          - {os: ubuntu-latest, processes: 4, suite_minutes: 30, step_minutes: 40, job_minutes: 170}
           - {os: macos-latest, processes: 5, suite_minutes: 90, step_minutes: 100, job_minutes: 190}
-          - {os: windows-latest, processes: 4, suite_minutes: 110, step_minutes: 120, job_minutes: 290, known_failures: tests/windows_known_failures.txt}
+          - {os: windows-latest, processes: 4, suite_minutes: 110, step_minutes: 120, job_minutes: 310, known_failures: tests/windows_known_failures.txt}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.job_minutes }}
     env:

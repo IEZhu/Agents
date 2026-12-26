@@ -106,7 +106,8 @@ as parallel pytest processes on the job's machine, one for each shard of the opt
 pytest runs stay unchanged. The launcher prints the shards' progress every minute,
 each shard's log in a group of its own and a closing summary that names every
 failed test. A shard counts as passed only when its pytest came to its own end with
-every selected test run, so a test that ends the process with status 0 fails the run.
+every selected test run to its end, so a test that ends the process or the session with
+status 0 fails the run.
 At its time limit, or when it is stopped, the launcher ends what still runs, all
 shards at once, names the test each one was in and shows the end of its log. However
 a shard ends, the processes that its tests left behind end with it: Windows holds them
@@ -152,7 +153,7 @@ that starts git or another interpreter already uses a second CPU. One test,
 skill and implant library, 7 minutes on Linux and 21 to 35 on macOS under this load,
 so its shard ends last: on macOS the other four were done after 28 to 32 minutes.
 A loaded machine also slows single commands down, which is why `conftest.py` gives
-library sync's git commands two minutes instead of ten seconds.
+library sync's git commands two minutes instead of ten seconds on Windows.
 
 Each system collects the whole directory less its exclusions. The local autodev
 runner, `src/schedules`, supports macOS alone (#210 brings the others), so

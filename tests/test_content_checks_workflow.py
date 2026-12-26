@@ -198,8 +198,8 @@ PYTHON_VALUE_OPTIONS = frozenset({"-W", "-X", "-c", "-m"})
 # running it is a pytest run with those arguments.
 SHARD_LAUNCHER = "tests/run_shards.py"
 # Interpreter options, alone or behind others in one word, that run no script: `-c`
-# takes its program from the command line, and the others print and exit.
-RUNS_NO_SCRIPT = re.compile(r"^(?:-[bBdEiIOPqRsSuvx]*[chV?].*|--version|--help.*)$")
+# takes its program from the command line, `-` from its input, and the others print and exit.
+RUNS_NO_SCRIPT = re.compile(r"^(?:-[bBdEiIOPqRsSuvx]*[chV?].*|-|--version|--help.*)$")
 # pytest options that take the next token, so their value is not a path pytest
 # will collect. An option missing here keeps its value in the path list, which
 # can only make this guard readier to believe a file runs, and only if that
@@ -2235,6 +2235,7 @@ def test_the_matcher_accepts_a_real_pytest_invocation(command):
     "python -B tests/other.py tests/test_skill_freshness.py",
     # An interpreter that runs a program from the command line, or prints and exits, runs no script.
     "python -c pass tests/run_shards.py tests/test_skill_freshness.py",
+    "python - tests/run_shards.py tests/test_skill_freshness.py",
     "python -Bcpass tests/run_shards.py tests/test_skill_freshness.py",
     "python -V tests/run_shards.py tests/test_skill_freshness.py",
     "python --version tests/run_shards.py tests/test_skill_freshness.py",

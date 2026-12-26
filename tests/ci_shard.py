@@ -39,8 +39,9 @@ def shard_for(nodeid: str, count: int) -> int:
 
 class ShardReport:
     """Appends one JSON array a line: ``["selected", 12]``, ``["running", nodeid, time]``,
-    ``["failed", nodeid, traceback]``, which pytest itself prints only at its end, and
-    ``["finished", status]`` there, which a process that a test ended with ``os._exit`` never writes."""
+    ``["failed", nodeid, traceback]``, which pytest itself prints only at its end, ``["done", nodeid]``
+    after a test's teardown, which a test that calls ``pytest.exit`` never reaches, and
+    ``["finished", status]`` at the end, which a process that a test ended with ``os._exit`` never writes."""
 
     def __init__(self, path: str):
         self.path = path
@@ -54,6 +55,9 @@ class ShardReport:
 
     def pytest_runtest_logstart(self, nodeid):
         self.write("running", nodeid, time.time())
+
+    def pytest_runtest_logfinish(self, nodeid):
+        self.write("done", nodeid)
 
     def pytest_runtest_logreport(self, report):
         if report.failed:  # an expected failure is reported as skipped

@@ -6,8 +6,8 @@ what one process would. The Full suite workflow starts the suite this way on eac
 
 While the shards run it prints their progress. Each shard's log follows in a group of its own when
 the shard ends, and a closing summary names every failed test. The exit status is 0 only when every
-shard's pytest came to its own end with every selected test run and nothing failed; a shard that a
-test ended with ``os._exit(0)`` did not.
+shard's pytest came to its own end with every selected test run to its end and nothing failed; a shard
+that a test ended with ``os._exit(0)`` or ``pytest.exit(returncode=0)`` did not.
 
 ``AGENTS_TEST_SHARD_MINUTES`` limits the whole run: what still runs then is stopped, and the summary
 names the test it was in and shows its last lines. SIGINT and SIGTERM stop the shards the same way.
@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -118,12 +119,19 @@ class Shard:
         """End the process, for the reason given unless it ended by itself, and everything it started, in
         other sessions and process groups too."""
         try:
-            if not self.ended():
-                self.problem = why
+            ended = self.ended()
+        except OSError:  # the system does not say; then it is stopped as one that still runs
+            ended = False
+        if not ended:
+            self.problem = why
+        try:
             if os.name == "nt":
-                emptied = self.job.terminate(STOP_SECONDS)
-                self.job.close()  # which ends what is left
-                self.process.wait(timeout=STOP_SECONDS)
+                deadline = time.monotonic() + STOP_SECONDS
+                try:
+                    emptied = self.job.terminate(STOP_SECONDS)
+                finally:
+                    self.job.close()  # which ends what is left
+                self.process.wait(timeout=max(1, deadline - time.monotonic()))
                 if not emptied:
                     raise OSError("processes it started still run")
             else:
@@ -133,9 +141,9 @@ class Shard:
             self.problem = "; ".join(filter(None, [self.problem, f"could not be ended: {error}"]))
 
     def seen(self) -> dict:
-        """What the report says so far: tests selected and begun, the last one begun, the failures by test,
-        and pytest's status once it came to its end."""
-        seen = {"selected": None, "begun": 0, "test": None, "since": 0.0, "failed": {}, "finished": None}
+        """What the report says so far: tests selected, begun and done, the last one begun, the failures by
+        test, and pytest's status once it came to its end."""
+        seen = {"selected": None, "begun": 0, "done": 0, "test": None, "since": 0.0, "failed": {}, "finished": None}
         try:
             lines = self.report.read_text(encoding="utf-8").split("\n")
         except OSError:
@@ -150,6 +158,8 @@ class Shard:
             elif kind == "running":
                 seen["begun"] += 1
                 seen["test"], seen["since"] = values
+            elif kind == "done":
+                seen["done"] += 1
             else:  # a test's setup, call and teardown each report
                 seen["failed"][values[0]] = seen["failed"].get(values[0], "") + values[1] + "\n"
         return seen
@@ -158,12 +168,21 @@ class Shard:
         """Whether pytest itself came to its end, so its log holds its failures and its summary."""
         return not self.problem and self.seen()["finished"] == self.process.returncode
 
+    def complete(self) -> bool:
+        """Whether every test it selected ran to its end, teardown included."""
+        seen = self.seen()
+        return seen["done"] == seen["selected"]
+
     def outcome(self) -> str:
         seen, code = self.seen(), self.process.returncode if self.process else None
         tests = f"{seen['begun']} of {seen['selected']} tests" if seen["selected"] is not None else "no test collected"
         failed = f", {len(seen['failed'])} failed" if seen["failed"] else ""
-        ended = self.problem or (f"exit {code} before its end" if not self.finished() else
-                                 {0: "failed" if seen["failed"] else "passed", 5: "empty"}.get(code, f"exit {code}"))
+        if self.problem or not self.finished():
+            ended = self.problem or f"exit {code} before its end"
+        elif not self.complete():
+            ended = f"exit {code} before every test ran to its end"
+        else:
+            ended = {0: "failed" if seen["failed"] else "passed", 5: "empty"}.get(code, f"exit {code}")
         return f"shard {self.index}/{self.count}: {ended}, {tests}{failed}, {clock(self.seconds)}"
 
 
@@ -192,8 +211,11 @@ def show_log(shard: Shard) -> None:
     commands in it, such as a failed test's captured ``::warning::`` or ``::endgroup::``, stay text."""
     token = uuid.uuid4().hex
     print(f"::group::{shard.outcome()}\n::stop-commands::{token}", flush=True)
-    if shard.log.exists():
-        sys.stdout.buffer.write(shard.log.read_bytes())
+    try:
+        with open(shard.log, "rb") as log:
+            shutil.copyfileobj(log, sys.stdout.buffer)
+    except OSError as error:  # the other shards' logs come all the same
+        print(f"its log could not be shown: {error}")
     if not shard.finished():
         for nodeid, traceback in shard.seen()["failed"].items():
             print(f"\n{'_' * 10} {nodeid} {'_' * 10}\n{traceback}")
@@ -210,8 +232,8 @@ def summarize(shards: list[Shard], elapsed: float) -> bool:
         seen, code = shard.seen(), shard.process.returncode if shard.process else None
         print(shard.outcome())
         failed += [f"  {nodeid} (shard {shard.index})" for nodeid in seen["failed"]]
-        fine = (shard.finished() and not seen["failed"] and seen["begun"] == seen["selected"]
-                and (code == 0 or (code == 5 and not empty)))
+        fine = (shard.finished() and shard.complete() and not seen["failed"] and not empty
+                and code == (0 if seen["selected"] else 5))
         passed = passed and fine
         if not fine and not (shard.finished() and seen["failed"]):  # no failed test says why
             if seen["test"]:
@@ -226,9 +248,15 @@ def summarize(shards: list[Shard], elapsed: float) -> bool:
 
 def stop(shards: list[Shard], why: str) -> None:
     """Stop them at the same time: one after the other, the last would outlive a cancelled job."""
-    threads = [threading.Thread(target=shard.stop, args=(why,)) for shard in shards]
-    for thread in threads:
-        thread.start()
+    threads = []
+    for shard in shards:
+        thread = threading.Thread(target=shard.stop, args=(why,))
+        try:
+            thread.start()
+        except RuntimeError:  # no thread to be had
+            shard.stop(why)
+        else:
+            threads.append(thread)
     for thread in threads:
         thread.join()
 
@@ -242,9 +270,12 @@ def run(count: int, arguments: list[str], *, minutes: float | None = None, now=t
     with tempfile.TemporaryDirectory(prefix="agents-shards-", ignore_cleanup_errors=True) as directory:
         shards = [Shard(index, count, Path(directory)) for index in range(count)]
         running: list[Shard] = []
+        stopped: list[Shard] = []  # and their logs not shown yet
         try:
             for shard in shards:
-                if shard.start(arguments):
+                if received:
+                    shard.problem = "never started"
+                elif shard.start(arguments):
                     running.append(shard)
                 else:
                     print(shard.outcome(), flush=True)
@@ -258,10 +289,15 @@ def run(count: int, arguments: list[str], *, minutes: float | None = None, now=t
                     why = f"stopped at the limit of {minutes:g} minutes"
                 ended = [shard for shard in running if why or shard.ended()]
                 stop(ended, why)
+                # Out of the list before anything else can go wrong: stopped twice, a shard's process
+                # number may be another process's by now.
+                running, stopped = [shard for shard in running if shard not in ended], ended
                 for shard in ended:
-                    running.remove(shard)
                     shard.seconds, shard.end = now() - started, time.time()
-                    show_log(shard)
+                while stopped:
+                    show_log(stopped.pop(0))
+                if received:
+                    continue  # no second for anything but the other shards
                 if running and os.name != "nt" and now() - scanned >= SCAN_SECONDS:
                     scanned, rows = now(), process_table()
                     for shard in running:
@@ -271,8 +307,11 @@ def run(count: int, arguments: list[str], *, minutes: float | None = None, now=t
                     print(progress(shards, running, elapsed), flush=True)
         finally:
             try:
+                # Something is left in either list only after an error of the launcher itself.
                 stop(running, "stopped with its launcher")
-                for shard in running:  # after an error of the launcher itself
+                for shard in running:
+                    shard.seconds, shard.end = now() - started, time.time()
+                for shard in [*stopped, *running]:
                     show_log(shard)
             finally:
                 for number, handler in previous.items():
