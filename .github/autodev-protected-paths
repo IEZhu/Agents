@@ -60,6 +60,15 @@ src/cooperation/quota.py
 src/estimation/rate.py
 src/memory/record.py
 src/transcript_usage.py
+# And what those modules import (tests/test_schedules_paths.py computes the closure).
+src/cooperation/__init__.py
+src/memory/__init__.py
+src/user_sync/__init__.py
+src/user_sync/scope.py
+src/user_sync/gitcmd.py
+src/flows.py
+src/library_history.py
+src/mcp_registry.py
 install.sh
 requirements*.txt
 pyproject.toml
