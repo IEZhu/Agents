@@ -2186,6 +2186,30 @@ def test_a_checkpoint_from_before_a_revision_does_not_complete_the_revised_agree
     assert [a["state"] for a in h.read()["agreements"]] == ["completed"]
 
 
+def test_after_a_revision_every_party_records_its_checkpoint_again_without_any_restart(h):
+    """A plain lapse of one party is enough, and the revision that follows repeats the terms."""
+    writer, reviewer = h.register("writer"), h.register("reviewer")
+    passed = [{"name": "checks", "status": "passed"}]
+    first = h.apply(writer, h.proposal([writer, reviewer]))["agreement"]
+    assert h.ack(writer, first)["status"] == h.ack(reviewer, first)["status"] == "ok"
+    assert h.checkpoint(reviewer, checkpoint_id="r1", agreement_id="agreement", checks=passed)["status"] == "ok"
+    # The writer goes quiet past its 120 seconds while the reviewer keeps calling.
+    for _ in range(2):
+        h.now += 61
+        assert h.apply(reviewer, {"kind": "heartbeat"})["status"] == "ok"
+    assert _state(h, writer) == ("suspect", "heartbeat_overdue", h.service.epoch)
+    assert h.recover(writer)["status"] == "ok"
+    second = h.apply(writer, {**h.proposal([writer, reviewer]), "proposal_revision": 2, "supersedes": 1})["agreement"]
+    assert second["terms_digest"] == first["terms_digest"]
+    assert h.ack(writer, second)["status"] == "ok"
+    assert h.ack(reviewer, second)["agreement"]["state"] == "committed"
+    assert h.checkpoint(writer, checkpoint_id="w2", agreement_id="agreement", checks=passed)["status"] == "ok"
+    # The reviewer's checkpoint belongs to revision 1, so the agreement still waits for it.
+    assert [a["state"] for a in h.read()["agreements"]] == ["checkpointed"]
+    assert h.checkpoint(reviewer, checkpoint_id="r2", agreement_id="agreement", checks=passed)["status"] == "ok"
+    assert [a["state"] for a in h.read()["agreements"]] == ["completed"]
+
+
 def test_an_agreement_completes_on_consent_given_after_a_recovery(h):
     """Completion compares each party with its binding, not with its first generation."""
     writer, reviewer = h.register("writer"), h.register("reviewer")
