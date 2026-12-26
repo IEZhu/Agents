@@ -90,7 +90,8 @@ its web UI switch. `user:` IDs are accepted only for rules, never for skills or
 implants. `RULES_ENABLED=0` disables the user rules and every built-in rule but
 `human-decides` in bundles; exact selections still validate their names. Mandatory
 compact-worker contract rules remain present. No subscription replaces, precedes or
-removes `human-decides`, whatever its name or priority.
+removes `human-decides`, whatever its name or priority. A subscription can still say the
+opposite, so the text of `human-decides` puts itself above every other rule.
 
 The local web UI's Rules tab displays cached user rules, including disabled ones,
 and can switch them on or off. Their switches update the rule library, separately

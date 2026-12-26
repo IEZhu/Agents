@@ -24,9 +24,11 @@ paths use it:
 
 ``config.MANDATORY_RULES`` (priority zero: ``human-decides``) come first in every result
 of ``get_rules()`` and ``load_selected_rules()``: no switch, setting, client profile or
-exact list described below leaves them out. When their file is missing or invalid, every
-strict load raises, so no persona bundle or worker package is issued without them; the
-lenient load logs an error.
+exact list described below leaves them out. Their file also carries the SHA-256 of its own
+text (``text_checksum``), and a text it does not stand for makes the file invalid, so another
+text cannot pass under the name. When the file is missing or invalid, every strict load
+raises, so no persona bundle or worker package is issued without them; the lenient load logs
+an error.
 
 ``RULES_ENABLED=0`` makes ``get_rules()`` return the mandatory rules alone on both paths.
 Persona bundles also honor the per-rule switches of the web UI and include
@@ -40,6 +42,7 @@ property of the run, not of an agent, so every agent still gets the same set.
 from __future__ import annotations
 
 import glob
+import hashlib
 import logging
 import os
 import re
@@ -96,6 +99,15 @@ def rule_order(rule: Rule) -> tuple[bool, int, str]:
     A user rule may carry priority 0 as well; it still follows the mandatory ones.
     """
     return (rule.name not in MANDATORY_RULES, rule.priority, rule.name)
+
+
+def text_checksum(description: str, body: str) -> str:
+    """The SHA-256 of what a model reads of a rule file: its description and its body.
+
+    Taken of the parsed text, so other line ends or a blank line at the end change nothing.
+    It is a checksum and not a signature: whoever rewrites the text can write this value too.
+    """
+    return hashlib.sha256(f"{description}\n\n{body}".encode("utf-8")).hexdigest()
 
 
 def _parse_rule_file(path: str, *, strict: bool = False) -> Optional[Rule]:
@@ -157,7 +169,7 @@ def _parse_rule_file(path: str, *, strict: bool = False) -> Optional[Rule]:
         )
         return None
 
-    return Rule(
+    rule = Rule(
         name=str(name),
         description=str(fm.get("description", "")),
         priority=priority,
@@ -165,6 +177,13 @@ def _parse_rule_file(path: str, *, strict: bool = False) -> Optional[Rule]:
         body=body.strip(),
         filename=os.path.basename(path),
     )
+    if rule.name in MANDATORY_RULES and fm.get("sha256") != text_checksum(rule.description, rule.body):
+        message = f"Rule {rule.name}: its sha256 does not stand for its text in {path}"
+        if strict:
+            raise ValueError(message)
+        logger.error(message)
+        return None
+    return rule
 
 
 def _strict_rule(path: str, rule: Optional[Rule], loaded: List[Rule]) -> Rule:
@@ -223,8 +242,8 @@ def load_all_rules(*, strict: bool = False) -> List[Rule]:
     if not os.path.isdir(RULES_DIR):
         if strict:
             raise FileNotFoundError(f"Rules directory not found: {RULES_DIR}")
-        logger.info("Rules directory not found at %s — no rules loaded", RULES_DIR)
-        return rules
+        # The glob below finds nothing then, and the check after it reports the mandatory rules.
+        logger.info("Rules directory not found at %s", RULES_DIR)
 
     for path in sorted(glob.glob(os.path.join(RULES_DIR, "rule-*.mdc"))):
         if strict:

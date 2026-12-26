@@ -21,6 +21,13 @@ def write_mdc(path, metadata, body):
     path.write_text(f"---\n{yaml.safe_dump(metadata)}---\n{body}", encoding="utf-8")
 
 
+def write_mandatory_rule(tree):
+    """A small human-decides with the checksum of its text, without which the loader refuses it."""
+    body = "A human decides"
+    write_mdc(tree / "rules/rule-human-decides.mdc",
+              {"name": "human-decides", "priority": 0, "sha256": rules.text_checksum("", body)}, body)
+
+
 @pytest.fixture
 def bundle_tree(tmp_path, monkeypatch):
     # The expectations below are the interactive bundle's, whatever
@@ -50,8 +57,7 @@ def bundle_tree(tmp_path, monkeypatch):
     write_mdc(tmp_path / "skills/skill-extra.mdc", {"description": "Extra"}, "Extra body")
     write_mdc(tmp_path / "implants/implant-focus.mdc", {"description": "Focus", "short_name": "Focus"}, "Focus body")
     write_mdc(tmp_path / "rules/rule-truth.mdc", {"name": "truth", "priority": 1}, "Use evidence")
-    # No bundle is issued without the mandatory rule, so every tree has to hold it.
-    write_mdc(tmp_path / "rules/rule-human-decides.mdc", {"name": "human-decides", "priority": 0}, "A human decides")
+    write_mandatory_rule(tmp_path)  # no bundle is issued without it, so every tree has to hold it
     return tmp_path, agent
 
 
@@ -160,7 +166,7 @@ async def test_a_persona_has_one_revision_on_every_day_and_is_still_kept_unchang
 @pytest.mark.asyncio
 @pytest.mark.parametrize("relative", [
     "agents/engineer/system_prompt.mdc", "common.mdc", "skills/skill-core.mdc",
-    "implants/implant-focus.mdc", "rules/rule-truth.mdc", "rules/rule-human-decides.mdc",
+    "implants/implant-focus.mdc", "rules/rule-truth.mdc",
 ])
 async def test_refresh_reads_actual_component_content(bundle_tree, relative):
     tree, _ = bundle_tree

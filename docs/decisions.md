@@ -330,7 +330,8 @@ the decision when `decision_view` shows all of this:
 
 An answer recorded from the chat keeps the user's words and is never signed, so the action
 goes on waiting. It also waits after an unsigned answer in the tab, an earlier decision or a
-general permission.
+general permission. An unsigned answer in the tab tells the agent one thing more: no passkey
+can sign here, because the tab takes no unsigned answer while one is enrolled.
 
 Where no passkey can sign, because there is no web UI, no enrolled passkey or no fingerprint
 reader, a button takes its place: the agent passes `ask_user_question` to `AskUserQuestion` in

@@ -270,6 +270,8 @@ above only where their required state or tool is unavailable:
   Omit the MCP footer and descriptor-based logging; do not fabricate a
   descriptor, activation ID, revision, footer, or loaded-component list. If no
   prompt is accessible either, answer without claiming an activated persona.
+  Without a bundle, read `rules/rule-human-decides.mdc` too; even without that
+  file, leave every decision on a person's life, health or reputation to a human.
 - When MCP becomes available again, a retained bundle with its descriptor and
   exact footer follows the normal local keep/switch assessment. A manually loaded
   role, or a retained role missing its descriptor or exact footer, requires a real
@@ -358,7 +360,8 @@ none and states its state in prose.
   and the web UI switches single rules, skills and implants off for the
   installation (`src/component_toggles.py`). The priority-zero rule `human-decides`
   (`MANDATORY_RULES` in `src/engine/config.py`) stays in every bundle and worker
-  package whatever those say; its text is the owner's
+  package whatever those say; its text is the owner's, and the loader refuses one
+  that the `sha256` in the file does not stand for
   ([rules/README.md](rules/README.md#priority-zero-human-decides)).
 - The separator rule of the plain-text worker result has one source too:
   `SEPARATORS` in `src/engine/subagent_text.py`, from which `separator_rule`

@@ -601,7 +601,9 @@ The HTTP daemon runs the same initializer, strict, before it reports ready, so
 When MCP is unavailable, its footer and logging requirements have an explicit
 fallback. A retained valid bundle keeps its descriptor and exact footer when
 available; unavailable logging is skipped. A manually loaded prompt is attributed
-as a manual role, without a fabricated descriptor, footer or component list.
+as a manual role, without a fabricated descriptor, footer or component list. No bundle
+brings the [priority-zero rule](../rules/README.md#priority-zero-human-decides) to such a
+session, so the fallback names its file and states it in one sentence.
 Once MCP returns, reload a manually loaded role or a retained role missing its
 descriptor or exact footer through `get_agent_context` with `protocol_version=2` and
 `force_reload=True`, using the last real descriptor if retained or null if none

@@ -82,7 +82,7 @@ def request(*, statement: str, arm: str, snapshot: Path, task_id: str, attempt_i
         "non_goals": ["Modifying, creating or deleting any file.",
                       "Using git history, other checkouts or the network to decide the statement."],
         "result_type": RESULT_TYPE, "complexity": COMPLEXITY, "client": CLIENT,
-        "max_skills": 3, "max_implants": 0, "max_context_chars": 16000,
+        "max_skills": 3, "max_implants": 0, "max_context_chars": 24000,
     }
 
 

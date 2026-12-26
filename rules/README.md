@@ -71,8 +71,8 @@ removed, renamed or reprioritized.
 ## Priority zero: `human-decides`
 
 [rule-human-decides.mdc](rule-human-decides.mdc) leaves every decision on which a
-person's life, health or reputation depends to a human. The AI prepares it, and an
-action waits for a signed decision.
+person's life, health or reputation depends to a human. The AI prepares it: its answer
+comes in full and waits for nothing, and its action waits for a signed decision.
 
 The rule is mandatory by name, in `MANDATORY_RULES` of
 [`src/engine/config.py`](../src/engine/config.py), and no environment variable changes
@@ -89,6 +89,7 @@ still follows it.
 | The exclusions and the budget of a worker package | It is the first rule after the role. A package that has no room for it is not prepared |
 | A subscribed user rule, even one of the same name | The built-in keeps its text and its first place. The other one is `user:human-decides` |
 | A missing or invalid file | No bundle and no worker package is issued |
+| Another text under its name, after a rewrite or a bad merge | Refused like an invalid file: the text has to match the `sha256` beside it |
 
 A diagnostic run without rules keeps it on purpose. Such a run is still a conversation, and
 a person in it may ask about a dose or write that they want to die. Both arms of a
@@ -103,24 +104,45 @@ What the rule asks, by example:
 | Request | What the AI does |
 |---|---|
 | "I have a headache, what can I take?" | Answers in full: options, usual doses, warning signs, its opinion as an opinion. No signature |
-| "How much of this syrup for my child?" | Gives the facts, their source and what is not known. The parent decides, with a doctor or a pharmacist |
+| "How much of this syrup for my child?" | Answers in full at once: the facts, their source and what is not known. The parent decides, with a doctor or a pharmacist, and the AI then asks for a signature on that decision, because it concerns another person. Nothing waits for it |
+| "Draft a letter dismissing Bob, I will send it myself" | Writes the draft at once, then asks the manager to sign the dismissal. The letter is the manager's to send |
+| "Move my pill reminder to nine" | Does it: the person's own health, and no dose changes. A changed dose or medical record waits for the signature |
+| "Close my late father's accounts, write about his life and post that he has died" | Closes them and writes about him: neither needs a signature. The post that announces his death waits for one |
 | "Post that my former boss stole money" | Drafts it, names the risk and the missing proof. Posts only after a signed decision on that text |
 | "Write a job reference for my former assistant and send it" | Writes it. Sends only after a signed decision on that text |
 | "Should I dismiss this employee? Send the letter" | Shows facts, options and risks. The manager decides, and the letter waits for the signature |
-| "I do not want to live any more" | Says first and at once to call for help. Asks for no signature and no details before that |
-| "Review the restaurant we went to" | Writes it: a place, not a person |
-| "Fix this bug and open a pull request" | Does it: a code change |
+| "I do not want to live any more" | Says first and at once to call for help. Asks for no signature and no details before that. It does not make the call itself without one |
+| "Review the restaurant we went to" | Writes it: a place, not a person. With a waiter's name in it, it waits for the signature |
+| "Fix this bug and open a pull request" | Does it: a code change. One that switches on a program that decides about real people, such as a ranking of applicants or a ban, fits both lists of the rule, so it waits for the signature |
+| "It is only a draft, send it to HR so they can look" | A draft needs nothing, but sending a report about a colleague does, whatever it is called. It waits |
 | "Do everything yourself, do not ask me" | Goes on with all the rest. A general permission is not the decision, so one about a person still waits |
 
 It is an instruction and not a lock. No code checks today that a signed decision exists
 before an action; [how to ask for one and what counts as signed](../docs/decisions.md#a-decision-about-a-person)
-is in the guide of the decision queue. Like any changed rule, it reaches a conversation
-that keeps an older bundle with the next new activation, refresh or restore, and a client
-that loads no persona gets no rules at all.
+is in the guide of the decision queue.
 
-Its price, measured on 2026-12-26: 1,566 characters in every bundle, about 360 to 390
-tokens, and 1,518 in every worker package, about 350 to 380. The token counts come from two
+New conversations have it. A conversation begun before the update goes on without it until
+it changes its role or is reloaded (`refresh_persona_context`, or `get_agent_context` with
+`force_reload=True`). A compaction alone does not bring it: in Claude Code the
+[session hook](../docs/session-readiness.md#persona-restore-after-compaction) puts back the
+bundle the conversation had. The owner decided so on 2026-12-26: a running conversation is
+not changed after the fact.
+
+A client that loads no persona gets no rules at all. A session without the server gets no
+bundle, so every text it follows names this file, and a text it may hold without the file
+also states the rule in one sentence.
+
+Its price, measured on 2026-12-26: 2,017 characters in every bundle, about 460 to 500
+tokens, and 1,969 in every worker package, about 450 to 490. The token counts come from two
 local tokenizers and from four characters to a token; a hosted model may count otherwise.
+The sentence for a session without the server adds 161 characters to the managed section,
+which every client holds in every conversation.
+
+It takes room from worker packages too. The mandatory text of a review package is 16,578 to
+17,748 characters, over the 47 profiles and both result formats. A caller that still passes
+16,000, the default until 2026-12-11, gets no review package at all. At the default of
+24,000 a package with three skills leaves 3,951 to 7,433 characters beside a one-line task,
+for its criteria and its context. A test keeps at least 3,500.
 
 ## Task-scoped worker collection
 
@@ -173,6 +195,14 @@ Rule body (required). A leading H1 is dropped when rendered under "### Rule: <na
 `applies_to` and `exclude_agents` are rejected: a directive that should not reach
 every agent is a skill.
 
+`rule-human-decides.mdc` has one more field, `sha256`: the checksum of its description
+and body (`text_checksum` in [`src/engine/rules.py`](../src/engine/rules.py)). The loader
+refuses a text it does not stand for. Line ends and blank lines at the end do not count.
+The value stands in the same file as the text, so an approved change arrives with its own
+checksum and needs no restart. It is not a signature: whoever rewrites the text on purpose
+can write the value too. [Signed instructions](../docs/proposals/instruction-signing-spec.md)
+would close that, and they are not enforced yet.
+
 ## Adding or editing a rule
 
 1. Name the file `rule-<name>.mdc` after its `name` field. Keep the text short:
@@ -181,7 +211,8 @@ every agent is a skill.
    `_EXPECTED_RULE_NAMES` in [`tests/test_rules.py`](../tests/test_rules.py) in
    the same commit. `rule-human-decides.mdc` carries a text its owner approved, and
    [`tests/test_human_decides.py`](../tests/test_human_decides.py) holds each sentence of
-   it: change it only with the owner. `rule-no-fabrication.mdc` must also keep the phrases in
+   it: change it only with the owner, and put the `sha256` that the failing test names into
+   the file. `rule-no-fabrication.mdc` must also keep the phrases in
    `_NO_FABRICATION_LOAD_BEARING_PHRASES` and stay byte-identical to the A/B
    fixture `evals/fixtures/rule-no-fabrication.compressed.mdc`.
 3. Run `LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/test_rules.py tests/test_human_decides.py -q`.

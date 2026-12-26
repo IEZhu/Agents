@@ -14,7 +14,7 @@ from src.daemon.workspaces import WorkspaceRegistry
 from src.engine import enrichment, rules
 from src.engine.persona_bundle import build_persona_bundle
 from src.user_flows import FlowLibrary
-from tests.test_persona_bundle import bundle_tree, write_mdc  # noqa: F401  (fixture)
+from tests.test_persona_bundle import bundle_tree, write_mandatory_rule, write_mdc  # noqa: F401  (fixture)
 from tests.test_user_flows import TOKEN, UI, install, login, repo  # noqa: F401  (fixtures)
 
 
@@ -300,7 +300,7 @@ async def test_component_endpoints_need_session_origin_and_header(editor):
 @pytest.mark.asyncio
 async def test_the_mandatory_rule_has_no_switch_in_the_editor(editor, tmp_path, toggle_dir):
     http, _ = editor
-    write_mdc(tmp_path / "rules/rule-human-decides.mdc", {"name": "human-decides", "priority": 0}, "A human decides")
+    write_mandatory_rule(tmp_path)
     await login(http)
     body = {"kind": "rules", "id": "human-decides", "enabled": False}
     refused = await http.put("/ui/api/component", json=body, headers=UI)
