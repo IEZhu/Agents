@@ -782,7 +782,7 @@ details.persona summary { cursor: pointer; }
       Move a status to another family here and nowhere else. --s is the family colour, --sb its
       tint. Each status then has its own form, so no two read alike without colour. */
 [data-status="prepared"]                                        { --s: var(--st-run);      --sb: var(--st-run-bg); }
-[data-status="validated"], [data-status="accepted"]             { --s: var(--st-done);     --sb: var(--st-done-bg); }
+[data-status="validated"], [data-status="accepted"], [data-status="done"] { --s: var(--st-done); --sb: var(--st-done-bg); }
 [data-status="verified"]                                        { --s: var(--st-verified); --sb: var(--st-verified-bg); }
 [data-status="needs_attention"], [data-status="disputed"]       { --s: var(--st-attn);     --sb: var(--st-attn-bg); }
 [data-status="planned"]                                         { --s: var(--st-idle);     --sb: var(--st-idle-bg); }
@@ -802,6 +802,8 @@ details.persona summary { cursor: pointer; }
 /* validated: an outlined ring with a check — the worker's own report */
 /* accepted: the same check on a filled disc — the parent signed it off */
 [data-status="accepted"] > .wm-disc { color: var(--wm-on); background: var(--s); border-color: var(--s); }
+/* done: the check in a double ring, for work done outside the map, which no worker's result backs */
+[data-status="done"] > .wm-disc { border-style: double; border-width: max(3.5px, calc(3.5px * var(--k))); }
 /* verified: a filled shield with a check — an independent verifier vouched for it */
 [data-status="verified"] > .wm-disc { color: var(--wm-on); background: var(--s); border: 0; border-radius: 0;
   clip-path: polygon(50% 0, 96% 13%, 96% 50%, 85% 75%, 50% 100%, 15% 75%, 4% 50%, 4% 13%); }
@@ -6386,18 +6388,20 @@ async function switchAutodev(mode) {
 
 const WORKMAP_POLL_MS = 5000;
 const WORKMAP_LIST_EVERY = 6;  // the map list refreshes on every sixth poll of the open map
-const WM_SETTLED = ["validated", "verified", "accepted"];
+// done counts here: a done node that needs V3 waits for the owner's V4.
+const WM_SETTLED = ["validated", "verified", "accepted", "done"];
 const WM_SET_ASIDE = ["refuted", "superseded"];
 const WM_UNSETTLING = ["refuted", "superseded", "disputed"];
 const WM_LEVELS = ["V0", "V1", "V2", "V3", "V4"];
 const WM_INVALID_LIMIT = 5;  // invalid submissions that send a contract's node to needs_attention (store.py)
 // The words follow the text view's: the store's status names, but a prepared node is "running" (the
-// server issued its package; it cannot see the worker).
+// server issued its package; it cannot see the worker) and a done one "done outside" (work done before
+// or outside the map, which no worker of the map checked).
 const WM_STATUS_WORD = { planned: "planned", prepared: "running", validated: "validated",
   needs_attention: "needs attention", verified: "verified", disputed: "disputed", accepted: "accepted",
-  refuted: "refuted", superseded: "superseded", blocked: "blocked" };
+  done: "done outside", refuted: "refuted", superseded: "superseded", blocked: "blocked" };
 const WM_STATUS_ICON = { planned: null, prepared: "dot", validated: "check", accepted: "check", verified: "check",
-  needs_attention: "bang", disputed: "neq", refuted: "cross", superseded: "replaced", blocked: "slash" };
+  done: "check", needs_attention: "bang", disputed: "neq", refuted: "cross", superseded: "replaced", blocked: "slash" };
 // The summary's categories, exclusive, in the order their tiles show: [category, words, the status whose
 // disc its tile borrows]. A tile and its slot say the same words and count the same nodes.
 const WM_CATEGORIES = [["you", "waiting for you", "needs_attention"], ["action", "needs attention", "needs_attention"],
@@ -6565,10 +6569,10 @@ function workmapReadyVerifiers(item, index) {
 }
 
 // Who acts on a node, derived (the map records no actor): "you" for a decision or question that is
-// ready, or a critical node below V3 with no live verifier; "checking" for a node below its need or
-// disputed while a verifier checks the result it holds, so nobody acts until it returns; "orchestrator"
-// for any other node that needs action (a verifier ready to start is its step). Nobody on a closed map:
-// the store takes no package, result or change there.
+// ready, or a critical node below V3 without a live verifier or marked done, which no verifier checks;
+// "checking" for a node below its need or disputed while a verifier checks the result it holds, so
+// nobody acts until it returns; "orchestrator" for any other node that needs action (a verifier ready
+// to start is its step). Nobody on a closed map: the store takes no package, result or change there.
 function workmapWho(item, index, closed = false) {
   if (closed) return null;
   if ((item.kind === "decision" || item.kind === "question") && item.ready) return "you";
@@ -6576,7 +6580,7 @@ function workmapWho(item, index, closed = false) {
   if (wmBelow(item) || item.status === "disputed") {
     if (workmapCheckers(item, index).length) return "checking";
     const verifiers = index.sources(item.id, "verifies").map((id) => index.byId.get(id));
-    if (wmBelow(item) && item.risk === "critical" && !verifiers.some(wmLive)) return "you";
+    if (wmBelow(item) && item.risk === "critical" && (item.status === "done" || !verifiers.some(wmLive))) return "you";
   }
   return "orchestrator";
 }
@@ -6611,13 +6615,15 @@ function workmapReason(item, view, brief = false) {
   if (item.invalid) parts.push(wmInvalid(item.invalid) + " submissions" + (item.invalid_codes.length ? ` (${item.invalid_codes.join(", ")})` : ""));
   if (wmBelow(item) || item.status === "disputed") {
     const checking = workmapCheckers(item, index), ready = workmapReadyVerifiers(item, index);
-    const older = index.sources(item.id, "verifies").filter((id) => index.byId.get(id).status === "prepared" && !checking.includes(id));
+    // A done node holds no result, so a verifier running beside it checks none of its results.
+    const older = item.status === "done" ? [] : index.sources(item.id, "verifies").filter((id) => index.byId.get(id).status === "prepared" && !checking.includes(id));
     let text = wmBelow(item) ? `${item.level} of ${item.needs} needed` : "";
     const join = (words) => { text += (text ? (checking.length ? ", " : ": ") : "") + words; };
     if (checking.length) join("checked by " + wmIds(checking));
     else if (ready.length) join("start its verifier " + wmIds(ready));
     else if (older.length) join(wmIds(older) + (older.length === 1 ? " checks" : " check") + " an older result");
-    else if (!brief && wmBelow(item)) join(item.risk === "critical" ? "add a verifier, or your V4" : "add a verifier, or accept");
+    else if (!brief && wmBelow(item)) join(item.status === "done" ? "done again with your V4"
+      : item.risk === "critical" ? "add a verifier, or your V4" : "add a verifier, or accept");
     if (text) parts.push(text);
   }
   if (item.escalation && item.escalation.complexity) parts.push("escalate: complexity " + item.escalation.complexity);
@@ -8125,6 +8131,15 @@ function workmapLevelSentence(item) {
   return "nothing established yet" + (why ? ` (${why})` : "");
 }
 
+// What the level note adds where the parent's word settles a node below its need: acceptance of a
+// routine or load-bearing node, or work done outside the map on a node that needs V2. A done node that
+// needs V3 takes no verdict, so only the owner's V4 settles it.
+function workmapSettledBelow(item) {
+  const by = item.status === "accepted" && item.risk !== "critical" ? "Accepted"
+    : item.status === "done" && item.needs === "V2" ? "Done outside the map" : null;
+  return by ? ` ${by}, which settles a ${WM_RISK_WORDS[item.risk]} node at any level.` : "";
+}
+
 // --- small builders -------------------------------------------------------------------------------
 
 function clip(text, limit) {
@@ -9195,8 +9210,8 @@ function renderWorkmapLegend() {
   };
   const item = (row) => node("span", row, null, "wm-lg-item");
   const status = group("Status");
-  for (const value of ["prepared", "validated", "accepted", "verified", "needs_attention", "disputed", "planned",
-                       "refuted", "superseded", "blocked"]) {
+  for (const value of ["prepared", "validated", "accepted", "done", "verified", "needs_attention", "disputed",
+                       "planned", "refuted", "superseded", "blocked"]) {
     const entry = item(status);
     entry.dataset.status = value;
     wmDisc(value, entry);
@@ -9452,6 +9467,11 @@ function workmapStateSentence(view, item) {
   if (WM_SET_ASIDE.includes(item.status) || item.status === "blocked") {
     return `${wmCapital(WM_STATUS_WORD[item.status])}${since ? " since " + since : ""}: ${item.reason || "no reason recorded"}.`;
   }
+  if (item.status === "done") {
+    return `Done outside the map${since ? " since " + since : ""}: ${item.reason || "no reason recorded"}`
+      + (item.ref ? ` (${item.ref}).` : ".") + " No worker's result backs it"
+      + (item.settled ? "; its dependants build on it." : `; its dependants wait for ${item.needs}.`);
+  }
   if (item.status === "prepared") {
     if (view.data.closed) return `Prepared${since ? " at " + since : ""} and left when the map was closed: the map takes no result now.`;
     return `Running since ${since || "an unknown time"}${item.attempts > 1 ? `, attempt ${item.attempts}` : ""}. The server issued the package; it cannot see whether the worker is alive.`;
@@ -9478,12 +9498,14 @@ function workmapNextSentence(view, item) {
   const who = view.who.get(item.id);
   if (who === "checking") return "Who acts: nobody yet. A clean review makes it verified; a critical or high finding makes it disputed.";
   if (who === "you") {
+    if (item.status === "done") return "Who acts: you: a critical node done outside the map settles only when it is marked done again with the owner's V4.";
     return item.kind === "decision" || item.kind === "question" ? "Who acts: you (by convention a decision or a question is the owner's)."
       : "Who acts: you, or a verifier: accepting a critical node below V3 takes the owner's V4.";
   }
   if (who === "orchestrator") {
     const ready = wmBelow(item) || item.status === "disputed" ? workmapReadyVerifiers(item, view.index) : [];
     if (ready.length) return `Who acts: the orchestrator: start the verifier ${wmIds(ready)}, which is ready.`;
+    if (item.status === "done" && wmBelow(item)) return "Who acts: the orchestrator: mark it done again with the owner's V4, or set it back to planned for a new attempt.";
     return wmBelow(item) ? `Who acts: the orchestrator: a verifier for ${item.needs}, a new attempt, or acceptance`
       + (item.risk === "critical" ? " (a critical node only at V3, or with the owner's V4)." : " (which settles it at any level).")
       : "Who acts: the orchestrator: a new attempt, a verifier, or setting it aside.";
@@ -9554,9 +9576,8 @@ function renderWorkmapNode() {
         node("small", li, WM_LEVEL_WORDS[name]);
       });
       const why = item.risk === "critical" ? "critical" : item.complexity === "high" ? "prepared with complexity high" : null;
-      const accepted = item.status === "accepted" && item.risk !== "critical";
       node("p", level, `${item.level}: ${workmapLevelSentence(item)}. Needs ${item.needs}${why ? ` (${why})` : ""}.`
-        + (accepted ? " Accepted, which settles a " + WM_RISK_WORDS[item.risk] + " node at any level." : "")
+        + workmapSettledBelow(item)
         + (item.status === "disputed" && reached > 0 ? " Contested: a verifier found a critical or high issue." : ""), "wm-quiet");
     }
   }

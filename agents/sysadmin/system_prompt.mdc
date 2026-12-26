@@ -55,6 +55,7 @@ capable_skills:
 - skill-tech-writing
 - skill-sre-practices
 - skill-telegram-messaging
+- skill-chat-reaction-feedback
 preferred_implants:
 - implant-regression-first
 ---

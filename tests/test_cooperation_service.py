@@ -387,7 +387,8 @@ def test_offline_owner_cleanup_c07a_c11a_c11b(h):
     assert cleanup(h.directory, **args)["released"] == [claims[0]["claim_id"]]
     h.service.start()
     assert not h.read()["claims"]
-    assert h.apply(a, {"kind": "heartbeat"})["error"] == "unauthorized_actor"
+    # Cleanup clears the verifier, so even the original capability reads as an ended registration (#797).
+    assert _void(h.apply(a, {"kind": "heartbeat"}), "ENDED_REGISTRATION")
     assert not list(h.checkout.iterdir())
 
 
@@ -872,6 +873,95 @@ def test_terminal_agreement_cleanup_grants_no_execution_actions(h, action):
     owner = _cancelled_owner_with_open_agreement(h)
     assert h.apply(owner, action)["error"] == "unauthorized_actor"
     assert h.recover(owner)["error"] == "unauthorized_actor"
+
+
+def _void(refused, message="UNKNOWN_REGISTRATION", code="unauthorized_actor"):
+    """Whether a refusal names the caller's registration void (#797), with no field beyond its words."""
+    from src.cooperation import service
+    return refused == {"protocol": PROTOCOL, "status": "error", "error": code, "message": getattr(service, message)}
+
+
+def test_a_registration_another_journal_holds_is_refused_as_void(h, tmp_path):
+    """A coordinator whose journal was reset, or another coordinator, holds no earlier participant."""
+    a = h.register("a")
+    request = h.request(a, {"kind": "heartbeat"})
+    reset = CooperationService(tmp_path / "reset-state", clock=lambda: h.now)
+    reset.start()
+    try:
+        refused = reset.apply(request, h.identity)
+        ApplyResponse.model_validate(refused)
+        assert _void(refused), refused
+        read = parse_read({"protocol": PROTOCOL, "repository_id": h.identity.repository_id})
+        unread = reset.read(read, h.identity)
+        ReadResponse.model_validate(unread)
+        assert _void(unread, "UNREGISTERED_REPOSITORY", "workspace_invalid"), unread
+        with reset.store.transaction(write=False) as db:
+            assert [db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                    for table in ("participants", "receipts", "events")] == [0, 0, 0]
+        later = reset.register(parse_register({"protocol": PROTOCOL, "checkout_path": str(h.checkout), "task_id": "later",
+                                               "attempt_id": "1", "root_task_id": "later", "scope": [resource()]}), h.identity)
+        assert [p["participant_id"] for p in reset.read(read, h.identity)["participants"]] == [later["participant_id"]]
+        assert _void(reset.apply(request, h.identity))
+    finally:
+        reset.close()
+    assert h.service.apply(request, h.identity)["status"] == "ok"
+
+
+def test_only_an_unknown_caller_is_named_void_and_a_wrong_capability_stays_bare(h):
+    a = h.register("a")
+    elsewhere = h.register("elsewhere", identity=CooperationIdentity(**{**asdict(h.identity), "repository_id": "repository_other"}))
+    before = h.read()
+    nobody = h.apply({**a, "participant_id": str(uuid.uuid4())}, {"kind": "heartbeat"})
+    # A participant of another repository gets the words an ID nobody holds gets.
+    foreign = h.apply({**elsewhere, "identity": h.identity}, {"kind": "heartbeat"})
+    assert _void(nobody) and _void(foreign), (nobody, foreign)
+    wrong = h.apply(a, {"kind": "heartbeat"}, capability="0" * 64)
+    assert (wrong["error"], wrong["message"]) == ("unauthorized_actor", "unauthorized_actor")
+    assert h.read()["revision"] == before["revision"]
+
+
+def test_a_registration_whose_capability_was_cleared_is_named_ended(h):
+    """Retirement of an unused registration clears its verifier and keeps the row (#797)."""
+    unused = h.register("unused")
+    h.now += 31 * 86400
+    h.service.collect_terminal()
+    before = h.read()
+    assert [p["status"] for p in before["participants"]] == ["cancelled"]
+    for capability in (unused["capability"], "0" * 64):
+        assert _void(h.apply(unused, {"kind": "heartbeat"}, capability=capability), "ENDED_REGISTRATION")
+    child = {"protocol": PROTOCOL, "checkout_path": str(h.checkout), "task_id": "child", "attempt_id": "1",
+             "root_task_id": "unused", "scope": [resource()], "parent_id": unused["participant_id"],
+             "parent_capability": unused["capability"], "contract_revision": "a" * 64}
+    assert _void(h.service.register(parse_register(child), h.identity), "ENDED_REGISTRATION")
+    assert h.read()["revision"] == before["revision"]
+    # The message's remedy: the ended attempt stays bound, a fresh one registers.
+    again = {"protocol": PROTOCOL, "checkout_path": str(h.checkout), "task_id": "unused", "root_task_id": "unused",
+             "scope": [resource()]}
+    assert h.service.register(parse_register({**again, "attempt_id": "1"}), h.identity)["error"] == "scope_denied"
+    fresh = h.service.register(parse_register({**again, "attempt_id": "2"}), h.identity)
+    assert fresh["status"] == "ok"
+    # The parent sends the child's registration again under its fresh attempt; the ended one stays ended.
+    registered = h.service.register(parse_register({**child, "parent_id": fresh["participant_id"],
+                                                    "parent_capability": fresh["capability"]}), h.identity)
+    assert registered["status"] == "ok"
+    roster = {p["participant_id"]: p for p in h.read()["participants"]}
+    assert roster[registered["participant_id"]]["parent_id"] == fresh["participant_id"]
+    assert _void(h.apply(unused, {"kind": "heartbeat"}, capability=unused["capability"]), "ENDED_REGISTRATION")
+
+
+def test_a_mailbox_call_and_a_child_registration_name_a_void_registration(h):
+    from src.cooperation.models import parse_send
+    a, b = h.register("a"), h.register("b")
+    ghost = str(uuid.uuid4())
+    sent = h.service.send(parse_send({"protocol": PROTOCOL, "repository_id": h.identity.repository_id, "participant_id": ghost,
+                                      "capability": a["capability"], "operation_id": str(uuid.uuid4()),
+                                      "recipient_id": b["participant_id"], "body": "hello"}), h.identity)
+    assert _void(sent), sent
+    child = h.service.register(parse_register({
+        "protocol": PROTOCOL, "checkout_path": str(h.checkout), "task_id": "child", "attempt_id": "1", "root_task_id": "a",
+        "scope": [resource()], "parent_id": ghost, "parent_capability": a["capability"], "contract_revision": "a" * 64}), h.identity)
+    assert _void(child), child
+    assert len(h.read()["participants"]) == 2
 
 
 def test_terminal_agreement_cancel_preserves_other_execution_claims(h):

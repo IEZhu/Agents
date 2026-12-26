@@ -153,6 +153,22 @@ def test_all_clients_receive_finishing_and_final_handoff_policy(client, event_na
         assert phrase in context
 
 
+@pytest.mark.parametrize("client,event_name", [("claude", "SessionStart"), ("claude", "UserPromptSubmit"),
+                                              ("codex", "SessionStart"), ("codex", "UserPromptSubmit"),
+                                              ("cursor", "sessionStart")])
+def test_all_clients_mark_a_wait_for_the_user_inside_the_turn(client, event_name):
+    output = runtime.hook_output(event(event_name, conversation_id=SESSION), client)
+    context = (output["additional_context"] if client == "cursor"
+               else output["hookSpecificOutput"]["additionalContext"])
+    for phrase in ("One exception: just before a call that stops the turn to wait for the user",
+                   "a permission prompt that a hook, permission rule or tool always raises for it",
+                   "set needs_user, and set working again as soon as it returns, approved or refused",
+                   "never for a call that only might ask",
+                   "If the user stops the turn while that call waits, the next turn replaces that "
+                   "needs_user with stopped unless its request resumes work"):
+        assert phrase in context
+
+
 def test_no_unsupported_title_fields_in_codex_or_cursor(monkeypatch):
     # A desktop entrypoint applies only to Claude events.
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", runtime.DESKTOP_ENTRYPOINT)

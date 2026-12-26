@@ -162,6 +162,50 @@ def test_task_markers_count_only_in_results_of_the_tools_that_start_or_stop_task
     assert tasks["real1"]["ended"] is None  # a log that mentions a stop stops nothing
 
 
+def test_a_command_that_printed_before_its_timeout_is_a_background_task():
+    moved = ("partial output\nCommand did not complete within its 120s timeout and was moved to the background "
+             "(ID: slow2). Output is being written to: y")
+    entries = [
+        *bash("python3 slow.py", "b1"),
+        {**result("b1", moved, "t1"), "toolUseResult": {"stdout": "partial output", "backgroundTaskId": "slow2",
+                                                        "timedOutAfterMs": 120000}},
+        *bash("cat old.log", "b2"),  # the same words printed by a command start nothing
+        {**result("b2", moved.replace("slow2", "fake3"), "t2"), "toolUseResult": {"stdout": moved}},
+        *assistant([tool("TaskStop", {"task_id": "slow2"}, "s1")], "2026-10-02T09:00:01Z", "ms"),
+        result("s1", "Successfully stopped task: slow2 (python3 slow.py)", "t3"),
+    ]
+    tasks = thread_inventory.inventory(entries)["background_tasks"]
+    assert [(task["id"], task["ended"]["status"]) for task in tasks] == [("slow2", "stopped")]
+
+
+def started_tasks(*entries):
+    return [task["id"] for task in thread_inventory.inventory(list(entries))["background_tasks"]]
+
+
+def test_the_clients_field_names_the_task_before_the_printed_words_do():
+    printed = "Command running in background with ID: old1. Output is being written to: y\n"
+    moved = printed + "Command did not complete within its 120s timeout and was moved to the background (ID: slow2)."
+    entry = {**result("b1", moved, "t1"), "toolUseResult": {"backgroundTaskId": "slow2"}}
+    assert started_tasks(*bash("cat old.log; sleep 999", "b1"), entry) == ["slow2"]
+    # A command started in the background has both the message and the field, and is one task.
+    entry = {**result("b1", printed.replace("old1", "bg3"), "t1"), "toolUseResult": {"backgroundTaskId": "bg3"}}
+    assert started_tasks(*bash("sleep 999", "b1", run_in_background=True), entry) == ["bg3"]
+
+
+@pytest.mark.parametrize("detail", ["Error: Exit code 1", [], None, {}, {"backgroundTaskId": None},
+                                    {"backgroundTaskId": ""}, {"backgroundTaskId": 7}])
+def test_a_field_that_names_no_task_starts_nothing(detail):
+    assert started_tasks(*bash("ls", "b1"), {**result("b1", "a\nb", "t1"), "toolUseResult": detail}) == []
+
+
+def test_the_field_of_an_entry_with_several_results_names_no_task():
+    # The field cannot say which of them it means. The client writes one result per entry today.
+    entry = result("b1", "done", "t1")
+    entry["message"]["content"] += result("b2", "partial output\n(ID: slow2)", "t1")["message"]["content"]
+    entry["toolUseResult"] = {"backgroundTaskId": "slow2"}
+    assert started_tasks(*bash("ls", "b1"), *bash("python3 slow.py", "b2"), entry) == []
+
+
 def test_prompt_sources():
     entries = [
         user("This session is being continued from a previous conversation...", "t1", isCompactSummary=True),
@@ -260,6 +304,7 @@ def test_mcp_tool_classification(name, expected):
     ("mcp__ccd_session__mark_chapter", "client_local"),
     ("mcp__ccd_session_mgmt__set_session_title", "client_local"),
     ("mcp__ccd_turn__wrap_up", "client_local"),
+    ("mcp__ccd_host__request_keep_awake", "client_local"),
     ("mcp__Agents-Core__run_flow", "read"),
     ("mcp__Agents-Core__validate_subagent_result", "read"),
     ("mcp__gitlab__get_merge_request_notes", "read"),
@@ -1791,3 +1836,27 @@ def test_powershell_background_start_is_a_task():
                "2026-10-02T09:00:05Z"),
     ])
     assert [(t["tool"], t["id"]) for t in inv["background_tasks"]] == [("PowerShell", "bg9")]
+
+
+@pytest.mark.parametrize("tracked", ["C:\\work\\repo\\doc\\a.md", "doc\\a.md"])
+def test_a_windows_file_edited_by_a_tool_is_not_listed_again_by_its_history_record(tracked):
+    """The client's file-history-delta names the same file with native separators, absolute or relative."""
+    inv = thread_inventory.inventory([
+        *[{**entry, "cwd": WIN_CWD} for entry in assistant([
+            tool("Edit", {"file_path": "C:\\work\\repo\\doc\\a.md", "old_string": "x", "new_string": "y"}, "e1")],
+            "2026-10-02T09:01:00Z", "m_e")],
+        {"type": "file-history-delta", "trackingPath": tracked, "timestamp": "2026-10-02T09:01:01Z",
+         "backup": {"realParentDir": "C:\\work\\repo\\doc"}},
+    ])
+    assert [f["path"] for f in inv["files_written"]] == ["C:/work/repo/doc/a.md"]
+
+
+def test_a_history_record_of_a_file_in_the_root_directory_joins_its_edit_call():
+    """A parent that already ends with a separator adds no second one: //a.md is another path."""
+    inv = thread_inventory.inventory([
+        *assistant([tool("Edit", {"file_path": "/a.md", "old_string": "x", "new_string": "y"}, "e1")],
+                   "2026-10-02T09:01:00Z", "m_e"),
+        {"type": "file-history-delta", "trackingPath": "a.md", "timestamp": "2026-10-02T09:01:01Z",
+         "backup": {"realParentDir": "/"}},
+    ])
+    assert len(inv["files_written"]) == 1

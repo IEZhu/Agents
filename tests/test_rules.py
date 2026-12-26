@@ -123,6 +123,22 @@ def test_thread_status_distinguishes_finishing_from_completion_and_human_attenti
         assert phrase in text
 
 
+def test_thread_status_marks_a_wait_for_the_user_inside_the_turn():
+    # The model cannot rename the chat while a permission prompt holds its call.
+    rule = next(rule for rule in rules_module.get_rules() if rule.name == "thread-status")
+    text = " ".join(rule.body.split())
+    for phrase in ("One case is exempt from the final-handoff and set-it-last rules: "
+                   "a call that stops the turn to wait for the user",
+                   "a permission prompt the call is known to raise",
+                   "a question through a host tool whose answer returns within the turn",
+                   "set 🙋 just before the call",
+                   "set 🔄 again as soon as it returns, approved or refused",
+                   "If the user stops the turn while the call waits, the next turn replaces that 🙋 "
+                   "with 🛑 unless its request resumes work",
+                   "Never set 🙋 for a call that only might ask"):
+        assert phrase in text
+
+
 def test_get_rules_disabled_returns_empty(monkeypatch):
     monkeypatch.setattr(rules_module, "RULES_ENABLED", False)
     rules_module.invalidate_cache()
@@ -254,6 +270,17 @@ def test_enrichment_degrades_gracefully_when_rules_layer_raises(monkeypatch, cap
 
     monkeypatch.setattr(enrichment_module, "get_rules", _boom)
 
+    class OneSkill:
+        """A real retriever would first embed every skill of the library."""
+
+        def retrieve(self, *_, **__):
+            return [{"filename": "skill-that-loads.mdc"}]
+
+        def format_skills_for_prompt(self, *_, **__):
+            return "The text of the skill."
+
+    monkeypatch.setattr(enrichment_module, "get_skill_retriever", OneSkill)
+
     async def _run():
         return await enrichment_module.get_dynamic_context_string(
             agent_name="universal_agent",
@@ -266,8 +293,8 @@ def test_enrichment_degrades_gracefully_when_rules_layer_raises(monkeypatch, cap
 
     assert result.rules_loaded == [], "Rules failure must not populate rules_loaded"
     assert any("Failed to load rules layer" in rec.message for rec in caplog.records)
-    # Routing continues — caller still gets a (possibly empty) prompt back.
-    assert isinstance(result.prompt, str)
+    # Routing continues: the other layers still load.
+    assert result.prompt == "The text of the skill." and result.skills_loaded == ["skill-that-loads"]
 
 
 def test_loader_skips_rule_with_non_integer_priority(tmp_path, monkeypatch, caplog):

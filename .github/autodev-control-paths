@@ -6,6 +6,7 @@
 flows/autodev*
 .github/**
 .coderabbit*
+.trivyignore*
 src/schedules/**
 src/engine/**
 src/flow_execution.py
