@@ -1,8 +1,10 @@
 """Installed workflow discovery, confinement and fresh instruction delivery."""
 import hashlib
+import re
 
 import pytest
 
+from src.cooperation import quota
 from src.flows import FlowCatalog, FlowError, execution_bundle
 
 
@@ -251,6 +253,53 @@ def test_pr_review_reads_an_allowance_with_quota_keys():
         assert phrase in review, phrase
 
 
+#: The matcher table names a reviewer the way people do; quota.py keys it by its slug.
+_MATCHER_BOTS = {"CodeRabbit": "coderabbitai", "Copilot": "copilot"}
+
+
+def _pr_review_matcher_rows():
+    """The rows of the matcher table under "Quota, rate limits and errors", keyed by its header."""
+    review = FlowCatalog().load("pr-review").content
+    section = review.split("\n### Quota, rate limits and errors\n", 1)[1].split("\n### ", 1)[0]
+    header, *rows = ([cell.strip() for cell in line.strip().strip("|").split("|")]
+                     for line in section.splitlines() if line.startswith("| "))
+    assert header == ["Bot", "Evidence", "Meaning", "Next action"]
+    assert all(len(row) == len(header) for row in rows)
+    return [dict(zip(header, row)) for row in rows]
+
+
+def _quoted(cell):
+    """The wordings a cell quotes, with the placeholder N read as a number."""
+    return [re.sub(r"\bN\b", "23", quote) for quote in re.findall(r'"([^"]+)"', cell)]
+
+
+def test_pr_review_matcher_table_agrees_with_the_machine_rows():
+    """#1068: quota.py matched a second Copilot wording and left out a lower-effort offer; this table knew neither."""
+    rows = _pr_review_matcher_rows()
+    for rule in quota.WAIT_RULES:
+        own = [row for row in rows if rule.reviewer is None or _MATCHER_BOTS.get(row["Bot"]) == rule.reviewer]
+        # A session without quota.observed_pause follows the table, so each machine row has a row there.
+        assert any(rule.wait(quote) for row in own for cell in row.values() for quote in _quoted(cell)), rule.rule_id
+        if rule.fixed_seconds is None:
+            continue
+        # A fixed reset is knowledge of wordings: its rows quote every wording the rule
+        # matches and none it misses, and they state the same reset.
+        fixed = [row for row in own if any(rule.wait(quote) for quote in _quoted(row["Evidence"]))]
+        refusals = [quote for row in fixed for quote in _quoted(row["Evidence"])]
+        assert all(rule.wait(quote) for quote in refusals), rule.rule_id
+        for wording in rule.pattern.split("|"):
+            assert any(wording in quote for quote in refusals), (rule.rule_id, wording)
+        assert all(f"{rule.fixed_seconds / 3600:g} hours" in row["Next action"] for row in fixed), rule.rule_id
+        # What a row of the same reviewer sends to the default backoff, the rule leaves out
+        # after any of its wordings, and what the rule leaves out has such a row.
+        defaults = [row for row in own if "`quota.DEFAULT_BACKOFF_SECONDS`" in row["Next action"]]
+        left_out = [quote for row in defaults for quote in _quoted(row["Evidence"])]
+        for quote in left_out:
+            assert all(rule.wait(f"{refusal} {quote}") is None for refusal in refusals), (rule.rule_id, quote)
+        if rule.exclude is not None:
+            assert any(re.search(rule.exclude, quote, re.IGNORECASE) for quote in left_out), rule.rule_id
+
+
 def test_pr_review_hands_ci_to_the_host_monitor_and_reads_the_review_summary():
     """#614: CI was polled by hand beside an unoffered host monitor, and a clean list hid a race."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())
@@ -305,75 +354,43 @@ def test_pr_review_says_a_relayed_unit_extends_a_parents_allowance_hold():
         assert phrase in heartbeat, phrase
 
 
-def test_pr_review_reruns_runnerless_jobs_and_checks_threads_before_ready():
-    """2026-12-16: heads stayed red on macOS jobs no runner picked up, and pull requests were reported
-    ready, and merged, with threads still open."""
+def test_pr_review_reruns_runnerless_jobs_before_ready():
+    """2026-12-16: heads stayed red on macOS jobs no runner picked up. Short anchors name the operations
+    (#987: tests that pin whole sentences broke on every rewording)."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())
-    for phrase in ("A job cancelled because no runner picked it up",
-                   "`gh run rerun <run-id> --failed`) in every round until the head's checks pass",
-                   "report a job still not acquired instead of calling the head ready",
-                   "On GitHub, run `pr_threads.py N` here (with `--mode autodev` for a self-development pull request",
-                   # The helper reads GitHub only, so a GitLab merge request gets the same condition another way.
-                   "The helper reads only GitHub: on GitLab, list the merge request's discussions through the "
-                   "platform's supported actions after the last bot reply, and go on only when none is unresolved "
-                   "and no resolved one ends with a note that is not yours.",
-                   # A runner's answer lives in a pull request comment, so the owner's check would see only the
-                   # finding as the thread's last word; the owner verifies it and carries it into the thread.
-                   "Where a runner session answered a finding in its marked pull request comment, since it cannot "
-                   "reply in a thread, the finding stays the thread's last comment.",
-                   # The reply in the thread is the owner's or an interactive run's: the broker has no thread reply.
-                   "You, the owner or an interactive run taking over, never the runner session (it follows its item "
-                   "10), check that the comment links the finding, that its answer stands and that nothing in the "
-                   "thread is newer than it, then reply in the thread naming that comment (in autodev mode with the "
-                   "marker first), so the helper sees the answer.",
-                   # The broker reads at most a bounded number of thread pages and refuses the rest.
-                   "A thread listing the broker refuses (more thread pages than it reads) leaves the check unpassed "
-                   "too: the run reports neither the review as complete nor the pull request as ready and ends "
-                   "`review_status: blocked` with that reason, and the owner or an interactive run makes the check "
-                   "with `pr_threads.py N --mode autodev`.",
-                   "after the last bot reply, and go on only when it lists no unresolved thread and no "
-                   "resolved thread whose last comment is not yours",
-                   "a thread that still needs work goes back to step 4",
-                   "A `no-merge` run makes the same check before it reports the pull request as ready to merge.",
-                   # The owner's reply in the thread could hide a comment that arrived just before it.
-                   "Then read the thread once more: a comment that arrived between your check and your reply now sits "
-                   "above your reply, where the helper does not look, and sends the thread back to step 4.",
-                   # A thread the agent may not resolve needs the owner's decision rather than wider authority.
-                   "In autodev mode a thread item 6 does not let you resolve, such as one a person started, is the "
-                   "owner's decision: name it in the report, and the pull request is ready only once the owner has "
-                   "resolved it or said that it does not block.",
-                   # Autodev mode: its completion passes the thread check, and a runner session hands a job no
-                   # runner picked up to the owner, since its broker cannot re-run one.
-                   "does not apply, except its thread check. Before the result is `review_status: complete`",
-                   "Only those threads gate, and every other thread is listed in the report without gating.",
-                   # Every trusted bot comment newer than the answer gates in both kinds of run, since a later
-                   # untrusted reply in the same thread would hide it from a check of the last comment.
-                   "One still unresolved goes back to [step 4](#4-resolve-findings-and-repeat), and so does every "
-                   "review comment of a trusted bot (item 3) newer than the round's answer, even when a later comment "
-                   "in its thread is not a trusted bot's: a thread's last comment is not the check.",
-                   # The broker returns one page per read, so a trusted reply on a later page would be missed.
-                   # The first read names page 1 too: without it GitHub's 30-item default page and the broker's
-                   # 100-item later pages would leave comments 31 to 100 unread.
-                   "so it lists them with `{gh_cmd} read '{\"endpoint\": \"pull_comments\", \"number\": <PR>, "
-                   "\"page\": 1}'`, repeated with `\"page\"` 2, 3 and so on until `next_page` is false (a read "
-                   "without `\"page\"` gets GitHub's smaller default page, which page 2 would not continue), and a "
-                   "page it cannot read leaves the check unpassed; an interactive run lists them with `gh api "
-                   "--paginate repos/<owner>/<repo>/pulls/<PR>/comments`.",
-                   # A run that cannot resolve a thread would loop on an answered one; it hands it to the owner.
-                   "A run that cannot resolve threads, as a cloud run cannot, does not send a thread whose answer "
-                   "stands back to step 4 for staying open, since answering it again changes nothing: it names each "
-                   "such thread in its "
-                   "report as left for the owner, and reports neither the review as complete nor the pull request as "
-                   "ready; the owner, or an interactive run, resolves those threads under step 5's thread check.",
-                   # A blocked result has no next attempt, so the handoff names how the owner continues it.
-                   "a runner session cannot re-run it, so it names the run, the job and `run-now --mode resume --pr N` "
-                   "and ends `review_status: blocked` with that reason, for the owner.",
-                   "A blocked result sets no `next_attempt`, so the gate does not take the pull request up again by "
-                   "itself: the owner re-runs the job, checks that the new attempt passed on the head the state "
-                   "records, and then runs that command ([gate rule 1](autodev-gate.md#rules)) while the bot rounds "
-                   "are below their limit.",
-                   "re-run a workflow job, merge, close or delete"):
-        assert phrase in review, phrase
+    for anchor in ("no runner picked it up", "`gh run rerun <run-id> --failed`", "`run-now --mode resume --pr N`",
+                   "`review_status: blocked`", "`next_attempt`", "[gate rule 1](autodev-gate.md#rules)",
+                   "re-run a workflow job"):
+        assert anchor in review, anchor
+
+
+def test_pr_review_runs_the_thread_check_command_before_ready_and_both_completions():
+    """2026-12-16: pull requests were reported ready, and merged, with threads still open. #987 moved
+    the check's conditions into `pr_threads.py --check-complete` and the broker's `check_complete`
+    (tests/test_pr_threads.py, tests/test_schedules_broker.py): the flow names the command, its exit
+    code and where it runs (step 5, items 3, 8 and 10, the operations table), and this test checks
+    those anchors rather than the flow's sentences, which broke on every rewording (#987)."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    merge = review[review.index("## 5. Merge when ready"):review.index("## 6. Report the outcome")]
+    for anchor in ("`pr_threads.py N --check-complete`", "`--mode autodev`", "exits 0",
+                   "`--exempt c<first>@c<newest>`", "on GitLab", "`no-merge`"):
+        assert anchor in merge, anchor
+    autodev = review[review.index("## Autodev mode"):]
+    sources = autodev[autodev.index("3. **Findings come only from trusted sources**"):autodev.index("4. **Your own")]
+    assert "item 10" in sources and "`--exempt`" in sources
+    limit = autodev[autodev.index("8. **The bot-round limit**"):autodev.index("9. **No waiting")]
+    assert "item 10" in limit and "`review_status: complete_with_followups`" in limit
+    completion = autodev[autodev.index("10. **Never merge"):autodev.index("**The result**")]
+    for anchor in ("`review_status: complete`", "`complete_with_followups`", "`{gh_cmd} check_complete",
+                   "`pr_threads.py N --check-complete --mode autodev`", "`for_owner`", "`review_status: blocked`",
+                   "[step 4](#4-resolve-findings-and-repeat)"):
+        assert anchor in completion, anchor
+    table = autodev[:autodev.index("1. **Every push")]  # the operations table
+    assert "`{gh_cmd} check_complete" in table and "`findings`" in table and "`next_page`" in table
+    # The conditions live in the code now, not in sentences of the flow.
+    for condition in ("lists no unresolved thread and no resolved thread whose last comment is not yours",
+                      "a thread's last comment is not the check", "newer than the round's answer"):
+        assert condition not in review, condition
 
 
 def test_pr_queue_pins_the_steps_a_single_review_cannot_know():
