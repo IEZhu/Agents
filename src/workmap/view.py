@@ -300,6 +300,12 @@ def render_node(workmap: WorkMap, node_id: str) -> str:
     return text if len(text) <= NODE_BUDGET else text[:NODE_BUDGET - 1] + "…"
 
 
+def map_title(workmap: WorkMap) -> str | None:
+    """What a map is called beside its task id: its own title, until it has one the title of the first
+    goal created, and None for a map with neither, which goes by its task id."""
+    return workmap.title or next((node["title"] for node in workmap.nodes.values() if node["kind"] == "goal"), None)
+
+
 def render_list(maps: list[WorkMap], *, budget: int = DEFAULT_BUDGET, total: int | None = None) -> str:
     """One line per map, the most recently changed first, as many as fit the budget, then how
     many more there are. ``total`` counts the maps the store holds, which may be more than it
@@ -308,13 +314,12 @@ def render_list(maps: list[WorkMap], *, budget: int = DEFAULT_BUDGET, total: int
         return "no work maps in this workspace"
     lines = []
     for workmap in sorted(maps, key=lambda workmap: (workmap.updated, workmap.task_id), reverse=True):
-        goals = [node["title"] for node in workmap.nodes.values() if node["kind"] == "goal"]
         counts: dict[str, int] = {}
         for node in workmap.nodes.values():
             counts[word(node["status"])] = counts.get(word(node["status"]), 0) + 1
         tally = ", ".join(f"{status} {count}" for status, count in sorted(counts.items())) or "empty"
         lines.append(f"{workmap.task_id} · revision {workmap.revision}" + (" · closed" if workmap.closed else "")
-                     + f" · {goals[0] if goals else 'no goal'} · {tally}")
+                     + f" · {map_title(workmap) or 'no title'} · {tally}")
     total = len(lines) if total is None else max(total, len(lines))
     if total == len(lines) and len("\n".join(lines)) <= budget:
         return "\n".join(lines)

@@ -125,9 +125,32 @@ async def test_the_list_shows_each_workspaces_maps_newest_first(daemon):
     listed = (await http.get("/ui/api/workmap/maps", headers=UI)).json()["workspaces"]
     assert [item["workspace"] for item in listed] == [ids["project"], ids["other"]]  # the empty one is left out
     first = listed[0]["maps"][0]
-    assert first["task_id"] == TASK and first["goal"] == "Ship the demo" and first["closed"] is False
+    assert first["task_id"] == TASK and first["title"] == "Ship the demo" and first["closed"] is False
     assert first["counts"] == {"planned": 3, "validated": 1} and first["nodes"] == 4 and first["running"] == []
     assert first["updated"] == "2025-11-24T16:00:00Z"
+
+
+@pytest.mark.asyncio
+async def test_a_map_goes_by_its_title_then_its_goals_and_without_either_by_its_task_id(daemon):
+    """The list and the map say the same, as data: markup in a title is the title's own characters."""
+    http, ids, project, _ = daemon
+    markup = "<img src=x onerror=alert(1)> <b>Release</b> & more"
+    store = WorkmapStore(project, clock=lambda: 1_764_000_100.0)
+    store.apply("titled", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "The goal"},
+                           {"op": "set_title", "title": markup}, {"op": "close"}])
+    store.apply("neither", [{"op": "add_node", "id": "a", "title": "Only a stage"}])
+    await login(http)
+    listed = (await http.get("/ui/api/workmap/maps", headers=UI)).json()["workspaces"]
+    maps = next(repo["maps"] for repo in listed if repo["workspace"] == ids["project"])
+    names = {"titled": markup, "neither": None, TASK: "Ship the demo"}
+    assert {item["task_id"]: item["title"] for item in maps} == names
+    for task, name in names.items():
+        graph = (await http.get(f"/ui/api/workmap/map?task_id={task}", headers=UI)).json()
+        assert (graph["task_id"], graph["title"]) == (task, name)
+    # A new title is a change like any other: the page's next poll sees another revision.
+    store.apply(TASK, [{"op": "set_title", "title": "Release 26.12"}])
+    graph = (await http.get(f"/ui/api/workmap/map?workspace={ids['project']}&task_id={TASK}", headers=UI)).json()
+    assert (graph["title"], graph["revision"], graph["last_change"]) == ("Release 26.12", 11, ["goal"])
 
 
 @pytest.mark.asyncio

@@ -13,7 +13,7 @@ from src import safe_store
 from src.workmap import store as store_module
 from src.workmap.store import (FAILURE_CLASSES, INVALID_LIMIT, MAX_OPS, WorkmapError, WorkmapStore, ends_failure,
                                is_ready, is_stale, map_key, required_level, settled)
-from src.workmap.view import render_map
+from src.workmap.view import map_title, render_map
 
 TASK = "task-1"
 # The hash of the default result text, "mapped code": the store reads a text back only under its own hash.
@@ -1481,7 +1481,8 @@ def test_a_changed_package_for_the_same_attempt_is_refused(store):
 
 def test_a_failing_commit_is_undone_in_place_and_leaves_the_map_as_it_was():
     """A commit applies in place, and an event that fails undoes the ones before it: nodes, edges in
-    their order, invalid counts and the closed flag come back exactly, and the edge index agrees."""
+    their order, invalid counts, the map's title and the closed flag come back exactly, and the edge
+    index agrees."""
     node = {**NODE_B, "id": "c"}
     base = OPENED + [{**NODE_B, "rev": 3}, {**node, "rev": 4},
                      {"op": "add_edge", "from": "b", "to": "a", "type": "depends_on", "rev": 5},
@@ -1492,13 +1493,13 @@ def test_a_failing_commit_is_undone_in_place_and_leaves_the_map_as_it_was():
     before = store_module.fold(base)
     failing = [{"op": "remove_edge", "from": "b", "to": "a", "type": "depends_on"},
                {"op": "add_edge", "from": "c", "to": "b", "type": "depends_on"},
-               {"op": "update_node", "id": "b", "title": "B2"},
+               {"op": "update_node", "id": "b", "title": "B2", "map_title": "Lost"},
                {"op": "invalid", "id": "a", "contract_revision": FIRST, "codes": ["y"], "status": None},
                {**NODE_B, "id": "d"}, {"op": "close"},
                {**NODE_B, "id": "e"}]  # nothing follows a close: the commit fails at its last event
     failing = [{**event, "rev": 9 + index, "commit": 9 + len(failing) - 1} for index, event in enumerate(failing)]
     after = store_module.fold(base + failing)
-    assert after.revision == 8 and not after.closed
+    assert after.revision == 8 and not after.closed and after.title is None
     assert after.nodes == before.nodes and after.edges == before.edges == [("b", "a", "depends_on"), ("c", "a", "depends_on")]
     assert after.invalid == before.invalid == {FIRST: 1} and after.invalid_codes == before.invalid_codes
     assert after.targets("b", "depends_on") == ["a"] and after.sources("a", "depends_on") == ["b", "c"]
@@ -1507,6 +1508,7 @@ def test_a_failing_commit_is_undone_in_place_and_leaves_the_map_as_it_was():
     applied = store_module.fold(base + [{**event, "commit": failing[-2]["rev"]} for event in failing[:-1]])
     assert applied.closed and applied.edges == [("c", "a", "depends_on"), ("c", "b", "depends_on")]
     assert applied.nodes["b"]["title"] == "B2" and applied.invalid == {FIRST: 2} and "d" in applied.nodes
+    assert applied.title == "Lost"
 
 
 def test_a_map_built_with_an_edge_list_indexes_it():
@@ -2102,3 +2104,142 @@ def test_the_fold_keeps_a_check_from_being_done_in_either_order():
     # A critical node done without the user's V4 applies and stays unsettled, as the writer leaves it.
     critical = store_module.fold(base + [{**DONE_EVENT, "risk": "critical", "rev": 4}])
     assert critical.nodes["a"]["status"] == "done" and not settled(critical.nodes["a"])
+
+
+# --- the title of a map (set_title, #1133) ------------------------------------------------------------
+
+def title(text):
+    return {"op": "set_title", "title": text}
+
+
+def test_a_map_takes_a_title_and_another_one_later(store):
+    plan(store)
+    before = store.load(TASK)
+    assert before.title is None
+    result = store.apply(TASK, [title("Release 26.12")])
+    # The title is kept with the goal, which counts as changed; nothing else of the node moves.
+    assert result == {"status": "applied", "task_id": TASK, "revision": 6, "changed": ["goal"]}
+    workmap = store.load(TASK)
+    assert (workmap.title, workmap.revision) == ("Release 26.12", 6)
+    assert workmap.nodes == {**before.nodes, "goal": {**before.nodes["goal"], "changed": 6}}
+    assert workmap.edges == before.edges
+    store.apply(TASK, [title("Release 26.12, second round")])  # the chat was renamed
+    assert store.load(TASK).title == "Release 26.12, second round"
+
+
+def test_a_closed_map_keeps_its_title_and_takes_no_other(store):
+    plan(store)
+    store.apply(TASK, [title("Release 26.12"), {"op": "close"}])
+    for ops in ([title("Too late")], [title("Too late"), {"op": "close"}]):
+        with pytest.raises(WorkmapError) as raised:
+            store.apply(TASK, ops)
+        assert raised.value.code == "map_closed"
+    workmap = store.load(TASK)
+    assert workmap.closed and (workmap.title, workmap.revision) == ("Release 26.12", 7)
+
+
+@pytest.mark.parametrize("text", [
+    "", "   ", None, 26, ["Release"], "x" * 121, "Lone \ud800 surrogate", "x" * 120, "\U0001f680" * 120,
+    "two\nlines\tand  spaces ", "<img src=x onerror=alert(1)>",
+    # A token's shape, put together here. No text of a map is searched for secrets; should one be, a title is too.
+    "ghp_" + "a1B2" * 9,
+])
+def test_a_title_passes_the_checks_of_a_nodes_title(store, text):
+    """The same texts are taken, in the same form, and the same are refused, with the same words."""
+    plan(store)
+
+    def outcome(op):
+        try:
+            return store.apply(TASK, [op])["status"]
+        except WorkmapError as error:
+            return error.code, str(error)
+
+    given, node = outcome(title(text)), outcome({"op": "update_node", "id": "write", "title": text})
+    assert given == node
+    workmap = store.load(TASK)
+    assert (workmap.title or "Write it") == workmap.nodes["write"]["title"]
+
+
+def test_set_title_takes_only_a_title(store):
+    plan(store)
+    for op in ({"op": "set_title"}, {**title("Release"), "id": "goal"}, {**title("Release"), "status": "accepted"}):
+        with pytest.raises(WorkmapError) as raised:
+            store.apply(TASK, [op])
+        assert raised.value.code == "invalid_request" and "ops[0]" in str(raised.value)
+    assert store.load(TASK).title is None and store.load(TASK).revision == 5
+
+
+def test_a_title_may_stand_anywhere_in_the_call_that_adds_the_first_node(store):
+    """It is kept with a node, so it applies after the others; what follows a close is still refused."""
+    goal = {"op": "add_node", "id": "goal", "kind": "goal", "title": "Ship it"}
+    stage = {"op": "add_node", "id": "write", "title": "Write it"}
+    for task, ops in (("first", [title("Named"), stage, goal]), ("between", [stage, title("Named"), goal]),
+                      ("last", [stage, goal, title("Named")]), ("closed", [title("Named"), stage, goal, {"op": "close"}])):
+        assert store.apply(task, ops)["changed"] == ["goal", "write"], task
+        workmap = store.load(task)
+        assert (workmap.title, list(workmap.nodes)) == ("Named", ["write", "goal"]), task
+        assert workmap.nodes["goal"]["changed"] == 4 and workmap.nodes["write"]["changed"] == 2, task  # with the goal
+    with pytest.raises(WorkmapError) as raised:
+        store.apply("late", [stage, {"op": "close"}, title("Named")])
+    assert raised.value.code == "map_closed" and store.load("late") is None
+    # An operation's error still names its own place in the call.
+    with pytest.raises(WorkmapError) as raised:
+        store.apply("wrong", [title(""), stage])
+    assert str(raised.value) == "ops[0].title is required text" and store.load("wrong") is None
+
+
+def test_a_map_without_a_goal_keeps_its_title_with_its_first_node_and_one_without_nodes_takes_none(store):
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(TASK, [title("Alone")])
+    assert raised.value.code == "invalid_request" and "add its first node in the same call" in str(raised.value)
+    assert store.load(TASK) is None
+    store.apply(TASK, [{"op": "add_node", "id": "a", "title": "A"}, {"op": "add_node", "id": "b", "title": "B"}, title("Named")])
+    workmap = store.load(TASK)
+    assert workmap.title == "Named" and workmap.nodes["a"]["changed"] == 4 and workmap.nodes["b"]["changed"] == 3
+
+
+# A map's log as the version before titles wrote it, line for line.
+BEFORE_TITLES = """\
+{"at": "2026-09-21T14:13:20Z", "by": "parent", "commit": 3, "op": "open", "rev": 1, "task_id": "task-1", "v": 1}
+{"at": "2026-09-21T14:13:20Z", "by": "parent", "commit": 3, "id": "goal", "kind": "goal", "op": "add_node", "rev": 2, "risk": "load_bearing", "summary": "", "title": "Ship the feature", "v": 1}
+{"at": "2026-09-21T14:13:20Z", "by": "parent", "commit": 3, "id": "write", "kind": "stage", "op": "add_node", "rev": 3, "risk": "routine", "summary": "The change itself", "title": "Write it", "v": 1}
+{"at": "2026-09-21T14:13:20Z", "by": "parent", "commit": 4, "id": "write", "op": "update_node", "reason": "Merged by hand", "ref": "IEZhu/Agents#1077", "rev": 4, "status": "done", "v": 1}
+"""
+
+
+def test_a_map_written_before_titles_opens_unchanged_and_goes_by_its_goal(store, tmp_path):
+    plan(store)
+    written = BEFORE_TITLES.encode("utf-8")
+    map_file(tmp_path).write_bytes(written)
+    workmap = store.load(TASK)
+    assert (workmap.revision, workmap.title, map_title(workmap)) == (4, None, "Ship the feature")
+    assert workmap.nodes["write"]["status"] == "done" and workmap.updated == "2026-09-21T14:13:20Z"
+    assert map_file(tmp_path).read_bytes() == written  # reading a map changes nothing in it
+    store.apply(TASK, [title("Release 26.12")])
+    assert map_title(store.load(TASK)) == "Release 26.12"
+    assert map_file(tmp_path).read_bytes().startswith(written)
+
+
+def test_a_version_before_titles_reads_a_titled_map_whole(store, tmp_path):
+    """The title travels on an event that version applies, an update of a node, in a field it passes over:
+    without the field nothing changes but the title, and no later commit is lost."""
+    plan(store)
+    store.apply(TASK, [title("Release 26.12")])
+    store.apply(TASK, [{"op": "update_node", "id": "write", "summary": "Written after the title"}])
+    events = [json.loads(line) for line in map_file(tmp_path).read_text(encoding="utf-8").splitlines()]
+    assert [event for event in events if "map_title" in event] == [
+        {"op": "update_node", "by": "parent", "id": "goal", "map_title": "Release 26.12", "rev": 6, "commit": 6, "v": 1,
+         "at": "2027-01-15T08:00:00Z"}]
+    assert {event["op"] for event in events} == {"open", "add_node", "add_edge", "update_node"}
+    newer = store_module.fold(events)
+    older = store_module.fold([{key: value for key, value in event.items() if key != "map_title"} for event in events])
+    assert (newer.title, older.title, older.revision) == ("Release 26.12", None, 7)
+    newer.title = None
+    assert older == newer and older.nodes["write"]["summary"] == "Written after the title"
+
+
+@pytest.mark.parametrize("damaged", ["", "two\nlines", " spaced", "x" * 121, None, 26, "Lone \ud800"])
+def test_the_fold_takes_a_map_title_only_as_the_writer_writes_it(damaged):
+    titled = {"op": "update_node", "id": "a", "map_title": "Release", "rev": 3}
+    workmap = store_module.fold(OPENED + [titled, {**titled, "map_title": damaged, "rev": 4}])
+    assert (workmap.revision, workmap.title) == (3, "Release")

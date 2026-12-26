@@ -353,8 +353,30 @@ def test_a_node_record_shows_the_optional_result_fields_when_present(store):
     assert "escalation: complexity high, tier inherit" in lines
 
 
-def test_the_list_names_each_map_with_its_goal(store):
-    assert render_list(store.list_maps()[0]) == "task-1 · revision 5 · Ship the feature · planned 3"
+def test_the_list_names_each_map_by_its_title_and_until_it_has_one_by_its_goal(store):
+    store.apply("task-2", [{"op": "add_node", "id": "a", "title": "Only a stage"}])
+    assert render_list(store.list_maps()[0]).splitlines() == [
+        "task-2 · revision 2 · no title · planned 1", "task-1 · revision 5 · Ship the feature · planned 3"]
+    for task in (TASK, "task-2"):
+        store.apply(task, [{"op": "set_title", "title": f"The chat of {task}"}])
+    store.apply(TASK, [{"op": "close"}])
+    assert render_list(store.list_maps()[0]).splitlines() == [
+        "task-2 · revision 3 · The chat of task-2 · planned 1",
+        "task-1 · revision 7 · closed · The chat of task-1 · planned 3"]
+
+
+def test_the_list_keeps_its_budget_with_the_longest_titles(tmp_path):
+    maps = []
+    for index in range(40):
+        store = WorkmapStore(tmp_path, clock=lambda index=index: 1_800_000_000.0 + index)
+        store.apply(f"thread-{index:08x}", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "Ship it"},
+                                            {"op": "set_title", "title": f"{index:02d} ".ljust(120, "t")}])
+        maps.append(store.load(f"thread-{index:08x}"))
+    text = render_list(maps, total=40)
+    lines = text.splitlines()
+    assert len(text) <= 3_000 and 10 < len(lines) - 1 < 40
+    assert all(f" · {39 - index:02d} ".ljust(123, "t") + " · " in line for index, line in enumerate(lines[:-1]))  # each whole
+    assert lines[-1] == f"… {41 - len(lines)} more maps: name a task_id to read one"
 
 
 def chain(count):

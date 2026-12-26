@@ -92,7 +92,9 @@ receipt's `Agent` arguments on `haiku`) was asked to call two Agents-Core tools 
 
 ### Data model
 
-One map per workspace and `task_id`. It holds nodes and edges.
+One map per workspace and `task_id`. It holds nodes and edges, and once `set_title` gave it
+one, a title of at most 120 characters. Until then the title of the first goal created stands
+in for it, and a map with neither goes by its task id.
 
 | Node field | Content |
 |---|---|
@@ -186,7 +188,7 @@ Two new tools and two changed ones.
 
 **`workmap_update(task_id, ops, expected_revision?, workspace?)`** applies up to 50
 operations atomically: `add_node`, `update_node` (title, summary, risk, a parent-owned
-status with its reason, and with `done` its `ref`), `add_edge`, `remove_edge`, `close`. It returns the new
+status with its reason, and with `done` its `ref`), `add_edge`, `remove_edge`, `set_title`, `close`. It returns the new
 `revision` and the changed node ids, not the map. The first call creates the map; with
 `expected_revision=0` it is refused with `revision_conflict` when a map of that `task_id`
 already exists, and any other `expected_revision` refuses a stale write the same way. A
@@ -203,11 +205,19 @@ takes a [`failure_class`](#failure-classes): one outside the closed set is refus
 `invalid_request`, and one on a node the operation leaves `accepted` or `done` with
 `invalid_transition`.
 
+`set_title {title}` names the map wherever maps are listed: a chat gives its map the chat's own
+title, without a status sign, and sets it again when the chat is renamed. A title passes the
+checks of a node's title. None of these texts is searched for secrets, so write none into a
+title, which the browser's tab and history show as well. It is kept with the goal, or with the
+first node of a map without one, and the answer names that node as changed. So a map needs a
+node before it takes a title; the title may stand anywhere in the call that adds the first one.
+A closed map keeps its title and takes no other (`map_closed`).
+
 **`workmap_view(task_id?, node?, since?, detail?, budget?, workspace?)`** renders text,
 never the raw event log.
 
 - Without `task_id`: the maps of the workspace, the most recently changed first, one line
-  each, `<task_id> · revision <n> · <first goal title> · <count per status>` with
+  each, `<task_id> · revision <n> · <title> · <count per status>` with
   `· closed` after the revision of a closed map and `done outside` counting the `done`
   nodes, as many as fit 3,000 characters, then
   `… <n> more maps: name a task_id to read one`; `total` counts them all.
@@ -464,8 +474,8 @@ description of `validate_subagent_result` states the exception for bound package
 
 1. Write the map with `expected_revision=0` and a `task_id` no other map of the workspace
    uses (a date or a random suffix): a goal node, stage nodes with their risk,
-   `depends_on` edges, and a `done` node with a reason and a `ref` for each piece of work
-   finished before the map.
+   `depends_on` edges, a `done` node with a reason and a `ref` for each piece of work
+   finished before the map, and with `set_title` the name the user knows the work by.
 2. Read `workmap_view(task_id)` for the `ready:` list. For each ready stage, prepare a
    bound package with its `workmap_inputs`, launch the worker in the background with the
    receipt's arguments, and keep working.
@@ -560,10 +570,14 @@ drawn in the browser from the daemon's read-only routes below, so following a ma
 model tokens; the page calls no model.
 
 - **Summary.** Three rows that never wrap, so the summary keeps one height whatever the
-  map holds. The goal's title (the first goal created, as the text views name it), `open`
-  or `closed`, then the task id, the repository, the revision, the time and age of the
-  last change with every node its last commit touched, and the poll interval; a select
-  of the registered repositories' maps. Then a stacked bar, the settled count, the
+  map holds. The map's title as the text views name it (its own, else its first goal's, else
+  its task id), `open` or `closed`, then the task id, the repository, the revision, the time
+  and age of the last change with every node its last commit touched, and the poll interval; a
+  select of the registered repositories' maps. A long title is cut in the row, is whole in its
+  tooltip and leaves the task id its room. The select and the browser tab name a map by its
+  title, then its task id; the select cuts a title over 60 characters and keeps it whole in the
+  tooltip. A title is set as text everywhere, never as markup.
+  Then a stacked bar, the settled count, the
   **critical path** (the longest chain of stages still to settle, with a sample of the
   bar that underlines the cards the goal waits on now), a tile per category (waiting for
   you, needs attention, running, ready, waiting, done, blocked, set aside), each dimming
@@ -843,6 +857,12 @@ contracts carry no such field and are unaffected. Settle or abandon the bound at
 before rolling back; the maps under `data/workmap/` stay on disk and are read again once
 this version returns.
 
+**A title needs no rollout.** `set_title` is recorded as an `update_node` of the node that keeps
+the title, which changes no field of it and carries the title as `map_title`. A version without
+titles applies that event and passes over the field: it shows the node as changed, reads every
+later commit, and what it writes to the map is read here. It names the map by its goal. An
+operation of its own in the log would end the map there for that version, as `done` does.
+
 **Rollout of `done`.** Every server and the daemon must run a version with `done` before
 the first `done` on a real map, and nothing is rolled back to a version without it once a
 map holds a `done` node. An older version's fold refuses the unknown status: it skips the
@@ -872,6 +892,11 @@ to keep to the rule.
   would cost what the results did. `since` keeps a routine re-read to the changed nodes.
 - **Workers.** A worker now makes at least one more tool call. Its correction rounds move
   from the parent's context, where every later request pays for them again, to its own.
+- **Titles.** Measured on 2026-12-26 as Python 3.11 serves the tools: `set_title` adds 29
+  characters to the description of `workmap_update`, 1,945 of the 2,048 at which Claude Code
+  cuts one, and 223 to its `ops` argument. The description of `workmap_view` grows by 17 to
+  1,614 for the title in the list. That is 269 characters in all, for a session that loads
+  both tools.
 
 ## Evaluation
 

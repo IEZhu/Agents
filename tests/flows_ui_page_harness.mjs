@@ -18,7 +18,8 @@
 // for "workmap", what the Work map tab summarizes in its slots, draws, opens and polls from a #workmap
 // link, and when it refits, or, for "workmap_signout", that a revoked session stops it, or, for
 // "workmap_routes", how the layout orders and places a map and how its edges run, checked by geometry
-// over synthetic boxes, or, for the "decisions*" scenarios, what the Decisions tab shows (a full and an
+// over synthetic boxes, or, for "workmap_names", how the select, the header, the browser tab and Present name
+// a map, or, for the "decisions*" scenarios, what the Decisions tab shows (a full and an
 // empty queue) and sends (an answer, a deferral, a comment, the batch acceptance and a revision conflict),
 // and how it enrolls a passkey and signs with it against a stubbed navigator.credentials, at localhost and
 // at 127.0.0.1, with the review, stats, visibility and integrity parts of the tab.
@@ -187,6 +188,9 @@ let workmapRevision = 9, workmapExtra = false, workmapServedSha = null;
 // workmap_retry, workmap_choice: the first read of the linked map fails as a draining daemon answers it;
 // workmap_choice also holds the reads of `holdMapTask` until the scenario releases them.
 const WORKMAP_RETRIED = ["workmap_retry", "workmap_choice"];
+// workmap_names: a title of 120 characters with markup in it, and one of emoji, which UTF-16 counts twice.
+const WORKMAP_MARKUP = ("<img src=x onerror=alert(1)> <b>Release</b> " + "of the week ".repeat(8)).slice(0, 119) + ".";
+const WORKMAP_EMOJI = "\u{1f680}".repeat(100);
 let workmapRetryFailures = WORKMAP_RETRIED.includes(scenario) ? 1 : 0, holdMapTask = null;
 const heldMaps = [];
 const WORKMAP_SHA = "a".repeat(64), WORKMAP_FIX = "f".repeat(64);
@@ -242,23 +246,30 @@ const WORKMAP_VERDICTS = [{ verifier: "triage-check", target: "triage", verdict:
 function workmapData(path) {
   const params = new URLSearchParams(path.split("?")[1] || "");
   const edges = workmapExtra ? [...WORKMAP_EDGES, { from: "extra", to: "docs", type: "depends_on" }] : WORKMAP_EDGES;
-  const summary = { task_id: "task:1", goal: "Ship the demo", closed: false, revision: workmapRevision + (workmapExtra ? 1 : 0),
+  const summary = { task_id: "task:1", title: "Ship the demo", closed: false, revision: workmapRevision + (workmapExtra ? 1 : 0),
     updated: "2026-11-27T10:00:00Z", counts: {}, nodes: 11, edges: 10, running: ["check-fix", "build"] };
   if (path === "/ui/api/workmap/maps") {
     // workmap_picker: the open map is older than the maps its repository lists, so the list leaves it out.
     return [200, { workspaces: [{ workspace: "ws-1", name: "agents", total: 3, skipped: 0, too_large: 0, maps: [
-      { ...summary, task_id: "task:old", goal: "Older work", closed: true, updated: "2026-11-27T11:00:00Z" },
-      ...(scenario === "workmap_picker" ? [] : [summary])] },
+      { ...summary, task_id: "task:old", title: "Older work", closed: true, updated: "2026-11-27T11:00:00Z" },
+      ...(scenario === "workmap_picker" ? [] : [summary]),
+      ...(scenario === "workmap_names" ? [{ ...summary, task_id: "task:markup", title: WORKMAP_MARKUP },
+        { ...summary, task_id: "task:emoji", title: WORKMAP_EMOJI }, { ...summary, task_id: "task:bare", title: null }] : [])] },
       { workspace: "ws-2", name: "other", total: 1, skipped: 0, too_large: 0, maps: [
-        { ...summary, task_id: "task:2", goal: "Other work", updated: "2026-11-27T09:00:00Z" }] }] }];
+        { ...summary, task_id: "task:2", title: "Other work", updated: "2026-11-27T09:00:00Z" }] }] }];
   }
   if (path.startsWith("/ui/api/workmap/map?")) {
-    if (WORKMAP_RETRIED.includes(scenario) && params.get("task_id") === "task:2") {
+    const task = params.get("task_id");
+    const other = (over) => [200, { ...summary, task_id: task, workspace: "ws-2", name: "other", nodes: workmapNodes(), edges,
+                                    verdicts: WORKMAP_VERDICTS, last_change: [], ...over }];
+    if (WORKMAP_RETRIED.includes(scenario) && task === "task:2") {
       if (workmapRetryFailures > 0) { workmapRetryFailures -= 1; return [503, { error: "draining" }]; }
-      return [200, { ...summary, task_id: "task:2", goal: "Other work", workspace: "ws-2", name: "other",
-                     nodes: workmapNodes(), edges, verdicts: WORKMAP_VERDICTS, last_change: [] }];
+      return other({ title: "Other work" });
     }
-    if (params.get("task_id") !== "task:1") return [404, { status: "error", error: "unknown_map: no work map for task x" }];
+    if (scenario === "workmap_names" && task !== "task:1") {
+      return other({ title: { "task:markup": WORKMAP_MARKUP, "task:emoji": WORKMAP_EMOJI }[task] || null });
+    }
+    if (task !== "task:1") return [404, { status: "error", error: "unknown_map: no work map for task x" }];
     const last = workmapExtra ? ["extra", "docs"] : workmapRevision > 9 ? ["build"] : ["docs", "old"];
     return [200, { ...summary, workspace: "ws-1", name: "agents", nodes: workmapNodes(), edges, verdicts: WORKMAP_VERDICTS,
                    last_change: last, ...(params.get("workspace") ? {} : { candidates: 2 }) }];
@@ -1394,7 +1405,7 @@ const documentStub = {
   createElementNS: (namespace, tag) => Object.assign(element("", tag), { namespace }),
   createTextNode: (text) => ({ nodeType: 3, textContent: text }),
   addEventListener(type, handler) { (docHandlers[type] = docHandlers[type] || []).push(handler); },
-  visibilityState: "visible",
+  visibilityState: "visible", title: html.match(/<title>([^<]*)<\/title>/)[1],
   documentElement: element("", "html"),  // the theme switch sets data-theme on it
 };
 const context = vm.createContext({
@@ -1420,7 +1431,7 @@ const context = vm.createContext({
   },
   location: { hash: scenario === "used_code" ? "#code=used-code" : scenario === "autodev_link" ? "#autodev"
                 : ["workmap", "workmap_refit", "workmap_present", "workmap_resize"].includes(scenario) ? "#workmap"
-                : ["workmap_signout", "workmap_picker"].includes(scenario) ? "#workmap/ws-1/task%3A1"
+                : ["workmap_signout", "workmap_picker", "workmap_names"].includes(scenario) ? "#workmap/ws-1/task%3A1"
                 : ["workmap_retry", "workmap_choice"].includes(scenario) ? "#workmap/ws-2/task%3A2" : "",
               pathname: "/ui", ...(isDecisions ? { hostname: dqLocal ? "localhost" : "127.0.0.1", port: "8765" } : {}) },
   history: { replaceState(...args) { replacedUrls.push(args); } },
@@ -4143,6 +4154,39 @@ if (scenario === "workmap_choice") {
   for (const release of heldMaps.splice(0)) release();
   await sleep(80);
   await finish({ state: byId("workmap-page").dataset.state, url: replacedUrls.at(-1)[2], reads: mapReads().slice(before) });
+}
+
+// workmap_names: a map goes by its title, then its task id, and by the task id alone without a title (#1133):
+// in the select, where a long title is cut and whole in the tooltip, in the header, in the browser tab and in
+// Present. A title is text wherever it shows, and the browser tab has the page's own name again after the map.
+if (scenario === "workmap_names") {
+  const select = byId("wm-map"), out = { tab_before: html.match(/<title>([^<]*)<\/title>/)[1], maps: {} };
+  await sleep(40);
+  const group = () => select.children[0];
+  out.options = Object.fromEntries(group().children.map((option) => [JSON.parse(option.value)[1],
+    { text: option.textContent, tooltip: option.title, children: option.children.length }]));
+  const header = () => ({ title: byId("wm-goal").textContent, children: byId("wm-goal").children.length,
+    tooltip: byId("wm-title").title, ids: byId("wm-ids").children.map((child) => child.textContent).join("").split(" · ")[0],
+    tab: documentStub.title, select: select.title });
+  for (const task of ["task:1", "task:markup", "task:emoji", "task:bare"]) {
+    group().children.find((option) => JSON.parse(option.value)[1] === task).selected = true;
+    fire(select, "change");
+    await sleep(60);
+    out.maps[task] = header();
+  }
+  group().children.find((option) => JSON.parse(option.value)[1] === "task:markup").selected = true;
+  fire(select, "change");
+  await sleep(60);
+  fire(byId("wm-present"), "click");
+  await sleep(40);
+  out.present = { ...header(), on: "present" in byId("workmap-page").dataset };
+  fire(byId("wm-present"), "click");
+  await openTab("flows");
+  out.left = documentStub.title;
+  await openTab("workmap");
+  out.back = documentStub.title;
+  out.titles = [WORKMAP_MARKUP, WORKMAP_EMOJI];
+  await finish(out);
 }
 
 // workmap_present: this tab was presenting before the reload, so the page opens presenting; Escape

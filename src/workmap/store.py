@@ -87,6 +87,7 @@ OPERATIONS = {
     "update_node": {"op", "id", "title", "summary", "risk", "status", "reason", "ref", "level", "failure_class"},
     "add_edge": {"op", "from", "to", "type"},
     "remove_edge": {"op", "from", "to", "type"},
+    "set_title": {"op", "title"},
     "close": {"op"},
 }
 
@@ -159,6 +160,7 @@ class WorkMap:
     task_id: str
     revision: int = 0
     closed: bool = False
+    title: str | None = None  # what set_title called the map last; view.map_title names one without it
     nodes: dict[str, dict] = field(default_factory=dict)
     edges: list[tuple[str, str, str]] = field(default_factory=list)
     invalid: dict[str, int] = field(default_factory=dict)
@@ -486,7 +488,8 @@ def _check_update(workmap: WorkMap, event: dict) -> None:
     node the event leaves in another status than accepted or done."""
     node = workmap.nodes[event["id"]]
     if ("title" in event and not _is_line(event["title"], TITLE_MAX)) or (
-            "summary" in event and not _is_line(event["summary"], SUMMARY_MAX, allow_empty=True)):
+            "summary" in event and not _is_line(event["summary"], SUMMARY_MAX, allow_empty=True)) or (
+            "map_title" in event and not _is_line(event["map_title"], TITLE_MAX)):
         raise ValueError("update_node text fields")
     if "status" in event:
         status = event["status"]
@@ -678,6 +681,8 @@ def _apply_event(workmap: WorkMap, event: dict) -> None:
                 node["level"] = "V0"
         if "summary" in event:
             node["planned_summary"] = event["summary"]
+        if "map_title" in event:
+            workmap.title = event["map_title"]
     elif op == "prepared":
         # A new attempt shows nothing of the previous attempt's result.
         node.update(NO_RESULT, status="prepared", level="V0", reason=None, summary=node["planned_summary"],
@@ -770,6 +775,8 @@ def _undo(workmap: WorkMap, event: dict) -> Callable[[], None]:
     elif op == "remove_edge":
         edges = list(workmap.edges)  # put back in its place, so the edges keep their order
         steps.append(lambda: workmap._set_edges(edges))
+    elif op == "update_node" and "map_title" in event:
+        steps.append(lambda title=workmap.title: setattr(workmap, "title", title))
     elif op == "close":
         steps.append(lambda closed=workmap.closed: setattr(workmap, "closed", closed))
     elif op == "invalid" and isinstance(revision, str):
@@ -1008,7 +1015,27 @@ def _parent_event(workmap: WorkMap, op: object, where: str) -> dict:
         elif not workmap.has_edge(edge):
             raise WorkmapError("invalid_request", f"{where}: no such edge")
         return {"op": kind, "by": "parent", "from": source, "to": target, "type": edge_type}
+    if kind == "set_title":
+        title = _text(f"{where}.title", op.get("title"), TITLE_MAX)
+        nodes = list(workmap.nodes.values())
+        if not nodes:
+            raise WorkmapError("invalid_request", f"{where}: a title is kept with a node, and the map has none; add "
+                                                  "its first node in the same call")
+        # Recorded as an update of the goal, or of the first node where there is none, that changes no field
+        # of it. A version before titles applies such an event and passes over map_title, so it reads the map
+        # on and what it writes stays in step. An operation it does not know would end the map there for it,
+        # as done does (docs/workmap-plan.md, "Rollback").
+        node = next((node for node in nodes if node["kind"] == "goal"), nodes[0])
+        return {"op": "update_node", "by": "parent", "id": node["id"], "map_title": title}
     return {"op": "close", "by": "parent"}
+
+
+def _in_order(ops: list) -> list[int]:
+    """The indexes of a call's operations in the order they apply: as given, but a title after everything
+    else that comes before a close, so that it may stand before the node it is kept with."""
+    kinds = [op.get("op") if isinstance(op, dict) else None for op in ops]
+    end = kinds.index("close") if "close" in kinds else len(ops)
+    return sorted(range(end), key=lambda index: kinds[index] == "set_title") + list(range(end, len(ops)))
 
 
 def _result_of(records: list, contract_revision: str) -> dict | None:
@@ -1324,8 +1351,8 @@ class WorkmapStore:
             if current is None:
                 revision += 1
                 events.append({"op": "open", "by": "parent", "task_id": task_id, "rev": revision})
-            for index, op in enumerate(ops):
-                event = _parent_event(draft, op, f"ops[{index}]")
+            for index in _in_order(ops):
+                event = _parent_event(draft, ops[index], f"ops[{index}]")
                 if event.get("status") == "done":
                     _refuse_done_during_update(f"ops[{index}]")
                 revision += 1

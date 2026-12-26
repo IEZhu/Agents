@@ -1013,7 +1013,8 @@ seconds while the browser tab is visible (see
   browser tab keeps it. Everything is drawn in the browser, so following a map costs no
   model tokens. The open map is polled every
   five seconds; the polls are not activity, so an open map never holds back an automatic
-  update. `/ui#workmap` opens the open map that changed last among each repository's 20
+  update. The header, the map select and the browser tab name a map by its title, then its
+  task id. `/ui#workmap` opens the open map that changed last among each repository's 20
   most recently written maps, and says so when another is open;
   `/ui#workmap/<workspace id>/<task id>` opens one map. The reads
   (`GET /ui/api/workmap/maps`, `/map`, `/node`, `/result`, `workmap_ui.py`) need the

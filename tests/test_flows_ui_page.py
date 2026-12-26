@@ -2359,8 +2359,9 @@ def test_a_bare_work_map_link_opens_the_open_map_changed_last_and_says_so(workma
     assert opened["landing_hidden"] and opened["state"] == "ready"
     assert opened["requests"] == ["/ui/api/workmap/maps", "/ui/api/workmap/map?task_id=task%3A1&workspace=ws-1"]
     assert opened["url"] == "/ui#workmap/ws-1/task%3A1"  # the address bar keeps the map's own link
-    assert opened["picker"] == [["agents (1 older not listed)", [["task:old (closed)", False], ["task:1", True]]],
-                                ["other", [["task:2", False]]]]
+    assert opened["picker"] == [
+        ["agents (1 older not listed)", [["Older work · task:old (closed)", False], ["Ship the demo · task:1", True]]],
+        ["other", [["Other work · task:2", False]]]]
     # Two maps are open: the line beside the select says which one the link chose, and the select is rung.
     assert opened["pick"] == ["Opened the map changed last, 1 of 2 open", False, True]
     assert opened["polls"] == 1
@@ -2492,8 +2493,8 @@ def test_the_map_select_names_the_open_map_even_when_the_list_leaves_it_out():
     # the first option reads selected right after it was set to false, so the page decides from the
     # comparison and adds the open map's own option.
     result = run_sync("workmap_picker")
-    assert result["options"] == [["agents (2 older not listed)", "task:old (closed)", False], ["other", "task:2", False],
-                                 [None, "task:1", True]]
+    assert result["options"] == [["agents (2 older not listed)", "Older work · task:old (closed)", False],
+                                 ["other", "Other work · task:2", False], [None, "Ship the demo · task:1", True]]
     assert json.loads(result["value"]) == ["ws-1", "task:1"] and result["url"] == "/ui#workmap/ws-1/task%3A1"
 
 
@@ -2512,6 +2513,43 @@ def test_a_map_chosen_while_a_failed_one_is_still_wanted_is_the_one_that_opens()
     result = run_sync("workmap_choice")
     assert result["state"] == "ready" and result["url"] == "/ui#workmap/ws-1/task%3A1"
     assert result["reads"] == ["/ui/api/workmap/map?task_id=task%3A1&workspace=ws-1"] * 2
+
+
+@pytest.fixture(scope="module")
+def workmap_names():
+    return run_sync("workmap_names")
+
+
+def test_the_select_names_a_map_by_its_title_then_its_id_and_cuts_a_long_title(workmap_names):
+    options, (markup, emoji) = workmap_names["options"], workmap_names["titles"]
+    assert options["task:1"] == {"text": "Ship the demo · task:1", "tooltip": "Ship the demo · task:1", "children": 0}
+    assert options["task:old"]["text"] == "Older work · task:old (closed)"
+    assert options["task:bare"]["text"] == options["task:bare"]["tooltip"] == "task:bare"  # neither a title nor a goal
+    # 60 characters of a long title, whole in the tooltip; an emoji counts as one and is never cut in half.
+    assert len(markup) == 120 and options["task:markup"]["text"] == markup[:59] + "… · task:markup"
+    assert options["task:markup"]["tooltip"] == markup + " · task:markup"
+    assert len(emoji) == 100 and options["task:emoji"]["text"] == emoji[:59] + "… · task:emoji"
+
+
+def test_the_header_the_browser_tab_and_present_name_the_map_as_text(workmap_names):
+    maps, (markup, emoji) = workmap_names["maps"], workmap_names["titles"]
+    assert maps["task:1"] == {"title": "Ship the demo", "children": 0, "tooltip": "Ship the demo · task:1",
+                              "ids": "task:1 in agents", "tab": "Ship the demo · task:1", "select": "Ship the demo · task:1"}
+    named = {"title": markup, "children": 0, "tooltip": f"{markup} · task:markup", "ids": "task:markup in other",
+             "tab": f"{markup} · task:markup", "select": f"{markup} · task:markup"}
+    assert maps["task:markup"] == named  # markup in a title is the title's own characters, everywhere
+    assert workmap_names["present"] == {**named, "on": True}
+    assert maps["task:emoji"]["title"] == emoji
+    assert (maps["task:bare"]["title"], maps["task:bare"]["tooltip"], maps["task:bare"]["tab"]) == ("task:bare",) * 3
+    # The browser tab has the page's own name before the map, while another tab of the page is open, and never after.
+    assert workmap_names["left"] == workmap_names["tab_before"] == "Agents-Core Settings"
+    assert workmap_names["back"] == f"{markup} · task:markup"
+
+
+def test_a_long_title_leaves_the_task_id_its_room_and_the_select_shrinks_with_its_row():
+    _, _, style = page_parts()
+    assert "#wm-ids { min-width: 10em; }" in style and "#wm-map { min-width: 0; }" in style
+    assert re.search(r"\.wm-title \{[^}]*overflow: hidden; text-overflow: ellipsis;", style)
 
 
 def test_a_panel_the_window_narrows_measures_its_summaries_again():

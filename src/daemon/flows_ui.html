@@ -497,12 +497,16 @@ details.persona summary { cursor: pointer; }
 /* The ids take the room the title and the select leave, and give it up first. */
 .wm-ids { flex: 1 1 0; min-width: 0; color: var(--muted); font-size: var(--f-meta); white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; }
+/* They open with the task id, which a long title leaves the room it needs: thread- and 8 characters. */
+#wm-ids { min-width: 10em; }
 .wm-pick { display: inline-flex; align-items: center; gap: var(--s3); min-width: 0; color: var(--muted); font-size: var(--f-meta); }
 /* The select and its copy button stay together; a note before them says why this map was opened. */
 .wm-pick-row { flex: 0 1 auto; display: inline-flex; align-items: center; gap: var(--s2); min-width: 0; }
 .wm-pick select { max-width: 22em; padding: var(--s2) var(--s4); color: var(--text); }
 .wm-pick-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--f-meta);
   font-weight: 600; color: var(--st-attn); }
+/* Its options hold titles, longer than the row may be: the select shrinks with the row, not past it. */
+#wm-map { min-width: 0; }
 /* Rung until the viewer picks a map: the page chose one of several the link could mean. */
 #wm-map[data-ring] { outline: 2px solid var(--st-attn); outline-offset: 2px; }
 /* Present's own theme switch closes the first row, which Present leaves to the title: it takes no
@@ -1346,7 +1350,7 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
 <section id="workmap-page" class="hidden" aria-labelledby="wm-title" data-state="loading">
   <div class="wm-summary">
     <div class="wm-summary-head">
-      <!-- The title is the goal node's title; without a map it is the page's own name. -->
+      <!-- The map's title, the goal's until it has one, or its task id; without a map it is the page's own name. -->
       <h2 class="wm-title" id="wm-title" tabindex="-1"><span id="wm-goal" data-when="ready"></span><span data-when="unready">Work map</span></h2>
       <span class="wm-flag" id="wm-flag" data-when="ready" data-flag="open">open</span>
       <!-- A refresh that failed keeps the last map on screen and says so here, in the place of the revision line. -->
@@ -6427,6 +6431,8 @@ const WM_ZOOM = { min: 50, max: 160, step: 5, auto: 75, present: 110, presentWid
 const WM_THEME_KEY = "agents-core.theme";
 const WM_PRESENT_KEY = "agents-core.workmap-present";  // in sessionStorage: this browser tab keeps Present
 const WM_LIST_MAX = 5;  // ids a slot or a sentence names before "and N more"
+const WM_NAME_MAX = 60;  // characters of a map's title in the select; the store takes 120
+const PAGE_TITLE = document.title;  // the browser tab's own name, while no map is on screen
 // A map larger than this is not drawn: the layout's lanes and sweeps grow with layers times long edges.
 const WM_DRAW_MAX = { nodes: 400, lanes: 2000 };
 // Rounds of median sweeps the order may take from each first order (wmOrder), each followed by
@@ -8143,8 +8149,8 @@ function workmapSettledBelow(item) {
 // --- small builders -------------------------------------------------------------------------------
 
 function clip(text, limit) {
-  text = String(text || "");
-  return text.length > limit ? text.slice(0, limit - 1) + "…" : text;
+  const characters = [...String(text || "")];  // code points: no emoji is cut in half
+  return characters.length > limit ? characters.slice(0, limit - 1).join("") + "…" : characters.join("");
 }
 
 function svgNode(tag, parent, attrs = {}, text) {
@@ -8345,8 +8351,24 @@ function setWorkmapState(value, message) {
   if (value === "error") $("wm-error-text").textContent = message || "";
 }
 
+// What a map is called in the select, the browser tab and the tooltips: its title, cut to `limit`, then its
+// task id. The title is the daemon's (the goal's until the map has its own), and a map without one goes by
+// its task id. It is data: only ever set as text.
+function workmapName(item, limit = Infinity) {
+  return (item.title ? clip(item.title, limit) + " · " : "") + item.task_id;
+}
+
+// The header and the browser tab name the map on screen; without one both go by the page's own name.
+function renderWorkmapName() {
+  const data = wm.data;
+  $("wm-goal").textContent = data ? data.title || data.task_id : "";
+  $("wm-title").title = data ? workmapName(data) : "";
+  document.title = data && wm.shown ? workmapName(data) : PAGE_TITLE;
+}
+
 async function showWorkmapPage(link) {
   wm.shown = true;
+  renderWorkmapName();
   $("workmap-page").classList.remove("hidden");
   $("wm-title").focus();
   if (!wm.data) setWorkmapState("loading");
@@ -8374,6 +8396,7 @@ function hideWorkmapPage() {
   wm.shown = false;
   clearTimeout(wm.timer);
   wm.timer = null;
+  renderWorkmapName();
   closeWorkmapResult();
   setWorkmapPresent(false, false);  // the tab's choice stays for its next visit
   $("workmap-page").classList.add("hidden");
@@ -8392,7 +8415,7 @@ function stopWorkmap() {
   $("wm-layers").replaceChildren();
   $("wm-edges").replaceChildren();
   $("wm-lists").replaceChildren();
-  $("wm-goal").textContent = "";
+  renderWorkmapName();
   $("wm-result-text").textContent = "";  // the closed dialog no longer holds the result it showed
   setWorkmapState("loading");
 }
@@ -8411,12 +8434,20 @@ async function loadWorkmapList() {
   renderWorkmapPicker();
 }
 
+// A map in the select: a long title is cut there and whole in the tooltip.
+function workmapOption(parent, workspace, item) {
+  const option = node("option", parent, workmapName(item, WM_NAME_MAX) + (item.closed ? " (closed)" : ""));
+  option.title = workmapName(item);
+  option.value = JSON.stringify([workspace, item.task_id]);
+  return option;
+}
+
 // The select names every listed map, grouped by repository, newest first; the open map always has an
 // option, even when it is older than the maps a repository lists. Whether it was listed comes from the
 // comparison, never from reading `selected` back: a browser's select keeps one option selected, so the
 // first option reads true even right after it was set to false.
 function renderWorkmapPicker() {
-  const select = $("wm-map");
+  const select = $("wm-map"), shown = wm.open && (wm.data || { task_id: wm.open.task });
   select.replaceChildren();
   let found = false;
   for (const repo of wm.list || []) {
@@ -8428,18 +8459,14 @@ function renderWorkmapPicker() {
     if (repo.skipped) notes.push(`${repo.skipped} unreadable`);
     group.label = repo.name + notes.map((note) => ` (${note})`).join("");
     for (const item of repo.maps) {
-      const option = node("option", group, item.task_id + (item.closed ? " (closed)" : ""));
-      option.value = JSON.stringify([repo.workspace, item.task_id]);
+      const option = workmapOption(group, repo.workspace, item);
       const open = Boolean(wm.open && wm.open.workspace === repo.workspace && wm.open.task === item.task_id);
       if (open) option.selected = true;
       found = found || open;
     }
   }
-  if (wm.open && !found) {
-    const option = node("option", select, wm.open.task + (wm.data && wm.data.closed ? " (closed)" : ""));
-    option.value = JSON.stringify([wm.open.workspace, wm.open.task]);
-    option.selected = true;
-  }
+  if (shown && !found) workmapOption(select, wm.open.workspace, shown).selected = true;
+  select.title = shown ? workmapName(shown) : "";
 }
 
 $("wm-map").addEventListener("change", () => {
@@ -8485,6 +8512,7 @@ async function openWorkmap(workspace, task, keepNode = false, why = null) {
   } catch (error) {
     if (gen !== wm.gen) return;
     wm.open = null; wm.data = null; wm.view = null;
+    renderWorkmapName();
     // A read that may succeed later (no answer, or a 5xx) leaves this map wanted: Try again and the
     // polls ask for it again instead of opening the latest one. A refusal (4xx) cannot, so they do.
     if (error.signedOut || (error.status >= 400 && error.status < 500)) wm.want = null;
@@ -8608,10 +8636,7 @@ function renderWorkmap() {
 
 function renderWorkmapSummary(view) {
   const data = view.data;
-  // The goal the list and the text views name: the first goal created.
-  const goal = data.goal || (data.nodes.find((item) => item.kind === "goal") || {}).title;
-  $("wm-goal").textContent = goal || data.task_id;
-  $("wm-title").title = goal || data.task_id;
+  renderWorkmapName();
   const flag = $("wm-flag");
   flag.textContent = data.closed ? "closed" : "open";
   flag.dataset.flag = data.closed ? "closed" : "open";
