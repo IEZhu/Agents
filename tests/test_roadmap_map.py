@@ -1994,6 +1994,23 @@ def test_an_issue_blocked_by_its_label_follows_the_ones_whose_merge_is_stopped()
     assert "no conflict, open thread or failed check" in stack["view"]
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own script")
+def test_the_tiles_count_the_unplaced_issues_that_the_lists_name():
+    # The tiles counted the issues of the waves alone while the lists below them named the unplaced ones too: 1 in
+    # review against 12, 4 in dev against 21 (#1131).
+    data = build()
+    mapped, unplaced = data["counts"]["mapped"], data["counts"]["unplaced"]
+    assert (unplaced["in_review"], unplaced["ready"], unplaced["queued"]) == (1, 1, 1)
+    page, server = draw(data, "#map", "#server")
+    counts = {words: int(count) for count, words in (tile.split(" ", 1) for tile in page["tiles"])}
+    assert counts == {"waiting for you": 1, "in work": 2, "in review": 6, "ready or next": 7, "in dev": 2, "done": 2,
+                      "blocked": 2, "dropped": 1, "queued": mapped["queued"] + 1}
+    # Every issue the page knows is in one tile, and the progress beside them counts the same issues.
+    total = len(data["issues"]) + len(data["unplaced"])
+    assert sum(counts.values()) == total == sum(mapped.values()) + sum(unplaced.values())
+    assert page["progress"] == f"2 of {total} done · 2 in dev" and server["tiles"] == page["tiles"]
+
+
 # --- the workflow ---------------------------------------------------------------------------------
 
 def load_workflow(path=WORKFLOW):

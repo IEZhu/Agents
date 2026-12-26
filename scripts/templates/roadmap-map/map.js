@@ -199,6 +199,12 @@
     return Object.values(counts).reduce((total, count) => total + count, 0);
   }
 
+  // The issues of the waves and the unplaced ones by stage: a summary's lists name both, so its tiles count both.
+  function allCounts(data) {
+    return Object.fromEntries(Object.keys(STAGES).map((stage) =>
+      [stage, data.counts.mapped[stage] + data.counts.unplaced[stage]]));
+  }
+
   // A list the data may lack, as when a page meets a data.json written before the field existed.
   function asList(value) {
     return Array.isArray(value) ? value : [];
@@ -466,7 +472,6 @@
   function renderMap(view) {
     const data = app.data;
     const roadmap = data.roadmap;
-    const mapped = data.counts.mapped;
     const ids = [`snapshot ${roadmap.snapshot}`];
     if (roadmap.open_at_snapshot) ids.push(`${roadmap.open_at_snapshot} open then`);
     if (roadmap.rate_per_week) ids.push(`planned ${roadmap.rate_per_week} issues a week`);
@@ -474,7 +479,7 @@
     ids.push(`data ${stamp(data.generated_at)}`);
     const allNumbers = Object.keys(data.issues).map(Number);
     renderSummary({ title: roadmap.title, flag: data.mode === "fixture" ? "fixture" : "live",
-      flagClosed: data.mode !== "fixture", ids: ids.join(" · "), counts: mapped,
+      flagClosed: data.mode !== "fixture", ids: ids.join(" · "), counts: allCounts(data),
       lists: slots(allNumbers.concat(data.unplaced.map((item) => item.number)), readyPulls(data), forYouLead(data)) });
 
     const scroll = el("div", view, null, "rm-scroll rm-view");
@@ -835,12 +840,10 @@
     const data = app.data;
     const autodev = data.autodev;
     const labels = autodev.labels || {};
-    const counts = emptyCounts();
-    for (const [stage, count] of Object.entries(data.counts.mapped)) counts[stage] = count;
     renderSummary({ crumbs: [["#map", "Map"], ["#server", "Server"]], title: "Cloud autodev",
       flag: "public comments", ids: `${autodev.trusted_comments} pipeline comments of ${autodev.comments_read} read` +
         (autodev.comments_since ? ` since ${autodev.comments_since.slice(0, 10)}` : "") + ` · data ${stamp(data.generated_at)}`,
-      counts, lists: null });
+      counts: allCounts(data), lists: null });
 
     const scroll = el("div", view, null, "rm-scroll rm-view rm-server");
     el("div", scroll, "The cloud's run list and its private journal are not visible to this page: it reads only " +
