@@ -105,6 +105,7 @@ One map per workspace and `task_id`. It holds nodes and edges.
 | `level` | `V0` to `V4`, the thread-close and claims scale: V0 claimed, V1 read, V2 executed, V3 independently reviewed, V4 accepted by the owner |
 | `failure_class` | Why the node's work failed, as the parent tagged it: one of the ten [failure classes](#failure-classes), or none |
 | `refs` | `contract_revision` and `attempt_id` of the current attempt, the `inputs` pinned for it as `{node: result_sha256}`, and the recorded `result_sha256` |
+| `ref` | Only on a `done` node: where the work done outside the map can be checked, one token of at most 300 characters: a commit of 7 to 40 lowercase hex digits, a journal entry id (12 hex digits), an issue or pull request as `owner/repo#12`, or an `https://` link such as a GitHub issue or pull request (`invalid_request` for anything else, such as `chat`) |
 | `checks` | Counts only: passed, failed, not run; plus the count of limitations and of findings by severity |
 | `handback`, `result_status`, `question`, `escalation` | Whether the result arrived as the worker's one line or in full, the worker's own status, its question cut to 300 characters and the escalation validation named |
 
@@ -121,27 +122,40 @@ goal, which never settles.
 | `verified` | server, as the verdict of a verifier's `validated` submission without a `critical` or `high` finding | Level V3 |
 | `disputed` | server, as the verdict of a verifier's `validated` submission with a `critical` or `high` finding | A finding is not a refutation; the parent decides |
 | `accepted` | parent, only on a `validated`, `verified` or already `accepted` node (`invalid_transition` otherwise) | Level stays; V4 only when the user accepted it, and accepting an `accepted` node again with V4 is how a later acceptance by the user is recorded |
+| `done` | parent, with a reason and a `ref`, only on a stage, decision or question in a parent status that holds no result and verifies no other node: `planned`, `blocked`, `refuted`, `superseded` or already `done` (`invalid_transition` otherwise) | Work done before the map or outside it, such as a merged pull request or a step the parent did by hand; a check that never ran is set aside instead. Level V0, or V4 when the call carries the user's acceptance; marking a `done` node done again is how its `ref` is corrected or that V4 added |
 | `refuted`, `superseded`, `blocked` | parent | With a reason of at most 300 characters |
 
 Server-owned statuses cannot be written by `workmap_update`: a parent cannot mark
-unchecked work as validated. Three states are derived when the view is rendered and never
+unchecked work as validated. `done` keeps that rule: it is the parent's record that work
+exists, not a check of it. It holds no result, so it is never `validated` or `verified`,
+never a package's input (`workmap_inputs` refuses it with `input_not_ready`, naming its
+`ref` for the task text to carry instead) and never what a verifier checks; the views show
+it as `done outside`. A node that holds a worker's result is accepted, verified or
+attempted again instead, and a `prepared` node, or a `needs_attention` one whose attempt
+may still submit, is set aside first. A node that `verifies` others is never marked done,
+and a done node takes no `verifies` edge (`invalid_request`). Three states are derived when the view is rendered and never
 stored. A node is **settled**, so that a dependant may build on it, when it is `validated`,
-`verified` or `accepted` at the level it needs (V3 for a `critical` node or one ever
+`verified`, `accepted` or `done` at the level it needs (V3 for a `critical` node or one ever
 prepared with `complexity=high`, otherwise V2); acceptance settles a `routine` or
 `load_bearing` node at any level, while an accepted `critical` node still needs V3 or V4.
 An accepted node takes no verdict, so `workmap_update` refuses to accept a `critical` node
-below V3 unless the acceptance carries the user's V4 (`invalid_transition`).
+below V3 unless the acceptance carries the user's V4 (`invalid_transition`). A done node
+takes no verdict either: it settles a node that needs V2 at any level, and one that needs V3
+only at the user's V4; without that V4 it is recorded but stays unsettled under
+`needs attention:`. Its level is that V4 or V0, never a level earlier work reached.
 A planned node other than a goal is **ready** when every `depends_on` target is settled and every node it
 `verifies` is `validated`, `verified`, `accepted` or `disputed` and holds a result, the
-inputs a verifier's package could take. A node is **stale** when anything it depends on is
-`refuted`, `superseded` or `disputed`. The view's `needs attention:` list names the
-`needs_attention` and `disputed` nodes and every `validated`, `verified` or `accepted`
+inputs a verifier's package could take, so a verifier of a `done` node is never ready. A node is **stale** when anything it depends on is
+`refuted`, `superseded` or `disputed`, never `done`, so finished work keeps its `depends_on`
+edges without unsettling its dependants. The view's `needs attention:` list names the
+`needs_attention` and `disputed` nodes and every `validated`, `verified`, `accepted` or `done`
 node below the level it needs (an `accepted` `critical` node below V3 without V4 comes
 from a risk raised after the acceptance, or from a map written before that acceptance was
-refused), which readies no dependant and does not change on its own. The parent has
-three ways out: a verifier for a
+refused, a `done` one when it needs V3 and lacks the user's V4), which readies no
+dependant and does not change on its own. The parent has three ways out: a verifier for a
 `validated`, `verified` or `disputed` node, acceptance where acceptance settles the node (a
-`routine` or `load_bearing` one, or a `critical` one with the user's V4), or a new attempt. A `validated` node is not preparable, so a new
+`routine` or `load_bearing` one, or a `critical` one with the user's V4), or a new attempt; a
+`done` node is marked done again with the user's V4 or set back to `planned`. A `validated` node is not preparable, so a new
 attempt starts by setting it back with `workmap_update` to `planned`, which the map takes
 from `validated`; the node keeps its old level and result until the new package is
 prepared. The list also names every node that loops or stalls, whatever its status
@@ -172,16 +186,21 @@ Two new tools and two changed ones.
 
 **`workmap_update(task_id, ops, expected_revision?, workspace?)`** applies up to 50
 operations atomically: `add_node`, `update_node` (title, summary, risk, a parent-owned
-status with its reason), `add_edge`, `remove_edge`, `close`. It returns the new
+status with its reason, and with `done` its `ref`), `add_edge`, `remove_edge`, `close`. It returns the new
 `revision` and the changed node ids, not the map. The first call creates the map; with
 `expected_revision=0` it is refused with `revision_conflict` when a map of that `task_id`
 already exists, and any other `expected_revision` refuses a stale write the same way. A
 server-owned status is refused with `status_reserved`, `accepted` on a node that is not
-`validated`, `verified` or `accepted` with `invalid_transition`, a `depends_on` cycle with `cycle`, a
-`depends_on` edge onto a goal with `invalid_request`, and any write to a closed map with
-`map_closed`. The parent sets level `V4` only together with `accepted`. `update_node` also
+`validated`, `verified` or `accepted` with `invalid_transition`, `done` on a goal, on a node
+that holds a result, on one in a server status or on one that `verifies` others with
+`invalid_transition`, `done` without a reason or a valid `ref`, or a `ref` with any other
+status, with `invalid_request`, a `depends_on` cycle with `cycle`, a
+`depends_on` edge onto a goal or a `verifies` edge from a done node with `invalid_request`,
+`done` while the shared service's update has not committed with `update_in_progress` (see
+the rollout of `done` under Rollback), and any write to a closed map with
+`map_closed`. The parent sets level `V4` only together with `accepted` or `done`. `update_node` also
 takes a [`failure_class`](#failure-classes): one outside the closed set is refused with
-`invalid_request`, and one on a node the operation leaves `accepted` with
+`invalid_request`, and one on a node the operation leaves `accepted` or `done` with
 `invalid_transition`.
 
 **`workmap_view(task_id?, node?, since?, detail?, budget?, workspace?)`** renders text,
@@ -189,13 +208,15 @@ never the raw event log.
 
 - Without `task_id`: the maps of the workspace, the most recently changed first, one line
   each, `<task_id> · revision <n> · <first goal title> · <count per status>` with
-  `· closed` after the revision of a closed map, as many as fit 3,000 characters, then
+  `· closed` after the revision of a closed map and `done outside` counting the `done`
+  nodes, as many as fit 3,000 characters, then
   `… <n> more maps: name a task_id to read one`; `total` counts them all.
 - With `task_id`: the top-down view within `budget` characters (3,000 by default, 500 to
   8,000): a header `map <task_id> · revision <n>`, the outcome line below it, then one
   line per node in dependency order,
   `[<status> <level>] <id>: <title> (after <ids>) (verifies <ids>) — <summary>`
-  with `stale` after the level of a stale node, then the `ready:` and `needs attention:`
+  with `stale` after the level of a stale node and `done outside` as the status of a
+  `done` node, then the `ready:` and `needs attention:`
   lists, each naming at most ten nodes and counting the rest (`and <n> more`). When the
   budget runs short the summaries go first, then the last nodes, counted in
   `… <n> more nodes: read them with since or node`.
@@ -203,7 +224,7 @@ never the raw event log.
   judgement:
 
   ```text
-  outcome: <a> of <n> accepted at their needed level (<w> on the worker's check, <v> verified), <b> below it on the parent's judgement, <u> accepted by the user (V4); <d> parent decision nodes feed <s> stages; <x> set aside
+  outcome: <a> of <n> accepted at their needed level (<w> on the worker's check, <v> verified), <b> below it on the parent's judgement, <u> accepted by the user (V4); <o> done outside the map; <d> parent decision nodes feed <s> stages; <x> set aside
   ```
 
   `n` counts the nodes in status `accepted`. Of them, `a` reached the level their
@@ -212,15 +233,17 @@ never the raw event log.
   after a verifier's clean verdict. `b` counts those accepted below that level, which no
   check or verifier brought there: the parent's acceptance alone settles them, except a
   `critical` one, which stays under `needs attention:`. `u` counts those accepted with the
-  user's V4, which counts in neither `a` nor `b`. `d` counts the `decision` nodes, in
+  user's V4, which counts in neither `a` nor `b`. `o` counts the `done` nodes, work done
+  before the map or outside it that no worker of the map checked, so each rests on the
+  parent's word, or on the user's where it carries V4. `d` counts the `decision` nodes, in
   any status, that at least one `stage` depends on, and `s` the distinct stages that
   depend on them; `x` counts the `refuted`, `superseded` and `blocked` nodes. The line is
   computed from the fold, so nothing new is stored, and like the two lists it covers the
-  whole map, also under `since`. It is left out while nothing is accepted or set aside.
+  whole map, also under `since`. It is left out while nothing is accepted, done or set aside.
   It counts against the budget like the header: when the budget cannot hold it beside the
   header, the note on nodes left out and the shortest form of the two lists,
   `outcome: read the map with a larger budget` stands in for it, so a view without the
-  line always means that nothing is accepted or set aside.
+  line always means that nothing is accepted, done or set aside.
 - With `since`, a revision: only the nodes changed after it, under a second header line
   `changed after revision <since>: <k> of <n> nodes`. A `since` below 0 or past the map's
   revision is held at that end, which selects the same nodes and keeps the header short
@@ -232,7 +255,7 @@ never the raw event log.
   ([Loops and stalls](#loops-and-stalls)).
 - With `node`: that node's record within 2,000 characters, opening with
   `node <id> (<kind>, risk <risk>, needs <V2 or V3>) [<status> <level>]`, then its title,
-  summary, reason, relations, references (`contract_revision`, `attempt_id`, the pinned
+  summary, reason, `ref: <ref>` of a `done` node, relations, references (`contract_revision`, `attempt_id`, the pinned
   `inputs`, `result_sha256`), check, limitation and finding counts, `hand-back: line` or
   `full`, the worker's `result status`, its `question` and the escalation validation
   named, as `escalation: complexity <c>, reason <r>, tier <t>`, each cut to 300
@@ -265,7 +288,7 @@ the map, and a bound package uses `result_format` text.
   a caller-supplied `artifact_manifest` is, so a verifier or a dependent stage reads its
   input from the server; it is not combined with `artifact_manifest`. Each input must be
   `validated`, `verified`, `accepted` or `disputed` and hold a stored result
-  (`input_not_ready` otherwise). The node's `prepared` event records the pinned inputs as
+  (`input_not_ready` otherwise; for a `done` node the refusal names its `ref`). The node's `prepared` event records the pinned inputs as
   `{node: result_sha256}`. The request's fields, the node and its inputs are checked
   first, before anything is published; the agent profile, the request's size and the
   context budget are checked after the inputs are published, so a request refused there
@@ -367,6 +390,10 @@ as `hand-back: full`.
   `input_required` verifier result, or one with a failed check, gives no verdict, and
   neither does a target that was accepted or prepared again since; the verifier's own
   node still records its result.
+- A `done` node holds no result, so no verifier checks it: a verifier of one is never
+  ready, and a review gives it no verdict. A node that needs V3 therefore settles as done
+  only with the user's V4, which the done call carries. A verifier is never done itself: a
+  check that never ran is set aside.
 - A `disputed` target is the parent's decision: a new attempt (with the escalation's
   complexity, shown in the node record when validation returned one), a second verifier, a re-plan or a question to the user. The
   parent reads the finding's node record, not the whole result, unless it chooses
@@ -437,7 +464,8 @@ description of `validate_subagent_result` states the exception for bound package
 
 1. Write the map with `expected_revision=0` and a `task_id` no other map of the workspace
    uses (a date or a random suffix): a goal node, stage nodes with their risk,
-   `depends_on` edges.
+   `depends_on` edges, and a `done` node with a reason and a `ref` for each piece of work
+   finished before the map.
 2. Read `workmap_view(task_id)` for the `ready:` list. For each ready stage, prepare a
    bound package with its `workmap_inputs`, launch the worker in the background with the
    receipt's arguments, and keep working.
@@ -466,7 +494,7 @@ it states.
 
 A node that is not accepted says in its status that something went wrong, not what. The
 parent can tag why with `update_node` and `failure_class`, alone or together with a status,
-on any node the operation does not leave `accepted`:
+on any node the operation does not leave `accepted` or `done`:
 
 | Class | The node's work failed because |
 |---|---|
@@ -483,7 +511,7 @@ on any node the operation does not leave `accepted`:
 
 The set is closed, so that shares compare from period to period; a class set again replaces
 the one before, and none can be withdrawn. The node keeps its class until it is prepared
-again or the parent accepts it: both clear it, and the events stay in the log. Every
+again or the parent accepts it or marks it done: each clears it, and the events stay in the log. Every
 `prepared` event clears it, also the same package issued again, which the Work map tab does
 not count as a new attempt. So the parent tags a failure before it prepares the node's next
 package: a class set afterwards would describe the new attempt. A result does not clear
@@ -548,7 +576,7 @@ model tokens; the page calls no model.
   and chips at the body size, so the projector-wide step enlarges them.
 - **Graph.** Layers top to bottom in dependency order, the goal alone in the last layer.
   A card shows its status as a disc and a word (`running` for `prepared`, with the elapsed
-  time and the attempt), its level, the risk, stale or ready, and the check counts; its
+  time and the attempt; `done outside` for `done`, a check in a double ring), its level, the risk, stale or ready, and the check counts; its
   state row wraps rather than leave the card. A running card's elapsed time is its
   largest unit (`13m`, `4h`, `2d`) in a monospaced box of one width, so the refresh between
   polls never wraps or unwraps the row. A level reached is a filled box (`V2`), a level
@@ -676,7 +704,8 @@ model tokens; the page calls no model.
   drawn: the page says so and the summary still shows how it stands.
 - **Panel.** A node's kind, id, status and risk; the verification ladder V0 to V4 first,
   with what the level means and why it is needed (V0 on a node that holds a result says
-  that nothing is established yet and why); a sentence on its state and who acts; the
+  that nothing is established yet and why); a sentence on its state and who acts (for a `done`
+  node, with its reason and `ref`); the
   plan beside the result, three lines each with **more**, or one **Summary** row when the
   two are the same text; the worker's status, hand-back, question and escalation; checks
   and findings; relations, a verifier's with its verdict; the result hash, contract and
@@ -685,12 +714,12 @@ model tokens; the page calls no model.
   only by **Show full result** and shown as text, never as markup, in a dialog a room can
   read, whose scroll a live update leaves alone.
 - **Who acts and verdicts.** The page derives who acts: you for a ready decision or
-  question, or a critical node below V3 without a live verifier; nobody while a verifier
-  that was given the result the node holds runs on it; the orchestrator otherwise, and a
-  verifier that is ready to start is its step. A verdict is the one the store recorded
-  for the verifier's current attempt (`verdicts` in the map route): the page never
-  derives one from findings. On a closed map nobody acts: the summary lists what was
-  left unfinished, and no card is ready or running.
+  question, or a critical node below V3 without a live verifier or marked done, which no
+  verifier checks; nobody while a verifier that was given the result the node holds runs
+  on it; the orchestrator otherwise, and a verifier that is ready to start is its step.
+  A verdict is the one the store recorded for the verifier's current attempt (`verdicts`
+  in the map route): the page never derives one from findings. On a closed map nobody
+  acts: the summary lists what was left unfinished, and no card is ready or running.
 - **Present** hides the page header, the slots, the ids and the map select and refits the
   graph into the room they leave, for a projector, but never below a readable zoom: 110 %
   on a viewport 1920 pixels wide, scaled with the width and never under the automatic
@@ -813,6 +842,25 @@ answers `valid: false` for every contract this version bound, whoever submits. U
 contracts carry no such field and are unaffected. Settle or abandon the bound attempts
 before rolling back; the maps under `data/workmap/` stay on disk and are read again once
 this version returns.
+
+**Rollout of `done`.** Every server and the daemon must run a version with `done` before
+the first `done` on a real map, and nothing is rolled back to a version without it once a
+map holds a `done` node. An older version's fold refuses the unknown status: it skips the
+commit that marks a node done and, since the revisions no longer follow, every commit after
+it, so its view stops at the revision before. An older writer then loses commits: what it
+writes to that map, a worker's submission included, reuses a revision this version already
+holds, and this version skips it.
+
+The daemon's own update keeps to this rule. The new version serves from its probation on, but
+until the update commits, a failed probation or `recover` puts the previous version back over
+the same logs. So while the service's state directory holds `transaction.json` or
+`maintenance.json`, `workmap_update` refuses `done` with `update_in_progress`, and the parent
+marks the node done once the update has finished; every other write keeps the form the
+previous version reads. The update writes `transaction.json`, the journal a rollback reads,
+first and removes it last, so an interrupted one leaves it for `recover`, which then removes
+both; a `maintenance.json` an earlier version left without it, `recover` removes as well. A
+downgrade, or a server of another checkout that runs an older version, is still the owner's
+to keep to the rule.
 
 ## Cost
 

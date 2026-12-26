@@ -2951,7 +2951,7 @@ async def _store_call(tool: str, ctx: Context | None, workspace: Optional[str], 
 @mcp.tool(**TOOL_HINTS["workmap_update"])
 async def workmap_update(
     task_id: Annotated[str, Field(description="The map's task ID, the one its packages use.")],
-    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all. update_node's failure_class tags why a node's work failed (it needs attention, is disputed or stalled, or you refute or block it): specification_violation, step_repetition, context_loss, no_clarification, task_drift, reasoning_action_mismatch, premature_stop, no_verification, wrong_verification or infrastructure, defined in docs/workmap-plan.md#failure-classes. It is triage for a frequency report, never a gate. Set it before the node's next package, which clears it, as acceptance does; an accepted node takes none (invalid_transition).",
+    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all. update_node's failure_class tags why a node's work failed (it needs attention, is disputed or stalled, or you refute or block it): specification_violation, step_repetition, context_loss, no_clarification, task_drift, reasoning_action_mismatch, premature_stop, no_verification, wrong_verification or infrastructure, defined in docs/workmap-plan.md#failure-classes. It is triage for a frequency report, never a gate. Set it before the node's next package, which clears it, as acceptance and done do; an accepted or done node takes none (invalid_transition).",
                          items={"type": "object"}),
     expected_revision: ta.unparsed_arg("integer", "Optional revision the map must be at.") = None,
     ctx: Context | None = None,
@@ -2961,10 +2961,15 @@ async def workmap_update(
 
     Operations: add_node {id, kind (goal, stage, decision, question), title, summary?, risk?
     (routine, load_bearing, critical)}; update_node {id, title?, summary?, risk?, status?,
-    reason?, level?}; add_edge and remove_edge {from, to, type (depends_on, verifies,
-    supersedes, contradicts)}; close {}. The parent sets only planned, accepted, refuted,
-    superseded and blocked (the last three with a reason), and level V4 only with accepted,
-    when the user accepted the node; a critical node below V3 is accepted only with that V4.
+    reason?, ref?, level?}; add_edge and remove_edge {from, to, type (depends_on, verifies,
+    supersedes, contradicts)}; close {}. The parent sets only planned, accepted, done, refuted,
+    superseded and blocked (the last four with a reason), and level V4 only with accepted or
+    done, when the user accepted the node; a critical node below V3 is accepted only with that
+    V4. done records work finished before the map or outside it, with a ref to check it by (a
+    commit or journal entry id in hex, owner/repo#12 or an https link). It goes only on a node
+    in a parent status that holds no result, never on a goal or a node that verifies others. It
+    settles dependants as accepted does, a node needing V3 only with that V4, and is never an
+    input or a verifier's target.
     prepared, validated, needs_attention, verified and
     disputed come from get_subagent_context and workmap_submit and are refused here
     with status_reserved. A depends_on cycle is refused, and so is a depends_on edge onto a
@@ -2977,7 +2982,8 @@ async def workmap_update(
 
     Returns JSON: {status: applied, task_id, revision, changed, workspace}. Errors: {status:
     error, code (invalid_request, unknown_node, status_reserved, invalid_transition, cycle,
-    revision_conflict, map_closed, key_collision, store_full, unsafe_store, workspace), error}.
+    revision_conflict, map_closed, key_collision, store_full, unsafe_store,
+    update_in_progress, workspace), error}.
     """
     debug_log("workmap_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
     return await _workmap_call("workmap_update", ctx, workspace, writing=True,

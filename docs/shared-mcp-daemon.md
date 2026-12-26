@@ -1760,7 +1760,27 @@ journal and maintenance barrier. If that stop also fails, the original probation
 error is raised with a note about the stop failure; the service may still be
 running and recovery is still required. The controller journal remains until
 probation completes; use `recover` after interruption. Do not delete journals
-manually.
+manually. An update or a token rotation writes its journal (`transaction.json`)
+before the maintenance barrier and removes it after the barrier, so an interrupted
+one always leaves the journal for `recover`. Before it removes any of these files,
+a transaction that succeeded (its service passed probation, when it runs) writes
+`committed` into its journal, an update with the commit that probation verified
+(`committed_sha`), and from then on nothing undoes it. An error or a killed
+controller during that cleanup leaves the committed journal, and `recover`
+finishes it instead of rolling it back: when the transaction leaves the service
+running (every update, a token rotation of a running service), it restarts the
+service under probation, verifying an update's commit, then removes the files and
+answers `{"state": "recovered_committed", "health": ...}`, with a null `health`
+when the service stays stopped. If that probation fails, the service is stopped
+and the journal stays committed for the next `recover`. A
+`maintenance.json` or `probation.json` left without a journal, or with an empty
+one, holds nothing to finish or undo: `recover` removes those files and answers
+`{"state": "recovered_without_journal", "removed": [...]}`. A symbolic link left
+as `transaction.json`, `maintenance.json` or `probation.json` counts as that file
+even when it points nowhere, as stdio servers and the work map count one in place
+of the first two when they refuse. An earlier version
+removed the journal first, so a controller that died between the two removals left
+the barrier alone, and `recover` answered `no_transaction` and kept it.
 
 A manual `update` with nothing to apply and no model switch pending leaves the
 service running. When it applies a commit or switches the embedding model, it

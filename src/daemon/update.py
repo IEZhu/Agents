@@ -27,7 +27,8 @@ def phase(controller, journal, name):
 def probation(controller, journal, *, expected_commit=None, allow_legacy=False):
     nonce = secrets.token_urlsafe(32)
     write_json(controller.directory / "probation.json", {"nonce": nonce})
-    phase(controller, journal, "probation")
+    if journal.get("phase") != "committed":  # a committed journal stays committed (`finish_committed`)
+        phase(controller, journal, "probation")
     controller._start(probation=nonce)
     ready = controller.wait_ready()
     if expected_commit:
@@ -51,10 +52,10 @@ def probation(controller, journal, *, expected_commit=None, allow_legacy=False):
     return ready
 
 
-def restored_probation(controller, journal, *, expected_commit):
+def restored_probation(controller, journal, *, expected_commit, allow_legacy=True):
     """Verify a terminal restoration and stop it on failure, retaining recovery state."""
     try:
-        return probation(controller, journal, expected_commit=expected_commit, allow_legacy=True)
+        return probation(controller, journal, expected_commit=expected_commit, allow_legacy=allow_legacy)
     except BaseException as failure:
         # Keep the primary verification error even if stopping also fails.
         try:
@@ -65,8 +66,14 @@ def restored_probation(controller, journal, *, expected_commit):
         raise
 
 
+# A transaction's files, in the order `cleanup` removes them. The journal (transaction.json) goes last,
+# as `offline_update` and `rotate_token` write it first: while any of them is left, `recover` finds the
+# journal it finishes or undoes, and the work map refuses done (src/workmap/store.py).
+MARKERS = ("probation.json", "maintenance.json", "transaction.json")
+
+
 def cleanup(controller):
-    for name in ("transaction.json", "maintenance.json", "probation.json"):
+    for name in MARKERS:
         (controller.directory / name).unlink(missing_ok=True)
 
 
@@ -225,6 +232,27 @@ def rollback(controller, journal):
     ready = restored_probation(controller, journal, expected_commit=journal.get("old_sha") or journal.get("runtime_sha"))
     cleanup(controller)
     return {"state": "rolled_back", "health": ready}
+
+
+def finish_committed(controller, journal):
+    """Finish a transaction whose journal says committed: `recover` never undoes one.
+
+    An update or a token rotation writes committed only once its service passed probation, so what
+    is left is the cleanup that an error or a killed controller interrupted. A service the
+    transaction leaves running (every committed update, a rotation of a running one) is restarted
+    under probation first, at the update's verified commit (``committed_sha``), and as strictly as
+    the update verified it: a commit other than the activated target may report no identity. A
+    rotation, and an update journal from before ``committed_sha``, are verified by readiness alone.
+    On a failure the service is stopped and the journal stays, still committed, for the next `recover`.
+    """
+    ready = None
+    if journal.get("operation") != "token_rotate" or journal.get("was_running"):
+        controller._stop()
+        committed = journal.get("committed_sha")
+        ready = restored_probation(controller, journal, expected_commit=committed,
+                                   allow_legacy=committed != journal.get("target_sha"))
+    cleanup(controller)
+    return {"state": "recovered_committed", "health": ready}
 
 
 class TargetMoved(RuntimeError):
@@ -552,8 +580,8 @@ def _offline_update(controller, expected_target, precheck, notes):
         journal["runtime_sha"] = subprocess.run(
             [executables.path("git"), "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True,
             stdin=subprocess.DEVNULL, env=executables.git_environment(root), creationflags=NO_WINDOW).stdout.strip()
+        phase(controller, journal, "draining")  # the journal first, so `recover` finds it (MARKERS)
         write_json(controller.directory / "maintenance.json", {"operation": "update"})
-        phase(controller, journal, "draining")
         mutated = False
         rollback_attempted = False
         try:
@@ -599,22 +627,13 @@ def _offline_update(controller, expected_target, precheck, notes):
                                   allow_legacy=True) if journal["was_running"] else None
                 cleanup(controller)
                 return {"state": result, "health": ready}
+            expected = journal.get("target_sha") if result == self_update.UpdateStatus.UPDATED else journal["runtime_sha"]
             try:
-                ready = probation(controller, journal, expected_commit=(
-                    journal.get("target_sha") if result == self_update.UpdateStatus.UPDATED else journal["runtime_sha"]),
-                    allow_legacy=result != self_update.UpdateStatus.UPDATED)
+                ready = probation(controller, journal, expected_commit=expected,
+                                  allow_legacy=result != self_update.UpdateStatus.UPDATED)
             except BaseException:
                 rollback_attempted = True
                 return rollback(controller, journal)
-            phase(controller, journal, "committed")
-            cleanup(controller)
-            done = {"state": result, "health": ready}
-            if journal.get("old_branch") and result == self_update.UpdateStatus.UPDATED:
-                # Only a switch that activated; a refused activation restored the old branch.
-                done.update(branch=journal["branch"], branch_from=journal["old_branch"])
-            if switched:
-                done.update(model=switched["model"], model_from=journal["model_from"])
-            return done
         except BaseException:
             if mutated:
                 # Retain journal on recovery failure; no normal start can pass.
@@ -625,6 +644,19 @@ def _offline_update(controller, expected_target, precheck, notes):
                     restored_probation(controller, journal, expected_commit=journal.get("runtime_sha"))
                 cleanup(controller)
             raise
+        # Verified: nothing from here undoes the update. An error or a killed controller leaves the
+        # journal for `recover`, which finishes it once it says committed (`finish_committed`) and
+        # still rolls back one whose committed write did not land; the tree allows either.
+        journal["committed_sha"] = expected
+        phase(controller, journal, "committed")
+        cleanup(controller)
+        done = {"state": result, "health": ready}
+        if journal.get("old_branch") and result == self_update.UpdateStatus.UPDATED:
+            # Only a switch that activated; a refused activation restored the old branch.
+            done.update(branch=journal["branch"], branch_from=journal["old_branch"])
+        if switched:
+            done.update(model=switched["model"], model_from=journal["model_from"])
+        return done
 
 
 def recover(controller, precheck=None):
@@ -633,6 +665,12 @@ def recover(controller, precheck=None):
     The check before the lease read the service.json of that moment. Reread it here and run the
     caller's `precheck`, as `offline_update` does under this same lock, so a service installed in
     another tree in between is refused before `rollback` acts on the path read earlier (#592).
+
+    Without a journal, or with an empty one, nothing is left to finish or undo, and no transaction
+    runs beside this lock: the files left are removed, since they would refuse every start, update
+    and work-map done. An earlier version wrote maintenance.json before the journal and removed it
+    after, so a controller that died in between left it alone. A journal that says committed is
+    finished, never undone (`finish_committed`).
     """
     with file_lock(controller.directory / "control.lock", blocking=False):
         controller.config = read_json(controller.directory / "service.json")
@@ -641,7 +679,16 @@ def recover(controller, precheck=None):
         if precheck is not None and (refusal := precheck()):
             return refusal
         journal = read_json(controller.directory / "transaction.json")
-        if not journal: return {"state": "no_transaction"}
+        if not journal:
+            # lexists: a link in a file's place, even a dangling one, refuses as the file does
+            # (src/workmap/store.py, src/startup.py).
+            left = [name for name in MARKERS if os.path.lexists(controller.directory / name)]
+            if not left:
+                return {"state": "no_transaction"}
+            cleanup(controller)
+            return {"state": "recovered_without_journal", "removed": left}
+        if journal.get("phase") == "committed":
+            return finish_committed(controller, journal)
         if journal.get("operation") == "token_rotate":
             from .rotation import restore_rotation
             return restore_rotation(controller, journal)

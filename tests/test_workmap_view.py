@@ -160,7 +160,7 @@ def test_nodes_accepted_at_their_level_rest_on_no_judgement_of_the_parent(store)
     lines = render_map(store.load(TASK)).splitlines()
     assert lines[1] == ("outcome: 3 of 3 accepted at their needed level (2 on the worker's check, 1 verified), "
                         "0 below it on the parent's judgement, 0 accepted by the user (V4); "
-                        "0 parent decision nodes feed 0 stages; 0 set aside")
+                        "0 done outside the map; 0 parent decision nodes feed 0 stages; 0 set aside")
     assert lines[2] == "[planned V0] goal: Ship the feature"  # right below the header, before the nodes
 
 
@@ -198,7 +198,7 @@ def test_decisions_count_the_stages_they_feed_and_set_aside_nodes_are_counted(st
     [line] = outcome_lines(render_map(store.load(TASK)))
     assert line == ("outcome: 0 of 0 accepted at their needed level (0 on the worker's check, 0 verified), "
                     "0 below it on the parent's judgement, 0 accepted by the user (V4); "
-                    "1 parent decision nodes feed 2 stages; 3 set aside")
+                    "0 done outside the map; 1 parent decision nodes feed 2 stages; 3 set aside")
     # A stage that two decisions feed counts once; a decision set aside still feeds its stages;
     # a goal that depends on a decision is no stage.
     store.apply(TASK, [{"op": "add_node", "id": "pace", "kind": "decision", "title": "Pick the pace"},
@@ -261,7 +261,7 @@ def test_the_outcome_line_keeps_the_whole_map_within_the_smallest_budget():
     assert outcome_lines(roomy) == [
         "outcome: 150 of 450 accepted at their needed level (150 on the worker's check, 0 verified), "
         "150 below it on the parent's judgement, 150 accepted by the user (V4); "
-        "150 parent decision nodes feed 150 stages; 150 set aside"]
+        "0 done outside the map; 150 parent decision nodes feed 150 stages; 150 set aside"]
     assert outcome_lines(render_map(workmap, budget=600, since=0)) == outcome_lines(roomy)  # it fits there
     # Three-digit counts beside a 128-character task id and the since header leave the two
     # lists less room than their shortest form: the line gives way to a short one.
@@ -286,7 +286,7 @@ def test_a_since_outside_the_revisions_keeps_the_outcome_line_within_the_smalles
                     {"op": "update_node", "id": "x", "status": "blocked", "reason": "Waits for the owner",
                      "rev": 3}])
     full = ("outcome: 0 of 0 accepted at their needed level (0 on the worker's check, 0 verified), 0 below it on "
-            "the parent's judgement, 0 accepted by the user (V4); 0 parent decision nodes feed 0 stages; 1 set aside")
+            "the parent's judgement, 0 accepted by the user (V4); 0 done outside the map; 0 parent decision nodes feed 0 stages; 1 set aside")
     for since, shown, changed in ((10 ** 259, 3, 0), (3, 3, 0), (-10 ** 259, 0, 1), (0, 0, 1)):
         text = render_map(workmap, budget=500, since=since)
         assert len(text) <= 500, since
@@ -413,6 +413,36 @@ def test_a_node_view_shows_each_input_pin_with_its_result():
               {"op": "prepared", "id": "check", "contract_revision": "a" * 64, "attempt_id": "1",
                "complexity": None, "inputs": {"map-code": "b" * 64}, "rev": 3}]
     assert "inputs map-code=" + "b" * 12 in render_node(fold(events), "check")
+
+
+DONE = {"op": "update_node", "id": "map-code", "status": "done", "reason": "Merged before the map",
+        "ref": "IEZhu/Agents#912"}
+
+
+def test_a_node_done_outside_the_map_reads_so_in_every_view(store):
+    store.apply(TASK, [DONE])
+    workmap = store.load(TASK)
+    lines = render_map(workmap).splitlines()
+    # Work done outside the map counts apart in the outcome line, never as set aside, though done
+    # takes a reason as refuted, superseded and blocked do.
+    assert lines[1:4] == ["outcome: 0 of 0 accepted at their needed level (0 on the worker's check, 0 verified), "
+                          "0 below it on the parent's judgement, 0 accepted by the user (V4); 1 done outside the map; "
+                          "0 parent decision nodes feed 0 stages; 0 set aside",
+                          "[planned V0] goal: Ship the feature", "[done outside V0] map-code: Map the code"]
+    assert lines[-2:] == ["ready: write", "needs attention: none"]
+    record = render_node(workmap, "map-code").splitlines()
+    assert record[:4] == ["node map-code (stage, risk routine, needs V2) [done outside V0]", "title: Map the code",
+                          "reason: Merged before the map", "ref: IEZhu/Agents#912"]
+    assert render_list([workmap]) == "task-1 · revision 6 · Ship the feature · done outside 1, planned 2"
+
+
+def test_a_done_node_raised_to_critical_needs_attention_until_the_users_v4(store):
+    store.apply(TASK, [DONE, {"op": "update_node", "id": "map-code", "risk": "critical"}])
+    assert render_map(store.load(TASK)).splitlines()[-2:] == ["ready: none", "needs attention: map-code"]
+    store.apply(TASK, [{**DONE, "level": "V4"}])
+    lines = render_map(store.load(TASK)).splitlines()
+    assert "[done outside V4] map-code: Map the code" in lines
+    assert lines[-2:] == ["ready: write", "needs attention: none"]
 
 
 # --- the failure class in a node record, and its frequency report (src/workmap/failure_report.py) ---

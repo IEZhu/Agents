@@ -73,7 +73,7 @@ async def test_workmap_update_takes_a_failure_class_of_the_closed_set_on_a_node_
     refused = json.loads(await server.workmap_update(task_id=TASK, ops=[
         {"op": "update_node", "id": "x", "failure_class": "task_drift"}]))
     assert refused == {"status": "error", "code": "invalid_transition",
-                       "error": "ops[0]: a failure class tags a node that is not accepted"}
+                       "error": "ops[0]: a failure class tags a node that is neither accepted nor done"}
     assert "failure class" not in json.loads(await server.workmap_view(task_id=TASK, node="x"))["view"]
 
 
@@ -87,7 +87,7 @@ async def test_the_tool_text_names_every_failure_class_and_the_page_that_defines
     argument = tool.inputSchema["properties"]["ops"]["description"]
     pointer = "docs/workmap-plan.md#failure-classes"
     assert pointer in argument and "never a gate" in argument and "invalid_transition" in argument
-    assert "before the node's next package, which clears it, as acceptance does" in argument
+    assert "before the node's next package, which clears it, as acceptance and done do" in argument
     description = " ".join(tool.description.split())
     assert "update_node also takes failure_class (see ops): triage, never a gate." in description
     # The bound of tests/test_read_history_size.py, counted as Python 3.11 serves the text.
@@ -207,3 +207,42 @@ async def test_the_view_tells_the_parent_to_link_the_map_in_its_footer():
     assert ("end each answer's footer with ` · [Work map](<url>#workmap)`, <url> being the footer's "
             "Agents-Core link; add nothing if it has none.") in description
     assert "map_url" not in description and "map_url" not in tools["workmap_update"].description
+
+
+@pytest.mark.asyncio
+async def test_done_through_the_tool_answers_as_any_update_and_its_description_fits(served):
+    import sys
+
+    ordinary = json.loads(await server.workmap_update(task_id=TASK, ops=[
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Ship it"},
+        {"op": "add_node", "id": "merged", "title": "Merged before the map"}]))
+    applied = json.loads(await server.workmap_update(task_id=TASK, ops=[
+        {"op": "update_node", "id": "merged", "status": "done", "reason": "Merged by hand",
+         "ref": "IEZhu/Agents#912"}]))
+    assert set(applied) == set(ordinary)  # the answer of any other update
+    assert (applied["status"], applied["revision"], applied["changed"]) == ("applied", 4, ["merged"])
+    refused = json.loads(await server.workmap_update(task_id=TASK, ops=[
+        {"op": "update_node", "id": "merged", "status": "done", "reason": "Merged by hand"}]))
+    assert refused == {"status": "error", "code": "invalid_request", "error": "ops[0].ref is required text"}
+    node = json.loads(await server.workmap_view(task_id=TASK, node="merged"))["view"]
+    assert "[done outside V0]" in node and "ref: IEZhu/Agents#912" in node
+    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+    description = tools["workmap_update"].description
+    assert "planned, accepted, done, refuted" in " ".join(description.split())
+    # Claude Code cuts a tool description at 2,048 characters; from 3.13 the docstring's indent is
+    # stripped, so it is added back to hold an older interpreter to the same limit.
+    stripped_indent = 4 * description.count("\n") if sys.version_info >= (3, 13) else 0
+    assert len(description) + stripped_indent < 2_048
+
+
+@pytest.mark.asyncio
+async def test_done_during_the_services_update_is_refused_with_its_code(served, service_state_dir):
+    await server.workmap_update(task_id=TASK, ops=[{"op": "add_node", "id": "merged", "title": "Merged"}])
+    (service_state_dir / "transaction.json").write_text("{}")  # the update has not committed yet
+    done = {"op": "update_node", "id": "merged", "status": "done", "reason": "Merged by hand", "ref": "IEZhu/Agents#912"}
+    refused = json.loads(await server.workmap_update(task_id=TASK, ops=[done]))
+    assert (refused["status"], refused["code"]) == ("error", "update_in_progress")
+    assert "update_in_progress" in {tool.name: tool for tool in await server.mcp.list_tools()}[
+        "workmap_update"].description
+    (service_state_dir / "transaction.json").unlink()
+    assert json.loads(await server.workmap_update(task_id=TASK, ops=[done]))["status"] == "applied"

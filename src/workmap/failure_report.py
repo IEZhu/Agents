@@ -1,13 +1,14 @@
 """Report how often each failure class was tagged on a workspace's work maps, per period.
 
 Reads every map log in ``<workspace>/data/workmap/`` and never writes one. A parent tags a node
-that is not accepted with ``workmap_update``: ``update_node`` with ``failure_class``, one of
+that is neither accepted nor done with ``workmap_update``: ``update_node`` with ``failure_class``, one of
 ``FAILURE_CLASSES``. A tagged failure is the span in which a node carries a class:
 
 - it starts at the event that tags an untagged node, and that event's time dates it;
 - a tag set again before the span ends corrects its class, and the last one counts;
 - it ends where the map clears the class (``ends_failure``): a package starts the node's next
-  attempt, or the parent accepts the node. A node that fails and is tagged again counts again.
+  attempt, or the parent accepts the node or marks it done. A node that fails and is tagged
+  again counts again.
 
 Only committed events count, as in every view of a map. Failures are grouped into periods of
 ``--days`` days (14 by default), counted in UTC from Monday 1970-01-05: no boundary depends on
