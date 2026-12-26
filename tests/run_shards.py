@@ -1,0 +1,246 @@
+"""Run a pytest selection as parallel shard processes on one machine.
+
+``AGENTS_TEST_SHARD_COUNT=4 python -B tests/run_shards.py tests/ -q`` starts four pytest processes
+with these arguments, one for each shard of the `tests.ci_shard` plugin, so that together they run
+what one process would. The Full suite workflow starts the suite this way on each of its runners.
+
+While the shards run it prints their progress. Each shard's log follows in a group of its own when
+the shard ends, and a closing summary names every failed test. The exit status is 0 only when every
+shard ran to its end and nothing failed.
+
+``AGENTS_TEST_SHARD_MINUTES`` limits the whole run: what still runs then is stopped with every
+process it started, and the summary names the test it was in and shows its last lines. SIGINT and
+SIGTERM stop the shards the same way.
+
+Two settings name a file that lists test files, one a line: ``AGENTS_TEST_LEAVE_OUT`` runs the
+selection without them, and ``AGENTS_TEST_ONLY`` adds them to the arguments, so a run that names no
+other path runs them alone. That is how the Full suite keeps the files known to fail on Windows
+(tests/windows_known_failures.txt) out of the run that has to pass and in one that only warns.
+"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:  # started as a script, whose own directory is on the path instead
+    sys.path.insert(0, str(ROOT))
+
+COUNT, MINUTES = "AGENTS_TEST_SHARD_COUNT", "AGENTS_TEST_SHARD_MINUTES"
+LEAVE_OUT, ONLY = "AGENTS_TEST_LEAVE_OUT", "AGENTS_TEST_ONLY"
+POLL_SECONDS, PROGRESS_SECONDS, STOP_SECONDS = 0.2, 60, 5
+LAST_LINES = 15
+STOP_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)]
+
+
+class Shard:
+    """One pytest process, its log, and the report the tests.ci_shard plugin writes while it runs."""
+
+    def __init__(self, index: int, count: int, directory: Path):
+        self.index, self.count = index, count
+        self.log, self.report = directory / f"{index}.log", directory / f"{index}.report"
+        self.process = self.job = None
+        self.problem = ""  # why it did not run to its end
+        self.seconds, self.ended = 0.0, 0.0  # how long it ran, and the time of day it ended
+
+    def start(self, arguments: list[str]) -> bool:
+        environment = {name: value for name, value in os.environ.items() if name not in (MINUTES, LEAVE_OUT, ONLY)}
+        environment.update({COUNT: str(self.count), "AGENTS_TEST_SHARD_INDEX": str(self.index),
+                            "AGENTS_TEST_SHARD_REPORT": str(self.report)})
+        command = [sys.executable, "-B", "-m", "pytest", "-p", "tests.ci_shard", *arguments]
+        options = {"cwd": ROOT, "env": environment, "stdin": subprocess.DEVNULL, "stderr": subprocess.STDOUT}
+        try:
+            with open(self.log, "wb") as log:
+                if os.name == "nt":
+                    from src.windows_job import Job
+                    self.job = Job()
+                    self.process = self.job.start(command, stdout=log,
+                                                  creationflags=subprocess.CREATE_NEW_PROCESS_GROUP, **options)
+                else:
+                    # A group and not a session of its own: a session leader could take a test's
+                    # pseudo-terminal as its controlling one and end with it.
+                    self.process = subprocess.Popen(command, stdout=log, process_group=0, **options)
+        except OSError as error:
+            self.problem = f"could not start: {error}"
+        return self.process is not None
+
+    def stop(self, why: str) -> None:
+        """End the process and everything it started, in other sessions and process groups too."""
+        self.problem = why
+        if os.name == "nt":
+            self.job.terminate()
+            self.process.wait()
+        else:
+            from src.schedules.supervise import terminate_tree
+            terminate_tree(self.process, grace=STOP_SECONDS)
+
+    def seen(self) -> dict:
+        """What the report says so far: tests selected and begun, the last one begun, the failures by test."""
+        seen = {"selected": None, "begun": 0, "test": None, "since": 0.0, "failed": {}}
+        try:
+            lines = self.report.read_text(encoding="utf-8").split("\n")
+        except OSError:
+            return seen  # not that far yet, or it never loaded the plugin
+        for line in lines:
+            try:
+                kind, *values = json.loads(line)
+            except ValueError:
+                continue  # empty, or a line still being written
+            if kind == "selected":
+                seen["selected"] = values[0]
+            elif kind == "running":
+                seen["begun"] += 1
+                seen["test"], seen["since"] = values
+            else:  # a test's setup, call and teardown each report
+                seen["failed"][values[0]] = seen["failed"].get(values[0], "") + values[1] + "\n"
+        return seen
+
+    def finished(self) -> bool:
+        """Whether pytest ran to its end, so its log holds its failures and its summary."""
+        return not self.problem and self.process.returncode in (0, 1, 5)
+
+    def outcome(self) -> str:
+        seen, code = self.seen(), self.process.returncode if self.process else None
+        tests = f"{seen['begun']} of {seen['selected']} tests" if seen["selected"] is not None else "no test collected"
+        failed = f", {len(seen['failed'])} failed" if seen["failed"] else ""
+        ended = self.problem or {0: "passed", 5: "empty"}.get(code, f"exit {code}")
+        return f"shard {self.index}/{self.count}: {ended}, {tests}{failed}, {clock(self.seconds)}"
+
+
+def clock(seconds: float) -> str:
+    return f"{int(seconds) // 60}m {int(seconds) % 60:02d}s"
+
+
+def listed_files(path: str) -> list[str]:
+    """The test files that a list names, one a line, with `#` for comments."""
+    lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
+    return [file for line in lines if (file := line.split("#", 1)[0].strip())]
+
+
+def progress(shards: list[Shard], running: list[Shard], elapsed: float) -> str:
+    parts = []
+    for shard in shards:
+        seen = shard.seen()
+        failed = f", {len(seen['failed'])} failed" if seen["failed"] else ""
+        state = "collecting" if seen["selected"] is None else f"{seen['begun']} of {seen['selected']}"
+        parts.append(f"shard {shard.index}: {state if shard in running else 'ended'}{failed}")
+    return f"[{clock(elapsed)}] " + " | ".join(parts)
+
+
+def show_log(shard: Shard) -> None:
+    """The shard's whole log in a group, with the failures that pytest did not come to print. Workflow
+    commands in it, such as a failed test's captured ``::warning::`` or ``::endgroup::``, stay text."""
+    token = uuid.uuid4().hex
+    print(f"::group::{shard.outcome()}\n::stop-commands::{token}", flush=True)
+    if shard.log.exists():
+        sys.stdout.buffer.write(shard.log.read_bytes())
+    if not shard.finished():
+        for nodeid, traceback in shard.seen()["failed"].items():
+            print(f"\n{'_' * 10} {nodeid} {'_' * 10}\n{traceback}")
+    print(f"\n::{token}::\n::endgroup::", flush=True)
+
+
+def summarize(shards: list[Shard], elapsed: float) -> bool:
+    """Print how each shard ended and every failed test; whether every shard passed."""
+    passed, failed = True, []
+    # pytest's status 5, no test selected, is a shard that a small selection left empty: another one ran some.
+    empty = not any(shard.seen()["begun"] for shard in shards)
+    print(f"\n{'=' * 20} {len(shards)} shards in {clock(elapsed)} {'=' * 20}")
+    for shard in shards:
+        seen, code = shard.seen(), shard.process.returncode if shard.process else None
+        print(shard.outcome())
+        failed += [f"  {nodeid} (shard {shard.index})" for nodeid in seen["failed"]]
+        fine = not shard.problem and (code == 0 or (code == 5 and not empty))
+        passed = passed and fine
+        if not fine and not (shard.finished() and seen["failed"]):  # no failed test says why
+            if seen["test"]:
+                print(f"  the last test it began, {clock(shard.ended - seen['since'])} before it ended: {seen['test']}")
+            if shard.log.exists():
+                last = shard.log.read_bytes().decode("utf-8", "replace").rstrip().splitlines()[-LAST_LINES:]
+                print("\n".join(["  its last lines:", *(f"    {line}" for line in last)]))
+    if failed:
+        print("\n".join([f"\n{len(failed)} failed:", *failed]))
+    return passed
+
+
+def run(count: int, arguments: list[str], *, minutes: float | None = None, now=time.monotonic) -> int:
+    """Run the shards to their end, to the time limit or to a stop signal; the exit status of all of it."""
+    received: list[int] = []
+    previous = {number: signal.signal(number, lambda number, frame: received.append(number))
+                for number in STOP_SIGNALS}
+    started = shown = now()
+    with tempfile.TemporaryDirectory(prefix="agents-shards-", ignore_cleanup_errors=True) as directory:
+        shards = [Shard(index, count, Path(directory)) for index in range(count)]
+        running: list[Shard] = []
+        try:
+            for shard in shards:
+                if shard.start(arguments):
+                    running.append(shard)
+                else:
+                    print(shard.outcome(), flush=True)
+            while running:
+                time.sleep(POLL_SECONDS)
+                elapsed = now() - started
+                why = ""
+                if received:
+                    why = f"stopped by {signal.Signals(received[0]).name}"
+                elif minutes is not None and elapsed >= minutes * 60:
+                    why = f"stopped at the limit of {minutes:g} minutes"
+                for shard in list(running):
+                    if shard.process.poll() is None:
+                        if not why:
+                            continue
+                        shard.stop(why)
+                    running.remove(shard)
+                    shard.seconds, shard.ended = now() - started, time.time()
+                    show_log(shard)
+                if running and now() - shown >= PROGRESS_SECONDS:
+                    shown = now()
+                    print(progress(shards, running, elapsed), flush=True)
+        finally:
+            for shard in running:
+                shard.stop("stopped with its launcher")
+            for shard in shards:
+                if shard.job is not None:
+                    shard.job.close()
+            for number, handler in previous.items():
+                signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        passed = summarize(shards, now() - started)
+    sys.stdout.flush()
+    return 128 + received[0] if received else 0 if passed else 1
+
+
+def main(arguments: list[str]) -> int:
+    try:
+        count, minutes = int(os.environ.get(COUNT, "")), os.environ.get(MINUTES)
+        limit = float(minutes) if minutes else None
+        if count < 1 or not (limit is None or limit > 0):
+            raise ValueError
+    except ValueError:
+        print(f"Set {COUNT} to the number of processes and, for a time limit, {MINUTES} to a positive number.",
+              file=sys.stderr)
+        return 2
+    arguments = list(arguments)
+    if left_out := os.environ.get(LEAVE_OUT):
+        files = listed_files(left_out)
+        arguments += [f"--ignore={file}" for file in files]
+        print(f"Left out: the {len(files)} files that {left_out} lists.", flush=True)
+    if only := os.environ.get(ONLY):
+        files = listed_files(only)
+        if not files:  # pytest without a path would run everything
+            print(f"{only} lists no file: nothing to run.")
+            return 0
+        arguments += files
+    return run(count, arguments, minutes=limit)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")  # a test's name need not fit the console's encoding
+    sys.exit(main(sys.argv[1:]))
