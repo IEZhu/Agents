@@ -80,11 +80,10 @@ from src.workmap import view as workmap_text
 from src.workmap import stalls as workmap_stalls
 from src.workmap.store import WorkmapError, WorkmapStore
 from src.decisions import fold as decisions_fold
+from src.decisions import installed as decisions_installed
 from src.decisions import validation as decisions_validation
 from src.decisions.heads import HeadBook
-from src.decisions.signers import SignerBook
-from src.decisions.store import DecisionStore, directory_changed
-from src.decisions.trust import Trust
+from src.decisions.store import DecisionStore
 from src.safe_store import StoreError
 from src.result_size import INLINE_LIMIT, RESULT_SIZE_CEILING, shown_size
 from src.daemon.workspaces import (resolve_client_context, workspace_inputs, desktop_started_hint,
@@ -3141,22 +3140,9 @@ async def decision_update(
                              work=lambda store: store.apply(ops, origin="agent", memory=_decision_memory(store)))
 
 
-def _decision_store(root) -> DecisionStore:
-    """A workspace's decision queue, read as the daemon reads it: with the passkey enrolled in this
-    installation (which signer is the owner's, ``signer_enrolled``, and what an opening shares) and
-    with the registry id this installation's registry holds for the workspace's root, and the ids it
-    keeps for the directory that stands there now, one of which every statement in the log must name,
-    with that directory's mark, read now, under which the daemon remembers the heads it saw of it: the store
-    opens that directory or nothing (``DecisionStore._bound``). A registered workspace whose mark could not be
-    read with its ids is refused (content_changed), never read or written unbound."""
-    from src.daemon.state import state_dir
-    from src.daemon.workspaces import WorkspaceRegistry
-    registry = WorkspaceRegistry(state_dir())
-    identity = registry.identity_of(root)
-    mark, earlier, _ = registry.lineage(identity) if identity else (None, (), None)
-    if identity and mark is None:
-        raise directory_changed()
-    return DecisionStore(root, trust=Trust.of(SignerBook(state_dir()).trusted(), identity, earlier, directory=mark))
+# How this installation opens a workspace's queue and holds the daemon's memory of heads for a write of it.
+_decision_store = decisions_installed.open_queue
+_decision_memory = decisions_installed.memory
 
 
 def _decision_lineage_note(store: DecisionStore) -> str | None:
@@ -3185,14 +3171,6 @@ def _decision_head_warning(store: DecisionStore, state) -> tuple[dict | None, ob
     warning = HeadBook(state_dir()).check(store.trust.workspace, state, note=False, reread=reread,
                                           directory=store.trust.directory)
     return warning, folds[-1]
-
-
-def _decision_memory(store: DecisionStore):
-    """The daemon's memory of heads held for a write of decision_update: from before its append, inside the log's
-    lock, where the head the write will produce is noted before the append; the write is refused with
-    memory_unavailable, nothing appended, when the memory cannot be held or that note cannot be written."""
-    from src.daemon.state import state_dir
-    return lambda: HeadBook(state_dir()).held(store.trust.workspace, directory=store.trust.directory)
 
 
 # What decision_view returns stays under Claude Code's inline limit with room for the workspace
