@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
@@ -11,7 +12,13 @@ from mcp import types
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.shared.exceptions import McpError
 
-from session_readiness import banner
+# PYTHONSAFEPATH=1 (or -P) drops the script directory from sys.path, so put the
+# helper's own directory first explicitly before importing its sibling runtime.
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from session_readiness import banner  # noqa: E402
 
 
 INSTRUCTIONS = """Session readiness fallback for ordinary Claude Desktop Chat.

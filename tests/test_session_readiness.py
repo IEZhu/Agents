@@ -667,6 +667,20 @@ async def test_mcp_stdio_handshake_and_read_only_tool(tmp_path):
             assert unbound_document["workspace"] is None
 
 
+def test_mcp_helper_imports_runtime_under_safe_path(tmp_path):
+    """The installed helper sits beside its runtime; PYTHONSAFEPATH=1 must not break the import."""
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    for name in ("session_readiness.py", "session_readiness_mcp.py"):
+        (hooks / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+    environment = {**os.environ, "PYTHONSAFEPATH": "1"}
+    completed = subprocess.run([sys.executable, str(hooks / "session_readiness_mcp.py")],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               env=environment, cwd=str(tmp_path), timeout=60)
+    assert "ModuleNotFoundError" not in completed.stderr
+    assert completed.returncode == 0, completed.stderr
+
+
 def test_install_preserves_prior_backups_during_repeated_updates(tmp_path, monkeypatch):
     from datetime import datetime
     # Force the old timestamp naming scheme to collide without waiting for a clock tick.
