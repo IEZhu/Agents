@@ -218,8 +218,9 @@ never the raw event log.
   nodes, as many as fit 3,000 characters, then
   `… <n> more maps: name a task_id to read one`; `total` counts them all.
 - With `task_id`: the top-down view within `budget` characters (3,000 by default, 500 to
-  8,000): a header `map <task_id> · revision <n>`, the outcome line below it, then one
-  line per node in dependency order,
+  8,000): a header `map <task_id> · revision <n>`, the outcome line below it, the
+  [cost line](#cost-line) once a node holds usage counters, then one line per node in
+  dependency order,
   `[<status> <level>] <id>: <title> (after <ids>) (verifies <ids>) — <summary>`
   with `stale` after the level of a stale node and `done outside` as the status of a
   `done` node, then the `ready:` and `needs attention:`
@@ -254,7 +255,8 @@ never the raw event log.
   `changed after revision <since>: <k> of <n> nodes`. A `since` below 0 or past the map's
   revision is held at that end, which selects the same nodes and keeps the header short
   enough for the outcome line or its stand-in at the smallest budget. The parent re-reads
-  the map this way after each hand-back instead of paying for the whole view again.
+  the map this way after each hand-back instead of paying for the whole view again, so
+  this view leaves the cost line out.
 - Under the two lists of a map that has a node looping or stalled:
   `loops and stalls: <n> nodes`, then one line per node, `- <id>: <reason>; <reason>`, and
   `- and <n> more` for those the budget leaves out
@@ -490,6 +492,42 @@ adds to end it counted. The submission sent again writes the record whole and re
 its counters, but the fragment's bytes stay spent. The cap still holds; the events have
 that much less of their 19 MiB.
 
+### Cost line
+
+What a staged run cost is the total of its usage records (#1001). Once a node holds
+usage counters, the whole view, `workmap_view(task_id)` without `since`, gives one line
+below its outcome line, or below the header while there is none:
+
+`cost: <w> workers (<a> attempts), <n> input tokens, <n> output tokens, <n> cache read,
+<n> cache creation, <n> tool calls, <n> s of worker time · <k> without counters`
+
+- The workers are the nodes that hold counters, and the attempts are their `usage`
+  entries. Every attempt that has an entry is added, whatever the submission it was
+  recorded with: an invalid submission's usage counts as a valid one's does, and so does
+  the usage of a node set aside since and of a closed map.
+- The four token counts and the tool calls are the counters of those names added up,
+  under the names the node record gives them; a count of one names its noun in the
+  singular (`1 worker (1 attempt)`, `1 tool call`). Responses and models stay in the node
+  records, which show each attempt on a line of its own.
+- The worker time is the attempts' durations added up. Workers that ran side by side each
+  count in full, so it is the time the workers spent, not the time the run took.
+- A count the server does not have is named and never added as zero.
+  `<k> without counters` counts the other nodes a package was ever prepared for, whose
+  workers left no usage record, or none yet; it is left out when there is none.
+  `<a> of <m> attempts` takes the place of `<a> attempts` when the counted workers ran
+  `<m>` attempts and only `<a>` of them hold counters.
+  `(<j> attempts without a duration)` follows the worker time when `<j>` of the counted
+  attempts have none, and the line names no time when none of them has one.
+- A map where no node holds counters has no cost line, also when its workers ran: the
+  view never states a cost of zero. A worker that submits its own result leaves no
+  counters ([usage records](#usage-records)), so a map whose workers all did has no line.
+- The line belongs to the header: when the budget runs short, the summaries and the last
+  nodes go first and the two lists take what it leaves. Only a line longer than the
+  budget holds beside the header, the note on nodes left out and the lists at their
+  shortest is cut, and it then ends in `…`.
+- The view of the changed nodes (`since`) leaves the line out: the parent reads that view
+  after every hand-back, and the cost only for its report.
+
 ### Verification by risk
 
 - Every node gets structural validation and the worker's own checks: V2 when at least
@@ -627,8 +665,9 @@ description of `validate_subagent_result` states the exception for bound package
    node, until each such dependency is found. The same result gives the same sample, and
    a result type other than research, review or null has no check to repeat.
 7. Once every stage and verifier is settled or set aside and every spot check of step 6
-   is answered, report to the user from the view, and close the map; when a blocker
-   needs the user, report it and keep the map open.
+   is answered, report to the user from the view, with its [cost line](#cost-line) when it
+   has one, and close the map; when a blocker needs the user, report it and keep the map
+   open.
 
 By default the parent does not read results; `detail="result"` is a decision it states,
 and `detail="evidence"` reads only the spot-check sample of step 6.
