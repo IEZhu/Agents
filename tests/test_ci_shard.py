@@ -100,6 +100,16 @@ def test_every_pull_request_starts_one_runner_per_system_for_the_whole_directory
     assert all(int(entry["processes"]) > 1 for entry in systems.values())
 
 
+def test_no_other_workflow_starts_a_macos_or_windows_runner():
+    # Hosted macOS runners are the scarce ones, five at once for the whole organization.
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
+        if path == FULL_SUITE:
+            continue
+        for name, job in _workflow(path)["jobs"].items():
+            runner = yaml.safe_dump([job.get("runs-on"), job.get("strategy")]).lower()
+            assert "macos" not in runner and "windows" not in runner, f"{path.name}: {name}"
+
+
 def test_a_failed_check_never_hides_the_ones_after_it():
     job, systems, suite = _suite()
     first = next(index for index, step in enumerate(job["steps"]) if _runs_a_check(step))

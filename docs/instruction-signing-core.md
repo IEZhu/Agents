@@ -133,8 +133,9 @@ then verifies the result with our strict release profile. Unicode resource names
 raw-digest ordering, PEM key hints and content changes are covered. Tests do not
 use keyless signing, network verification or real owner keys.
 
-The [Instruction signing workflow](../.github/workflows/instruction-signing.yml)
-runs the focused tests on Linux, macOS and Windows. Passing them does not enable
+The [Full suite workflow](../.github/workflows/full-suite.yml) runs these tests
+on Linux, macOS and Windows with the `signing-tests` extra installed, without
+which the reference checks skip. Passing them does not enable
 protection of the daemon, updater, library or system files; implementation of
 #237 through #243 remains necessary. Authority tests use temporary local state,
 real ephemeral P-256 keys, fault injection and competing owners. Native Windows

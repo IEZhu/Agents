@@ -3,8 +3,9 @@
 Written because they were not. `tests/test_skill_invariants.py`,
 `tests/test_skill_freshness.py` and `tests/test_source_check_classification.py`
 were committed with 246 cases and no workflow naming any of them, so they were
-green on one machine and never in CI (#608). Every workflow here runs an
-explicit list of files, which means a path filter alone proves nothing: a glob
+green on one machine and never in CI (#608). The Full suite collects `tests/`
+whole on every pull request now; every other workflow here runs an explicit
+list of files, which means a path filter alone proves nothing there: a glob
 runs the workflow, not your test.
 
 The freshness check needs more than a path filter. It fails on the earlier of a
@@ -162,9 +163,9 @@ def workflow_paths(directory):
     """Every workflow file in this directory, under either extension GitHub takes.
 
     Both of them: GitHub runs `.yml` and `.yaml` alike, and a workflow saved
-    with the other one goes unseen by a guard that globs one -- which made
-    `instruction-protocol.yml` invisible to the manifests module under a rename
-    (#555, item 4). One reader for both modules, so they cannot drift apart.
+    with the other one goes unseen by a guard that globs one -- which hid a
+    renamed workflow from the manifests module (#555, item 4). One reader for
+    both modules, so they cannot drift apart.
     """
     return sorted(path for pattern in WORKFLOW_EXTENSIONS
                   for path in directory.glob(pattern))
@@ -500,11 +501,10 @@ def names_the_file(path, test_file, literal=False):
     A leading `./` is stripped, because it is the same file to pytest. Quotes
     are stripped too, since the shell removes them, but whether they were there
     decides what the argument means: an unquoted glob reaches pytest already
-    expanded, so the file really is an argument of the command that runs, and
-    `.github/workflows/user-sync.yml` already commits that form -- while a
+    expanded, so the file really is an argument of the command that runs, while a
     quoted one does not expand at all. Measured, `pytest 'tests/test_skill_*.py'`
     answers `ERROR: file or directory not found` and runs nothing, so it is not
-    evidence however much it looks like the form above.
+    evidence however much it looks like the unquoted form.
 
     `literal` is what an argument a shim recorded gets, and it turns both of
     those readings off. The shell has already had that token -- quotes removed,
@@ -1301,7 +1301,7 @@ CI_MARKERS = ("CI", "GITHUB_RUN_ID")
 # dropped by the platform and one is what a developer exports for the `gh` CLI,
 # but a workflow run carries a whole family of both prefixes -- this
 # repository's own steps read `GITHUB_RUN_ID` and `GITHUB_SERVER_URL`
-# (`issue-agent-bridge.yml`) and `RUNNER_TEMP` (`windows-installer.yml`), and a
+# (`issue-agent-bridge.yml`) and `RUNNER_TEMP` (`full-suite.yml`), and a
 # runner sets many more. So the witness is the count: four of them together is
 # a runner, and one or two is a shell with a token in it.
 RUNNER_PREFIXES = ("GITHUB_", "RUNNER_")

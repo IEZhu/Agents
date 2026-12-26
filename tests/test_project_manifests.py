@@ -3,8 +3,11 @@
 `requirements.txt` is the only thing `python -m venv` plus `pip install -r` puts in
 an installation's environment, so a runtime dependency that reaches only
 `pyproject.toml` is absent wherever the package itself was not installed. The
-workflow triggers decide which changes are tested at all, so an installer that no
-`paths:` list names ships without any run of its own tests.
+workflow triggers decide which changes are tested at all, so an installer whose
+change starts no workflow that runs the installers' tests ships without any run
+of them. The Full suite is that workflow: every pull request starts it, and it
+runs `tests/` whole through the launcher `tests/run_shards.py`. A path filter on
+it would bring back the rule below, that a `paths:` list names each file.
 
 The second invariant used to answer that by reimplementing two parsers that
 belong to someone else -- GitHub's path-filter globs and enough of a shell and of
@@ -251,10 +254,10 @@ class UnmeasuredCandidate(UserWarning):
 
     A problem that another workflow's positive answer made irrelevant to the
     assertion is still a workflow this guard cannot see into, and it was being
-    discarded in silence: `workspace-bindings.yml` commits an argv pytest
-    refuses on every run and nothing ever printed it. pytest collects these in
-    its warnings summary, so the gap is visible without failing a repository
-    that is wired correctly.
+    discarded in silence: a workflow here committed an argv pytest refused on
+    every run and nothing ever printed it. pytest collects these in its warnings
+    summary, so the gap is visible without failing a repository that is wired
+    correctly.
     """
 
 
@@ -715,11 +718,10 @@ def executed_files(arguments, stubs, directory=None) -> Executed:
     A run that did not answer is a measurement this guard could not make and is
     reported as that: an argument naming a path no checkout holds, an option
     from a plugin this interpreter lacks, or a node id whose class an empty stub
-    does not hold -- `workspace-bindings.yml` commits one, and pytest refuses
-    the whole command over it. Reading any of those as a file that did not run
-    would turn "could not ask" into "no", which is the distinction #632 insisted
-    on. Which exit codes answer is the list above, not the one number a usage
-    error happens to carry in this release.
+    does not hold, over which pytest refuses the whole command. Reading any of
+    those as a file that did not run would turn "could not ask" into "no", which
+    is the distinction #632 insisted on. Which exit codes answer is the list
+    above, not the one number a usage error happens to carry in this release.
 
     `directory` is the step's `working-directory`, because a relative argument
     means what the shell made of it: a step running `pytest x.py` in `tests`
@@ -1038,7 +1040,7 @@ def test_every_core_dependency_is_installable_from_requirements():
 
 
 def require_a_trigger(path: str, documents: dict | None = None) -> None:
-    """Fail unless some workflow's `paths:` list starts a run for this path.
+    """Fail unless a change to this path starts one of these workflows.
 
     A list this reader could not read is named in the failure rather than read
     as a no: it is not cover, and it is not evidence that nothing names the
@@ -1051,15 +1053,30 @@ def require_a_trigger(path: str, documents: dict | None = None) -> None:
         return
     unread = unmeasured_triggers(path, documents)
     pytest.fail(
-        f"no workflow's `paths:` names {path}; {NAME_IT}"
+        f"no workflow here starts for every pull request, and no `paths:` names "
+        f"{path}; {NAME_IT}"
         + (f". These lists hold an exclusion this guard does not read, so they "
            f"are neither cover nor proof that nothing names it: {unread}"
            if unread else ""))
 
 
+def workflows_naming(*paths: str) -> dict:
+    """The workflows with a pytest step that could reach one of these files.
+
+    Reading narrows here and proves nothing: whether the step runs the file is
+    what `test_every_installer_test_is_run_by_a_workflow` executes it for. The
+    narrowing keeps a workflow that every pull request starts but that tests
+    something else, such as the vulnerability scan, from passing for cover.
+    """
+    return {name: document for name, document in DOCUMENTS.items()
+            if any(mentions_the_file(step["run"], path)
+                   for _, _, step in pytest_candidates(document) for path in paths)}
+
+
 def test_this_guard_is_itself_a_workflow_trigger():
     """A change to it has to start something; reading that needs no execution."""
-    require_a_trigger(f"tests/{Path(__file__).name}")
+    wanted = f"tests/{Path(__file__).name}"
+    require_a_trigger(wanted, workflows_naming(wanted))
 
 
 @EXECUTES_STEPS
@@ -1084,8 +1101,9 @@ def test_this_guard_is_itself_run_by_the_workflow_its_change_triggers():
 
 @pytest.mark.parametrize("installer", INSTALLERS, ids=lambda path: path.name)
 def test_every_installer_script_is_a_workflow_trigger(installer):
-    """An installer no `paths:` names can change without any workflow running."""
-    require_a_trigger(f"scripts/{installer.name}")
+    """An installer whose change starts none of these can change without its tests running."""
+    tests = workflows_naming(*(f"tests/{test.name}" for test in INSTALLER_TESTS))
+    require_a_trigger(f"scripts/{installer.name}", tests)
 
 
 @pytest.mark.parametrize("test", INSTALLER_TESTS, ids=lambda path: path.name)
@@ -2050,7 +2068,7 @@ def test_a_masked_run_whose_target_only_the_shell_knows_is_refused():
 def test_a_candidate_this_guard_cannot_measure_is_reported_even_on_success():
     """A real "could not measure" was being discarded whenever anything else said yes.
 
-    `workspace-bindings.yml` commits a node-id argv that pytest refuses with its
+    A workflow here committed a node-id argv that pytest refused with its
     usage exit code on every run, and the problem was returned while another
     workflow supplied the positive answer, so the suite went green and the gap
     was never printed once. A workflow this guard permanently cannot measure is
@@ -2184,8 +2202,8 @@ def test_a_run_that_outlasts_the_timeout_is_a_problem_and_not_a_traceback(monkey
 def test_both_extensions_github_accepts_are_read(tmp_path):
     """A `.yaml` workflow was invisible to every assertion in this module.
 
-    GitHub runs both spellings. Renaming `instruction-protocol.yml` to `.yaml`
-    gave 3 failed and made the workflow invisible to every trigger and run
+    GitHub runs both spellings. Renaming the workflow these assertions rested on
+    to `.yaml` gave 3 failed and made it invisible to every trigger and run
     assertion here, which is item 4 of #555 and was untouched. The other module
     already globs both; this one globbed `*.yml` alone, and the two now share
     one reader so they cannot drift apart again.
