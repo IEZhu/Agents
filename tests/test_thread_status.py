@@ -160,13 +160,48 @@ def test_all_clients_mark_a_wait_for_the_user_inside_the_turn(client, event_name
     output = runtime.hook_output(event(event_name, conversation_id=SESSION), client)
     context = (output["additional_context"] if client == "cursor"
                else output["hookSpecificOutput"]["additionalContext"])
-    for phrase in ("One exception: just before a call that stops the turn to wait for the user",
+    exception = ("One exception to the final-handoff rule above and to setting the status last "
+                 "below: just before a call that stops the turn to wait for the user")
+    for phrase in (exception,
                    "a permission prompt that a hook, permission rule or tool always raises for it",
+                   "or a host question tool whose answer returns within the turn",
                    "set needs_user, and set working again as soon as it returns, approved or refused",
                    "never for a call that only might ask",
+                   # Each marker is two renames, so a rename that asks would add two prompts.
+                   "nor where a rename itself asks the user for approval",
                    "If the user stops the turn while that call waits, the next turn replaces that "
                    "needs_user with stopped unless its request resumes work"):
         assert phrase in context
+    # The exception also covers setting the status last, so it has to stand above that sentence,
+    # and it names the final-handoff rule as the one above it.
+    assert context.index(exception) < context.index("Set needs_user, review or ready_to_close last")
+    assert (context.index("Use needs_user, review or ready_to_close only at the final handoff")
+            < context.index(exception))
+
+
+def _reference() -> str:
+    """The reference, docs/thread-status.md, with its line wrapping undone."""
+    return " ".join((ROOT / "docs" / "thread-status.md").read_text(encoding="utf-8").split())
+
+
+def test_reference_says_a_live_session_may_not_show_a_hook_written_title():
+    # The helper confirms persistence, not a live refresh, so the reference must not say that a
+    # terminal hook could put needs_user on screen during a permission prompt.
+    text = _reference()
+    assert ("In terminal and IDE sessions a hook could persist the title through the SDK helper, "
+            "though a live session may not show it "
+            "(see [Explicit helper and limits](#explicit-helper-and-limits)), "
+            "and none is installed for a permission prompt") in text
+    assert "a hook could write the title" not in text
+    limits = text.split("## Explicit helper and limits", 1)[1].split(" ## ", 1)[0]
+    assert "`live_ui_refresh_verified: false`" in limits
+
+
+def test_reference_bounds_both_places_the_wait_marker_may_be_set():
+    # "With no other call in between" binds the previous message and the same message alike.
+    assert ("sets `needs_user` just before the call, in the message immediately before the call "
+            "or earlier in the same message, with no other call in between, and sets `working` "
+            "again") in _reference()
 
 
 def test_no_unsupported_title_fields_in_codex_or_cursor(monkeypatch):
