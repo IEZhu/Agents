@@ -3,7 +3,6 @@ the switch through the runner, the status and Codex's availability. A test daemo
 state directory and a fake command runner: no CLI, model, network or scheduler job is started."""
 from __future__ import annotations
 
-import asyncio
 import copy
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -24,6 +23,7 @@ from src.daemon import autodev_ui
 from src.daemon.app import create_app
 from src.schedules import automatic, codex_probes, decoys, records, runner
 from src.schedules import config as autodev_config
+from tests.service_ready import service_ready
 
 TOKEN = "s" * 48
 UI = {"X-Agents-UI": "1", "Origin": "http://127.0.0.1:8765"}
@@ -86,10 +86,7 @@ async def daemon(tmp_path):
     ui = app.state.service.flows_ui.autodev
     ui.context, ui.agents = context, lambda: set(AGENTS)
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if app.state.service.state != "starting":
-                break
-            await asyncio.sleep(.01)
+        await service_ready(app.state.service)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
                                      base_url="http://127.0.0.1:8765") as http:
             await login(http)
