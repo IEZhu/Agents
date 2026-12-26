@@ -1,6 +1,7 @@
 """Binding packages to work-map nodes, and the submission a worker makes itself."""
 import hashlib
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -342,6 +343,31 @@ async def test_identical_bound_arguments_while_prepared_are_still_accepted(worke
     first = await call("get_subagent_context", request(workmap_node="map-code"))
     again = await call("get_subagent_context", request(workmap_node="map-code"))
     assert again["status"] == "prepared" and again["contract_revision"] == first["contract_revision"]
+
+
+@pytest.mark.asyncio
+async def test_identical_bound_arguments_on_a_later_day_need_a_new_attempt(worker_tree, served, server_clock):
+    """#869: a contract holds the day of its preparation, so an unchanged request has another
+    revision on a later day. The map keeps one contract per attempt: that request replaces neither
+    a prepared attempt, whose worker still submits, nor a finished one, and a new attempt_id is
+    prepared as on any day."""
+    first = await call("get_subagent_context", request(workmap_node="map-code"))
+    server_clock(datetime(2026, 12, 8, 0, 5, tzinfo=timezone(timedelta(hours=1))))
+    while_prepared = await call("get_subagent_context", request(workmap_node="map-code"))
+    assert while_prepared["status"] == "error", while_prepared
+    assert while_prepared["errors"][0]["code"] == "attempt_reused"
+    assert "new attempt_id" in while_prepared["errors"][0]["message"]
+    assert node_of(served)["refs"]["contract_revision"] == first["contract_revision"]
+    partial = text_result_for(first).replace("status: completed", "status: partial") + (
+        "\n\n## remaining_work\n- Fix the second logger")
+    recorded = await submit_text(first, partial)
+    assert recorded["valid"] is True and recorded["workmap"]["status"] == "needs_attention", recorded
+    finished = await call("get_subagent_context", request(workmap_node="map-code"))
+    assert finished["status"] == "error" and finished["errors"][0]["code"] == "attempt_reused", finished
+    assert node_of(served)["refs"]["contract_revision"] == first["contract_revision"]
+    fresh = await call("get_subagent_context", request(workmap_node="map-code", attempt_id="2"))
+    assert fresh["status"] == "prepared" and fresh["contract_revision"] != first["contract_revision"]
+    assert "\nprepared: 2026-12-08 (UTC+01:00)\n" in open(fresh["context_path"], encoding="utf-8").read()
 
 
 def node_of(served, name="map-code"):

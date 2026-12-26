@@ -10,7 +10,7 @@ from pydantic import ValidationError
 import yaml
 
 from src import component_toggles
-from src.engine import model_tiers
+from src.engine import clock, model_tiers
 from src.engine.persona_bundle import _declared_ids, _fresh_component, read_agent
 from src.engine.rules import get_rules
 from src.engine.subagent_text import render_assignment, render_result_format
@@ -169,19 +169,22 @@ def _components(request: PreparationRequest, profile: dict) -> tuple[list[Compon
     return selected, decisions
 
 
-def _assemble(request: PreparationRequest, task_id: str, body: str, rules: list[tuple[str, str]],
-              components: list[Component], schema: dict,
+def _assemble(request: PreparationRequest, task_id: str, prepared_at: str, body: str,
+              rules: list[tuple[str, str]], components: list[Component], schema: dict,
               execution: ExecutionPlan | None, workmap: dict | None = None
               ) -> tuple[str, TaskContract, WorkerDescriptor]:
     plain = request.result_format == "text"
     reusable = [TEXT_WORKER_GUIDANCE if plain else WORKER_GUIDANCE, f"## Role: {request.agent_name}\n{body}"]
     reusable.extend(f"## Rule: {name}\n{text}" for name, text in rules)
     reusable.extend(f"## {component.kind}: {component.id}\n{component.body}" for component in components)
+    # The date is the contract's, never the bundle's: bundle_revision names the reusable
+    # instructions, which are the same on every day (#869).
     revision = fingerprint({"instructions": reusable, "result_schema": schema,
                             **({"result_format": "text"} if plain else {})})
     contract_data = {
         "protocol": PROTOCOL, "task_id": task_id, "attempt_id": request.attempt_id,
-        "agent": request.agent_name, "bundle_revision": revision, "task": request.task,
+        "agent": request.agent_name, "bundle_revision": revision, "prepared_at": prepared_at,
+        "task": request.task,
         "context": request.context, "scope": request.scope, "non_goals": request.non_goals,
         "acceptance_criteria": [{"id": f"ac-{i + 1}", "description": text}
                                 for i, text in enumerate(request.acceptance_criteria)],
@@ -245,7 +248,10 @@ def prepare_subagent(arguments: dict, *, workmap_root: str | None = None) -> Pre
         execution = model_tiers.plan(request, request.client) if request.complexity else None
         task_id = request.task_id or (request.artifact_manifest.task_id
                                      if request.artifact_manifest is not None else str(uuid.uuid4()))
-        mandatory_context, _, _ = _assemble(request, task_id, body, rules, [], schema, execution, workmap=workmap)
+        # Read once: the assemblies below measure and build one contract, also across midnight.
+        prepared_at = clock.today()
+        mandatory_context, _, _ = _assemble(request, task_id, prepared_at, body, rules, [], schema, execution,
+                                            workmap=workmap)
         if len(mandatory_context) > request.max_context_chars:
             # Both causes raise here, and only one of them has an artifact for an answer:
             # mandatory role, rule and schema text cannot be published away, and a manifest
@@ -256,7 +262,7 @@ def prepare_subagent(arguments: dict, *, workmap_root: str | None = None) -> Pre
             # be read off the raw entry lengths, because the assembly adds its own headers,
             # bullets or JSON syntax around them, so the context-free package is assembled
             # and measured instead.
-            bare, _, _ = _assemble(request.model_copy(update={"context": []}), task_id, body,
+            bare, _, _ = _assemble(request.model_copy(update={"context": []}), task_id, prepared_at, body,
                                    rules, [], schema, execution, workmap=workmap)
             if len(bare) <= request.max_context_chars:
                 cost = len(mandatory_context) - len(bare)
@@ -270,8 +276,8 @@ def prepare_subagent(arguments: dict, *, workmap_root: str | None = None) -> Pre
                                 f"Mandatory context needs {len(mandatory_context)} characters; "
                                 f"budget is {request.max_context_chars}. {remedy}")
         while True:
-            context, contract, descriptor = _assemble(request, task_id, body, rules, components, schema,
-                                                      execution, workmap=workmap)
+            context, contract, descriptor = _assemble(request, task_id, prepared_at, body, rules, components,
+                                                      schema, execution, workmap=workmap)
             if len(context) <= request.max_context_chars:
                 return PreparedPackage(
                     task_id=task_id, attempt_id=request.attempt_id, bundle_id=str(uuid.uuid4()),
