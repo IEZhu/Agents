@@ -858,6 +858,21 @@ async def test_pages_are_cut_from_the_arranged_ranking(searched):
 
 
 @pytest.mark.asyncio
+async def test_a_bounded_search_arranges_the_rows_in_range_and_names_a_replacement_outside_it(searched):
+    """since and until bound the ranking before it is arranged: rows outside the range are counted in
+    range_excluded, the copies of a turn in range still fold, an entry in range still names the
+    replacement written after the range, and every row carries its dates."""
+    result = json.loads(await searched.read_history(query="deploy", since="2026-12-07T08:00",
+                                                    until="2026-12-07T23:59"))
+    assert result["range"] == {"since": "2026-12-07T08:00:00Z", "until": "2026-12-07T23:59:59Z"}
+    assert result["range_excluded"] == 2  # entries 4 and 7, written on the 8th
+    assert ids(result["entries"]) == [E[2], E[6], E[3], E[5]]
+    assert result["entries"][0]["copies"] == [{"id": E[1], "timestamp": "2026-12-07T10:00:00+00:00"}]
+    assert result["entries"][1]["superseded_by"] == [E[7]]
+    assert all(found["as_of_source"] == "entry_time" for found in result["entries"])
+
+
+@pytest.mark.asyncio
 async def test_a_search_keeps_the_turns_a_hook_logged_apart(searched):
     """Three turns with one short prompt, as the Stop hook logs them, are three rows; two answers
     the model logged itself for one request are one."""
