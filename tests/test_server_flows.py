@@ -237,6 +237,8 @@ async def test_run_flow_activates_the_flow_persona(environment, tmp_path, monkey
     # A first activation: the full instruction and the warnings about managed sections (#433).
     assert activation["instruction"] == persona.APPLY_INSTRUCTION
     assert activation["warnings"] == ["outdated section"]
+    # Today's date reaches a flow's activation as any other, beside the warnings (#869).
+    assert activation["clock"].startswith("Today is 2026-12-07 (UTC+01:00) by the Agents-Core server clock.")
     agent, query, selection = calls[-1]
     assert (agent, query) == ("code_reviewer", "Check repository\nPR 7")
     assert (selection.skills, selection.implants, selection.rules) == (("skill-a",), (), ("truth",))
@@ -244,6 +246,7 @@ async def test_run_flow_activates_the_flow_persona(environment, tmp_path, monkey
 
     again = json.loads(await server.run_flow("check", current_persona=activation["persona"]))
     assert again["persona_activation"]["status"] == "NO_CHANGE"
+    assert again["persona_activation"]["clock"] == activation["clock"]
 
     # Same agent, other components: compared by revision, so not NO_CHANGE.
     default_only = json.loads(await server.set_flow_persona("check", agent="code_reviewer"))

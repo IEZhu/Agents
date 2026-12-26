@@ -510,3 +510,22 @@ def test_a_time_up_to_five_minutes_ahead_is_a_time_and_one_further_ahead_is_none
     assert web._time(_iso(now + 300), now) == _iso(now + 300)
     assert web._time(_iso(now + 301), now) is None
     assert web._time(_iso(now - 86_400), now) == _iso(now - 86_400)
+
+
+def test_a_node_done_outside_the_map_carries_its_reason_and_ref_and_settles(tmp_path):
+    store = build_map(tmp_path)
+    store.apply(TASK, [{"op": "update_node", "id": "build", "status": "done", "reason": "Built by hand",
+                        "ref": "https://github.com/IEZhu/Agents/pull/912"}])
+    graph = web.load_graph(store, TASK)
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    build = nodes["build"]
+    assert (build["status"], build["level"], build["reason"], build["ref"]) == (
+        "done", "V0", "Built by hand", "https://github.com/IEZhu/Agents/pull/912")
+    assert build["settled"] is True and build["attention"] is False and build["result_sha256"] is None
+    # review follows build and verifies it: a done node holds no result to check, so its verifier waits.
+    assert nodes["review"]["ready"] is False and nodes["review"]["stale"] is False
+    assert graph["counts"] == {"done": 1, "planned": 3}
+    assert [node_id for node_id, node in nodes.items() if node["ref"] is not None] == ["build"]
+    record = web.node_record(store, TASK, "build")
+    assert [(step["status"], step["level"], step["by"]) for step in record["history"]][-1] == ("done", "V0", "parent")
+    assert record["has_result"] is False and record["node"]["ref"] == build["ref"]

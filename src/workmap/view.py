@@ -1,8 +1,8 @@
 """Text views of a work map: what the parent reads instead of the event log or the results."""
 from __future__ import annotations
 
-from src.workmap.store import (SETTLED, EdgeIndex, WorkMap, WorkmapError, is_ready, is_stale, required_level,
-                                settled)
+from src.workmap.store import (BUILDS_ON, LEVELS, EdgeIndex, WorkMap, WorkmapError, is_ready, is_stale,
+                                required_level, settled)
 
 DEFAULT_BUDGET = 3_000
 MIN_BUDGET = 500
@@ -10,9 +10,24 @@ MAX_BUDGET = 8_000
 NODE_BUDGET = 2_000
 QUESTION_MAX = 300
 LIST_MAX = 10
+STALLS = "loops and stalls"
+STALL_MAX = 200  # characters of one node's line under that heading
 ATTENTION = ("needs_attention", "disputed")
+# The statuses the outcome line counts as set aside. done needs a reason as these do, but it is work
+# done outside the map, which the line counts apart.
+SET_ASIDE = ("refuted", "superseded", "blocked")
 MORE = "more nodes: read them with since or node"
 MORE_MAPS = "more maps: name a task_id to read one"
+# Stands in for the outcome line when the budget cannot hold it, so that a view without the line
+# still means that nothing is accepted, done or set aside.
+OUTCOME_UNFIT = "outcome: read the map with a larger budget"
+# How a status reads where its name alone would mislead: done is work done before the map or outside
+# it, which no worker of the map checked, so it never reads as a checked result.
+WORDS = {"done": "done outside"}
+
+
+def word(status: str) -> str:
+    return WORDS.get(status, status)
 
 
 def _ids(values: list[str]) -> str:
@@ -33,20 +48,52 @@ def _listing(label: str, ids: list[str], room: int) -> str:
     return f"{label}: {len(ids)} more"
 
 
-def _footer(ready: list[str], attention: list[str], room: int) -> list[str]:
+def _footer(ready: list[str], attention: list[str], room: int,
+            stalls: dict[str, list[str]] | None = None) -> list[str]:
     """The ready and needs-attention lines within ``room`` characters, newline included:
-    each list gets half, and what one leaves the other may use."""
+    each list gets half, and what one leaves the other may use.
+
+    A node that loops or stalls needs the parent too: the attention list names it after the
+    others, and the lines under the two lists say why. Those lines take their room out of
+    the same ``room`` first, a third of it at most.
+    """
     room -= 1
+    block = _stall_lines(stalls, room // 3)
+    room -= sum(len(line) + 1 for line in block)
+    named = set(attention)
+    attention = attention + [node_id for node_id in stalls or () if node_id not in named]
     first = _listing("ready", ready, room // 2)
     second = _listing("needs attention", attention, room - len(first))
-    return [_listing("ready", ready, room - len(second)), second]
+    return [_listing("ready", ready, room - len(second)), second] + block
+
+
+def _stall_lines(stalls: dict[str, list[str]] | None, room: int) -> list[str]:
+    """What ``stalls.signals`` found, for the parent to act on: a heading that counts the nodes,
+    then one line per node with its reasons, as many as fit in ``room`` characters with their
+    newlines, and how many more there are. Nothing for a map without any, whose view is then
+    what it was."""
+    if not stalls:
+        return []
+    heading = f"{STALLS}: {len(stalls)} node{'' if len(stalls) == 1 else 's'}"
+    entries = [_cut(f"- {node_id}: {'; '.join(reasons)}", STALL_MAX) for node_id, reasons in stalls.items()]
+    kept: list[str] = []
+    used = len(heading) + 1
+    for index, entry in enumerate(entries):
+        rest = len(entries) - index - 1
+        note = len(f"- and {rest} more") + 1 if rest else 0
+        if used + len(entry) + 1 + note > room:
+            break
+        kept.append(entry)
+        used += len(entry) + 1
+    rest = len(entries) - len(kept)
+    return [heading] + kept + ([f"- and {rest} more"] if rest and kept else [])
 
 
 def needs_attention(node: dict) -> bool:
-    """A node the parent must act on: needs_attention, disputed, or validated, verified or
-    accepted below the level its dependants need (an accepted critical node below V3 without
-    V4), which neither readies them nor changes on its own."""
-    return node["status"] in ATTENTION or (node["status"] in SETTLED and not settled(node))
+    """A node the parent must act on: needs_attention, disputed, or validated, verified, accepted
+    or done below the level its dependants need (an accepted critical node below V3 without V4, or
+    a done one that needs V3 without it), which neither readies them nor changes on its own."""
+    return node["status"] in ATTENTION or (node["status"] in BUILDS_ON and not settled(node))
 
 
 def ordered(workmap: WorkMap, edges: EdgeIndex | None = None) -> list[dict]:
@@ -78,8 +125,48 @@ def ordered(workmap: WorkMap, edges: EdgeIndex | None = None) -> list[dict]:
     return order
 
 
+def outcome(workmap: WorkMap, edges: EdgeIndex | None = None) -> str | None:
+    """How much of the map's outcome rests on the parent's own judgement, from the fold alone.
+
+    Of the accepted nodes: those at the level their dependants need, reached on the worker's own
+    passed check (V2) or after a verifier (V3); those below it, which no check or verifier brought
+    there, so that the parent's acceptance alone settles them (a critical one it does not settle);
+    those the user accepted (V4). Then the nodes done outside the map, which no worker of the map
+    checked, so that each rests on the parent's word or, at V4, on the user's; the decision nodes
+    that stages depend on, with the stages they feed; and the nodes set aside. None while nothing
+    is accepted, done or set aside.
+    """
+    edges = EdgeIndex(workmap) if edges is None else edges
+    nodes = list(workmap.nodes.values())
+    accepted = [node for node in nodes if node["status"] == "accepted"]
+    done = sum(node["status"] == "done" for node in nodes)
+    set_aside = sum(node["status"] in SET_ASIDE for node in nodes)
+    if not accepted and not done and not set_aside:
+        return None
+    by_user = sum(node["level"] == "V4" for node in accepted)
+    at_level = [node for node in accepted if node["level"] != "V4"
+                and LEVELS.index(node["level"]) >= LEVELS.index(required_level(node))]
+    verified = sum(node["level"] == "V3" for node in at_level)
+    below = len(accepted) - by_user - len(at_level)
+    decisions = 0
+    fed: set[str] = set()  # each stage once, however many decisions it depends on
+    for node in nodes:
+        if node["kind"] != "decision":
+            continue
+        stages = {source for source in edges.sources(node["id"], "depends_on")
+                  if workmap.nodes[source]["kind"] == "stage"}
+        if stages:
+            decisions += 1
+            fed |= stages
+    return (f"outcome: {len(at_level)} of {len(accepted)} accepted at their needed level "
+            f"({len(at_level) - verified} on the worker's check, {verified} verified), {below} below it on the "
+            f"parent's judgement, {by_user} accepted by the user (V4); {done} done outside the map; "
+            f"{decisions} parent decision nodes feed "
+            f"{len(fed)} stages; {set_aside} set aside")
+
+
 def _line(workmap: WorkMap, node: dict, edges: EdgeIndex, *, summary: bool) -> str:
-    marks = f"{node['status']} {node['level']}" + (" stale" if is_stale(workmap, node, edges) else "")
+    marks = f"{word(node['status'])} {node['level']}" + (" stale" if is_stale(workmap, node, edges) else "")
     line = f"[{marks}] {node['id']}: {node['title']}"
     after = edges.targets(node["id"], "depends_on")
     if after:
@@ -92,25 +179,44 @@ def _line(workmap: WorkMap, node: dict, edges: EdgeIndex, *, summary: bool) -> s
     return line
 
 
-def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | None = None) -> str:
-    """One line per node in dependency order, then what is ready and what needs the parent.
+def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | None = None,
+               stalls: dict[str, list[str]] | None = None) -> str:
+    """The header, the outcome line, one line per node in dependency order, then what is ready
+    and what needs the parent.
 
-    Summaries go first when the budget runs short, then the last nodes. The ready and
-    attention lists name at most ten nodes each, fewer when the budget leaves no room for
-    them beside the header, and count the rest ("and N more"), so the whole text stays
-    within the budget.
+    The outcome line, like the two lists, covers the whole map, also under ``since``, which is
+    held between 0 and the map's revision, where it selects the same nodes. Summaries
+    go first when the budget runs short, then the last nodes. The ready and attention lists
+    name at most ten nodes each, fewer when the budget leaves no room for them beside the
+    header, and count the rest ("and N more"), so the whole text stays within the budget.
+    ``stalls`` are the nodes that loop or stall with their reasons (``stalls.signals``): the
+    attention list names them too, their reasons come last, under the two lists, and like the
+    lists they cover the whole map, also under ``since``.
     """
     budget = max(MIN_BUDGET, min(budget, MAX_BUDGET))
+    if since is not None:
+        # Every node changed at a revision from 1 to the map's, so a since outside 0 to that revision
+        # selects what the nearer end selects; held there, the header line repeating it stays short.
+        since = min(max(since, 0), workmap.revision)
     edges = EdgeIndex(workmap)
     everything = ordered(workmap, edges)
     nodes = everything if since is None else [node for node in everything if node["changed"] > since]
     header = [f"map {workmap.task_id} · revision {workmap.revision}" + (" · closed" if workmap.closed else "")]
     if since is not None:
         header.append(f"changed after revision {since}: {len(nodes)} of {len(everything)} nodes")
-    # Room for the two lists beside the header and the longest note on nodes left out.
-    room = budget - len("\n".join(header + [f"… {len(nodes)} {MORE}"])) - 1
-    footer = _footer([node["id"] for node in everything if is_ready(workmap, node, edges)],
-                     [node["id"] for node in everything if needs_attention(node)], room)
+    ready = [node["id"] for node in everything if is_ready(workmap, node, edges)]
+    attention = [node["id"] for node in everything if needs_attention(node)]
+    note = f"… {len(nodes)} {MORE}"  # the longest note on nodes left out
+    provenance = outcome(workmap, edges)
+    if provenance is not None:
+        # Given room at least as long as the lists _footer gives at room 0, it gives lists that fit.
+        shortest = len("\n".join(_footer(ready, attention, 0, stalls)))
+        if len("\n".join(header + [provenance, note])) + 1 + shortest > budget:
+            provenance = OUTCOME_UNFIT
+        header.append(provenance)
+    # Room for the two lists beside the header and the note.
+    room = budget - len("\n".join(header + [note])) - 1
+    footer = _footer(ready, attention, room, stalls)
     lines: list[str] = []
     for summary in (True, False):
         lines = [_line(workmap, node, edges, summary=summary) for node in nodes]
@@ -148,12 +254,16 @@ def render_node(workmap: WorkMap, node_id: str) -> str:
     if node is None:
         raise WorkmapError("unknown_node", f"the map has no node {node_id}")
     lines = [f"node {node['id']} ({node['kind']}, risk {node['risk']}, needs {required_level(node)}) "
-             f"[{node['status']} {node['level']}]",
+             f"[{word(node['status'])} {node['level']}]",
              f"title: {node['title']}"]
     if node["summary"]:
         lines.append(f"summary: {node['summary']}")
+    if node.get("failure_class"):
+        lines.append(f"failure class: {node['failure_class']}")
     if node["reason"]:
         lines.append(f"reason: {node['reason']}")
+    if node["ref"]:
+        lines.append(f"ref: {node['ref']}")
     relations = [("after", workmap.targets(node_id, "depends_on")),
                  ("needed by", workmap.sources(node_id, "depends_on")),
                  ("verifies", workmap.targets(node_id, "verifies")),
@@ -201,7 +311,7 @@ def render_list(maps: list[WorkMap], *, budget: int = DEFAULT_BUDGET, total: int
         goals = [node["title"] for node in workmap.nodes.values() if node["kind"] == "goal"]
         counts: dict[str, int] = {}
         for node in workmap.nodes.values():
-            counts[node["status"]] = counts.get(node["status"], 0) + 1
+            counts[word(node["status"])] = counts.get(word(node["status"]), 0) + 1
         tally = ", ".join(f"{status} {count}" for status, count in sorted(counts.items())) or "empty"
         lines.append(f"{workmap.task_id} · revision {workmap.revision}" + (" · closed" if workmap.closed else "")
                      + f" · {goals[0] if goals else 'no goal'} · {tally}")

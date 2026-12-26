@@ -15,7 +15,7 @@ including case variants and macOS volume aliases of the protected checkout.
 - **`describe_repo`** — reads repository context without sampling or writing project files, including with `force_refresh=True`. Returns `not_a_repository` with an `instruction` to continue without a description for a plain folder, such as a task or download folder: one with no `.git` file or directory at or above `repo_path` below the home directory (the check is for existence, so a linked worktree's `.git` file counts) and no `CLAUDE.md` or `AGENTS.md` of its own; the home directory itself never qualifies, `up-to-date` with the cached summary preview, or `needs_summary` with a prompt, `repo_hash`, `repo_path`, `workspace_id` and an `instruction` for the calling model. The prompt's context bundle (directory tree to depth 3, root manifests, first 200 lines of `README.md`) is capped at 24,000 shown units, the size Claude Code counts for a tool result, so the whole response stays under its 50,000-unit inline limit and is shown inline; a part over its cap is cut at a line boundary and ends with a note of what it left out. A refresh is needed when the repository fingerprint changes (top-level names, first- and second-level directory names, key manifest contents and the head of `README.md`), the managed section is missing, or `force_refresh=True`. Both stdio and HTTP use the same read-only behavior.
 - **`write_repo_summary`** — explicitly persists the caller's overview in the managed *Repository Memory* section of `CLAUDE.md` and updates its fingerprint cache. Follow the description's `instruction` before calling it. For such a plain folder it answers an `error` with `code` `not_a_repository` and writes nothing. The running Agents-Core installation and runtime source root are protected: writes return `rejected` with a `live_installation` reason before creating a lock, summary or cache. Existing summaries remain readable there; keep a new overview in the answer or use a separate worktree and describe that target again. A worktree's default memory root can normalize to the main checkout. A nested worktree inside the authorized workspace can be selected with its explicit physical `repo_path`; for an external worktree, first set a per-project `AGENTS_CLIENT_REPO_ROOT` to its physical path and reconnect MCP, or register that physical root over HTTP. Ordinary project and explicitly selected worktree summaries retain their existing storage and freshness behavior.
 - **`log_interaction`** — end-of-turn logger. Commits `intent / action / outcome` and optional files, tags and persona attribution to the project journal before returning `history.state: durably_accepted`. Legacy calls retain content-hash deduplication and fallback-journal behavior. Pass an optional `idempotency_key` for durable retry protection: the same payload returns the original memory receipt and answer timestamp; a changed payload is rejected, unless the call carries `revises=true`, which replaces what the earlier call under that key wrote so a corrected answer keeps the turn at one entry. Keyed calls require a trusted workspace. It returns a local `timestamp` (`YYYY.MM.DD HH:MM:SS`), which the final answer shows as its first line when the footer lists the `answer-timestamp` rule. A partial, malformed or mismatching `persona`, or `persona_action` without `persona`, never drops the turn: the entry is written with an `unverified`/`mismatch` persona line and the response carries `warnings`; a turn whose project does not resolve goes to the installation's fallback journal when the call carries no `idempotency_key`, while a keyed call without a trusted workspace is rejected and not saved there. An optional `record` adds a closed, typed map of the turn's numbers under `metadata.record`; an invalid one is refused before anything is written (see [turn records](turn-records.md)). `journal=false` writes nothing and returns `history.status` `withheld` with `state` `not_written`. A failed history write is reported as `history_last_error`. Langfuse remains best effort; semantic indexing and Personal Git sync run separately. The journal format, monthly archives and sharing approvals remain compatible. See [memory acceptance and retry guarantees](memory-acceptance.md) for failure states, retention and storage requirements.
-- **`read_history`** — returns recent entries by recency/`since` filter, or runs a lazy semantic search backed by the same `NumpyVectorStore` used for routing. A listing stays under the 50,000 characters above which Claude Code saves a tool result to a file. `outcome` comes as a preview of up to 600 characters, `intent` and `action` of up to 300, `files` and `tags` keep up to 20 items, and a shortened entry gives each cut field's full length in `truncated` (characters, or items for a list). When that is still too much, the previews get shorter, and then the last entries are left out, counted in `omitted`; `offset` skips that many entries, and the `instruction` gives the `offset` and `limit` that read them; entries logged between two calls shift those pages. Recent entries come from `history.md`, a pending rotation and the `history/YYYY-MM.md` archives, newest month first, with or without library sync, and `tag` keeps those carrying exactly that tag (`#` optional), in both modes. Semantic results carry `intent`, `action` and `outcome` like recent ones, without `files` and `metadata`, so a retrospective reads [turn records](turn-records.md) in recency or entry mode. `read_history(entry_id=...)` returns one entry whole, also one that rotation moved to `history/YYYY-MM.md`. With [user library sync](user-sync.md#repository-history) set up, a repository's top-level checkout (with an `origin`) reads its `history.md` and `history/*.md` merged with the entries the user's machines shared for that repository, including this machine's other checkouts: one per entry hash, the checkout's own copy first, ordered by time and read newest month first. Each entry carries `machine` (null for the checkout's own entries, else the label of the machine that wrote it); `machine=<label>` keeps that machine's entries and `machine=local` this checkout's own. `history.md` itself stays the checkout's journal. A machine shares a repository's entries only after its owner reviewed them with `python -m src.user_sync history export`: approval covers the repository's later entries on that machine and exactly the past entries listed, so another checkout that joins later waits for its own review. `python -m src.user_sync history share all` shares every repository's entries from that machine without a review instead, except repositories `history revoke` leaves out.
+- **`read_history`** — returns recent entries, newest first, or runs a lazy semantic search backed by the same `NumpyVectorStore` used for routing; `since` and `until` bound either one ([the range](#the-range-of-a-history-read)), and every entry is dated ([dates in answers](#dates-in-answers)). A listing stays under the 50,000 characters above which Claude Code saves a tool result to a file. `outcome` comes as a preview of up to 600 characters, `intent` and `action` of up to 300, `files` and `tags` keep up to 20 items, and a shortened entry gives each cut field's full length in `truncated` (characters, or items for a list). When that is still too much, the previews get shorter, and then the last entries are left out, counted in `omitted`; `offset` skips that many entries, and the `instruction` gives the `offset` and `limit` that read them; entries logged between two calls shift those pages. Recent entries come from `history.md`, a pending rotation and the `history/YYYY-MM.md` archives, newest month first, with or without library sync, and `tag` keeps those carrying exactly that tag (`#` optional), in both modes. Semantic results carry `intent`, `action` and `outcome` like recent ones, without `files` and `metadata`, so a retrospective reads [turn records](turn-records.md) in recency or entry mode. `read_history(entry_id=...)` returns one entry whole, also one that rotation moved to `history/YYYY-MM.md`. With [user library sync](user-sync.md#repository-history) set up, a repository's top-level checkout (with an `origin`) reads its `history.md` and `history/*.md` merged with the entries the user's machines shared for that repository, including this machine's other checkouts: one per entry hash, the checkout's own copy first, ordered by time and read newest month first. Each entry carries `machine` (null for the checkout's own entries, else the label of the machine that wrote it); `machine=<label>` keeps that machine's entries and `machine=local` this checkout's own. `history.md` itself stays the checkout's journal. A machine shares a repository's entries only after its owner reviewed them with `python -m src.user_sync history export`: approval covers the repository's later entries on that machine and exactly the past entries listed, so another checkout that joins later waits for its own review. `python -m src.user_sync history share all` shares every repository's entries from that machine without a review instead, except repositories `history revoke` leaves out.
 - **`claim_lookup`** and **`claim_record`** — the validated-claims store: verdicts about factual claims in `data/claims/claims.jsonl`, filtered into a confidence that goes stale and flags contradictions. See [validated claims](validated-claims.md).
 - **`read_shared_memory`** — reads what the AI clients keep in their own memory files on this machine (Claude Code's per-project memory, Codex's memories), read-only, and returns recent facts, a lexical and semantic search over them or one fact with as much of its text as fits, each with its sources. Files with a detected credential are skipped and counted (detection is by pattern, so an unusual form can pass), other projects' facts show only under `scope=all`, and the semantic index builds in the background. See [shared memory](shared-memory.md).
 
@@ -114,6 +114,104 @@ and `outcome` fields. This checkout ignores
 temporary file a write killed before its move can leave beside the journal
 (`.history.md.<16 hex digits>.tmp`, which the next write removes) before
 committing its action log.
+
+## The range of a history read
+
+`read_history(since=..., until=...)` keeps the entries between the two bounds, in a
+recency read, in a semantic search and in the fallback journal alike. Before #867 a
+search ignored `since`: a probe with `since=2026-12-07` returned entries from 14 to
+24 November.
+
+- A bound is a date or a time of ISO 8601 in its extended form, whole or cut after
+  any of its parts: `2026` is a year, `2026-12` a month, `2026-12-07` a day,
+  `2026-12-07T10` an hour and `2026-12-07T10:30` a minute. A `T` or a space joins the
+  date and the time, and a fraction of a second is dropped.
+- Each bound names a period and both are inclusive: `since` starts at the first
+  second of its period and `until` ends at the last second of its own. So
+  `until=2026-12-07` keeps the whole of 7 December, and `since=2026-12-07` with
+  `until=2026-12-07` is that one day.
+- Without a zone a bound is UTC's, as the journal's timestamps are. With `Z` or an
+  offset it is that zone's, at whatever precision it has:
+  `2026-12-07T13:00:00+03:00` and `2026-12-07T10:00:00Z` are one moment, and
+  `2026-12-07T10Z` is still a whole hour.
+- A value that names no such date or time, such as `yesterday`, `20261207` or
+  `2026-02-30`, is refused: the answer is an error that names the argument and the
+  accepted forms, in every mode. Before #867 `since` compared such a value as the
+  text it was, which silently kept nothing or everything.
+  `read_history(entry_id=...)` ignores the bounds, as it ignores its other arguments.
+- Every bounded answer repeats the range as it was read, in `range`:
+  `{"since": "2026-12-07T00:00:00Z", "until": null}`, in the spelling of `now`. A
+  bound without a zone shows there as the UTC period it was taken for, which is how
+  a caller who thinks in local time sees the shift. An answer to a bounded call that
+  carries no `range` was not bounded: a server older than this change drops an
+  `until` it does not know and lists the newest entries.
+- A semantic search ranks every indexed entry and then drops those outside the
+  range, as it does for `machine` and `tag`, so a bound never shortens the page while
+  enough entries lie inside it. Its answer reports in `range_excluded` how many
+  entries that `machine` and `tag` keep fall outside the range. A search covers what
+  the semantic index holds, which without [library sync](user-sync.md#repository-history)
+  is `history.md` alone: a bound that lies wholly in months that rotation already
+  moved to `history/YYYY-MM.md` finds nothing there, while a recency read reaches
+  them. So that an empty page does not read as an empty period, such an answer says
+  so in its `instruction` whenever entries in the range may lie beyond the index.
+  An archive holds nothing later than its month, so the archives of earlier months
+  end before the newest archive's month and that archive's own newest entry bounds
+  the rest: the note comes when the range starts at or before that entry, or before
+  that month. The oldest indexed entry bounds nothing, since turns moved in from the
+  fallback journal keep their earlier times. The note always comes while a pending
+  rotation exists or the archive directory cannot be listed, whose reach is unknown,
+  and for a range that starts before the month after the newest archive when that
+  archive cannot be read. It names the oldest indexed entry's time, or says that the
+  index holds no entry now, and tells the caller to repeat the call without `query`
+  from `offset` 0 and to raise `offset` by each page's `total` until a page comes
+  back with `total` 0: a recency read applies `offset` to its own order, lists the
+  range newest first, and the result budget can cut a page below `limit`.
+- A recency read stops reading older months once its page is full and therefore
+  does not count what the range left out. The fallback journal's text match is such
+  a read as well.
+- The range is applied to the entries a read would show without it. A read shows
+  one entry per id, the latest copy, and a turn logged without an idempotency key
+  takes its id from its content, so the same short exchange logged again much later
+  shares the id of its first occurrence: a range that holds only the earlier one
+  lists neither. The bounds are compared with the first 19 characters of an entry's
+  heading, which the writer spells in UTC; a heading edited by hand into another
+  zone, or into something that is no time, is compared as the text it is and can
+  fall on either side of a bound.
+
+## Dates in answers
+
+A model has no clock and subtracts dates badly, so a timestamp alone does not tell it
+how old a row is. `read_history`, `read_shared_memory` and `claim_lookup` therefore
+state the time themselves ([src/actuality.py](../src/actuality.py)):
+
+- every answer, an error included, carries `now`: the server's clock when the call
+  arrived, in UTC to the second (`2026-12-23T12:00:00Z`);
+- every row carries `as_of`, the moment its content speaks of, in the same spelling;
+  `as_of_source`, where that moment comes from; and `age_days`, the days from `as_of`
+  to `now` to one decimal (0.0 for a moment that is not in the past).
+
+| Row | `as_of` | `as_of_source` |
+|---|---|---|
+| A journal entry | The time in its heading, when the turn was logged | `entry_time` |
+| A shared-memory fact with a frontmatter `modified` that parses | That date | `frontmatter_modified` |
+| Any other shared-memory fact | The oldest modification time among the copies the caller may see | `file_mtime` |
+| A claim | Its newest verdict, the same moment as `last_checked` | `last_verdict` |
+
+A row whose moment is unknown, such as a journal entry whose heading was edited into
+something that is no time, carries `null` for all three: it is undated, never
+guessed. The keys are additions: `timestamp`, `modified` and `last_checked` stay as
+they were, in their own spellings. The verdicts listed under one claim keep their own
+`at` and get no further keys, and neither do the facts named in a fact's `similar`.
+A claim also carries `freshness`, described with [its due date](validated-claims.md#the-model).
+
+`as_of` is the best date the store has, not proof of when the content was true: a
+journal entry speaks of the turn it logged, and a memory file's time is when that
+copy was written. A fact without a frontmatter date is therefore dated by its oldest
+visible copy, since the content has existed at least since then, while `modified`
+and the order of a listing keep the newest; a single copy that a setup script, a
+checkout or a restore laid down today still reads as written today, which
+`as_of_source` `file_mtime` is there to flag. Evidence dated earlier than its
+verdict is the subject of #875.
 
 ## Turn logging by a Stop hook
 
@@ -662,3 +760,100 @@ version before `journal=false` is relied on: a server started before the update 
 code until it restarts, ignores that argument and writes the turn, which the hook then reports.
 Remove both entries to return to model-side logging: the next prompt carries no notice, and the
 model logs that turn itself.
+
+## Actuality
+
+A journal entry can say how current its answer is (#876). `log_interaction(actuality=...)` takes
+one closed map and stores it under `metadata.actuality` in the entry's `**Meta:**` line, beside
+the [turn record](turn-records.md) and never among the server's own keys:
+
+| Field | Meaning | Value |
+|---|---|---|
+| `observed_at` | When the answer's content was observed to hold | A date or a time |
+| `source_date` | The date of the source the answer rests on | A date or a time |
+| `valid_until` | After when the content no longer holds | A date or a time |
+| `review_by` | When it should be checked again | A date or a time |
+| `supersedes` | The earlier entries this one replaces | Up to 16 entry ids, as `read_history` shows them |
+
+A date is `2026-12-07`, kept as written; a time carries its UTC offset and is stored in UTC, as
+`2026-12-07T13:24:14+00:00`. A map with an unknown key or a value outside its rule is refused
+before anything is written: `status: ERROR` with `message: invalid_actuality`, `actuality_errors`,
+which name the place and the rule and never the value, and `actuality: {status: not_written}`.
+The reason is the record's: the same text logged again is a duplicate, so an entry written
+without its map could not get it later. A map that says nothing (`{}`, an empty `supersedes`)
+stores nothing. A stored one answers `actuality: {status}` with `written`, `duplicate`, `unknown`
+or `not_written`, as a record does. A turn that a Stop hook logs carries no map: only the model's
+own call can pass one.
+
+**What stays as it was.** An entry's id hashes its intent, action and outcome, or its
+`idempotency_key`, never its metadata: the same text has the same id with and without the map.
+Under a key the map is part of the payload, so a retry with another map is a conflict unless it
+carries `revises=true`. A replacement is declared by the entry that replaces. The replaced entry,
+the archive it may have rotated into and every synced segment stay byte for byte as written, and
+readers derive the relation on each read. A declaration counts unless it names its own entry or
+one written later than the entry that declares it; of two entries logged in one second, the one
+with the higher id counts as the later.
+
+**What a read shows.** A recency or entry read returns `metadata` whole, `actuality` included. Its
+newest-first order puts a replacement logged in a later second above what it replaces. Entries of
+one second keep the order they were read in, which within one file is the order they were
+written: there a replacement logged in the same second as what it replaces stands below it. A
+semantic read ranks its whole index and then arranges the rows (`src/memory/entry_actuality.py`):
+
+- **Copies of one turn are one row.** Entries of one machine with the same intent, logged within
+  15 minutes of the first of them, are answers to one request: a turn a hook sent back, or one
+  that went on after a status. One row stays, at the best rank any of them had. The turn's newest
+  answer decides which: when an entry replaced it, that answer stays, so the row stands below
+  what replaced it; otherwise the closest copy that no entry replaces stays. The row lists the
+  others in `copies` (`[{id, timestamp}]`, newest first, at most ten, with `copies_total` when
+  there are more), so a later answer to the same request is one `read_history(entry_id=...)`
+  away. Entries that name different turns are never copies of each other, whatever their
+  intents, and three signals name one: a `session_id`, which keys every entry that carries one,
+  so entries of two sessions never fold; a `prompt_id`, which the Stop hook stores when the Stop
+  input carries one; and, for an entry the hook logged (`logged_by: stop_hook`) without a
+  `prompt_id`, the key digest of its write receipt (`_agents_write.key_digest`), since the hook
+  keeps one entry per turn under a key made of the session's id and the id of the row that
+  opened the turn. The key digest of the model's own `log_interaction` call is ignored: before
+  the one-entry-per-turn rule (#793) a turn a hook sent back was logged again under a fresh key,
+  so copies of one turn carry different keys, and no entry says on which side of that rule it
+  was written. The same short request logged twice within the 15 minutes by the model's own
+  calls, keyed or not, therefore folds, as do two entries of one session that carry neither a
+  `prompt_id` nor a hook's key: nothing in them tells two turns of "continue" apart. The 15
+  minutes are a default chosen without a measurement. To replace a folded turn, name its newest
+  answer in `supersedes`: the row's own id, or the first of its `copies` when that is later.
+  When other answers share that newest time, name them all: the turn counts as current while any
+  of its newest answers is, so one id is enough only when that time is unique.
+- **A replaced entry ranks below a listed entry that replaces it.** A replacement ranked below
+  a row it replaces, directly or through a chain, moves up to that row's rank, and the rows
+  tied to it by such chains move down within the ranks they hold between them, each row sorted
+  by one key: the best of its own rank and the ranks of the listed ones it replaces, then the
+  length of the longest chain of replacements leading from it up to a listed one that replaces
+  it, zero when none does, the shorter first, then its own rank. Rows that are in order stay,
+  and a row tied to no other row keeps its rank. The replaced row names its replacements in
+  `superseded_by` (ids, newest first, at most ten), also one that `tag`, `machine`, `since` or
+  `until` kept out of the rows, which then moves nothing unless a listed entry replaces it in
+  turn. An entry kept out speaks through its latest copy only, the one a read shows, so an
+  earlier copy of its id declares nothing. Nothing is hidden. Entries that replace one another in a circle, which dated entries cannot, keep their
+  ranks, and so do the rows they replace.
+
+After either rule the rows are no longer strictly ordered by `distance`. Pages (`offset`, `limit`)
+are cut from the arranged ranking, so a search ranks every indexed entry instead of one page.
+Measured on 2026-12-24 with 2 KB outcomes, a tenth of the entries copies and one in a hundred
+replaced, that took 2 ms for 500 entries, 8 ms for 2,000 and 147 ms for 20,000, beside the time
+the query's own embedding takes. Without library sync the index holds `history.md` alone, which
+rotates at 512 KB.
+
+The rows come from the index, and the metadata both rules read (sessions, prompt ids, keys,
+`supersedes`) from a second read of the journal, which can change in between: a rotation moves
+entries out of `history.md`, which beside a pending rotation is all that read covers without
+library sync, and a keyed revision replaces an entry under its id at a later time. Metadata
+counts for a row only in the revision the row shows, with its id and its time. A row whose
+revision that read does not find is a copy of no other row and replaces nothing, though entries
+that name it in `supersedes` still replace it.
+
+**Memory notes.** `read_shared_memory` accepts `observed_at`, `valid_until`, `review_by` and
+`supersedes` under a note's frontmatter `metadata`, and ranks a replaced note below its
+replacement in the same way ([shared memory](shared-memory.md#what-the-tool-does)).
+
+The `search` tool of #870 does not exist yet. When it does, `arrange` and `exchange` of
+`src/memory/entry_actuality.py` are the two functions it calls for these rules.

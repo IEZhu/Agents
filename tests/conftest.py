@@ -367,6 +367,27 @@ def no_real_instruction_files(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def server_clock(monkeypatch):
+    """Every test reads one fixed server date, 2026-12-07 in UTC+01:00 (#869).
+
+    A persona answer states today's date and a worker contract hashes the date of its
+    preparation. On the real clock a test that activates or prepares twice and compares the two
+    would fail in the run that crosses midnight, and one that names the date would depend on the
+    host's time zone. The date is a past one, so no run can meet it on the real clock and pass
+    without this fixture. Returns a function that moves the clock to a moment carrying its UTC
+    offset; ``test_clock.py`` overrides this fixture and reads the real clock.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from src.engine import clock
+
+    def move(moment):
+        monkeypatch.setattr(clock, "now", lambda: moment)
+    move(datetime(2026, 12, 7, 9, 30, tzinfo=timezone(timedelta(hours=1))))
+    return move
+
+
+@pytest.fixture(autouse=True)
 def no_background_card_build(monkeypatch):
     """A cold route never starts the background embedding of the agent catalog cards (#734).
 

@@ -9,19 +9,41 @@ from __future__ import annotations
 
 import argparse
 from datetime import date, datetime, timezone
+import errno
 import json
+import os
 from pathlib import Path
 import sys
 
 from . import records, settings as settings_module
 from .settings import SettingsError
 
+UNRESOLVED = "the state directory cannot be resolved: a link loop or no home directory"
+REPOSITORY_FORM = "give the repository as host/owner/name or as its clone URL"
+#: Windows' ERROR_CANT_RESOLVE_FILENAME, its error for a symbolic link loop, which pathlib checked before 3.13.
+CANT_RESOLVE_FILENAME = 1921
+
 
 def _state(argument) -> Path:
-    if argument is not None:
-        return Path(argument).expanduser().resolve()
-    from src.daemon.state import state_dir
-    return Path(state_dir())
+    """The resolved state directory; a link loop or "~" without a home is a ``SettingsError`` without the path.
+
+    Python 3.11 and 3.12 raise RuntimeError for a loop while resolving; 3.13 and later return the path
+    unresolved, so the result is examined as 3.11 and 3.12 do, and a loop fails the same way on every
+    version. Any other error examining it is left to the command, as a missing directory is."""
+    try:
+        if argument is not None:
+            state = Path(argument).expanduser().resolve()
+        else:
+            from src.daemon.state import state_dir
+            state = Path(state_dir())
+    except RuntimeError:  # pathlib's symlink loop (Python 3.11, 3.12) or "~" without a home; it names the path
+        raise SettingsError(UNRESOLVED) from None
+    try:
+        os.stat(state)
+    except OSError as error:
+        if error.errno == errno.ELOOP or getattr(error, "winerror", None) == CANT_RESOLVE_FILENAME:
+            raise SettingsError(UNRESOLVED) from None
+    return state
 
 
 def _note_write(state: Path) -> None:
@@ -35,9 +57,14 @@ def _day(text: str | None, current: settings_module.Settings) -> date:
     if text is None:
         return current.day_of(datetime.now(timezone.utc))
     try:
-        return date.fromisoformat(text)
+        day = date.fromisoformat(text)
     except ValueError:
         raise SettingsError("--day takes YYYY-MM-DD") from None
+    try:
+        current.bounds(day)
+    except OverflowError:  # its start or its end lies outside the dates a datetime can hold
+        raise SettingsError("--day names a day whose start or end cannot be represented") from None
+    return day
 
 
 def _threads(state: Path, arguments) -> int:
@@ -47,9 +74,8 @@ def _threads(state: Path, arguments) -> int:
         raise SettingsError("the state directory does not exist; pass --state with an installation's state directory")
     current = settings_module.load(state)
     day = _day(arguments.day, current)
-    key_exists = (settings_module.directory(state) / settings_module.KEY_FILE).exists()
-    key = settings_module.digest_key(state)
-    if not key_exists:
+    key, written = settings_module.ensure_digest_key(state)
+    if written:  # also an empty key file replaced, which a check for the file would miss
         _note_write(state)
     result = Reader(current, claude_config_dirs(state), key).read(day)
     if arguments.json:
@@ -76,18 +102,62 @@ def _status(state: Path) -> int:
     return 0
 
 
+def _added(text: str) -> str | None:
+    """The name ``open-repo add`` saves for ``text``: a clone URL named as the reader names a remote, port kept."""
+    from .transcripts import origin_identity
+    return records.repository(origin_identity(text) or text)
+
+
+def _removed(text: str) -> list[str]:
+    """The names ``open-repo remove`` takes off the list for ``text``: the one ``add`` saves for it and the
+    one an earlier ``add`` saved, which named a clone URL with ``normalize_origin`` and so dropped an
+    explicit port. The two differ only for a clone URL with a port; any other name is only itself."""
+    from src.user_flows import normalize_origin
+    names = (_added(text), records.repository(normalize_origin(text) or text))
+    return list(dict.fromkeys(name for name in names if name))
+
+
+def _remove(state: Path, names: list[str]) -> int:
+    """Takes each of ``names`` that is listed off the list; when none is, an error, and nothing is written."""
+
+    def listed(current: settings_module.Settings) -> list[str]:
+        found = [name for name in names if name in current.open_repositories]
+        if not found:
+            raise SettingsError("not on the open list: " + ", ".join(names) + "; nothing was removed")
+        return found
+
+    listed(settings_module.load(state))  # before the lock, so a refused remove creates no directory
+    _note_write(state)  # after that check, so a refused remove prints only its error
+    removed: list[str] = []
+
+    def change(current: settings_module.Settings) -> settings_module.Settings:
+        removed[:] = listed(current)  # again under the lock, since another command may have changed the list
+        for name in removed:
+            current = settings_module.with_repository(current, name, present=False)
+        return current
+
+    settings_module.update(state, change)
+    for name in removed:
+        print("removed " + name)
+    return 0
+
+
 def _open_repo(state: Path, arguments) -> int:
     if arguments.action == "list":
         for repo in settings_module.load(state).open_repositories:
             print(repo)
         return 0
-    from src.user_flows import normalize_origin
-    repo = records.repository(normalize_origin(arguments.repo) or arguments.repo)
+    if arguments.action == "remove":
+        names = _removed(arguments.repo)
+        if not names:
+            raise SettingsError(REPOSITORY_FORM)
+        return _remove(state, names)
+    repo = _added(arguments.repo)
     if repo is None:
-        raise SettingsError("give the repository as host/owner/name or as its clone URL")
+        raise SettingsError(REPOSITORY_FORM)
     _note_write(state)
-    settings_module.update(state, lambda s: settings_module.with_repository(s, repo, present=arguments.action == "add"))
-    print(("added " if arguments.action == "add" else "removed ") + repo)
+    settings_module.update(state, lambda s: settings_module.with_repository(s, repo, present=True))
+    print("added " + repo)
     return 0
 
 
@@ -108,8 +178,8 @@ def main(argv=None) -> int:
         repo_actions.add_parser(action).add_argument("repo")
     repo_actions.add_parser("list")
     arguments = parser.parse_args(argv)
-    state = _state(arguments.state)
     try:
+        state = _state(arguments.state)
         if arguments.command == "threads":
             return _threads(state, arguments)
         if arguments.command == "status":

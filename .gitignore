@@ -50,6 +50,7 @@ whisper_models/
 !/.github/workflows/
 !/.github/workflows/context-compaction.yml
 !/.coderabbit.yaml
+!/.trivyignore.yaml
 # Generated benchmark reports
 evals/reports/*
 

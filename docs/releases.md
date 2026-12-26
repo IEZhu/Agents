@@ -99,9 +99,20 @@ same conditions as publication and calls the scan with the PR's merge SHA, and
 the `publish` job declares `needs: vulnerability-scan`. An advisory of any
 severity, an unfixed advisory, a package missing from the scanned inventory or a
 scanner/resolver error fails the scan, and then no tag or GitHub Release is
-created. The same scan runs on the promotion PR, so a finding normally appears
-before the merge; the release run repeats it with the advisory data current at
-publication. Rerunning the failed jobs scans the same commit again. To publish
+created. The only advisories it accepts are the unexpired entries of
+[`.trivyignore.yaml`](../.trivyignore.yaml), each with a reason and an expiry,
+whose policy the scan checks before Trivy reads the file
+([vulnerability gate](development.md#vulnerability-gate)). A scan can pass before
+an exception expires while publication comes later, and a rerun of the `publish`
+job alone reuses that scan and any tag an earlier attempt created, so every attempt
+of that job first runs the [same check](../.github/scripts/check_scan_exceptions.py)
+with `--unexpired` on the checked-out merge commit. While an entry there expires on
+or before the current UTC date, from which Trivy no longer ignores it, the job
+writes nothing: rescan, then renew or delete the entry through `dev` and make a new
+promotion, because the merge commit keeps the expired entry. The same scan runs on the
+promotion PR, so a finding normally appears before the merge; the release run
+repeats it with the advisory data current at publication. Rerunning the failed
+jobs scans the same commit again. To publish
 with fixed dependencies, merge the fix into `dev` and make a new promotion with
 a higher `VERSION`, because `main` already carries the unpublished one. The
 [quality guide](quality-checks.md) states the scan's inventory and limits.
@@ -185,10 +196,11 @@ versions, idempotency and the promotion gate in temporary Git repositories.
 `tests/test_version.py` covers the stored runtime version, its labels and legacy
 fallback. `tests/test_release_version.py` covers canonical version/manifest
 validation at the merge SHA, strict tag collisions, legacy behavior, tag reuse,
-GitHub Release publication and partial-failure recovery with a fake API.
+GitHub Release publication and partial-failure recovery with a fake API, and that
+every publication attempt runs the exception expiry check before it writes.
 `tests/test_workflow_permissions.py` checks workflow permission boundaries.
-`tests/test_vulnerability_gate.py` covers the scan's inventory gate and that
-publication needs the scan of the published commit.
+`tests/test_vulnerability_gate.py` covers the scan's inventory gate, its exception
+check and that publication needs the scan of the published commit.
 These checks do not publish to GitHub.
 
 ## Glama Auto-Release

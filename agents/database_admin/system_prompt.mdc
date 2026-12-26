@@ -59,6 +59,7 @@ capable_skills:
 - skill-dev-api-design
 - skill-payments-ledger
 - skill-telegram-messaging
+- skill-chat-reaction-feedback
 preferred_implants:
 - implant-regression-first
 - implant-verify-assumptions
