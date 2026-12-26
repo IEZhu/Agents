@@ -1,7 +1,10 @@
 """Protocol-v2 bundles must describe fresh, complete issued content."""
 
+import json
 from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
@@ -110,6 +113,46 @@ async def test_bundle_is_separate_fresh_and_deterministic(bundle_tree):
     assert "Focus body" in first.implants_block
     assert "STALE" not in str(asdict(first))
     assert "Core body" not in first.persona_block
+
+
+@pytest.mark.asyncio
+async def test_a_persona_has_one_revision_on_every_day_and_is_still_kept_unchanged(bundle_tree, monkeypatch,
+                                                                                  server_clock):
+    """#869: an answer states today's date beside the bundle. In a block it would change
+    bundle_revision every day, and a refresh of an unchanged bundle would never answer NO_CHANGE."""
+    from src.engine import persona
+
+    async def no_repository(ctx, workspace):
+        return None
+    monkeypatch.setattr(persona, "_repo_context", no_repository)
+    router = SimpleNamespace(update_cache=AsyncMock())
+    blocks = ("persona_block", "rules_block", "skills_block", "implants_block")
+
+    async def answer_on(day, current=None, **options):
+        server_clock(datetime(2026, 12, day, 9, 30, tzinfo=timezone(timedelta(hours=1))))
+        return json.loads(await persona.load_persona(router, "engineer", "Same request", [], current, **options))
+
+    def clock_of(day):
+        return (f"Today is 2026-12-{day:02d} (UTC+01:00) by the Agents-Core server clock. For date reasoning, "
+                "not the answer's time line.")
+
+    first, second = await answer_on(7), await answer_on(8)
+    assert first["status"] == second["status"] == "SUCCESS"
+    assert (first["clock"], second["clock"]) == (clock_of(7), clock_of(8))
+    assert first["persona"]["bundle_revision"] == second["persona"]["bundle_revision"]
+    built = await build_persona_bundle("engineer", "Same request")
+    assert built.bundle_revision == first["persona"]["bundle_revision"]
+    for answer in (first, second):
+        assert [answer[block] for block in blocks] == [getattr(built, block) for block in blocks]
+        assert "2026-12-0" not in json.dumps([answer["persona"], *(answer[block] for block in blocks)])
+
+    # A refresh compares revisions and a load of the active agent compares names: on a third day
+    # both still keep the activation of the first, and say what day it is now.
+    for options in ({"refresh": True}, {}):
+        kept = await answer_on(9, first["persona"], **options)
+        assert kept["status"] == "NO_CHANGE" and kept["persona"] == first["persona"]
+        assert kept["clock"] == clock_of(9)
+        assert not set(blocks) & set(kept)
 
 
 @pytest.mark.asyncio

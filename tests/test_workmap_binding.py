@@ -1,6 +1,7 @@
 """Binding packages to work-map nodes, and the submission a worker makes itself."""
 import hashlib
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,7 +13,8 @@ from src.engine import config as engine_config
 from src.workmap.store import WorkmapStore, map_key
 from tests.test_subagent import request, worker_tree  # noqa: F401  (fixture)
 from tests.test_subagent_artifacts import artifact_worker_tree  # noqa: F401  (fixture)
-from tests.test_subagent_exchange import call, text_result
+from tests.test_subagent_exchange import (append_records, assistant_record, call, handback_call,
+                                          stamped_running_transcript, text_result, write_records)
 
 TASK = "task-1"
 
@@ -344,6 +346,31 @@ async def test_identical_bound_arguments_while_prepared_are_still_accepted(worke
     assert again["status"] == "prepared" and again["contract_revision"] == first["contract_revision"]
 
 
+@pytest.mark.asyncio
+async def test_identical_bound_arguments_on_a_later_day_need_a_new_attempt(worker_tree, served, server_clock):
+    """#869: a contract holds the day of its preparation, so an unchanged request has another
+    revision on a later day. The map keeps one contract per attempt: that request replaces neither
+    a prepared attempt, whose worker still submits, nor a finished one, and a new attempt_id is
+    prepared as on any day."""
+    first = await call("get_subagent_context", request(workmap_node="map-code"))
+    server_clock(datetime(2026, 12, 8, 0, 5, tzinfo=timezone(timedelta(hours=1))))
+    while_prepared = await call("get_subagent_context", request(workmap_node="map-code"))
+    assert while_prepared["status"] == "error", while_prepared
+    assert while_prepared["errors"][0]["code"] == "attempt_reused"
+    assert "new attempt_id" in while_prepared["errors"][0]["message"]
+    assert node_of(served)["refs"]["contract_revision"] == first["contract_revision"]
+    partial = text_result_for(first).replace("status: completed", "status: partial") + (
+        "\n\n## remaining_work\n- Fix the second logger")
+    recorded = await submit_text(first, partial)
+    assert recorded["valid"] is True and recorded["workmap"]["status"] == "needs_attention", recorded
+    finished = await call("get_subagent_context", request(workmap_node="map-code"))
+    assert finished["status"] == "error" and finished["errors"][0]["code"] == "attempt_reused", finished
+    assert node_of(served)["refs"]["contract_revision"] == first["contract_revision"]
+    fresh = await call("get_subagent_context", request(workmap_node="map-code", attempt_id="2"))
+    assert fresh["status"] == "prepared" and fresh["contract_revision"] != first["contract_revision"]
+    assert "\nprepared: 2026-12-08 (UTC+01:00)\n" in open(fresh["context_path"], encoding="utf-8").read()
+
+
 def node_of(served, name="map-code"):
     return WorkmapStore(served).load(TASK).nodes[name]
 
@@ -422,6 +449,24 @@ async def test_a_result_read_from_a_file_is_recorded_as_a_full_handback(worker_t
     assert recorded["valid"] is True and recorded["workmap"]["status"] == "validated"
     node = node_of(served)
     assert node["handback"] == "full" and node["result_status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_a_running_transcript_is_no_invalid_submission(worker_tree, served, tmp_path):
+    """#955: workmap_submit reads result_ref as validate_subagent_result does, so a worker that still
+    runs answers result_ref_empty and is not counted toward the node's invalid limit; its hand-back is
+    then recorded as the node's full result."""
+    receipt = await call("get_subagent_context", request(workmap_node="map-code"))
+    transcript = write_records(tmp_path / "agent-a1.jsonl", stamped_running_transcript())
+    by_reference = {"contract_revision": receipt["contract_revision"], "result_ref": str(transcript)}
+    waiting = await call("workmap_submit", by_reference)
+    assert [error["code"] for error in waiting["errors"]] == ["result_ref_empty"] and "workmap" not in waiting
+    workmap = WorkmapStore(served).load(TASK)
+    assert workmap.invalid == {} and workmap.nodes["map-code"]["status"] == "prepared"
+    append_records(transcript, assistant_record("m2", handback_call(text_result_for(receipt)), stop_reason="tool_use"))
+    recorded = await call("workmap_submit", by_reference)
+    assert recorded["valid"] is True and recorded["workmap"]["status"] == "validated"
+    assert node_of(served)["handback"] == "full" and WorkmapStore(served).load(TASK).invalid == {}
 
 
 @pytest.mark.asyncio

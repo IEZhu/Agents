@@ -41,6 +41,9 @@ Client = Literal["claude", "codex", "cursor"]
 # A model name as both CLIs take it on the command line (src/flow_execution.py MODEL_NAME).
 ModelName = Annotated[str, StringConstraints(strict=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,63}$")]
 Effort = Annotated[str, StringConstraints(strict=True, pattern=r"^[a-z]{1,16}$")]
+# The server's local date and UTC offset as src/engine/clock.py writes them: 2026-12-24 (UTC+01:00).
+PreparedAt = Annotated[str, StringConstraints(strict=True,
+                                              pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2} \(UTC[+-][0-9]{2}:[0-9]{2}\)$")]
 
 
 class StrictModel(BaseModel):
@@ -172,6 +175,10 @@ class TaskContract(StrictModel):
     artifact_manifest: ArtifactManifest | None = None
     execution: ContractExecution | None = None
     workmap: WorkmapBinding | None = None
+    # The server's date at preparation, which the assignment states as its `prepared:` line (#869):
+    # a package told the worker no date. Absent from a contract prepared before the field existed,
+    # so the fingerprint of a stored or retained one stays as it was.
+    prepared_at: PreparedAt | None = None
 
     @model_validator(mode="after")
     def artifact_task_matches(self) -> TaskContract:
@@ -181,7 +188,7 @@ class TaskContract(StrictModel):
 
     @model_serializer(mode="wrap")
     def omit_absent_optionals(self, handler):
-        data = _omit_none(handler(self), "artifact_manifest", "execution", "workmap")
+        data = _omit_none(handler(self), "artifact_manifest", "execution", "workmap", "prepared_at")
         if data.get("result_format") == "json":
             data.pop("result_format")
         return data

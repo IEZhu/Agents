@@ -21,6 +21,11 @@ them to every client through ``read_shared_memory``:
 4. **Serve.** A query fuses the lexical and semantic ranks (reciprocal rank fusion) per fact. A
    result carries ``similar``: facts from another client or project whose nearest chunk is at least
    ``SIMILAR_MIN`` cosine-similar. Nothing is merged or dropped: two clients that disagree both show.
+5. **Actuality.** A note may say under ``metadata`` when it was observed, until when it holds, when
+   to review it and which notes of its own memory directory it ``supersedes``, by file name
+   (``native.actuality``, #876). A fact shows what its note says in ``actuality``; a fact a visible
+   note replaces shows ``superseded_by`` and, in a query, never ranks above a listed fact that
+   replaces it: the replacement moves up to its rank (``entry_actuality.exchange``).
 
 Scope: ``project`` (the default) keeps the facts of the caller's project and the user-level ones,
 ``user`` only the user-level ones, ``all`` every project's.
@@ -43,7 +48,8 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from src.memory import native
+from src import actuality
+from src.memory import entry_actuality, native
 from src.memory.history_results import preview, to_json
 from src.result_size import INLINE_LIMIT, shown_size
 from src.utils.prompt_loader import split_frontmatter
@@ -131,6 +137,8 @@ class Fact:
     timestamp: float  # its frontmatter ``modified``, else the newest file time
     sources: List[Source] = field(default_factory=list)
     dated: bool = False  # the timestamp comes from the frontmatter
+    actuality: dict = field(default_factory=dict)  # ``native.actuality`` of its frontmatter
+    superseded_by: Tuple[str, ...] = ()  # ids of the visible facts that replace it (``mark_replaced``)
 
     @property
     def scope(self) -> str:
@@ -143,6 +151,17 @@ class Fact:
         except (OverflowError, OSError, ValueError):
             return None
 
+    def dates(self, now: float) -> dict:
+        """``as_of``, ``as_of_source`` and ``age_days`` against ``now`` (``src/actuality.py``): the
+        frontmatter's ``modified`` when the fact carries one, else the oldest file time among its
+        sources. A file's time says when that copy was written, and the content has existed at
+        least since its first copy: the newest one, which orders the listing and is ``modified``,
+        would make a note that a script, a checkout or a restore copied today look written today."""
+        if self.dated:
+            return actuality.dates(self.timestamp, actuality.FRONTMATTER_MODIFIED, now)
+        return actuality.dates(min((source.mtime for source in self.sources), default=self.timestamp),
+                               actuality.FILE_MTIME, now)
+
     def summary(self) -> dict:
         """The fact without its text; long fields are cut so one fact always fits a listing."""
         out = {"id": self.id, "name": _cut(self.name, FIELD_CHARS), "description": _cut(self.description, FIELD_CHARS),
@@ -150,6 +169,10 @@ class Fact:
                "sources": [source.to_dict() for source in self.sources[:MAX_SOURCES]]}
         if len(self.sources) > MAX_SOURCES:
             out["sources_total"] = len(self.sources)
+        if self.actuality:
+            out["actuality"] = self.actuality
+        if self.superseded_by:
+            out["superseded_by"] = list(self.superseded_by[:entry_actuality.MAX_LISTED])
         return out
 
 
@@ -212,7 +235,7 @@ def _verdict(data: bytes) -> tuple:
     if any(pattern.search(text) for _, pattern in MEMORY_SECRETS):
         return ("secret",)
     meta, _ = native.frontmatter(text)
-    return ("ok", native.fields(meta))
+    return ("ok", {**native.fields(meta), "actuality": native.actuality(meta)})
 
 
 def collect(stores: Iterable[native.Store]) -> Collection:
@@ -267,7 +290,8 @@ def _add(facts: Dict[str, Fact], store: native.Store, project: str, memory: Path
     if fact is None:
         dated = native.timestamp_of(found["modified"])
         facts[digest[:12]] = Fact(digest[:12], digest, data.decode("utf-8"), found["name"], found["description"],
-                                  found["type"], dated if dated is not None else mtime, [source], dated is not None)
+                                  found["type"], dated if dated is not None else mtime, [source], dated is not None,
+                                  found["actuality"])
     else:
         fact.sources.append(source)
         if not fact.dated:
@@ -316,15 +340,47 @@ def select(facts: Iterable[Fact], *, scope: str, projects: ProjectKeys, client: 
     for fact in facts:
         sources = [source for source in fact.sources
                    if (client is None or source.client == client) and shows(source.project, scope, projects)]
-        if not sources:
-            continue
-        if memory_type is not None and (fact.type or "").lower() != memory_type.lower():
+        if not sources or not _of_type(fact, memory_type):
             continue
         moment = fact.timestamp if fact.dated else max(source.mtime for source in sources)
         chosen.append(Fact(fact.id, fact.sha256, fact.text, fact.name, fact.description, fact.type,
-                           moment, sources, fact.dated))
+                           moment, sources, fact.dated, fact.actuality))
     chosen.sort(key=lambda fact: (-fact.timestamp, fact.id))
     return chosen
+
+
+def _of_type(fact: Fact, memory_type: Optional[str]) -> bool:
+    """Whether ``fact`` has the frontmatter type a caller asked for, in any case; None asks for none."""
+    return memory_type is None or (fact.type or "").lower() == memory_type.lower()
+
+
+def mark_replaced(facts: Sequence[Fact]) -> Dict[str, Tuple[str, ...]]:
+    """``{replaced fact id: ids of the facts that replace it}`` among ``facts``, each replaced fact
+    also marked with it in ``superseded_by``.
+
+    A note replaces the notes its ``metadata.supersedes`` names in its own memory directory: a fact
+    is replaced when a copy of it sits, under a named file name, beside a copy of the note that names
+    it. The directory is the one that holds the file, so Codex's two memory directories are apart,
+    and a name is compared as it is written. Only ``facts`` count, so a caller never learns of a
+    note its scope does not show."""
+    def place(source: Source, file: str) -> Tuple[str, str, str]:
+        return source.client, source.path.rpartition("/")[0], file
+
+    held: Dict[Tuple[str, str, str], List[str]] = {}  # (client, directory, file) -> fact ids
+    for fact in facts:
+        for source in fact.sources:
+            held.setdefault(place(source, source.file), []).append(fact.id)
+    found: Dict[str, List[str]] = {}
+    for fact in facts:
+        for name in fact.actuality.get("supersedes", ()):
+            for source in fact.sources:
+                for replaced in held.get(place(source, name), ()):
+                    if replaced != fact.id and fact.id not in found.setdefault(replaced, []):
+                        found[replaced].append(fact.id)
+    replaced_by = {replaced: tuple(by) for replaced, by in found.items() if by}
+    for fact in facts:
+        fact.superseded_by = replaced_by.get(fact.id, ())
+    return replaced_by
 
 
 class ProjectKeys:
@@ -813,8 +869,8 @@ def documents_of(facts: Iterable[Fact]) -> Dict[str, str]:
 
 # --- the tool's answer ------------------------------------------------------------------------------
 
-def _entry(fact: Fact, text: Optional[str], size: int, extra: dict) -> dict:
-    out = fact.summary()
+def _entry(fact: Fact, text: Optional[str], size: int, extra: dict, now: float) -> dict:
+    out = {**fact.summary(), **fact.dates(now)}
     if text is not None:
         if len(text) > size:
             out["text"] = preview(text, size)
@@ -829,10 +885,11 @@ def _fits(payload: dict) -> bool:
     return shown_size(to_json(payload)) <= RESULT_BUDGET
 
 
-def _listing(mode: str, rows: List[Tuple[Fact, Optional[str], dict]], extra: dict, offset: int) -> dict:
+def _listing(mode: str, rows: List[Tuple[Fact, Optional[str], dict]], extra: dict, offset: int,
+             now: float) -> dict:
     """The payload for ``rows`` under ``RESULT_BUDGET``: shorter previews first, then fewer rows."""
     def render(size: int, count: int) -> dict:
-        shown = [_entry(fact, text, size, more) for fact, text, more in rows[:count]]
+        shown = [_entry(fact, text, size, more, now) for fact, text, more in rows[:count]]
         payload = {"mode": mode, "total": len(shown), "facts": shown}
         omitted = len(rows) - count
         if omitted:
@@ -858,7 +915,7 @@ def _listing(mode: str, rows: List[Tuple[Fact, Optional[str], dict]], extra: dic
     if not rows:
         return render(MIN_PREVIEW_CHARS, 0)
     # Not even one row fits with its text: the first comes without it, so offset still moves on.
-    payload = {"mode": mode, "total": 1, "facts": [_entry(rows[0][0], None, 0, {})]}
+    payload = {"mode": mode, "total": 1, "facts": [_entry(rows[0][0], None, 0, {}, now)]}
     note = "This fact's text is left out to keep the result inline; read_shared_memory(fact_id=<id>) returns it."
     if len(rows) > 1:
         payload["omitted"] = len(rows) - 1
@@ -871,12 +928,15 @@ def _listing(mode: str, rows: List[Tuple[Fact, Optional[str], dict]], extra: dic
 def read(*, root: Optional[Path], scope: str = "project", client: Optional[str] = None,
          memory_type: Optional[str] = None, query: Optional[str] = None, limit: int = 10, offset: int = 0,
          fact_id: Optional[str] = None, stores: Optional[List[native.Store]] = None,
-         index: Optional[SharedMemoryIndex] = None, semantic: bool = True) -> dict:
-    """The ``read_shared_memory`` payload; see that tool for the arguments."""
+         index: Optional[SharedMemoryIndex] = None, semantic: bool = True,
+         now: Optional[float] = None) -> dict:
+    """The ``read_shared_memory`` payload; see that tool for the arguments. ``now`` is the server
+    clock the answer and its facts' ages are stated against, read here when the caller gives none."""
     index = index or get_index()
+    now = actuality.clock() if now is None else now
     collection = collect(discover() if stores is None else stores)
     projects = project_keys(root)
-    report: dict = {"scope": scope}
+    report: dict = {"now": actuality.utc(now), "scope": scope}
     skipped = Counter()
     for (project, reason), count in collection.skipped_at.items():
         if shows(project, scope, projects):  # another project's skipped files stay uncounted
@@ -890,14 +950,17 @@ def read(*, root: Optional[Path], scope: str = "project", client: Optional[str] 
             for fact in collection.facts.values() for source in fact.sources):
         report["note"] = ("No client keeps memory for this workspace's project; only user-level facts "
                           "are shown.")
-    visible = select(collection.facts.values(), scope=scope, projects=projects, client=client,
-                     memory_type=memory_type)
+    # What replaces what is settled before the type narrows the facts: a note of another type
+    # still replaces, and the caller could see it by leaving the type out.
+    shown = select(collection.facts.values(), scope=scope, projects=projects, client=client)
+    replaced_by = mark_replaced(shown)
+    visible = [fact for fact in shown if _of_type(fact, memory_type)]
     if fact_id is not None:
         fact = next((fact for fact in visible if fact.id == fact_id), None)
-        return _whole(fact, report)
+        return _whole(fact, report, now)
     if not query:
         rows = [(fact, _body(fact), {}) for fact in visible[offset:offset + limit]]
-        return _listing("recency", rows, report, offset)
+        return _listing("recency", rows, report, offset, now)
     if semantic:
         try:
             index.refresh(documents_of(collection.facts.values()))  # every fact, so a scope change needs no build
@@ -911,6 +974,10 @@ def read(*, root: Optional[Path], scope: str = "project", client: Optional[str] 
     ranked, vectors, problem = index.search(query, visible, use_vectors=semantic)
     if problem:
         report["index"] = {**report["index"], "semantic_error": problem}
+    if replaced_by:
+        # A replaced note never ranks above a listed one that replaces it (#876).
+        ranked = [ranked[index] for index in
+                  entry_actuality.exchange([[item["fact"].id] for item in ranked], replaced_by)]
     rows, matrices = [], {}
     for item in ranked[offset:offset + limit]:
         extra = {"score": item["score"], "match": {"lexical": item["lexical"], "semantic": item["semantic"]}}
@@ -919,7 +986,7 @@ def read(*, root: Optional[Path], scope: str = "project", client: Optional[str] 
             extra["similar"] = alike
         rows.append((item["fact"], item["chunk"], extra))
     mode = "hybrid" if vectors else "lexical"
-    return _listing(mode, rows, report, offset)
+    return _listing(mode, rows, report, offset, now)
 
 
 def _body(fact: Fact) -> str:
@@ -928,13 +995,13 @@ def _body(fact: Fact) -> str:
     return (body if body is not None else fact.text).strip()
 
 
-def _whole(fact: Optional[Fact], report: dict) -> dict:
+def _whole(fact: Optional[Fact], report: dict, now: float) -> dict:
     """One fact with its whole text, or as much of it as stays inline."""
     if fact is None:
         return {"mode": "fact", "total": 0, "facts": [], **report}
     size = len(fact.text)
     while True:
-        payload = {"mode": "fact", "total": 1, "facts": [_entry(fact, fact.text, size, {})], **report}
+        payload = {"mode": "fact", "total": 1, "facts": [_entry(fact, fact.text, size, {}, now)], **report}
         if _fits(payload) or size <= MIN_PREVIEW_CHARS:
             break
         size = max(MIN_PREVIEW_CHARS, size * 3 // 4)
@@ -946,5 +1013,6 @@ def _whole(fact: Optional[Fact], report: dict) -> dict:
 
 __all__ = [
     "CLIENTS", "Collection", "FACT_ID", "Fact", "ProjectKeys", "SCOPES", "SharedMemoryIndex", "Source", "bm25",
-    "chunks", "collect", "discover", "documents_of", "get_index", "project_keys", "read", "select", "tokens",
+    "chunks", "collect", "discover", "documents_of", "get_index", "mark_replaced", "project_keys", "read",
+    "select", "tokens",
 ]

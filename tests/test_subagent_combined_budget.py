@@ -41,6 +41,8 @@ def test_real_cooperation_and_artifact_context_fits_default_budget(
     assert isinstance(package, PreparedPackage), package
     assert package.context_chars == len(package.worker_context) <= 24000
     assert package.contract.budgets.max_context_chars == 24000
+    # The budget above is met with the day of preparation among the real instructions (#869).
+    assert package.worker_context.count("\nprepared: 2026-12-07 (UTC+01:00)\n") == 1
     assert package.contract.artifact_manifest.model_dump() == pinned
     assert contract_fingerprint(package.contract.model_dump()) == package.contract_revision
     assert package.result_schema == RESULT_MODELS[result_type].model_json_schema()

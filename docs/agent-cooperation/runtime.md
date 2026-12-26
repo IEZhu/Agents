@@ -51,7 +51,38 @@ authorized task; this example reserves no file claim by itself.
 ```
 
 Keep the returned `repository_id`, `participant_id`, `generation`, `revision`
-and `service_epoch`, plus the private capability. Child registration additionally
+and `service_epoch`, plus the private capability. They are valid only at the
+coordinator that returned them and only while its journal holds the
+registration: a coordinator on another state directory derives another
+`repository_id` for the same checkout, and so does a checkout cloned again,
+and a reset journal holds none of the earlier participants. A call naming a
+`repository_id` that this coordinator does not derive for the checkout is
+refused with `unauthorized_actor` and a message that says so. A call that
+authenticates a participant (`cooperation_apply`, the mailbox calls and a
+child registration's parent) whose ID the repository's journal does not hold
+is refused with `unauthorized_actor` and a message that says the journal holds
+no such participant, and one whose capability was cleared (an unused
+registration retired, or the owner's cleanup) with a message that says its
+registration ended. `cooperation_read` of a repository in which the journal
+holds no registration, as after a reset at the same state directory, is
+refused with `workspace_invalid` and a message that says so; once a session
+registers there again, the roster lists only the new participants. First
+check that the call sends the `repository_id`, `participant_id` and capability
+that `cooperation_register` returned for this checkout, with this checkout as
+`workspace`: a value from another of the session's checkouts or repositories,
+or `owner/name`, is a mistake to correct, and the registration behind the
+right values still holds. Only identifiers from another coordinator, another
+state directory, an earlier clone of the checkout or a journal since reset,
+and a registration that ended, are void with their capability, generation and
+revision: register again, an ended registration under a fresh `attempt_id`
+since its task attempt stays bound, and use only the new answer's values. A
+child never registers itself: it reports the refusal to its parent, which
+registers again first when its own identifiers are void and then registers
+the child, under a fresh `attempt_id` when the child's registration ended. A
+wrong capability of a participant the journal holds keeps the bare
+`unauthorized_actor` while its registration has not ended; an ended one
+answers `ENDED_REGISTRATION` whatever capability is sent, since no verifier
+is left to compare. Child registration additionally
 uses the parent's ID/capability, the same `root_task_id` and the child's original
 prepared `contract_revision`; it must remain inside the parent's scope. An
 already-bound task/attempt cannot be registered again. If its one-time capability

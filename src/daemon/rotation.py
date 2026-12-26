@@ -30,8 +30,8 @@ def rotate_token(controller):
         journal = {"operation": "token_rotate",
                    "was_running": controller.status().get("state") in ("ready", "starting", "draining")}
         from .update import phase, probation, cleanup
+        phase(controller, journal, "draining")  # the journal first, so `recover` finds it (update.MARKERS)
         write_json(controller.directory / "maintenance.json", {"operation": "token_rotate"})
-        phase(controller, journal, "draining")
         try:
             controller._stop()
             def prepared(backup):
@@ -39,10 +39,13 @@ def rotate_token(controller):
                 phase(controller, journal, "rotating")
             migration.apply(changes, on_prepared=prepared)
             if journal["was_running"]: probation(controller, journal)
-            cleanup(controller)
         except BaseException:
             restore_rotation(controller, journal)
             raise
+        # Verified, as an update's commit (update.finish_committed): an error or a killed controller
+        # from here leaves the journal for `recover`, which keeps the rotation once it says committed.
+        phase(controller, journal, "committed")
+        cleanup(controller)
         return {"state": "rotated", "files": len(changes)}
 
 
