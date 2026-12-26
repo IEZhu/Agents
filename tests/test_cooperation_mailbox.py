@@ -591,6 +591,30 @@ def test_a_mailbox_retry_after_a_restart_confirms_nobody_so_a_handoff_still_wait
     assert send(h, new, old)["status"] == "ok"
     assert h.apply(old, handoff)["status"] == "ok"
 
+
+def test_a_new_owner_that_only_reads_and_polls_after_a_restart_stays_refused(h):
+    """Only an accepted call that refreshes liveness clears the refusal, and its message says so (#901)."""
+    from src.cooperation.models import parse_request_status, parse_wait
+
+    old, new, handoff = _pending_handoff(h)
+    asked = send(h, old, new, kind="request")["message"]
+    _restart(h, down=600)
+    for waits in (lambda: h.read(participant_ids=[new["participant_id"]]),
+                  lambda: receive(h, new),
+                  lambda: h.service.request_status(parse_request_status(auth(new, message_id=asked["message_id"])), h.identity),
+                  lambda: mailbox.Mailbox(h.service).notifications(parse_wait(auth(new, timeout_seconds=0)), h.identity)[0]):
+        assert waits()["status"] == "ok"
+        refused = h.apply(old, handoff)
+        assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
+    for said in ("Only a new accepted call that refreshes its liveness confirms it",
+                 "or a renewal of its lease by its session process",
+                 "A read, an inbox poll, a request-status read, a wait and a retry answered from its stored receipt do not count",
+                 "its recover would void its acceptance"):
+        assert said in refused["message"], refused["message"]
+    assert h.apply(new, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.apply(old, handoff)["status"] == "ok"
+
+
 def test_v2_migration_preserves_participants_claims_receipts_and_adds_mail(h):
     a, b = h.register("a"), h.register("b")
     acquired = h.acquire(a)

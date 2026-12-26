@@ -449,7 +449,7 @@ def test_a_handoff_waits_for_a_new_owner_that_has_not_called_since_the_start(h):
     refused = h.apply(old, action)
     assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
     assert (refused["generation"], refused["service_epoch"]) == (1, h.service.epoch)
-    assert "has made no new call since the coordinator restarted" in refused["message"]
+    assert "has not been confirmed since the coordinator restarted" in refused["message"]
     assert [c["participant_id"] for c in h.read()["claims"]] == [old["participant_id"]]
     # One call of the new owner's own, and the same handoff goes through.
     assert h.apply(new, {"kind": "heartbeat"})["status"] == "ok"

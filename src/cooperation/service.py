@@ -159,6 +159,20 @@ UNREGISTERED_REPOSITORY = (
     "here: register, then read. A child does not register itself: it reports this refusal to its parent, which "
     "registers again first when its own identifiers are void and then registers the child.")
 
+#: The refusal of a handoff to a new owner that a coordinator start left
+#: unconfirmed (#901). The participant it names is live, so the remedy differs
+#: from that of every other ``stale_generation`` that names one: the new owner
+#: has to act, and a recover would void its acceptance of the checkpoint. One
+#: that waits for the claim by reading and polling refreshes nothing, so the
+#: message says which calls count.
+NEW_OWNER_UNCONFIRMED = (
+    "The new owner has not been confirmed since the coordinator restarted, and nothing was handed off. Only a new "
+    "accepted call that refreshes its liveness confirms it, or a renewal of its lease by its session process. Such a "
+    "call is a cooperation_apply action of its own or relayed for it, for example a heartbeat with a new "
+    "operation_id, or a cooperation_send, a cooperation_ack or a cooperation_request_update. A read, an inbox poll, a "
+    "request-status read, a wait and a retry answered from its stored receipt do not count, and its recover would "
+    "void its acceptance. Repeat the handoff once it is confirmed.")
+
 
 def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
@@ -1661,11 +1675,8 @@ class CooperationService:
             # since a session that ended while the coordinator was away would
             # take the claim into quarantine with it, out of the old owner's
             # reach.
-            raise CooperationError("stale_generation",
-                                   "New owner has made no new call since the coordinator restarted (a mailbox retry answered "
-                                   "from its stored receipt does not count); hand off after its next new call",
-                                   generation=new["generation"], service_epoch=self.epoch,
-                                   participant_id=new["participant_id"])
+            raise CooperationError("stale_generation", NEW_OWNER_UNCONFIRMED, generation=new["generation"],
+                                   service_epoch=self.epoch, participant_id=new["participant_id"])
         if new["running"] or any(c["participant_id"] == new["participant_id"] for c in bodies(db, "claims", repo)):
             raise CooperationError("claim_conflict", "New owner already holds a work unit")
         if _task(new) in {consumer for _, consumer in self._dependencies(db, repo)}:
