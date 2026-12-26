@@ -270,6 +270,17 @@ def test_enrichment_degrades_gracefully_when_rules_layer_raises(monkeypatch, cap
 
     monkeypatch.setattr(enrichment_module, "get_rules", _boom)
 
+    class OneSkill:
+        """A real retriever would first embed every skill of the library."""
+
+        def retrieve(self, *_, **__):
+            return [{"filename": "skill-that-loads.mdc"}]
+
+        def format_skills_for_prompt(self, *_, **__):
+            return "The text of the skill."
+
+    monkeypatch.setattr(enrichment_module, "get_skill_retriever", OneSkill)
+
     async def _run():
         return await enrichment_module.get_dynamic_context_string(
             agent_name="universal_agent",
@@ -282,8 +293,8 @@ def test_enrichment_degrades_gracefully_when_rules_layer_raises(monkeypatch, cap
 
     assert result.rules_loaded == [], "Rules failure must not populate rules_loaded"
     assert any("Failed to load rules layer" in rec.message for rec in caplog.records)
-    # Routing continues — caller still gets a (possibly empty) prompt back.
-    assert isinstance(result.prompt, str)
+    # Routing continues: the other layers still load.
+    assert result.prompt == "The text of the skill." and result.skills_loaded == ["skill-that-loads"]
 
 
 def test_loader_skips_rule_with_non_integer_priority(tmp_path, monkeypatch, caplog):

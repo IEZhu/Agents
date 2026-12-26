@@ -42,6 +42,7 @@ Agents/
 │   │   ├── router.py     # Semantic routing (cache-first)
 │   │   ├── persona.py    # Protocol 2 activation, restore, and refresh
 │   │   ├── persona_bundle.py # Fresh instruction blocks and bundle revision
+│   │   ├── clock.py      # The server's date and UTC offset, for a persona answer and a worker contract
 │   │   ├── protocol_text.py # Every protocol surface, rendered from the section files in protocol/
 │   │   ├── readiness.py  # Background retrieval startup (warming_up)
 │   │   ├── warmup_estimate.py # Typical warmup time across starts, for the warming_up hint
@@ -58,10 +59,11 @@ Agents/
 │   │   ├── fingerprint.py # Index compatibility fingerprint
 │   │   ├── context.py    # Context retrieval (history formatting)
 │   │   └── language.py   # Language detection
-│   ├── memory/           # Repository summary, journal and typed turn records, managed sections, the native-memory reader (read_shared_memory), the Stop-hook turn logger of headless and interactive Claude Code sessions
+│   ├── memory/           # Repository summary, journal and typed turn records, what an entry says about how current it is and what a search does with it (entry_actuality.py), managed sections, the native-memory reader (read_shared_memory), the Stop-hook turn logger of headless and interactive Claude Code sessions
 │   ├── claims/           # Validated-claims store: verdicts filtered into a confidence (claim_record, claim_lookup)
 │   ├── workmap/          # Per-task work maps of delegated stages, folded from events (workmap_update, workmap_view, workmap_submit; web.py backs the read-only Work map tab)
 │   ├── safe_store.py     # Private append-only JSON-lines files under data/ that claims/ and workmap/ share
+│   ├── actuality.py      # The server clock and each row's as_of, as_of_source and age_days in read_history, read_shared_memory and claim_lookup
 │   ├── estimation/       # Scalar Kalman filter and the drifting-rate estimator
 │   ├── schemas/          # protocol.py (request, response, persona), tool_args.py (MCP argument types)
 │   └── utils/
