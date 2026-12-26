@@ -15,6 +15,7 @@ LIST_MAX = 10
 STALLS = "loops and stalls"
 STALL_MAX = 200  # characters of one node's line under that heading
 ATTENTION = ("needs_attention", "disputed")
+WAITING = ("planned", "blocked")  # the statuses a carried node arrives with
 # The statuses the outcome line counts as set aside. done needs a reason as these do, but it is work
 # done outside the map, which the line counts apart.
 SET_ASIDE = ("refuted", "superseded", "blocked")
@@ -176,6 +177,14 @@ def _line(workmap: WorkMap, node: dict, edges: EdgeIndex, *, summary: bool) -> s
     checked = edges.targets(node["id"], "verifies")
     if checked:
         line += f" (verifies {_ids(checked)})"
+    origin = node.get("carried")
+    if (origin and origin["status"] not in WAITING and node["status"] in WAITING
+            and "contract_revision" not in node["refs"]):
+        # A carry replaced the status a worker or an acceptance gave the node where it came from:
+        # the line says so until an attempt starts here, since that map may hold its result. A
+        # preparation here records its contract, which later status changes keep, so the mark
+        # stays off when the parent sets the node back to planned or blocked.
+        line += f" (was {origin['status']})"
     if summary and node["summary"]:
         line += f" — {node['summary']}"
     return line
@@ -338,6 +347,10 @@ def render_node(workmap: WorkMap, node_id: str) -> str:
         lines.append(f"reason: {node['reason']}")
     if node["ref"]:
         lines.append(f"ref: {node['ref']}")
+    origin = node.get("carried")
+    if origin:
+        lines.append(f"carried from {origin['from']} at revision {origin['revision']}, "
+                     f"where it was {origin['status']}")
     relations = [("after", workmap.targets(node_id, "depends_on")),
                  ("needed by", workmap.sources(node_id, "depends_on")),
                  ("verifies", workmap.targets(node_id, "verifies")),
