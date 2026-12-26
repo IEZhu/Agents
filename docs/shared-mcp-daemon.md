@@ -41,7 +41,9 @@ let the participants of a busy daemon lapse; renewals have a limit of their own 
 four at once, past which the route answers 503 at once, so that they cannot crowd out the
 models' calls either. It does not reset
 the service's idle time, so a session that only renews does not keep an
-[automatic update](#automatic-updates-opt-in) waiting.
+[automatic update](#automatic-updates-opt-in) waiting. The restart of such an update
+ends no lease: the coordinator's next start leaves the participants a window to
+reconnect, and the bridge's next renewal inside it is enough.
 
 The daemon supports persona protocol 2 only. Transport migration does not
 rewrite client instructions. Follow [the routing protocol](routing_flow.md) when

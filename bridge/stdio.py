@@ -351,12 +351,14 @@ class Bridge:
         without a call of the model. A refusal ends the renewals until the next
         cooperation_register or cooperation_apply, so a session that never coordinates sends
         none. A renewal without an answer, or answered by a busy, draining or failing daemon,
-        proves nothing about the lease: the loop keeps its interval and ends only once no
-        renewal can help any more, when the time that the daemon's last answer gave this
-        process's participants (live_for), or that a binding call gave them before any
-        answer, has run out. After an answer the interval counts from when its renewal was
-        sent, since the daemon decided it on the way and a slow answer would otherwise push
-        the next renewal past a short deadline.
+        proves nothing about the lease: the loop keeps its interval and ends only once the
+        time that the daemon's last answer gave this process's participants (live_for), or
+        that a binding call gave them before any answer, has run out. After that a renewal
+        can help only where the coordinator was away and its next start gave them a window
+        to reconnect (#901); their own next cooperation_apply uses that window as well and
+        starts the renewals again. After an answer the interval counts from when its renewal
+        was sent, since the daemon decided it on the way and a slow answer would otherwise
+        push the next renewal past a short deadline.
         """
         loop = asyncio.get_running_loop()
         # The interval the daemon named holds for the time its answer named (renew_for).

@@ -1,7 +1,7 @@
 """.env bindings (src/env_file.py) and the installers' branch helper that uses them (#381).
 
-Platform-neutral: the Windows installer job runs this file too (init_repo.bat calls
-scripts/_helpers/env_branch.py as init_repo.sh does).
+Platform-neutral: on Windows the Full suite also runs this file before it installs the server's
+dependencies (init_repo.bat calls scripts/_helpers/env_branch.py as init_repo.sh does).
 """
 import subprocess
 import sys

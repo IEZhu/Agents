@@ -551,6 +551,39 @@ async def test_a_real_journal_renews_only_for_the_process_that_carried_the_calls
             assert registered["capability"] not in json.dumps(await renew(LEASE))
 
 
+def test_a_lease_comes_through_a_restart_of_the_daemon(checkouts, monkeypatch):
+    """#900 and #901 end to end: the same bridge renews after an update restarts the daemon under its session,
+    whose model is inside a tool call and makes no call of its own (#1054)."""
+    main, _, directory = checkouts
+    monkeypatch.setenv("AGENTS_COOPERATION_ENABLED", "1")
+    monkeypatch.delenv("AGENTS_COOPERATION_RETENTION_DAYS", raising=False)
+
+    async def lifetime(registered=None):
+        app = create_app(directory, TOKEN, runtime_loader=runtime)
+        identity = app.state.service.registry.register(main)
+        async with app.router.lifespan_context(app):
+            await ready(app)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
+                if registered is None:
+                    registered = await call(http, "cooperation_register",
+                                            {"request": registration(main), "workspace": str(main)}, identity, LEASE)
+                    assert registered["status"] == "ok", registered
+                renewed = await http.post("/cooperation/lease", headers=AUTHORIZED, json={"lease": LEASE})
+                assert (renewed.status_code, renewed.json().get("renewed")) == (200, 1), renewed.text
+                snapshot = await call(http, "cooperation_read", {"request": {
+                    "protocol": PROTOCOL, "repository_id": registered["repository_id"]}, "workspace": str(main)}, identity)
+                (participant,) = snapshot["participants"]
+                # Live on the generation it registered with, and confirmed in the epoch of this start.
+                assert (participant["status"], participant["generation"]) == ("active", 1)
+                assert participant["service_epoch"] == snapshot["service_epoch"]
+                return registered, snapshot["service_epoch"]
+
+    # Every daemon process has an event loop of its own.
+    registered, before = asyncio.run(lifetime())
+    _, after = asyncio.run(lifetime(registered))
+    assert (before, after) == (1, 2)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("origin", ["cwd", "CLAUDE_PROJECT_DIR", "hook", "AGENTS_CLIENT_REPO_ROOT"])
 @pytest.mark.parametrize("roots_kind", ["absent", "package", "checkout"])

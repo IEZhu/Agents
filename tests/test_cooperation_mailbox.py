@@ -10,7 +10,9 @@ import pytest
 from src.cooperation import mailbox
 from src.cooperation.models import PROTOCOL, SendResponse, ReceiveResponse, AckResponse
 from src.cooperation.models import parse_send, parse_receive, parse_ack
+from src.cooperation.service import HEARTBEAT_DEADLINE_SECONDS, RECONNECT_WINDOW_SECONDS
 from tests.test_cooperation_service import UNKNOWN_REVIEWER, WINDOW, Harness, _allowance, _pause
+from tests.test_cooperation_service import _pending_handoff, _restart
 
 # Words that would steer a sender to pick a recipient by registration order (#633, PR 934).
 RECENCY = ("newest", "newly registered", "latest", "most recent", "registered last", "last registered")
@@ -87,6 +89,10 @@ def test_send_ack_receipts_survive_restart_without_claim_recovery(h):
     receipt = h.service.ack(acknowledged, h.identity)
     h.service.close()
     h.service.start()
+    # Neither party calls before its liveness window closes, so this read
+    # suspects both, and mail ends no suspicion.
+    h.now += WINDOW + 1
+    h.read()
     assert h.service.send(request, h.identity) == sent
     assert h.service.ack(acknowledged, h.identity) == receipt
     assert receive(h, b)["messages"] == []
@@ -499,6 +505,92 @@ def test_projection_failure_rolls_back_message_and_operation_receipt(h, monkeypa
         assert db.execute("SELECT COUNT(*) FROM message_receipts").fetchone()[0] == 0
 
 
+def test_a_send_inside_the_reconnection_window_confirms_its_sender_and_a_poll_confirms_nobody(h):
+    """A coordinator start suspects nobody; the first refreshing call confirms its participant (#901)."""
+    def state(actor):
+        participant = [p for p in h.read()["participants"] if p["participant_id"] == actor["participant_id"]][0]
+        return participant["status"], participant.get("reason"), participant["service_epoch"]
+
+    a, b = h.register("a"), h.register("b")
+    h.service.close()
+    h.now += 3600
+    h.service.start()
+    epoch, deadline = h.service.epoch, h.now + RECONNECT_WINDOW_SECONDS
+    h.now = deadline
+    assert send(h, a, b)["status"] == "ok"
+    assert len(receive(h, b)["messages"]) == 1
+    assert state(a) == ("active", None, epoch)
+    assert state(b) == ("active", None, epoch - 1)
+    # The poll was no call of the recipient's own, so it missed the window.
+    h.now = deadline + 1
+    assert state(a) == ("active", None, epoch)
+    assert state(b) == ("suspect", "coordinator_restart", epoch - 1)
+    # Mail still ends no suspicion and confirms no suspect in the new epoch.
+    assert send(h, b, a)["status"] == "ok"
+    assert state(b) == ("suspect", "coordinator_restart", epoch - 1)
+    # The sender's own silence after it reconnected is an ordinary lapse.
+    h.now = deadline + HEARTBEAT_DEADLINE_SECONDS + 1
+    assert state(a) == ("suspect", "heartbeat_overdue", epoch)
+
+
+def test_a_late_send_that_no_reconciliation_preceded_still_confirms_its_sender(h):
+    """The missed reconnection is recorded by a reconciliation, not by the clock, as a missed heartbeat is."""
+    a, b = h.register("a"), h.register("b")
+    h.service.close()
+    h.service.start()
+    h.now += RECONNECT_WINDOW_SECONDS + 1
+    # Mail reconciles nothing, so this send finds its sender still active.
+    assert send(h, a, b)["status"] == "ok"
+    states = {p["participant_id"]: (p["status"], p.get("reason"), p["service_epoch"]) for p in h.read()["participants"]}
+    assert states == {a["participant_id"]: ("active", None, h.service.epoch),
+                      b["participant_id"]: ("suspect", "coordinator_restart", h.service.epoch - 1)}
+
+
+def test_a_refused_late_call_records_nothing_so_a_later_send_still_confirms_its_sender(h):
+    """A refusal rolls its own reconciliation back, as past the heartbeat deadline (runtime.md, #901)."""
+    a, b = h.register("a"), h.register("b")
+    h.service.close()
+    h.service.start()
+    # Prepared inside the window: a snapshot read past it would record the suspicion itself.
+    heartbeat = h.request(a, {"kind": "heartbeat"})
+    h.now += RECONNECT_WINDOW_SECONDS + 1
+    refused = h.service.apply(heartbeat, h.identity)
+    assert (refused["error"], refused["participant_id"]) == ("stale_generation", a["participant_id"]), refused
+    assert "(coordinator_restart)" in refused["message"]
+    assert send(h, a, b)["status"] == "ok"
+    states = {p["participant_id"]: (p["status"], p.get("reason"), p["service_epoch"]) for p in h.read()["participants"]}
+    assert states == {a["participant_id"]: ("active", None, h.service.epoch),
+                      b["participant_id"]: ("suspect", "coordinator_restart", h.service.epoch - 1)}
+
+
+
+@pytest.mark.parametrize("operation", ["send", "ack", "request_update"])
+def test_a_mailbox_retry_after_a_restart_confirms_nobody_so_a_handoff_still_waits(h, operation):
+    """A retry answered from its stored receipt refreshes liveness as the original did, but it is no new act (#901)."""
+    from src.cooperation.models import parse_request_update
+
+    old, new, handoff = _pending_handoff(h)
+    if operation == "send":
+        request, call = send_request(new, old), h.service.send
+    elif operation == "ack":
+        request, call = ack_request(new, send(h, old, new)["message"]), h.service.ack
+    else:
+        asked = send(h, old, new, kind="request")["message"]
+        request = parse_request_update(auth(new, operation_id=str(uuid.uuid4()), message_id=asked["message_id"],
+                                            expected_revision=1, state="accepted"))
+        call = h.service.request_update
+    original = call(request, h.identity)
+    assert original["status"] == "ok", original
+    _restart(h, down=7200)
+    assert call(request, h.identity) == original
+    participant = [p for p in h.read()["participants"] if p["participant_id"] == new["participant_id"]][0]
+    assert (participant["status"], participant["service_epoch"], participant["last_seen"]) == ("active", h.service.epoch - 1, h.now)
+    refused = h.apply(old, handoff)
+    assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
+    # A new act of the new owner's own confirms it, and the same handoff goes through.
+    assert send(h, new, old)["status"] == "ok"
+    assert h.apply(old, handoff)["status"] == "ok"
+
 def test_v2_migration_preserves_participants_claims_receipts_and_adds_mail(h):
     a, b = h.register("a"), h.register("b")
     acquired = h.acquire(a)
@@ -513,7 +605,8 @@ def test_v2_migration_preserves_participants_claims_receipts_and_adds_mail(h):
     assert send(h, a, b)["status"] == "ok"
     snapshot = h.read()
     assert snapshot["claims"][0]["claim_id"] == acquired["claims"][0]["claim_id"]
-    assert snapshot["claims"][0]["quarantined"]
+    # The migrating start suspects nobody, like any other start.
+    assert not snapshot["claims"][0]["quarantined"]
     with h.service.store.transaction(write=False) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == 4
         assert db.execute("SELECT COUNT(*) FROM participants").fetchone()[0] == 2

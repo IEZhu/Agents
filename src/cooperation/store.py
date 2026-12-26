@@ -132,11 +132,15 @@ CREATE INDEX participants_repository ON participants(repository_id);
 #: The liveness window of each participant's latest work unit (#628). It stays
 #: out of the participant body, which every snapshot returns through a closed
 #: schema: a new key there would fail a client that listed the tools before an
-#: update, and an older coordinator reading this journal. Older code never
-#: reads this table, so it carries no schema version: a downgrade keeps the
+#: update, and an older coordinator reading this journal. Code older than the
+#: table never reads it, so it carries no schema version: a downgrade keeps the
 #: journal readable and only falls back to the plain heartbeat deadline. A row
 #: counts only for the generation it names, because older code recovers and
-#: cleans up participants without deleting it.
+#: cleans up participants without deleting it. A coordinator start writes the
+#: reconnection deadline of each participant it finds active to the same row,
+#: never an earlier time than the row already holds (#901). A coordinator from
+#: before #901 reads that deadline as a work-unit window, so after a downgrade
+#: to it a suspect holder's quarantined allowance excludes others until then.
 WINDOWS_TABLE = """CREATE TABLE IF NOT EXISTS participant_windows (
     participant_id TEXT PRIMARY KEY REFERENCES participants(id), generation INTEGER NOT NULL,
     checkpoint_due REAL NOT NULL)"""
@@ -147,9 +151,9 @@ WINDOWS_TABLE = """CREATE TABLE IF NOT EXISTS participant_windows (
 #: version for the reasons given for the window table: an older coordinator
 #: ignores it and applies the plain heartbeat deadline. Like a window, a row
 #: counts only for the generation it names: the grant ends where the execution
-#: it vouched for ends, so a recovery or a revival, and with them every return
-#: from a coordinator restart, leaves it behind unless the call that starts the
-#: new generation comes through the same process and binds it again.
+#: it vouched for ends, so a recovery or a revival leaves it behind unless the
+#: call that starts the new generation comes through the same process and binds
+#: it again. A coordinator start changes no generation, so it ends no grant (#901).
 LEASES_TABLE = """CREATE TABLE IF NOT EXISTS participant_leases (
     participant_id TEXT PRIMARY KEY REFERENCES participants(id), holder TEXT NOT NULL,
     renewed_at REAL NOT NULL, generation INTEGER NOT NULL)"""
