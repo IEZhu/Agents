@@ -43,7 +43,7 @@ POLL_SECONDS, PROGRESS_SECONDS, SCAN_SECONDS = 0.2, 60, 5
 # GitHub ends a cancelled job's processes 10 seconds after its first signal, so the shards stop
 # together and leave time for the logs. Windows only has to wait for its kernel.
 STOP_SECONDS = 30 if os.name == "nt" else 3
-LAST_LINES = 15
+LAST_LINES, LAST_BYTES = 15, 64 * 1024
 STOP_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)]
 
 
@@ -130,8 +130,8 @@ class Shard:
                 try:
                     emptied = self.job.terminate(STOP_SECONDS)
                 finally:
-                    self.job.close()  # which ends what is left
-                self.process.wait(timeout=max(1, deadline - time.monotonic()))
+                    self.job.close()  # which ends what is left, and the log is free once pytest is gone
+                    self.process.wait(timeout=max(1, deadline - time.monotonic()))
                 if not emptied:
                     raise OSError("processes it started still run")
             else:
@@ -206,6 +206,17 @@ def progress(shards: list[Shard], running: list[Shard], elapsed: float) -> str:
     return f"[{clock(elapsed)}] " + " | ".join(parts)
 
 
+def last_lines(log: Path) -> str:
+    """The end of a log, read from its end: a shard that hung may have written gigabytes."""
+    try:
+        with open(log, "rb") as file:
+            file.seek(max(0, file.seek(0, os.SEEK_END) - LAST_BYTES))
+            lines = file.read().decode("utf-8", "replace").rstrip().splitlines()[-LAST_LINES:]
+    except OSError as error:
+        return f"  its last lines could not be read: {error}"
+    return "\n".join(["  its last lines:", *(f"    {line}" for line in lines)])
+
+
 def show_log(shard: Shard) -> None:
     """The shard's whole log in a group, with the failures that pytest did not come to print. Workflow
     commands in it, such as a failed test's captured ``::warning::`` or ``::endgroup::``, stay text."""
@@ -238,9 +249,8 @@ def summarize(shards: list[Shard], elapsed: float) -> bool:
         if not fine and not (shard.finished() and seen["failed"]):  # no failed test says why
             if seen["test"]:
                 print(f"  the last test it began, {clock(shard.end - seen['since'])} before it ended: {seen['test']}")
-            if shard.log.exists():
-                last = shard.log.read_bytes().decode("utf-8", "replace").rstrip().splitlines()[-LAST_LINES:]
-                print("\n".join(["  its last lines:", *(f"    {line}" for line in last)]))
+            if shard.process:
+                print(last_lines(shard.log))
     if failed:
         print("\n".join([f"\n{len(failed)} failed:", *failed]))
     return passed

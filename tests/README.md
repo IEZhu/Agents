@@ -146,6 +146,7 @@ one with this layout.
 | macOS | 3 CPUs, 7 GB | 119 min | 5 | 59 min | 60 min | 90 min |
 | Windows | 4 CPUs, 16 GB | about 220 min | 4 | 70 min, and 8 min for the listed files | 86 min | 110 min, and 30 min |
 
+The Linux job has taken 25 minutes since it also runs library sync with PyYAML alone.
 The sums of the 14 runs before the first one differ by up to 28%, so keep at least that
 much room above a new measurement. More processes than CPUs help little: a test
 that starts git or another interpreter already uses a second CPU. One test,

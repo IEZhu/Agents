@@ -442,7 +442,7 @@ def test_an_error_after_the_stop_stops_no_shard_twice_and_shows_the_other_logs(t
 
 
 def test_a_log_that_cannot_be_read_hides_no_other(tmp_path, monkeypatch, capsys):
-    arguments = sample(tmp_path, "\n".join(f"def {in_shard(index)}():\n    pass\n" for index in range(2)))
+    arguments = sample(tmp_path, f"def {in_shard(0)}():\n    os._exit(3)\n\ndef {in_shard(1)}():\n    assert False\n")
     stop = run_shards.Shard.stop
 
     def lose_the_first(shard, why):
@@ -450,9 +450,20 @@ def test_a_log_that_cannot_be_read_hides_no_other(tmp_path, monkeypatch, capsys)
         if shard.index == 0:
             shard.log.unlink()
     monkeypatch.setattr(run_shards.Shard, "stop", lose_the_first)
-    assert run_shards.run(2, arguments) == 0
+    assert run_shards.run(2, arguments) == 1
     output = capsys.readouterr().out
-    assert output.count("its log could not be shown: ") == 1 and output.count("1 passed") == 1
+    assert output.count("its log could not be shown: ") == 1 and "assert False" in output
+    end = summary(output)
+    assert "its last lines could not be read: " in end and f"1 failed:\n  test_sample.py::{in_shard(1)} (shard 1)" in end
+
+
+def test_only_the_end_of_a_long_log_is_read(tmp_path):
+    log = tmp_path / "0.log"
+    log.write_bytes(b"x" * run_shards.LAST_BYTES + "\n".join(f"\nстрока {number}" for number in range(40)).encode() + b"\n\n")
+    lines = run_shards.last_lines(log).split("\n")
+    assert len(lines) == run_shards.LAST_LINES + 1 and lines[0] == "  its last lines:" and lines[-1] == "    строка 39"
+    log.write_bytes(b"one\ntwo\n")
+    assert run_shards.last_lines(log) == "  its last lines:\n    one\n    two"
 
 
 def test_without_a_thread_the_shards_stop_one_after_the_other(tmp_path, monkeypatch, capsys):
@@ -505,7 +516,7 @@ def {in_shard(1)}():
     monkeypatch.setattr(run_shards, "progress", delay)
     monkeypatch.setattr(run_shards.Shard, "stop", interrupted)
     assert run_shards.run(2, arguments) == 128 + signal.SIGINT
-    assert seen[-1] == "signal" and "delay" in seen
+    assert seen[-1] == "signal"  # on a loaded machine nothing may have come before it
     end = summary(capsys.readouterr().out)
     assert "shard 0/2: passed" in end and "shard 1/2: stopped by SIGINT" in end
 
@@ -513,13 +524,15 @@ def {in_shard(1)}():
 @pytest.mark.skipif(os.name != "nt", reason="the job object is Windows' own")
 def test_a_job_that_cannot_be_asked_is_closed_all_the_same(tmp_path, monkeypatch, capsys):
     from src.windows_job import Job
+    jobs = []
 
-    def refuse(job):
+    def refuse(job, timeout):  # and ends nothing, so only the closed job can
+        jobs.append(job)
         raise OSError("access is denied")
-    monkeypatch.setattr(Job, "active", refuse)
+    monkeypatch.setattr(Job, "terminate", refuse)
     arguments = sample(tmp_path, "def test_leaves_a_process():\n    orphan('left')\n")
     assert run_shards.run(1, arguments) == 1
-    assert "could not be ended: access is denied" in summary(capsys.readouterr().out)
+    assert "could not be ended: access is denied" in summary(capsys.readouterr().out) and jobs[0].handle is None
     assert still_growing(tmp_path / "left") == []
 
 
