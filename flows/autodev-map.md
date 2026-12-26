@@ -67,7 +67,7 @@ When something is missing, run in thread mode and write
 | `code_import.py` | as the prompt says | Imports a coder's bundle into the coordinator's clone, runs the change check on it, and checks out the tree a reader reads |
 | `marker.py` | `end <nonce>` | Ends the worker state in the marker file, which tells the guard hook who is calling; refuses when the file holds anything else |
 | `tripwire.py` | `snapshot`, `compare <sha256>` | Records, then compares, what no worker may change: heads, comments, labels and pull request texts on GitHub, the kit's repository, the installation, the settings of Claude Code, git and `gh`, the run directory and the local map. `snapshot` prints its file's sha256; `compare` refuses without that value, or when the file no longer matches it |
-| `node_facts.py` | `<task> <node>` | Checks a stored result against its contract, its recorded sha256 and the hand-back line, and prints one JSON line: the head, each finding's key, level and `security` mark, and the sha256 of every file the result lists |
+| `node_facts.py` | `<task> <node>`, for `select` with `--candidates <numbers>`, for a coder with `--issue N --branch <branch>` | Checks a stored result against its contract, its recorded sha256 and the hand-back line, and a stage's JSON with `validate_output`. Prints one JSON line: the head, each finding's key, level and `security` mark, the sha256 of every file the result lists, and of a worker's JSON only the fields the tables read (`decision`, `issue`, `blocked`, `needs_fix`) |
 | `map_ledger.py` | `update <task>`, `gate <task>`, `open <task>` | Keeps the findings ledger, answers whether the findings gate is open, and lists the findings that keep it closed |
 | `post_check.py` | `<file> --kind` with `comment`, `pr`, `reply` or `risk` | Checks a text before it is posted: markers, mentions, closing keywords, secrets (every token of the session counts as a known one) and security details. Prints pass or fail with the reasons, never the text |
 | `thread_check_rest.py` | as the prompt says | The thread check of [pr-review](pr-review.md#autodev-mode), item 10, over REST |
@@ -242,7 +242,10 @@ says.
    and `wait`.
 3. **Worker.** Create the map, save `pool.json` and `bodies/<n>.md`, and launch
    `select`. Its `select.json` counts once `validate_output`
-   (`src/schedules/stages.py`) accepts it.
+   (`src/schedules/stages.py`) accepts it with the pool's issue numbers as
+   `candidates`, as step 1 found them and not as `pool.json` holds them, which the
+   worker could have changed. An issue or a score outside the pool is a failed
+   attempt (T11).
 4. **`task`:** acquire the task's lease with the issue's number, persist, post the
    selection comment, add `autodev:in-progress`, put the issue's number into the
    goal's title, and cut the branch in the coordinator's clone from the head the
@@ -281,9 +284,9 @@ first, follow-ups, the last at k = `max`, and `verify`, `bots-K-review`,
 `ci-K-review` and `recheck-K` as verifications. The first review an adopted map
 holds covers `<pinned>..H`.
 
-After a worker, read this table from the top; the first row that matches decides.
-A stage's JSON counts once `validate_output` accepts it. **BLOCKED** means
-[Stop a task](#stop-a-task).
+After a worker, read this table from the top; the first row that matches decides. A
+stage's JSON counts once `validate_output` accepts it with the run's `issue` and
+`branch`. **BLOCKED** means [Stop a task](#stop-a-task).
 
 | Row | After | When | Next |
 |---|---|---|---|

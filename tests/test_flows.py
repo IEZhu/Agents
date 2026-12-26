@@ -781,9 +781,12 @@ AUTODEV_KIT = [
      "the kit's repository, the installation, the settings of Claude Code, git and `gh`, the run directory and the "
      "local map. `snapshot` prints its file's sha256; `compare` refuses without that value, or when the file no "
      "longer matches it"],
-    ["`node_facts.py`", "`<task> <node>`",
-     "Checks a stored result against its contract, its recorded sha256 and the hand-back line, and prints one JSON "
-     "line: the head, each finding's key, level and `security` mark, and the sha256 of every file the result lists"],
+    ["`node_facts.py`",
+     "`<task> <node>`, for `select` with `--candidates <numbers>`, for a coder with `--issue N --branch <branch>`",
+     "Checks a stored result against its contract, its recorded sha256 and the hand-back line, and a stage's JSON "
+     "with `validate_output`. Prints one JSON line: the head, each finding's key, level and `security` mark, the "
+     "sha256 of every file the result lists, and of a worker's JSON only the fields the tables read (`decision`, "
+     "`issue`, `blocked`, `needs_fix`)"],
     ["`map_ledger.py`", "`update <task>`, `gate <task>`, `open <task>`",
      "Keeps the findings ledger, answers whether the findings gate is open, and lists the findings that keep it "
      "closed"],
@@ -838,6 +841,9 @@ AUTODEV_MAP_RULES = {
         "Drop an issue with an open pull request, and one that a merged `autodev` pull request already delivered.",
         "Once it is yours, read GitHub again and apply the gate's conditions for `select` once more; when they no "
         "longer hold, release it and `wait`.",
+        "accepts it with the pool's issue numbers as `candidates`, as step 1 found them and not as `pool.json` holds "
+        "them, which the worker could have changed.",
+        "An issue or a score outside the pool is a failed attempt (T11).",
     ],
     "Rounds before the pull request": [
         "Keys, levels and `security` marks come from the tools, never from a worker.",
@@ -846,6 +852,7 @@ AUTODEV_MAP_RULES = {
         "The **findings gate** is open for H when the last review or verification is validated, covered H and did "
         "not end the stage, and no finding blocks.",
         "read this table from the top; the first row that matches decides.",
+        "A stage's JSON counts once `validate_output` accepts it with the run's `issue` and `branch`.",
     ],
     "Push gate": [
         "Push the checked SHA from the coordinator's clone to the repository's URL as `<sha>:refs/heads/<branch>`, "
