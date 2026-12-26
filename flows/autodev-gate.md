@@ -115,8 +115,8 @@ differ:
 - **Trust.** There are no run records. A state comment counts when its `user.login`
   and `user.id` are those of the account the session writes as (`gh api user`) and
   its body starts with the two marker lines. The newest one decides; every other
-  marked comment is ignored and noted. Its reason, when it has one, stands on a line
-  of its own after them, `reason: <neutral text>`.
+  marked comment is ignored and noted. A run writes and reads its reason, when it
+  has one, on a line of its own after them, `reason: <neutral text>`.
 - **Due.** Rule 4 says which pull request resumes, except that:
   - one without a counted state comment is due once its last push is more than two
     hours old;
@@ -134,17 +134,29 @@ differ:
   stopping.
 - **Leases.** The cloud installation's `lease.py` keeps one run at a time on a task
   and on the selection ([the lease](autodev-map.md#lease-persist-and-restore)). It
-  needs nothing of Agents-Core, so a run in thread mode takes the leases as well:
-  the task's before it resumes, and `select` before it selects. While another run
-  holds `select`, the decision is `wait`; after acquiring it, apply the conditions
-  for `select` again.
+  needs nothing of Agents-Core, so a run in thread mode takes the leases as well,
+  the task's before it resumes and `select` before it selects, and releases them in
+  its journal. While another run holds `select`, the decision is `wait`; after
+  acquiring it, apply the conditions for `select` again. Where the installation has
+  no `lease.py`, a run works as before, without leases, says so in its journal, and
+  must never run beside a map run.
+- **Maps.** To close the map of a task it did not work on, a map run loads it under
+  the task's lease with `persist.py <task> --restore`
+  ([the tools](autodev-map.md#the-kits-tools)) and applies no other step of the
+  restore. A run in thread mode closes a map by its files alone, with
+  `persist.py <task> --close <outcome>`, and does so before it resumes a pull
+  request whose map is open, with the outcome `abandoned: thread mode`; the close
+  releases the lease, so it acquires it again. Its state comments carry no map line,
+  so the next map run takes the pull request over under a new map. A map that it
+  cannot close stays, with a note in the journal.
 - **Stale claims** (rule 3). A claim older than 6 hours is stale only when the lease
   of its task is absent or has expired, so a live run never loses its claim to a
   cleanup. Find the task in the map line of the issue's selection comment, or by the
   issue number in the lease files. Acquire that lease, remove the label with
   `STALE_CLAIM_COMMENT` (`src/schedules/gate.py`), and then close the task's map
   with the outcome `abandoned: stale claim`, which releases the lease; without a
-  map, release it.
+  map, release it. A claim that names no task has no lease: remove it as rule 3
+  says.
 - **Merged and closed pull requests** (rule 2) also end their map, if they have one:
   acquire its lease, remove the claim, and then close it as
   [Close the map](autodev-map.md#close-the-map) says.

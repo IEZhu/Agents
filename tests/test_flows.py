@@ -728,7 +728,7 @@ AUTODEV_OUTCOMES = [
      "`blocked: stage`, `blocked: change check`, `blocked: base conflict`, `blocked: thread check`, `blocked: handed "
      "to the owner`, `blocked: tripwire`"],
     ["found nothing to select", "closed", "`none selected`"],
-    ["was abandoned", "closed", "`abandoned: usage gate`, `abandoned: stale claim`"],
+    ["was abandoned", "closed", "`abandoned: usage gate`, `abandoned: stale claim`, `abandoned: thread mode`"],
 ]
 #: What every push needs, in the flow's order.
 AUTODEV_PUSH_GATE = [
@@ -984,13 +984,24 @@ AUTODEV_CLOUD_RULES = {
         "A state comment counts when its `user.login` and `user.id` are those of the account the session writes as "
         "(`gh api user`) and its body starts with the two marker lines.",
         "one without a counted state comment is due once its last push is more than two hours old;",
-        "Its reason, when it has one, stands on a line of its own after them, `reason: <neutral text>`.",
+        "A run writes and reads its reason, when it has one, on a line of its own after them, `reason: <neutral "
+        "text>`.",
         "a conflict with its base makes it due only until a counted state comment gives that conflict as its reason;",
         "the exhausted bot-round limit does not hold back one whose state is still `waiting_bots`: it is resumed to "
         "be finished, without another fix;",
         "one whose lease another run holds is not due, and neither is one labelled `autodev:blocked`, until the "
         "owner removes the label.",
         "decide once more, between `select` and stopping.",
+        "so a run in thread mode takes the leases as well, the task's before it resumes and `select` before it "
+        "selects, and releases them in its journal.",
+        "Where the installation has no `lease.py`, a run works as before, without leases, says so in its journal, "
+        "and must never run beside a map run.",
+        "a map run loads it under the task's lease with `persist.py <task> --restore` ([the "
+        "tools](autodev-map.md#the-kits-tools)) and applies no other step of the restore.",
+        "A run in thread mode closes a map by its files alone, with `persist.py <task> --close <outcome>`, and does "
+        "so before it resumes a pull request whose map is open, with the outcome `abandoned: thread mode`; the close "
+        "releases the lease, so it acquires it again. Its state comments carry no map line, so the next map run "
+        "takes the pull request over under a new map. A map that it cannot close stays, with a note in the journal.",
         "A claim older than 6 hours is stale only when the lease of its task is absent or has expired, so a live run "
         "never loses its claim to a cleanup.",
         "Acquire that lease, remove the label with `STALE_CLAIM_COMMENT` (`src/schedules/gate.py`), and then close "
@@ -998,6 +1009,7 @@ AUTODEV_CLOUD_RULES = {
         "it.",
         "acquire its lease, remove the claim, and then close it as [Close the map](autodev-map.md#close-the-map) "
         "says.",
+        "A claim that names no task has no lease: remove it as rule 3 says.",
     ],
     "autodev-select": [
         "you have no Bash and make no GitHub call.",
@@ -1204,7 +1216,8 @@ def test_autodev_map_tables_hold_every_row_once_and_name_known_nodes():
     assert "`max` is `max_reviews`" in section
     # Every outcome a row or a stop names is one the closing table knows.
     outcomes = " ".join(row[2] for row in AUTODEV_OUTCOMES)
-    for outcome in re.findall(r"outcome `([^`]+)`", _flat(section)):
+    cloud = FlowCatalog().load("autodev-gate").content.split("### In a cloud run", 1)[1]
+    for outcome in re.findall(r"outcome `([^`]+)`", _flat(section + cloud)):
         assert f"`{outcome}`" in outcomes, outcome
 
 

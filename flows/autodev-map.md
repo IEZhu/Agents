@@ -486,18 +486,17 @@ that the allowance was not serialised.
 
 ## Lease, persist and restore
 
-**The lease.** `acquire` it before anything else for a task: at the claim, at
-every resume, and at the cleanup of a stale claim. The task of a pull request is
-the one that the map line of its newest counted state comment names; without
-such a line, the one whose lease file names the pull request, and otherwise
-`autodev-pr<N>`. When another run holds the lease, or no write gets through,
-skip the task. `renew` it in every persist and before every launch, `check` it
-before every write to GitHub, and `release` it in the journal, when the usage
-gate closes and when the task ends. Without the task's lease there is no write
-for the task; when the history branch cannot be reached at all, the run ends
-`autodev: lease unavailable` after the journal attempt. Every job that writes to
-autodev pull requests takes the lease; one that does not must not run beside a
-cloud run.
+**The lease.** `acquire` it before anything else for a task: at the claim, at every
+resume, and at the cleanup of a stale claim. The task of a pull request is the one
+that the map line of its newest counted state comment names; without such a line,
+the one whose lease file names the pull request, and otherwise `autodev-pr<N>`. When
+another run holds the lease, or no write gets through, skip the task. `renew` it in
+every persist and before every launch, `check` it before every write to GitHub, and
+`release` it in the journal, when the usage gate closes and when the task ends.
+Without the task's lease there is no write for the task; when the history branch
+cannot be reached at all, the run ends `autodev: lease unavailable` after the
+journal attempt. Every job that writes to autodev pull requests takes the lease; one
+that does not must not run beside a map run.
 
 **Persist** at the claim, after every settled node, after every push, when the usage
 gate closes, and in the journal, always with `persist.py <task>` and never with git
@@ -597,7 +596,7 @@ prompt says, and hand `close-record.json` to the closing log.
 | `complete`, `complete_with_followups` | stays open until the gate's cleanup finds the pull request merged or closed. That run marks `xfamily` `done`, with the link to the owner's review or merge as its `ref`, and closes the map | `merged as is`, `merged after <n> owner commits`, `closed` |
 | ended for the owner | closed; `threads` and `xfamily` stay open in it as what is left to do | `blocked: stage`, `blocked: change check`, `blocked: base conflict`, `blocked: thread check`, `blocked: handed to the owner`, `blocked: tripwire` |
 | found nothing to select | closed | `none selected` |
-| was abandoned | closed | `abandoned: usage gate`, `abandoned: stale claim` |
+| was abandoned | closed | `abandoned: usage gate`, `abandoned: stale claim`, `abandoned: thread mode` |
 
 To close a map, use one `workmap_update` call: set every stage whose work did not
 finish to `blocked` with the outcome as its reason, put the outcome into the goal's
