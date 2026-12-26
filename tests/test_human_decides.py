@@ -327,6 +327,14 @@ async def test_nothing_is_issued_without_its_file(bundle_tree, monkeypatch, dama
         flow_persona.check_known({"agent": "engineer", "rules": ["truth"]})
 
 
+def test_the_lenient_load_reports_it_when_the_whole_directory_is_gone(tmp_path, monkeypatch, caplog):
+    """The evaluation harnesses go on with the rules that load, so the log has to name the one that does not."""
+    monkeypatch.setattr(rules, "RULES_DIR", str(tmp_path / "gone"))
+    with caplog.at_level("ERROR"):
+        assert rules.load_all_rules() == []
+    assert any(RULE in record.getMessage() for record in caplog.records)
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_no_worker_package_is_prepared_without_its_file(worker_tree, monkeypatch, enabled):  # noqa: F811
     (worker_tree / f"rules/rule-{RULE}.mdc").unlink()

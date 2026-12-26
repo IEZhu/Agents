@@ -223,8 +223,8 @@ def load_all_rules(*, strict: bool = False) -> List[Rule]:
     if not os.path.isdir(RULES_DIR):
         if strict:
             raise FileNotFoundError(f"Rules directory not found: {RULES_DIR}")
-        logger.info("Rules directory not found at %s — no rules loaded", RULES_DIR)
-        return rules
+        # The glob below finds nothing then, and the check after it reports the mandatory rules.
+        logger.info("Rules directory not found at %s", RULES_DIR)
 
     for path in sorted(glob.glob(os.path.join(RULES_DIR, "rule-*.mdc"))):
         if strict:
