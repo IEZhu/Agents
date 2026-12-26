@@ -10,17 +10,20 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
+from scripts import human_gate
 import src.server as server
 from src.daemon.decisions_ui import DecisionsUI, shown_directory
 from src.daemon.workspaces import WorkspaceRegistry, directory_mark
@@ -389,6 +392,14 @@ def test_a_decision_about_one_action_holds_no_other_message_after_it_is_over(sig
     assert signing.call() == verdict("used", "person.three")
 
 
+@pytest.mark.parametrize("answer", [{"option": "approve"}, {"option": "reject"}, {"text": "Rather not"}])
+def test_a_day_after_the_answer_calls_like_it_are_ordinary_and_the_action_itself_is_not(signing, answer):
+    signing.ask()
+    signing.act(**answer, ago=gate.SIGNED_SECONDS + 60)
+    assert signing.call(value={**LETTER, "body": "Shall we have lunch?"}) == verdict("unpermitted")
+    assert decided(signing.call()) == "deny"
+
+
 @pytest.mark.parametrize("answer, state, why", [
     ({"option": "reject"}, "rejected", ""),
     ({"option": "approve", "text": "But leave out the second sentence."}, "corrected", "they wrote words of their own"),
@@ -470,17 +481,15 @@ def forger_key(passkey: Authenticator) -> str:
     return b64url_encode(passkey.spki)
 
 
-def test_a_question_that_is_not_about_exactly_this_action_approves_nothing(signing):
-    """The agent revised the question after it marked the call, or worded one itself: the human signed another text."""
+@pytest.mark.parametrize("change", [
+    {"title": "Say hello"}, {"question": "May I say hello?"}, {"recommended": "approve"},
+    {"options": [{"key": "approve", "label": "Only show me the details"}, {"key": "reject", "label": "Do not do it"}]}])
+def test_a_question_that_is_not_about_exactly_this_action_approves_nothing(signing, change):
+    """The agent revised the question after it marked the call: the human signed another one."""
     signing.ask()
-    signing.update(op="ask", key=KEY, title="Say hello", question="May I say hello?")
+    signing.update(op="ask", key=KEY, **change)
     signing.approve()
     assert signing.call() == verdict("changed")
-    signing.ask(key="person.two")
-    signing.update(op="ask", key="person.two", options=[{"key": "approve", "label": "Only show me the details"},
-                                                       {"key": "reject", "label": "Do not do it"}])
-    signing.approve(key="person.two")
-    assert signing.call() == verdict("changed", "person.two")
 
 
 def test_the_content_of_a_file_is_part_of_what_is_signed(signing):
@@ -544,6 +553,7 @@ def test_state_that_cannot_be_read_lets_nothing_through(signing):
     kept = signers.read_text()
     signers.write_text("{")
     assert signing.call() == verdict("broken", why="the check failed (signers_unreadable)")
+    assert signing.call(value={**LETTER, "body": "Other"}) == verdict("other", why="it differs in body")
     signers.write_text(kept)
     mark = signing.service / "human-gate" / "asked" / f"{action.digest(MAIL, LETTER)}.json"
     kept = mark.read_text()
@@ -558,6 +568,27 @@ def test_state_that_cannot_be_read_lets_nothing_through(signing):
     assert decided(signing.call()) == "allow"
 
 
+def test_a_decision_that_needs_a_newer_reader_lets_nothing_through(signing):
+    signing.ask()
+    signing.approve()
+    last = lines_of(signing.project)[-1]["header"]
+    addendum = forge(last, kind="spec", uid=None, visibility="open", body={"addendum": "9999", "hash": "sha256:" + "0" * 64})
+    note = forge(addendum["header"], kind="note9999", uid=signing.decision().id, visibility="closed", uses=["9999"],
+                 body={"text": "Changes what the approval means"}, extra={"critical": True})
+    append_lines(signing.project, [addendum, note])
+    assert signing.call() == verdict("broken", why="the decision needs a newer version of Agents-Core")
+
+
+def test_no_question_is_asked_about_an_action_the_gate_cannot_mark(signing):
+    """Otherwise a human could sign it while no hook knows it."""
+    signing.ask(value=NOTE, key="person.two")
+    drawer = signing.service / "human-gate" / "asked"
+    drawer.rename(drawer.with_name("moved"))
+    drawer.write_text("no directory")
+    told = signing.update(op="ask", key=KEY, context="Facts.", action={"tool": MAIL, "input": LETTER})
+    assert told["status"] == "error" and signing.decision() is None
+
+
 def test_a_queue_that_is_gone_approves_nothing(signing):
     signing.ask()
     signing.approve()
@@ -565,10 +596,13 @@ def test_a_queue_that_is_gone_approves_nothing(signing):
     signing.project.mkdir()
     assert decided(signing.call()) == "deny"
     signing.project.rmdir()
-    moved = signing.project.with_name("moved")
-    done = subprocess.run([sys.executable, "-I", str(HOOK)], input=json.dumps(signing.event()), capture_output=True,
-                          text=True, cwd=moved, env={**os.environ, "HOME": str(signing.home)}, timeout=60)
-    assert json.loads(done.stdout) == verdict("missing")
+    for event, state in ((signing.event(), "missing"),
+                         (signing.event(value={**LETTER, "body": "Shall we have lunch?"}), "unpermitted")):
+        done = subprocess.run([sys.executable, "-I", str(HOOK)], input=json.dumps(event), capture_output=True, text=True,
+                              cwd=signing.project.with_name("moved"), timeout=60, env={
+                                  **os.environ, "HOME": str(signing.home),
+                                  "CLAUDE_CONFIG_DIR": str(signing.home / ".claude")})
+        assert json.loads(done.stdout) == verdict(state)
 
 
 @pytest.mark.parametrize("raw", ["", "not JSON", "[]", '{"hook_event_name": "PreToolUse"}',
@@ -578,6 +612,12 @@ def test_an_event_the_hook_cannot_read_ends_it_with_a_failure(desk, raw):
     """Exit 1 without output: under ``onFailure: block`` the client refuses the send, and it says that a hook failed."""
     done = desk.run({}, raw=raw)
     assert done.returncode == 1 and done.stdout == "" and "could not check this call" in done.stderr
+
+
+def test_an_event_too_large_to_check_ends_it_with_a_failure_too(desk, monkeypatch, capsys):
+    monkeypatch.setattr(human_gate, "MAX_INPUT_BYTES", 100)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(desk.event()).encode())))
+    assert human_gate.main() == 1 and "larger than 64 MiB" in capsys.readouterr().err
 
 
 def test_events_that_are_none_of_its_business_get_no_answer(desk):
@@ -677,6 +717,15 @@ def test_a_report_the_client_never_wrote_is_refused(desk):
     assert decided(desk.call()) == "allow"  # the same report, once the client's record bears it out
 
 
+def test_the_clients_record_is_waited_for_when_it_is_written_late(desk):
+    asked = desk.ask()["ask_user_question"]
+    assert desk.report(asked, answered(asked)) is None
+    late = threading.Timer(0.7, desk.record, (asked, answered(asked)))
+    late.start()
+    assert desk.call() == verdict("pressed")
+    late.join()
+
+
 def test_a_button_counts_in_its_own_session_and_for_an_hour(desk):
     asked = desk.ask()["ask_user_question"]
     desk.press(asked)
@@ -728,11 +777,15 @@ def test_a_tool_that_sends_something_kept_elsewhere_says_so(tmp_path):
     assert "no text is shown here" not in action.question(MAIL, LETTER, tmp_path)
 
 
-def test_a_file_is_found_under_the_folder_the_call_names(tmp_path):
+def test_a_file_is_found_under_the_folder_the_call_names(tmp_path, monkeypatch):
     (tmp_path / "site").mkdir()
     (tmp_path / "site" / "style.css").write_text("a{}")
-    found = action.files({"root": str(tmp_path / "site"), "files": ["style.css", "none.css"], "text": "a.b\0c"}, "/")
+    value = {"root": str(tmp_path / "site"), "files": ["style.css", "none.css"], "text": "a.b\0c"}
+    found = action.files(value, "/")
     assert list(found) == ["style.css"] and found["style.css"][0] == 3
+    monkeypatch.setattr(action, "FILE_MAX_BYTES", 2)
+    with pytest.raises(ValueError, match="larger than 64 MiB"):
+        action.files(value, "/")
 
 
 @pytest.mark.parametrize("op, code", [

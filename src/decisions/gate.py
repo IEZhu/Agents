@@ -627,12 +627,12 @@ def _on_record(transcript: object, press: dict, text: str) -> float | None:
 
 
 def _rows(transcript: str, call: str) -> list[dict]:
-    """The whole rows of a transcript that name the tool call and hold a message of blocks."""
+    """The rows of a transcript that name the tool call and hold a message of blocks; none while one is half written."""
     found = []
     try:
         with open(transcript, encoding="utf-8", errors="replace") as lines:
             for line in lines:
-                row = json.loads(line) if call in line and line.endswith("\n") else None
+                row = json.loads(line) if call in line else None
                 message = row.get("message") if isinstance(row, dict) else None
                 content = message.get("content") if isinstance(message, dict) else None
                 if isinstance(content, list) and all(isinstance(block, dict) for block in content):
