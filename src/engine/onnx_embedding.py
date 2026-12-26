@@ -49,6 +49,26 @@ _CATALOG = json.loads(files("src.engine").joinpath("embedding_catalog.json").rea
 EMBEDDING_CONTRACT = "onnx-dense-v1"
 
 
+def _onnxruntime():
+    """ONNX Runtime with its telemetry off, unless the user asked for it (#1123).
+
+    Its official builds send events to Microsoft and keep a persistent device identifier and an
+    event store in the user's profile. They start with the import, so the switch comes before it;
+    ``disable_telemetry_events()`` afterwards would leave both files. Windows builds before 1.31
+    log through the system instead and know only that call, which is why it follows all the same.
+
+    The library reads any value but 1, true, yes, on and y as "telemetry on", so only a value that
+    plainly says so keeps it: a mistyped one does not start a transfer of data.
+    """
+    keep = os.environ.get("ORT_DISABLE_TELEMETRY", "").strip().lower() in {"0", "false", "no", "off"}
+    if not keep:
+        os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+    import onnxruntime
+    if not keep:
+        onnxruntime.disable_telemetry_events()
+    return onnxruntime
+
+
 class InvalidModelCache(ValueError):
     """A positively identified artifact fault, distinct from execution failure."""
 
@@ -277,7 +297,7 @@ class TextEmbedding:
 
     def __init__(self, model_name="BAAI/bge-small-en-v1.5", cache_dir=None, threads=None, providers=None,
                  specific_model_path=None, local_files_only=False):
-        import onnxruntime as ort
+        ort = _onnxruntime()
         from onnxruntime.capi.onnxruntime_pybind11_state import InvalidProtobuf
 
         self.model_name = model_name
