@@ -695,10 +695,11 @@ AUTODEV_BOT_ROUNDS = [
      "reason `base conflict: after a rebase by the owner the run continues; after a merge the pull request stays "
      "with the owner`"],
     ["B1", "On `resume` without a conflict",
-     "Fetch the pull request's head into the coordinator's clone and run the change check (T20). Save as "
-     "`findings-K.json` the trusted findings (pr-review, item 3) that no marked answer names yet (that a state "
-     "comment lists one does not answer it, except a bot's reply to an answer), and the logs of failed jobs; set "
-     "`bots-K` to `planned` and launch it, from round `max_bot_rounds` on with the order of B7. With neither "
+     "Fetch the pull request's head into the coordinator's clone and run the change check (T20). A restored `bots-K` "
+     "or `ci-K` with a commit that GitHub does not hold is not launched again: go on at B3 with its head. Otherwise "
+     "save as `findings-K.json` the trusted findings (pr-review, item 3) that no marked answer names yet (that a "
+     "state comment lists one does not answer it, except a bot's reply to an answer), and the logs of failed jobs; "
+     "set `bots-K` to `planned` and launch it, from round `max_bot_rounds` on with the order of B7. With neither "
      "findings nor failed jobs, B6 or the wait above"],
     ["B2", "`bots-K` made no commit: every finding is declined or answered",
      "Post the replies, the new description when one was drafted, and the state comment; B6 once the bots are done"],
@@ -738,8 +739,9 @@ AUTODEV_PUSH_GATE = [
     "lists read at the tip of `origin/dev` and only the labels the owner applied;",
     "a scan of `git log -p <pinned>..H` finds no secret, and no closing keyword for another issue than the run's;",
     "no pre-mortem risk with `security: true` is open;",
-    "after a restore or a compaction, a `recheck-K` review covered in this context, as a verification, the commits "
-    "up to H that GitHub does not hold yet. A finding in its scope is BLOCKED;",
+    "after a restore or a compaction, a review in this context covered, as a verification, the commits up to H that "
+    "GitHub does not hold yet: `recheck-K`, or the node's own review when that one ran in this context. A finding in "
+    "its scope is BLOCKED;",
     "the usage gate's `continue` and `lease.py check` pass;",
     "the claims of [Writes to GitHub](#writes-to-github) are made, where it asks for them.",
 ]
@@ -894,7 +896,10 @@ AUTODEV_MAP_RULES = {
         "the lease is lost.",
         "Never write a map again that the branch holds under `closed/`.",
         "Any other head came from someone else and is never pushed over.",
-        "A head that GitHub does not hold gets a `recheck-K` review before the push gate can open.",
+        "Compare `attempts.jsonl` and the ledger with the sha256 values in the last persist's commit message. A "
+        "difference is handled as a [tripwire](#stop-a-task).",
+        "A head that GitHub does not hold gets a `recheck-K` review before the push gate can open, unless its own "
+        "review runs after the restore and so stands for it.",
     ],
     "Stop a task": [
         "Launch no further worker but `close` (after B0 not even that).",

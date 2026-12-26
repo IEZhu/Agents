@@ -326,9 +326,10 @@ Every push needs all of these, read right before it:
 - a scan of `git log -p <pinned>..H` finds no secret, and no closing keyword for
   another issue than the run's;
 - no pre-mortem risk with `security: true` is open;
-- after a restore or a compaction, a `recheck-K` review covered in this context,
-  as a verification, the commits up to H that GitHub does not hold yet. A finding
-  in its scope is BLOCKED;
+- after a restore or a compaction, a review in this context covered, as a
+  verification, the commits up to H that GitHub does not hold yet: `recheck-K`, or
+  the node's own review when that one ran in this context. A finding in its scope is
+  BLOCKED;
 - the usage gate's `continue` and `lease.py check` pass;
 - the claims of [Writes to GitHub](#writes-to-github) are made, where it asks for
   them.
@@ -367,7 +368,7 @@ After a worker, rows T11 and T20 come first here too, then this table:
 | Row | When | Next |
 |---|---|---|
 | B0 | On `resume`, REST reports a conflict with the base: `mergeable` is false or `mergeable_state` is `dirty` (read again while `mergeable` is null) | BLOCKED without any worker, `close` included; outcome `blocked: base conflict`. The state comment gives the reason `base conflict: after a rebase by the owner the run continues; after a merge the pull request stays with the owner` |
-| B1 | On `resume` without a conflict | Fetch the pull request's head into the coordinator's clone and run the change check (T20). Save as `findings-K.json` the trusted findings (pr-review, item 3) that no marked answer names yet (that a state comment lists one does not answer it, except a bot's reply to an answer), and the logs of failed jobs; set `bots-K` to `planned` and launch it, from round `max_bot_rounds` on with the order of B7. With neither findings nor failed jobs, B6 or the wait above |
+| B1 | On `resume` without a conflict | Fetch the pull request's head into the coordinator's clone and run the change check (T20). A restored `bots-K` or `ci-K` with a commit that GitHub does not hold is not launched again: go on at B3 with its head. Otherwise save as `findings-K.json` the trusted findings (pr-review, item 3) that no marked answer names yet (that a state comment lists one does not answer it, except a bot's reply to an answer), and the logs of failed jobs; set `bots-K` to `planned` and launch it, from round `max_bot_rounds` on with the order of B7. With neither findings nor failed jobs, B6 or the wait above |
 | B2 | `bots-K` made no commit: every finding is declined or answered | Post the replies, the new description when one was drafted, and the state comment; B6 once the bots are done |
 | B3 | `bots-K` or `ci-K` committed | Import and check (T20), then its review, as a verification |
 | B4 | That review reports nothing in its scope | Push gate and push. Post the replies, and the new description when one was drafted. Read the bots' replies to them, then post the state comment, which lists among its findings each such reply that raises nothing new. Add `bots-(K+1)` as `blocked` |
@@ -480,8 +481,9 @@ steps look for damage, and step 7 keeps a forged fact from reaching a push.
    first state comment that names the new map. A pull request without any map is
    taken over the same way.
 2. Copy the map's files into the workspace's `data/workmap/` and the stage files
-   into `{task}`. Compare `attempts.jsonl` and the ledger with the sha256 values
-   in the last persist's commit message.
+   into `{task}`. Compare `attempts.jsonl` and the ledger with the sha256 values in
+   the last persist's commit message. A difference is handled as a
+   [tripwire](#stop-a-task).
 3. The head of every settled coder's node must be on the pull request's branch or
    in its bundle, and every stage file must match its sha256. A node that fails
    goes back to `planned`, with `restore: <what is missing>` in its summary, and
@@ -500,8 +502,8 @@ steps look for damage, and step 7 keeps a forged fact from reaching a push.
    means the history branch lost something: record it and go on, since GitHub
    decides. One written under a lower lease generation than the branch shows came
    from a run that had lost the lease: post a corrected one.
-7. A head that GitHub does not hold gets a `recheck-K` review before the push
-   gate can open.
+7. A head that GitHub does not hold gets a `recheck-K` review before the push gate
+   can open, unless its own review runs after the restore and so stands for it.
 
 ## Stop a task
 
