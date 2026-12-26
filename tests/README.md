@@ -135,6 +135,39 @@ one. To reproduce one job, use its platform's count:
 `AGENTS_TEST_SHARD_COUNT=6 AGENTS_TEST_SHARD_INDEX=2 LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/ -p tests.ci_shard -q`
 for a Linux or Windows job, `AGENTS_TEST_SHARD_COUNT=2` with index 0 or 1 for a macOS one.
 
+### Checks before a push
+
+Two finding forms that review bots raised are decided locally, so that a push does not spend
+a review round on either. Each is the one form of a repeated class that the tree alone decides:
+
+```bash
+LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/test_prepush_checks.py -q
+```
+
+It takes a couple of seconds and needs neither the embedding model nor `markdown-it-py`.
+
+- **Workflow wiring**, raised on three pull requests. Every `tests/test_*.py` file is named by
+  a pytest step of some workflow; a workflow whose `paths:` filter starts it for a test file
+  also names that file in a step; and a path-filtered workflow is started by each test file its
+  steps name. This is the grep that [AGENTS.md](../AGENTS.md#make-changes) asks for after
+  adding a test. Six filter patterns start a workflow for a family of test files of which its
+  steps name only some (26 files when the check was written); they are recorded in
+  `KNOWN_PARTLY_RUN`, by pattern and not by file, so a new file in such a family changes
+  nothing. A new file that any other pattern matches fails until a step names it or, for a
+  session that may not edit workflows, until the pattern is recorded there, and a recorded
+  pattern fails once it no longer describes its workflow. The filter rules read only a workflow
+  that invokes pytest. The check reads which files a step's script hands to pytest; it does not
+  execute the step, which only the [content guard](#the-content-guards-executing-leg) does.
+- **Link labels**, raised once. An inline Markdown link whose visible text is a repository path
+  names the file the link leads to: the path from the repository root, a trailing part of it or
+  the path from the document's directory. A move that updates only the destination fails here.
+  A label that is a path on purpose and leads elsewhere, such as a file name that links to the
+  guide about it, fails too: add words to that label.
+
+The [baseline](../docs/records/bot-finding-classes-2026-12-23.md) says which findings these two
+checks would have caught and which repeated classes no local check decides. The full suite
+collects the file on every pull request into `dev` or `main`.
+
 ### Checks outside pytest
 
 Check local Markdown navigation and the public MCP tool inventory without
@@ -295,6 +328,7 @@ PYTHONDONTWRITEBYTECODE=1 LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pyt
 | Persistent artifacts, manifests and artifact-backed workers | `test_artifact_store.py`, `test_artifact_service.py`, `test_artifact_mcp.py`, `test_subagent_artifacts.py`; include `test_local_inference_*.py` for exact hydration and manifest rechecks, and installer/migration plus persona checks for shared instruction changes; [workflow](../docs/shared-artifacts.md) |
 | Cooperation mailbox, private notifications and request tracking | `test_cooperation_*.py`, including real initialized MCP clients, schema-1/2/3 migration, durable receipt replay, private cursors, revision races, deadline-only wakeups, lost-wakeup boundaries and cancelled/shutdown waits; include `test_tool_annotations.py`, `test_subagent_combined_budget.py` and installer/migration checks when shared guidance changes. The Shared runtime workflow runs mailbox, request, notification, schema, MCP, instruction and combined-budget checks on Linux, macOS and Windows. Tests use isolated stores and ASGI clients, never a live daemon or model; [runtime contract](../docs/agent-cooperation/runtime.md#request-tracking-and-event-waits) |
 | Skills, implants and rules, and their on/off switches | `test_skill_freshness.py`, `test_skill_invariants.py`, `test_implant_gating.py`, `test_rules.py`, `test_web_search_skill.py`, `test_component_toggles.py` |
+| A new test file, a workflow's test list or `paths:` filter, a moved or renamed document | `test_prepush_checks.py` (the [checks before a push](#checks-before-a-push): which test files the workflows start for and run, and link labels that spell a path other than their destination) |
 | The content library's own checks, and the workflow that keeps them wired | `test_skill_invariants.py` (the mechanical invariants of a volatile skill), `test_skill_freshness.py` (the calendar freshness of its figures), `test_source_check_classification.py` (the one decision in `scripts/check_skill_sources.py` that needs no network), `test_data_skills.py` (the data skills stay wired to their agents, every listed skill exists, core skills stay within three, and each row of the lab-unit table agrees with its factor), `test_content_checks_workflow.py` (each of those four is named in a workflow's pytest command, and the freshness check sits on a schedule no condition can skip). The [Content checks workflow](../.github/workflows/content-checks.yml) runs the first four on a path filter, weekly on a cron and on manual dispatch, installing `pytest`, `python-dotenv` and `pyyaml` rather than the whole requirements file; the wiring guard runs in Documentation, which triggers on every path. The freshness check fails on the earlier of a skill's rolling window and its pinned `review_on` date, so its failure is caused by the calendar and not by a change, and a green local run says nothing about next week. `scripts/check_skill_sources.py` itself stays out of CI because it needs the network |
 | URL-subscribed user rules | `test_rule_sources.py` (HTTPS, DNS/address policy, auth and bounded fetches without external network), `test_user_rules.py` (cached lifecycle, revision conflicts and damaged snapshots), `test_user_rule_tools.py` (MCP lifecycle), `test_user_rule_integration.py` (persona/worker delivery, exact selections and UI conflicts); [operator guide](../docs/user-rules.md) |
 | Embedding model, its prompts, batching and the one-time model switch | `test_onnx_embedding.py`, `test_embedder.py`, `test_embedding_prompts.py`, `test_model_migration.py` (no model is loaded); the service's switch is in `test_daemon_update.py` |
