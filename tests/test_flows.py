@@ -652,13 +652,15 @@ AUTODEV_ROUNDS = [
      "round for `impl`, per launch by T12 or T15 for `risks`, per node for the others), then BLOCKED"],
     ["T1", "`impl`, `risks`", "Its JSON says `blocked: true`", "BLOCKED, outcome `blocked: stage`"],
     ["T20", "any coder, and a resume (B1)",
-     "The bundle does not import, or its tip is not the head the result names; or the change check refuses a commit "
-     "of `<pinned>..H`: a merge or root commit, or a path",
-     "The bundle: a failed attempt, as T11. The change check: BLOCKED with its reason, outcome `blocked: change "
-     "check`, before any review of H"],
-    ["T2", "`impl`, `risks`",
+     "The bundle does not import, its tip is not the head the result names, or that head does not descend from the "
+     "one the attempt started from; or `code_import.py check` refuses a commit of `<pinned>..H`: a merge or root "
+     "commit, a path, a secret, or a closing keyword for another issue",
+     "The bundle: a failed attempt, as T11. The check: BLOCKED with its reason, outcome `blocked: change check`, "
+     "before any review of H"],
+    ["T2", "`impl`, `risks`, `bots-K`",
      "The decisions file fails its check, a given item has no decision, or a finding is `fixed` while H is still the "
-     "head of the review that reported it",
+     "head of the review that reported it; or `bots-K.json` answers a finding that `findings-K.json` does not hold, "
+     "or leaves one neither answered nor under `needs_fix`",
      "The same round again, with the reasons in `context`; the second time in one round, BLOCKED"],
     ["T3", "`impl`", "k = 0", "`review-1` on H"],
     ["T4", "`impl`", "k < `max`, the findings gate is open, and H = H_k: only declined `medium` findings, no commit",
@@ -908,6 +910,7 @@ AUTODEV_MAP_RULES = {
     "Push gate": [
         "`code_import.py check` runs the change check and the scan, so that no diff and no commit message is "
         "printed.",
+        "When a condition fails and no rule here says what follows, the task is BLOCKED.",
         "Push the checked SHA from the coordinator's clone to the repository's URL as `<sha>:refs/heads/<branch>`, "
         "never by remote name and never with force.",
         "Record the push and persist once `git ls-remote` shows it.",
@@ -938,11 +941,16 @@ AUTODEV_MAP_RULES = {
         "its `head` is the head GitHub holds.",
         "a state comment that gives one gets a second line for it, and the gate reads it there: ```text map: "
         "<task_id> rev <revision> lease g<generation> reason: <neutral text> ```",
+        "The texts of a round are checked before its push.",
+        "A reply answers a finding that `findings-K.json` holds, in its thread, or on the pull request itself when "
+        "it stands in a review's body. Its text is a file of the node's directory whose sha256 `node_facts.py` "
+        "recorded.",
         "never from `claim_lookup`, whose store a worker could have changed.",
         "`acquire`, all or none:",
         "When `acquire` is refused, another session holds the allowance: do not push, open or request in this round",
         "An installation without the cooperation service, as every standalone stdio one, answers "
-        "`store_unavailable`: there is nothing to claim, and pr-review's rules for that case hold.",
+        "`store_unavailable`: there is nothing to claim, and the run goes on without a claim by pr-review's rules "
+        "for that case.",
         "say in the journal that the allowance was not serialised.",
     ],
     "Lease, persist and restore": [
@@ -960,7 +968,7 @@ AUTODEV_MAP_RULES = {
         "review runs after the restore and so stands for it.",
     ],
     "Stop a task": [
-        "Launch no further worker but `close` (after B0 not even that).",
+        "Launch no further worker but `close`, and after B0, or after a check refused at B1, not even that.",
         "post a state comment with `review_status: blocked`, the neutral reason, a null `next_attempt` and, as its "
         "`findings`, every trusted finding the run read, answered or not, so that only something new makes the pull "
         "request due.",
@@ -1044,6 +1052,7 @@ AUTODEV_CLOUD_RULES = {
         "they reach GitHub only to read, and their package governs, not this file's persona:",
         "It never rebases the branch or merges anything into it",
         "Item 1's conditions are the [push gate](autodev-map.md#push-gate).",
+        "`bots-K.json` (or `ci-K.json`) holds `replies`, one for each finding it was given:",
         "In the last round, which the package names, the coder commits nothing, moves what remains to Follow-ups, "
         "and lists under `needs_fix` each finding that item 8 does not let it move.",
         "leaves the owner a `threads` decision on the map.",
@@ -1215,8 +1224,8 @@ def test_autodev_map_tables_hold_every_row_once_and_name_known_nodes():
     assert sorted(row[0] for row in rounds) == sorted(f"T{n}" for n in range(1, 21))
     assert sorted(row[0] for row in submit) == sorted([f"B{n}" for n in range(8)] + ["C1", "C2"])
     assert all(all(row) for row in rounds + submit)
-    known = {"impl", "review-k", "premortem", "risks", "verify"}
-    assert {name for row in rounds for name in re.findall(r"`([a-z-]+)`", row[1])} == known
+    known = {"impl", "review-k", "premortem", "risks", "verify", "bots-K"}
+    assert {name for row in rounds for name in re.findall(r"`([a-zK-]+)`", row[1])} == known
     # Both limits are the dispatcher's own inputs, with the same defaults.
     inputs = dict(row[:2] for row in _table(FlowCatalog().load("autodev").content, "| Input | Default |"))
     assert inputs["`max_reviews`"] == inputs["`max_bot_rounds`"] == "3"

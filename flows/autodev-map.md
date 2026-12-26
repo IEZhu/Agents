@@ -323,8 +323,8 @@ stage's JSON counts once `validate_output` accepts it with the run's `issue` and
 |---|---|---|---|
 | T11 | any worker | Its node is not `validated`: a result `partial`, `failed` or `input_required`, a `completed` one that lists a failed check, a fifth invalid submission, or no recorded result; or a file it had to write is missing or refused, a stage's JSON by `validate_output` | `input_required`: BLOCKED, since nobody answers. Otherwise a new attempt, at most three for one purpose (per round for `impl`, per launch by T12 or T15 for `risks`, per node for the others), then BLOCKED |
 | T1 | `impl`, `risks` | Its JSON says `blocked: true` | BLOCKED, outcome `blocked: stage` |
-| T20 | any coder, and a resume (B1) | The bundle does not import, or its tip is not the head the result names; or the change check refuses a commit of `<pinned>..H`: a merge or root commit, or a path | The bundle: a failed attempt, as T11. The change check: BLOCKED with its reason, outcome `blocked: change check`, before any review of H |
-| T2 | `impl`, `risks` | The decisions file fails its check, a given item has no decision, or a finding is `fixed` while H is still the head of the review that reported it | The same round again, with the reasons in `context`; the second time in one round, BLOCKED |
+| T20 | any coder, and a resume (B1) | The bundle does not import, its tip is not the head the result names, or that head does not descend from the one the attempt started from; or `code_import.py check` refuses a commit of `<pinned>..H`: a merge or root commit, a path, a secret, or a closing keyword for another issue | The bundle: a failed attempt, as T11. The check: BLOCKED with its reason, outcome `blocked: change check`, before any review of H |
+| T2 | `impl`, `risks`, `bots-K` | The decisions file fails its check, a given item has no decision, or a finding is `fixed` while H is still the head of the review that reported it; or `bots-K.json` answers a finding that `findings-K.json` does not hold, or leaves one neither answered nor under `needs_fix` | The same round again, with the reasons in `context`; the second time in one round, BLOCKED |
 | T3 | `impl` | k = 0 | `review-1` on H |
 | T4 | `impl` | k < `max`, the findings gate is open, and H = H_k: only declined `medium` findings, no commit | `premortem` on H |
 | T5 | `impl` | k < `max` | `review-(k+1)` on H, also when H did not move: a decline that blocks is resolved only by a later review that does not report the finding again |
@@ -365,9 +365,12 @@ Every push needs all of these, read right before it:
   them.
 
 `code_import.py check` runs the change check and the scan, so that no diff and no
-commit message is printed. Push the checked SHA from the coordinator's clone to the
-repository's URL as `<sha>:refs/heads/<branch>`, never by remote name and never with
-force. Record the push and persist once `git ls-remote` shows it.
+commit message is printed. When a condition fails and no rule here says what
+follows, the task is BLOCKED.
+
+Push the checked SHA from the coordinator's clone to the repository's URL as
+`<sha>:refs/heads/<branch>`, never by remote name and never with force. Record the
+push and persist once `git ls-remote` shows it.
 
 No run merges anything into a branch or rebases one. A base that only moved needs
 nothing: `<pinned>` stays the merge base, and when the owner merges the bottom
@@ -400,7 +403,7 @@ B4. Nothing waits inside the session: while a bot or a job is pending and there 
 nothing to fix, `bots-K` stays `blocked` with that reason and the run ends
 `waiting_bots` ([pr-review](pr-review.md#autodev-mode), item 9).
 
-After a worker, rows T11 and T20 come first here too, then this table:
+After a worker, rows T11, T20 and T2 come first here too, then this table:
 
 | Row | When | Next |
 |---|---|---|
@@ -439,10 +442,11 @@ sets or removes the owner's labels (`autodev:ready`, `autodev:next`,
 `autodev:skip`). Before each write:
 
 1. `lease.py check <task>`.
-2. For a text, `post_check.py`. A text that fails goes back to its worker as a
-   failed attempt (T11); the coordinator does not edit it. One that no worker wrote
-   is BLOCKED, with the outcome as its only reason. A bot request is the exact text
-   of [pr-review](pr-review.md#autodev-mode), item 5, and needs no check.
+2. For a text, `post_check.py`. The texts of a round are checked before its push. A
+   text that fails goes back to its worker as a failed attempt (T11); the
+   coordinator does not edit it. One that no worker wrote is BLOCKED, with the
+   outcome as its only reason. A bot request is the exact text of
+   [pr-review](pr-review.md#autodev-mode), item 5, and needs no check.
 3. For a push, the [push gate](#push-gate).
 4. For a push to an open pull request, for opening one into a base that a bot
    reviews automatically, and for every explicit review request or re-request,
@@ -459,6 +463,10 @@ line for it, and the gate reads it there:
 map: <task_id> rev <revision> lease g<generation>
 reason: <neutral text>
 ```
+
+A reply answers a finding that `findings-K.json` holds, in its thread, or on the
+pull request itself when it stands in a review's body. Its text is a file of the
+node's directory whose sha256 `node_facts.py` recorded.
 
 **Claims** follow [pr-review](pr-review.md#claim-a-reviewers-allowance-before-spending-it),
 with every key in the scope of one `cooperation_register` per run. A key comes
@@ -481,14 +489,14 @@ long between `acquire` and `release`:
 7. `release`. A write that GitHub rejected spent nothing: release without an
    observation.
 
-When `acquire` is refused, another session holds the allowance: do not push, open
-or request in this round, and end `waiting_bots` with `next_attempt` 15 minutes
-ahead. With no pull request open yet, try three times, five minutes apart, then
-BLOCKED. An installation without the cooperation service, as every standalone
-stdio one, answers `store_unavailable`: there is nothing to claim, and
-pr-review's rules for that case hold. Read each reviewer's pause from its own
-words on GitHub, ask at most once per head that needs it, and say in the journal
-that the allowance was not serialised.
+When `acquire` is refused, another session holds the allowance: do not push, open or
+request in this round, and end `waiting_bots` with `next_attempt` 15 minutes ahead.
+With no pull request open yet, try three times, five minutes apart, then BLOCKED. An
+installation without the cooperation service, as every standalone stdio one, answers
+`store_unavailable`: there is nothing to claim, and the run goes on without a claim
+by pr-review's rules for that case. Read each reviewer's pause from its own words on
+GitHub, ask at most once per head that needs it, and say in the journal that the
+allowance was not serialised.
 
 ## Lease, persist and restore
 
@@ -549,14 +557,15 @@ steps look for damage, and step 7 keeps a forged fact from reaching a push.
 
 ## Stop a task
 
-**BLOCKED.** Launch no further worker but `close` (after B0 not even that). Without
-a pull request, post one marked comment on the issue with neutral blockers and the
-task's ID, under which the history branch keeps its commits for the owner, label it
-`autodev:blocked` and remove `autodev:in-progress`. With one, post a state comment
-with `review_status: blocked`, the neutral reason, a null `next_attempt` and, as its
-`findings`, every trusted finding the run read, answered or not, so that only
-something new makes the pull request due. Then [close the map](#close-the-map) with
-the outcome its row names, otherwise `blocked: stage`.
+**BLOCKED.** Launch no further worker but `close`, and after B0, or after a check
+refused at B1, not even that. Without a pull request, post one marked comment on the
+issue with neutral blockers and the task's ID, under which the history branch keeps
+its commits for the owner, label it `autodev:blocked` and remove
+`autodev:in-progress`. With one, post a state comment with `review_status: blocked`,
+the neutral reason, a null `next_attempt` and, as its `findings`, every trusted
+finding the run read, answered or not, so that only something new makes the pull
+request due. Then [close the map](#close-the-map) with the outcome its row names,
+otherwise `blocked: stage`.
 
 **The usage gate closes.** Finish at a clean point and launch nothing more, `close`
 included. With a pull request, persist and post the state comment with

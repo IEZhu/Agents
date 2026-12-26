@@ -957,9 +957,9 @@ governs, not this file's persona:
   [autodev-implement](autodev-implement.md#as-a-work-map-worker) says. It never
   rebases the branch or merges anything into it, so
   [keeping the branch current](#keep-the-branch-current-and-git-healthy) does not
-  apply. `bots-K.json` (or `ci-K.json`) holds `replies`, each
-  `{"comment_id": <the thread's first comment, or null for the pull request itself>, "body_file": "<name>"}`,
-  whose body starts with the marker line. A description that no longer fits goes to
+  apply. `bots-K.json` (or `ci-K.json`) holds `replies`, one for each finding it was
+  given: `{"finding": "<comment:id or review:id>", "body_file": "<name>"}`, whose
+  body starts with the marker line. A description that no longer fits goes to
   `pr-body.md`. In the last round, which the package names, the coder commits
   nothing, moves what remains to Follow-ups, and lists under `needs_fix` each
   finding that item 8 does not let it move.
