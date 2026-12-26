@@ -81,7 +81,7 @@ file.
 | `code_import.py` | `branch <task> --issue N --from <sha>`, `import <task> <node> --from <sha>`, `check <task> <sha>`, `tree <task> <node> [<base>..]<sha>` | Works in the coordinator's clone of the target. `branch` cuts the run's branch from a head, `import` takes a coder's bundle in, `check` runs the change check and the scan of the [push gate](#push-gate) on `<pinned>..<sha>`, and `tree` checks out what a reader reads |
 | `marker.py` | `start`, `worker <node> <contract revision> <tier>`, `end <nonce>` | Keeps the marker file, which tells the guard hook who is calling. `start` writes it in the coordinator's state, `worker` in that worker's and prints a fresh nonce, and `end` in the coordinator's again; `end` refuses when the file holds anything but that nonce's worker |
 | `tripwire.py` | `snapshot`, `compare <sha256>` | Records, then compares, what no worker may change: heads, comments, labels and pull request texts on GitHub, the kit's repository, the installation, the settings of Claude Code, git and `gh`, the files in the shared checkout that Claude Code reads and git ignores (`CLAUDE.md`, `.claude/`), the run directory without the marker file, and the local map. `snapshot` prints its file's sha256; `compare` refuses without that value, or when the file no longer matches it |
-| `node_facts.py` | `<task> <node>`, for `select` with `--candidates <numbers>`, for a coder with `--issue N --branch <branch>` | Checks a stored result against its contract, its recorded sha256 and the hand-back line, and a stage's JSON with `validate_output`. Prints one JSON line: the head, each finding's key, level and `security` mark, the sha256 of every file the result lists, and of a worker's JSON only the fields the tables read (`decision`, `issue`, `blocked`, `needs_fix`) |
+| `node_facts.py` | `<task> <node>`, for `select` with `--candidates <numbers>`, for a coder with `--issue N --branch <branch>` | Checks a stored result against its contract, its recorded sha256 and the hand-back line, and a stage's JSON with `validate_output`. Prints one JSON line: the head, each finding's key, level and `security` mark, the sha256 of every file the result lists, of a worker's JSON only the fields the tables read (`decision`, `issue`, `blocked`, `needs_fix`), and the record of a close once `validate` (`src/memory/record.py`) accepts it, since its closed schema holds no free text |
 | `map_ledger.py` | `update <task> <node>`, `gate <task> <sha>`, `open <task> <node>` | Keeps the findings ledger: `update` takes a validated review in, or a decisions file after checking it, `gate` answers whether the findings gate is open for a head, and `open` writes `open-findings.json` and prints its keys |
 | `post_body.py` | `selection <task>`, `state <task> --status <status> --rounds <K> [--next <time>] [--reason <text>]`, `notice <task> <text>`, `notice <task> --blockers <node>`, `risk <task> <key> --pr N` | Builds, with the installation's code, a text that no worker writes whole: a selection or a state comment, a marked comment with a neutral notice of these flows or a stage's blockers, a risk issue |
 | `post_check.py` | `<file> --kind` with `comment`, `pr`, `reply`, `report` or `risk`, or `selection` or `state`, which hold marker lines of their own | Checks a text before it is posted: markers, mentions, closing keywords, secrets (every token of the session counts as a known one) and security details. Prints pass or fail with the reasons |
@@ -168,7 +168,7 @@ from 1; for `bots-K` and `ci-K` it is the pull request's
 | `bots-K-review`, `ci-K-review` | `verifies` `bots-K` or `ci-K`; `load_bearing` | `code_reviewer`, `review`, reader | as `verify`; pinned the node it verifies and the last review | |
 | `recheck-K` | `verifies` the node whose head the next push takes; `load_bearing` | `code_reviewer`, `review`, reader | as `verify`; pinned the node it verifies | |
 | `threads`, `xfamily` | kind `decision` | the owner | | |
-| `close` | `routine` | `investigative_analyst`, `research`, reader | [thread-close](thread-close.md), `draft` mode; pinned the last settled nodes; the transcript's path, the inventory and the live state as files | `close-report.md`, `close-record.json` |
+| `close` | `routine` | `investigative_analyst`, `research`, reader | [thread-close](thread-close.md), `draft` mode; pinned `pr` and the last node that committed with its review, where they are settled; the files of `inputs.py close` | `close-report.md`, `close-record.json` |
 
 ## Packages and tiers
 
@@ -197,11 +197,11 @@ Every package names the map's `task_id`, an `attempt_id` (`a1`, `a2`, ...), the
 The tiers:
 
 - **A reader** runs as `autodev-reader`: `Read`, `Grep`, `Glob`, `Write` and the
-  Agents-Core tools `get_flow`, `list_flows`, `artifact_read` and
-  `workmap_submit`, and no Bash. It reads the tree the coordinator checked out
-  for it at the head under review (`select`: at the tip of the base), its node
-  directory, its package and the built-in flows, and `close` also the
-  coordinator's transcript. It writes only in its node directory.
+  Agents-Core tools `get_flow`, `list_flows`, `artifact_read` and `workmap_submit`,
+  and no Bash. It reads the tree the coordinator checked out for it at the head
+  under review (`select`: at the tip of the base), its node directory, its package
+  and the built-in flows, never the coordinator's transcript. It writes only in its
+  node directory.
 - **A coder** runs as `autodev-coder`, with Bash and edits in the shared checkout
   besides. It checks out the head its package names, makes commits with one
   parent each, and hands them over as
@@ -232,6 +232,7 @@ The tools write them into the node's directory right before its worker starts:
 | `range.diff` | `code_import.py tree` | The diff of the range a review covers |
 | `open-findings.json` | `map_ledger.py open` | For a review, the findings that block, each with its decision so far; for `impl`, those and the last review's `low` and `info` findings; for `risks`, the pre-mortem's risks and the `low` and `info` findings still to decide |
 | `findings-K.json`, the logs of failed jobs | `inputs.py findings` | The trusted findings ([pr-review](pr-review.md#autodev-mode), item 3) that no marked answer names yet; that a state comment lists one does not answer it, except a bot's reply to an answer |
+| `inventory.json`, `calls.json`, `live-state.json` | `inputs.py close` | The inventory helper's output on the coordinator's transcript, the list of its calls with tool, time and status, and the state of the branch, the issue and the pull request |
 
 ## Launch a worker
 
@@ -605,10 +606,11 @@ lease expires, and the next run restores the task.
 ## Close the map
 
 When the agent's work on the task has ended, by a completion, the thread check's
-handoff or BLOCKED, launch `close`, except after B0. Save for it the output of
-the inventory helper on the coordinator's transcript, and the live state of the
-branch, the issue and the pull request. Publish its `close-report.md` as the
-prompt says, and hand `close-record.json` to the closing log.
+handoff or BLOCKED, launch `close`, except where that stop rules it out. Publish its
+`close-report.md` from the file, as the prompt says. The closing log gets the record
+that `node_facts.py` prints and, as its text, the coordinator's own final message. A
+`close` that fails is not repeated, so T11 does not apply: close the map without its
+report, and say so in the journal.
 
 | The task | Its map | Outcome |
 |---|---|---|

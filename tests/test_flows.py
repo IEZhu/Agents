@@ -807,8 +807,9 @@ AUTODEV_KIT = [
      "`<task> <node>`, for `select` with `--candidates <numbers>`, for a coder with `--issue N --branch <branch>`",
      "Checks a stored result against its contract, its recorded sha256 and the hand-back line, and a stage's JSON "
      "with `validate_output`. Prints one JSON line: the head, each finding's key, level and `security` mark, the "
-     "sha256 of every file the result lists, and of a worker's JSON only the fields the tables read (`decision`, "
-     "`issue`, `blocked`, `needs_fix`)"],
+     "sha256 of every file the result lists, of a worker's JSON only the fields the tables read (`decision`, "
+     "`issue`, `blocked`, `needs_fix`), and the record of a close once `validate` (`src/memory/record.py`) accepts "
+     "it, since its closed schema holds no free text"],
     ["`map_ledger.py`", "`update <task> <node>`, `gate <task> <sha>`, `open <task> <node>`",
      "Keeps the findings ledger: `update` takes a validated review in, or a decisions file after checking it, `gate` "
      "answers whether the findings gate is open for a head, and `open` writes `open-findings.json` and prints its "
@@ -868,6 +869,7 @@ AUTODEV_MAP_RULES = {
         "**`non_goals`:** no push, post, label or other write to GitHub; no write under `data/`, to the "
         "installation, the kit, the marker file or another node's directory; no worker of its own.",
         "`workmap_submit`, and no Bash.",
+        "never the coordinator's transcript.",
         "Coders take it only after the owner's isolation check showed that such a process gets no token",
     ],
     "Input files": [
@@ -994,7 +996,9 @@ AUTODEV_MAP_RULES = {
         "The label keeps the gate from resuming the pull request until the owner removes it.",
     ],
     "Close the map": [
-        "launch `close`, except after B0.",
+        "The closing log gets the record that `node_facts.py` prints and, as its text, the coordinator's own final "
+        "message. A `close` that fails is not repeated, so T11 does not apply: close the map without its report, and "
+        "say so in the journal.",
         "Then, after the last post for the task, `persist.py <task> --close <outcome>` makes the last commit:",
         "drops the bundles except the last one whose commits GitHub does not hold, and releases the lease.",
     ],
@@ -1067,7 +1071,10 @@ AUTODEV_CLOUD_RULES = {
         "leaves the owner a `threads` decision on the map.",
     ],
     "thread-close": [
+        "It never opens the transcript.",
         "It starts no verifier, writes nothing outside its directory and makes no `log_interaction` call.",
+        "The parent publishes the report from its file, only where its own authority allows, and makes step 9's "
+        "closing call with its own final message as `response_content`, that record and the tags.",
     ],
 }
 
@@ -1280,7 +1287,7 @@ def test_autodev_map_and_gate_name_code_that_exists():
     named = set(re.findall(r"`([A-Za-z_]+)` \(`(src/[a-z_/]+\.py)`\)", text))
     named |= set(re.findall(r"`([A-Za-z_]+)` in `(src/[a-z_/]+\.py)`", text))
     assert {name for name, _ in named} == {
-        "OWNER_ID", "STALE_CLAIM_COMMENT", "validate_output", "criteria", "branch_slug", "selection_body",
+        "OWNER_ID", "STALE_CLAIM_COMMENT", "validate", "validate_output", "criteria", "branch_slug", "selection_body",
         "state_body", "check_changes", "security_signal", "quota_key"}
     for name, path in named:
         tree = ast.parse((root / path).read_text(encoding="utf-8"))
