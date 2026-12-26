@@ -914,6 +914,12 @@ AUTODEV_MAP_RULES = {
         "No run merges anything into a branch or rebases one.",
     ],
     "Bot rounds, CI and completion": [
+        "**A risk issue,** labelled `autodev:risk` and at most three per run, is opened for a `risk-<key>.md` only "
+        "when the ledger holds that key as a pre-mortem risk of level `medium` or higher, with `security: false`, "
+        "that was decided `known_risk`.",
+        "the file's first line is the title; the body is the marker line, the rest of the file, and `From the "
+        "pre-mortem of <pull request URL>`. One whose text fails its check is not opened, and the journal names its "
+        "key.",
         "A **round** is one head that the bots review: round K is the K-th over the pull request's whole history, "
         "and the current head is always the newest.",
         "`max_bot_rounds` is the number of those heads, so a round below it may push fixes, and from round "
@@ -1021,6 +1027,8 @@ AUTODEV_CLOUD_RULES = {
         "You start no review, no pre-mortem and no other worker, you never push, and you reach GitHub only to read.",
         "`git clean -fd`, never with `-x`, because the ignored `data/` holds the work map.",
         "add new commits on top of the head you started from, and never amend, rebase, reset or merge.",
+        "a risk with `fixed`, `mitigated` or `known_risk`, a finding with `fixed` or `declined`, and a reason for "
+        "every decision but `fixed`.",
         "its summary starts with `head <sha>`, the full SHA of the bundle's tip.",
     ],
     "code-review-pass": [

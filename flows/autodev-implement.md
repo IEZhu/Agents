@@ -110,12 +110,13 @@ apply with these changes:
   decide.
 - **Step 5.** In `risks`, `open-findings.json` holds the pre-mortem's risks and the
   `low` and `info` findings still to decide. Decide each risk by items 2 and 4 and
-  each finding by step 4's item 4, write the decisions to `decisions-risks.json` in
-  the form above, make every edit, run the checks and commit; item 3's verification
-  review is the coordinator's. For each `known_risk` of level `medium` or higher
-  with `security: false`, write `risk-<key>.md`: the issue's title on the first
-  line, then its body. A risk with `security: true` stands in no file but the
-  decisions.
+  each finding by step 4's item 4, and write the decisions to `decisions-risks.json`
+  in the form above: a risk with `fixed`, `mitigated` or `known_risk`, a finding
+  with `fixed` or `declined`, and a reason for every decision but `fixed`. Then make
+  every edit, run the checks and commit; item 3's verification review is the
+  coordinator's. For each `known_risk` of level `medium` or higher with
+  `security: false`, write `risk-<key>.md`: the issue's title on the first line,
+  then its body. A risk with `security: true` stands in no file but the decisions.
 - **Step 6 and the result.** Write the object of [Result](#result) to `impl-aN.json`,
   or to `risks.json`, whose `pr_sections` are the final ones. N is the number of your
   attempt, and `reviews` stays empty, since the coordinator keeps them. Then submit

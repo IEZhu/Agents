@@ -377,10 +377,16 @@ owner's (B0).
 ## Bot rounds, CI and completion
 
 `pr` drafts the title and the description. The coordinator then passes the push
-gate, pushes, opens the pull request into its base, adds the label `autodev`,
-opens one `autodev:risk` issue per `risk-<key>.md` (at most three per run) and
-links it, posts the first state comment, and adds `bots-1` as `blocked` with what
-it waits for.
+gate, pushes, opens the pull request into its base, adds the label `autodev`, opens
+the risk issues, posts the first state comment, and adds `bots-1` as `blocked` with
+what it waits for.
+
+**A risk issue,** labelled `autodev:risk` and at most three per run, is opened for a
+`risk-<key>.md` only when the ledger holds that key as a pre-mortem risk of level
+`medium` or higher, with `security: false`, that was decided `known_risk`.
+`post_body.py risk` builds it: the file's first line is the title; the body is the
+marker line, the rest of the file, and `From the pre-mortem of <pull request URL>`.
+One whose text fails its check is not opened, and the journal names its key.
 
 A **round** is one head that the bots review: round K is the K-th over the pull
 request's whole history, and the current head is always the newest. `max_bot_rounds`
