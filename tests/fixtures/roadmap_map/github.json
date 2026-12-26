@@ -1,5 +1,5 @@
 {
- "_comment": "Synthetic GitHub REST answers for scripts/roadmap_map.py --fixture. Mapped issues missing here are shown as open and queued. check_runs holds the answers of commits/{sha}/check-runs by head, reviews those of pulls/{number}/reviews and review_comments those of pulls/{number}/comments by number. promotions holds the pull requests of dev into main. #870 to #872 are the cloud's self-development stack, #873 is a member's pull request that names an unplaced issue. The review bots are named by their numeric account ids: #870 has three review rounds with findings in one file, #836 three whose findings move between folders, and comment 9014 records an owner's decision. The only account login is the Copilot review bot's, which the readiness rule matches; the generator publishes no login.",
+ "_comment": "Synthetic GitHub answers for scripts/roadmap_map.py --fixture. Mapped issues missing here are shown as open and queued. check_runs holds the answers of commits/{sha}/check-runs by head, reviews those of pulls/{number}/reviews and review_comments those of pulls/{number}/comments by number. merge_states holds GitHub's GraphQL answers to MERGE_QUERY by number, and promotions the pull requests of dev into main. #870 to #872 are the cloud's self-development stack, #873 is a member's pull request that names an unplaced issue. The review bots are named by their numeric account ids: #870 has three review rounds with findings in one file, #836 three whose findings move between folders, and comment 9014 records an owner's decision. The only account login is the Copilot review bot's, which the readiness rule matches; the generator publishes no login.",
  "now": "2026-12-06T12:00:00Z",
  "complete": false,
  "comments_since": "2026-11-22T12:00:00Z",
@@ -1800,5 +1800,495 @@
     "in_reply_to_id": 8732
    }
   ]
+ },
+ "merge_states": {
+  "821": {
+   "number": 821,
+   "state": "OPEN",
+   "mergeable": "MERGEABLE",
+   "headRefOid": "21a0c5e9b7d3f1a2c4e6b8d0f2a4c6e8b0d2f4a6",
+   "baseRefName": "dev",
+   "reviewThreads": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "statusCheckRollup": {
+    "contexts": {
+     "totalCount": 1,
+     "nodes": [
+      {
+       "__typename": "CheckRun",
+       "name": "documentation",
+       "status": "COMPLETED",
+       "conclusion": "SUCCESS",
+       "startedAt": "2026-12-06T09:00:00Z",
+       "checkSuite": {
+        "app": {
+         "slug": "github-actions"
+        },
+        "workflowRun": {
+         "event": "pull_request",
+         "workflow": {
+          "name": "Documentation"
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "822": {
+   "number": 822,
+   "state": "OPEN",
+   "mergeable": "MERGEABLE",
+   "headRefOid": "22b1d6fa8c4e2b3d5f7a9c1e3b5d7f9a1c3e5b7d",
+   "baseRefName": "dev",
+   "reviewThreads": {
+    "totalCount": 2,
+    "nodes": [
+     {
+      "isResolved": true
+     },
+     {
+      "isResolved": true
+     }
+    ]
+   },
+   "statusCheckRollup": {
+    "contexts": {
+     "totalCount": 1,
+     "nodes": [
+      {
+       "__typename": "CheckRun",
+       "name": "documentation",
+       "status": "COMPLETED",
+       "conclusion": "SUCCESS",
+       "startedAt": "2026-12-06T09:00:00Z",
+       "checkSuite": {
+        "app": {
+         "slug": "github-actions"
+        },
+        "workflowRun": {
+         "event": "pull_request",
+         "workflow": {
+          "name": "Documentation"
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "823": {
+   "number": 823,
+   "state": "OPEN",
+   "mergeable": "MERGEABLE",
+   "headRefOid": "4f2a9c1d7e5b3a8f6c0d2e4b1a3c5d7e9f0b2a4c",
+   "baseRefName": "dev",
+   "reviewThreads": {
+    "totalCount": 3,
+    "nodes": [
+     {
+      "isResolved": true
+     },
+     {
+      "isResolved": true
+     },
+     {
+      "isResolved": true
+     }
+    ]
+   },
+   "statusCheckRollup": {
+    "contexts": {
+     "totalCount": 1,
+     "nodes": [
+      {
+       "__typename": "CheckRun",
+       "name": "documentation",
+       "status": "COMPLETED",
+       "conclusion": "SUCCESS",
+       "startedAt": "2026-12-06T09:00:00Z",
+       "checkSuite": {
+        "app": {
+         "slug": "github-actions"
+        },
+        "workflowRun": {
+         "event": "pull_request",
+         "workflow": {
+          "name": "Documentation"
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "827": {
+   "number": 827,
+   "state": "OPEN",
+   "mergeable": "CONFLICTING",
+   "headRefOid": "27c3e7ab9d5f3c4e6a8b0d2f4c6e8a0b2d4f6c8e",
+   "baseRefName": "dev",
+   "reviewThreads": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "statusCheckRollup": {
+    "contexts": {
+     "totalCount": 1,
+     "nodes": [
+      {
+       "__typename": "CheckRun",
+       "name": "documentation",
+       "status": "COMPLETED",
+       "conclusion": "SUCCESS",
+       "startedAt": "2026-12-06T09:00:00Z",
+       "checkSuite": {
+        "app": {
+         "slug": "github-actions"
+        },
+        "workflowRun": {
+         "event": "pull_request",
+         "workflow": {
+          "name": "Documentation"
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "828": {
+   "number": 828,
+   "state": "OPEN",
+   "mergeable": "UNKNOWN",
+   "headRefOid": "28d4f8bc0e6a4d5f7b9c1e3a5d7f9b1c3e5a7d9f",
+   "baseRefName": "dev",
+   "reviewThreads": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "statusCheckRollup": {
+    "contexts": {
+     "totalCount": 1,
+     "nodes": [
+      {
+       "__typename": "CheckRun",
+       "name": "documentation",
+       "status": "COMPLETED",
+       "conclusion": "SUCCESS",
+       "startedAt": "2026-12-06T09:00:00Z",
+       "checkSuite": {
+        "app": {
+         "slug": "github-actions"
+        },
+        "workflowRun": {
+         "event": "pull_request",
+         "workflow": {
+          "name": "Documentation"
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "835": {
+   "number": 835,
+   "state": "OPEN",
+   "mergeable": "MERGEABLE",
+   "headRefOid": "35a7c9e1f3b5d7a9c1e3f5b7d9a1c3e5f7b9d1a3",
+   "baseRefName": "dev",
+   "reviewThreads": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "statusCheckRollup": {
+    "contexts": {
+     "totalCount": 1,
+     "nodes": [
+      {
+       "__typename": "CheckRun",
+       "name": "documentation",
+       "status": "COMPLETED",
+       "conclusion": "SUCCESS",
+       "startedAt": "2026-12-06T09:00:00Z",
+       "checkSuite": {
+        "app": {
+         "slug": "github-actions"
+        },
+        "workflowRun": {
+         "event": "pull_request",
+         "workflow": {
+          "name": "Documentation"
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "836": {
+   "number": 836,
+   "state": "OPEN",
+   "mergeable": "MERGEABLE",
+   "headRefOid": "36b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4",
+   "baseRefName": "dev",
+   "reviewThreads": {
+    "totalCount": 3,
+    "nodes": [
+     {
+      "isResolved": true
+     },
+     {
+      "isResolved": true
+     },
+     {
+      "isResolved": true
+     }
+    ]
+   },
+   "statusCheckRollup": {
+    "contexts": {
+     "totalCount": 1,
+     "nodes": [
+      {
+       "__typename": "CheckRun",
+       "name": "documentation",
+       "status": "COMPLETED",
+       "conclusion": "SUCCESS",
+       "startedAt": "2026-12-06T09:00:00Z",
+       "checkSuite": {
+        "app": {
+         "slug": "github-actions"
+        },
+        "workflowRun": {
+         "event": "pull_request",
+         "workflow": {
+          "name": "Documentation"
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "870": {
+   "number": 870,
+   "state": "OPEN",
+   "mergeable": "MERGEABLE",
+   "headRefOid": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+   "baseRefName": "dev",
+   "reviewThreads": {
+    "totalCount": 5,
+    "nodes": [
+     {
+      "isResolved": true
+     },
+     {
+      "isResolved": false
+     },
+     {
+      "isResolved": false
+     },
+     {
+      "isResolved": false
+     },
+     {
+      "isResolved": false
+     }
+    ]
+   },
+   "statusCheckRollup": {
+    "contexts": {
+     "totalCount": 3,
+     "nodes": [
+      {
+       "__typename": "CheckRun",
+       "name": "documentation",
+       "status": "COMPLETED",
+       "conclusion": "SUCCESS",
+       "startedAt": "2026-12-06T09:00:00Z",
+       "checkSuite": {
+        "app": {
+         "slug": "github-actions"
+        },
+        "workflowRun": {
+         "event": "pull_request",
+         "workflow": {
+          "name": "Documentation"
+         }
+        }
+       }
+      },
+      {
+       "__typename": "CheckRun",
+       "name": "CodeRabbit",
+       "status": "COMPLETED",
+       "conclusion": "SUCCESS",
+       "startedAt": "2026-12-06T09:00:00Z",
+       "checkSuite": {
+        "app": {
+         "slug": "coderabbitai"
+        },
+        "workflowRun": null
+       }
+      },
+      {
+       "__typename": "CheckRun",
+       "name": "tests (windows-latest)",
+       "status": "COMPLETED",
+       "conclusion": "CANCELLED",
+       "startedAt": "2026-12-06T09:00:00Z",
+       "checkSuite": {
+        "app": {
+         "slug": "github-actions"
+        },
+        "workflowRun": {
+         "event": "pull_request",
+         "workflow": {
+          "name": "Full suite"
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "871": {
+   "number": 871,
+   "state": "OPEN",
+   "mergeable": "MERGEABLE",
+   "headRefOid": "871b4d6f8a0c2e3b5d7f9a1c3e5b7d9f1a3c5e72",
+   "baseRefName": "claude/autodev-548-own-text",
+   "reviewThreads": {
+    "totalCount": 2,
+    "nodes": [
+     {
+      "isResolved": true
+     },
+     {
+      "isResolved": true
+     }
+    ]
+   },
+   "statusCheckRollup": {
+    "contexts": {
+     "totalCount": 1,
+     "nodes": [
+      {
+       "__typename": "CheckRun",
+       "name": "documentation",
+       "status": "COMPLETED",
+       "conclusion": "SUCCESS",
+       "startedAt": "2026-12-06T09:00:00Z",
+       "checkSuite": {
+        "app": {
+         "slug": "github-actions"
+        },
+        "workflowRun": {
+         "event": "pull_request",
+         "workflow": {
+          "name": "Documentation"
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "872": {
+   "number": 872,
+   "state": "OPEN",
+   "mergeable": "CONFLICTING",
+   "headRefOid": "872c5e7a9b1d3f4c6e8a0b2d4f6c8e0a2b4d6f83",
+   "baseRefName": "claude/autodev-549-replay-liveness",
+   "reviewThreads": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "isResolved": false
+     }
+    ]
+   },
+   "statusCheckRollup": {
+    "contexts": {
+     "totalCount": 1,
+     "nodes": [
+      {
+       "__typename": "CheckRun",
+       "name": "tests (ubuntu-latest)",
+       "status": "IN_PROGRESS",
+       "conclusion": null,
+       "startedAt": "2026-12-06T09:00:00Z",
+       "checkSuite": {
+        "app": {
+         "slug": "github-actions"
+        },
+        "workflowRun": {
+         "event": "pull_request",
+         "workflow": {
+          "name": "Full suite"
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "873": {
+   "number": 873,
+   "state": "OPEN",
+   "mergeable": "MERGEABLE",
+   "headRefOid": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
+   "baseRefName": "dev",
+   "reviewThreads": {
+    "totalCount": 2,
+    "nodes": [
+     {
+      "isResolved": true
+     },
+     {
+      "isResolved": false
+     }
+    ]
+   },
+   "statusCheckRollup": {
+    "contexts": {
+     "totalCount": 1,
+     "nodes": [
+      {
+       "__typename": "CheckRun",
+       "name": "documentation",
+       "status": "COMPLETED",
+       "conclusion": "SUCCESS",
+       "startedAt": "2026-12-06T09:00:00Z",
+       "checkSuite": {
+        "app": {
+         "slug": "github-actions"
+        },
+        "workflowRun": {
+         "event": "pull_request",
+         "workflow": {
+          "name": "Documentation"
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
  }
 }
