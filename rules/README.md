@@ -89,6 +89,7 @@ still follows it.
 | The exclusions and the budget of a worker package | It is the first rule after the role. A package that has no room for it is not prepared |
 | A subscribed user rule, even one of the same name | The built-in keeps its text and its first place. The other one is `user:human-decides` |
 | A missing or invalid file | No bundle and no worker package is issued |
+| Another text under its name, after a rewrite or a bad merge | Refused like an invalid file: the text has to match the `sha256` beside it |
 
 A diagnostic run without rules keeps it on purpose. Such a run is still a conversation, and
 a person in it may ask about a dose or write that they want to die. Both arms of a
@@ -177,6 +178,14 @@ Rule body (required). A leading H1 is dropped when rendered under "### Rule: <na
 `applies_to` and `exclude_agents` are rejected: a directive that should not reach
 every agent is a skill.
 
+`rule-human-decides.mdc` has one more field, `sha256`: the checksum of its description
+and body (`text_checksum` in [`src/engine/rules.py`](../src/engine/rules.py)). The loader
+refuses a text it does not stand for. Line ends and blank lines at the end do not count.
+The value stands in the same file as the text, so an approved change arrives with its own
+checksum and needs no restart. It is not a signature: whoever rewrites the text on purpose
+can write the value too. [Signed instructions](../docs/proposals/instruction-signing-spec.md)
+would close that, and they are not enforced yet.
+
 ## Adding or editing a rule
 
 1. Name the file `rule-<name>.mdc` after its `name` field. Keep the text short:
@@ -185,7 +194,8 @@ every agent is a skill.
    `_EXPECTED_RULE_NAMES` in [`tests/test_rules.py`](../tests/test_rules.py) in
    the same commit. `rule-human-decides.mdc` carries a text its owner approved, and
    [`tests/test_human_decides.py`](../tests/test_human_decides.py) holds each sentence of
-   it: change it only with the owner. `rule-no-fabrication.mdc` must also keep the phrases in
+   it: change it only with the owner, and put the `sha256` that the failing test names into
+   the file. `rule-no-fabrication.mdc` must also keep the phrases in
    `_NO_FABRICATION_LOAD_BEARING_PHRASES` and stay byte-identical to the A/B
    fixture `evals/fixtures/rule-no-fabrication.compressed.mdc`.
 3. Run `LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/test_rules.py tests/test_human_decides.py -q`.

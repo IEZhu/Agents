@@ -46,7 +46,9 @@ def worker_tree(tmp_path, monkeypatch):
                   component_id + " OPERATIONAL FULL BODY")
     for name in ("human-decides", "no-fabrication", "answer-timestamp", "language-match", "agent-cooperation",
                  "thread-status"):
-        write_mdc(tmp_path / f"rules/rule-{name}.mdc", {"name": name, "description": name}, name + " instructions")
+        checksum = rules.text_checksum(name, name + " instructions")  # read of the mandatory rule alone
+        write_mdc(tmp_path / f"rules/rule-{name}.mdc", {"name": name, "description": name, "sha256": checksum},
+                  name + " instructions")
     for name in subagent.WORKER_RULE_IDS:
         write_mdc(tmp_path / f"rules/subagents/rule-{name}.mdc", {"name": name, "description": name}, name + " instructions")
     return tmp_path

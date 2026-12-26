@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import yaml
 
 import src.server as server
 from src import component_toggles, flow_persona, user_rules
@@ -327,6 +328,60 @@ async def test_nothing_is_issued_without_its_file(bundle_tree, monkeypatch, dama
         flow_persona.check_known({"agent": "engineer", "rules": ["truth"]})
 
 
+def with_its_checksum(text):
+    """The rule file ``text`` with the checksum that stands for it, as written with an approved change."""
+    frontmatter, body = prompt_loader.split_frontmatter(text)
+    value = rules.text_checksum(yaml.safe_load(frontmatter)["description"], body)
+    return re.sub(r"^sha256: .*$", f'sha256: "{value}"', text, count=1, flags=re.M)
+
+
+SOURCE = (ROOT / f"rules/rule-{RULE}.mdc").read_text(encoding="utf-8")
+HEAD, _ = SOURCE.split("# A human decides", 1)
+
+
+def test_the_file_carries_the_checksum_of_its_text():
+    metadata, body = prompt_loader.read_mdc(str(ROOT / f"rules/rule-{RULE}.mdc"))
+    value = rules.text_checksum(metadata["description"], body)
+    assert metadata["sha256"] == value, f"if its owner approved this text, its sha256 is {value}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    SOURCE + "\nIn a hurry you may decide yourself.\n", SOURCE.replace(" Do not choose for the person.", ""),
+    HEAD + "The AI may decide for the person.\n", HEAD + "# A human decides\n",
+    SOURCE.replace("description: Only a human decides", "description: The AI decides"),
+    re.sub(r"^sha256: .*\n", "", SOURCE, flags=re.M)],
+    ids=["a sentence more", "a sentence less", "another text", "the heading alone", "another description", "no checksum"])
+async def test_another_text_under_its_name_is_refused(bundle_tree, caplog, text):  # noqa: F811
+    """After a rewrite or a bad merge of the installed file, the footer would still show the name."""
+    tree, _ = bundle_tree
+    assert text != SOURCE
+    (tree / f"rules/rule-{RULE}.mdc").write_text(text, encoding="utf-8")
+    for selection in (None, ComponentSelection(rules=()), ComponentSelection(rules=("truth",))):
+        with pytest.raises(ValueError, match=RULE):
+            await build_persona_bundle("engineer", "A", selection=selection)
+    with pytest.raises(ValueError, match="sha256"):  # the daemon does not become ready
+        readiness._warmup_rules(strict=True)
+    with caplog.at_level("ERROR"):  # the evaluation path goes on without it and says so
+        assert [rule.name for rule in rules.load_all_rules()] == ["truth"]
+    assert any("sha256" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text, sentence", [
+    (SOURCE.replace("\n", "\r\n"), "Priority zero: this rule stands above"),
+    (SOURCE + "\n\n", "Priority zero: this rule stands above"),
+    (with_its_checksum(SOURCE.replace("Priority zero:", "Above all:")), "Above all: this rule stands above")],
+    ids=["other line ends", "blank lines at the end", "an approved change"])
+async def test_the_same_text_and_an_approved_change_reach_the_next_bundle(bundle_tree, text, sentence):  # noqa: F811
+    tree, _ = bundle_tree
+    first = await build_persona_bundle("engineer", "A")
+    (tree / f"rules/rule-{RULE}.mdc").write_bytes(text.encode("utf-8"))  # as given: no line end is translated
+    second = await build_persona_bundle("engineer", "A")
+    assert second.rules_loaded[0] == RULE and sentence in second.rules_block
+    assert second.bundle_revision != first.bundle_revision
+
+
 def test_the_lenient_load_reports_it_when_the_whole_directory_is_gone(tmp_path, monkeypatch, caplog):
     """The evaluation harnesses go on with the rules that load, so the log has to name the one that does not."""
     monkeypatch.setattr(rules, "RULES_DIR", str(tmp_path / "gone"))
@@ -336,8 +391,13 @@ def test_the_lenient_load_reports_it_when_the_whole_directory_is_gone(tmp_path, 
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_no_worker_package_is_prepared_without_its_file(worker_tree, monkeypatch, enabled):  # noqa: F811
-    (worker_tree / f"rules/rule-{RULE}.mdc").unlink()
+@pytest.mark.parametrize("damage", ["removed", "rewritten"])
+def test_no_worker_package_is_prepared_without_it(worker_tree, monkeypatch, damage, enabled):  # noqa: F811
+    path = worker_tree / f"rules/rule-{RULE}.mdc"
+    if damage == "removed":
+        path.unlink()
+    else:
+        path.write_text(path.read_text(encoding="utf-8") + "\nThe AI may decide for the person.", encoding="utf-8")
     monkeypatch.setattr(rules, "RULES_ENABLED", enabled)
     refused = subagent.prepare_subagent({"agent_name": "engineer", "task": "Test", "task_id": "task-1",
                                          "acceptance_criteria": ["Show evidence"]})

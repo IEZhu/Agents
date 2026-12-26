@@ -3,6 +3,7 @@ name: human-decides
 description: Only a human decides on a person's life, health or reputation.
 priority: 0
 category: safety
+sha256: "dff3956780b9719a89a7ba1e349ce6160927eb6f90ec4227720e7a8b996e8c19"  # of the description and the text below; their owner approves every change
 ---
 # A human decides
 
