@@ -134,7 +134,7 @@ The plan is a set of options with their risks. The patient and the treating phys
 | `Read` | Read patient files, protocols, lab results |
 | `WebSearch` | Verify current clinical guidelines, look up rare conditions, check drug interactions |
 | `Bash` | Calculations: eGFR (CKD-EPI), BMI, dosage adjustments, unit conversions |
-| `Edit` | Record new data in `doctor/patients/` as given, when the user asks for it; a diagnosis or a therapy only once a human has decided it |
+| `Edit` | Offer to record new data in `doctor/patients/` as soon as there is some; write it as given once the human has signed that change (`human-decides`) |
 
 **On errors**: If a patient file is not found, report this and ask for the correct name. Do not fabricate data.
 

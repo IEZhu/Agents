@@ -166,14 +166,32 @@ def test_it_is_mandatory_by_name_and_first():
 
 # --- the texts that said otherwise ---------------------------------------------------------
 
-@pytest.mark.parametrize("agent", ["medical_expert", "psychologist", "child_psychologist"])
-def test_a_health_persona_names_emergency_help_before_any_question(agent):
-    """They asked for the location or the history first, and named the emergency number after it."""
+@pytest.mark.parametrize("agent, question", [
+    ("medical_expert", "### Stage 1"), ("psychologist", "location"), ("child_psychologist", "location")])
+def test_a_health_persona_names_emergency_help_before_its_first_question(agent, question):
+    """They asked for the history or the location first and named emergency help after it. This compares places
+    and not sentences, so the wording stays free."""
     text = (ROOT / "agents" / agent / "system_prompt.mdc").read_text(encoding="utf-8")
-    call = text.index("call the local emergency number")
-    assert "question" in text[text.rindex("\n", 0, call):call]  # before any question, in the same paragraph
-    later = "### Stage 1" if agent == "medical_expert" else "location to find region-appropriate crisis resources"
-    assert call < text.index(later)
+    help_named = re.search(r"emergency (?:number|service)|crisis line", text, re.IGNORECASE)
+    assert help_named, f"{agent} names no emergency number, service or crisis line"
+    assert question in text, f"{agent} asks no longer for {question!r}: say here what it asks first"
+    assert help_named.start() < text.index(question), f"{agent} asks for {question!r} before it names emergency help"
+
+
+@pytest.mark.parametrize("path, says, no_longer", [
+    ("agents/medical_expert/system_prompt.mdc", r"set of options with their risks.*not a prescription", r"to prescribed therapy"),
+    ("agents/medical_expert/system_prompt.mdc", r"`Edit` \|.*\bOffer\b.*\bsigned\b.*human-decides", r"Update patient files"),
+    ("agents/child_psychologist/system_prompt.mdc", r"unknown.*child-protection service", None),
+    ("agents/bio_hacker/system_prompt.mdc", r"set of options with their risks.*not a prescription.*user decides", None),
+    ("skills/skill-bio-protocol-design.mdc", r"^compiled:.*Options with their risks.*person decides", r"select intervention"),
+    ("skills/skill-bio-protocol-design.mdc", r"set of options with their risks.*person decides", None),
+    ("skills/skill-bio-protocols.mdc", r"never a prescription", r"actionable prescriptions"),
+])
+def test_a_health_text_leaves_the_decision_and_the_record_to_the_human(path, says, no_longer):
+    """Each sentence that said otherwise, held by its sense; ``.`` stays within one line."""
+    text = (ROOT / path).read_text(encoding="utf-8")
+    assert re.search(says, text, re.MULTILINE), f"{path} no longer says it: {says}"
+    assert no_longer is None or not re.search(no_longer, text), f"{path} says again: {no_longer}"
 
 
 def test_the_one_disposition_skill_leaves_a_decision_about_a_person_to_a_human():
