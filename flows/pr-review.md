@@ -958,11 +958,11 @@ governs, not this file's persona:
   rebases the branch or merges anything into it, so
   [keeping the branch current](#keep-the-branch-current-and-git-healthy) does not
   apply. `bots-K.json` (or `ci-K.json`) holds `replies`, one for each finding it was
-  given: `{"finding": "<comment:id or review:id>", "body_file": "<name>"}`, whose
-  body starts with the marker line. A description that no longer fits goes to
-  `pr-body.md`. In the last round, which the package names, the coder commits
-  nothing, moves what remains to Follow-ups, and lists under `needs_fix` each
-  finding that item 8 does not let it move.
+  given: `{"finding": "<comment:id or review:id>", "body_file": "reply-<id>.md"}`,
+  whose body starts with the marker line and, for a review, links it. A description
+  that no longer fits goes to `pr-body.md`. In the last round, which the package
+  names, the coder commits nothing, moves what remains to Follow-ups, and lists
+  under `needs_fix` each finding that item 8 does not let it move.
 
 Three items change for such a run. Item 1's conditions are the
 [push gate](autodev-map.md#push-gate). Item 5 also claims an allowance

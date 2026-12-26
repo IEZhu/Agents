@@ -659,10 +659,10 @@ AUTODEV_ROUNDS = [
      "commit, a path, a secret, or a closing keyword for another issue",
      "The bundle: a failed attempt, as T11. The check: BLOCKED with its reason, outcome `blocked: change check`, "
      "before any review of H"],
-    ["T2", "`impl`, `risks`, `bots-K`",
+    ["T2", "`impl`, `risks`, `bots-K`, `ci-K`",
      "The decisions file fails its check, a given item has no decision, or a finding is `fixed` while H is still the "
-     "head of the review that reported it; or `bots-K.json` answers a finding that `findings-K.json` does not hold, "
-     "or leaves one neither answered nor under `needs_fix`",
+     "head of the review that reported it; or, as `node_facts.py` reports, the replies answer a finding that "
+     "`findings-K.json` does not hold, or leave one neither answered nor under `needs_fix`",
      "The same round again, with the reasons in `context`; the second time in one round, BLOCKED"],
     ["T3", "`impl`", "k = 0", "`review-1` on H"],
     ["T4", "`impl`", "k < `max`, the findings gate is open, and H = H_k: only declined `medium` findings, no commit",
@@ -700,10 +700,11 @@ AUTODEV_BOT_ROUNDS = [
      "with the owner`"],
     ["B1", "On `resume` without a conflict",
      "Fetch the pull request's head into the coordinator's clone and run the change check (T20). A restored `bots-K` "
-     "or `ci-K` with a commit that GitHub does not hold is not launched again: go on at B3 with its head. Otherwise "
-     "write the findings and the logs of failed jobs (`inputs.py findings`, and again with `--seen` when a reply "
-     "raises nothing new), set `bots-K` to `planned` and launch it, from round `max_bot_rounds` on with the order of "
-     "B7. With neither findings nor failed jobs, B6 or the wait above"],
+     "or `ci-K` with a commit that GitHub does not hold is not launched again: go on at B3 with the head and the "
+     "reply plan that `attempts.jsonl` holds. Otherwise write the findings and the logs of failed jobs (`inputs.py "
+     "findings`, and again with `--seen` when a reply raises nothing new), set `bots-K` to `planned` and launch it, "
+     "from round `max_bot_rounds` on with the order of B7. With neither findings nor failed jobs, B6 or the wait "
+     "above"],
     ["B2", "`bots-K` made no commit: every finding is declined or answered",
      "Post the replies, the new description when one was drafted, and a state comment that waits; the next resume "
      "goes on at B1"],
@@ -803,16 +804,19 @@ AUTODEV_KIT = [
     ["`tripwire.py`", "`snapshot`, `compare <sha256>`",
      "Records, then compares, what no worker may change: heads, comments, labels and pull request texts on GitHub, "
      "the kit's repository, the installation, the settings of Claude Code, git and `gh`, the files in the shared "
-     "checkout that Claude Code reads and git ignores (`CLAUDE.md`, `.claude/`), the run directory without the "
-     "marker file, and the local map. `snapshot` prints its file's sha256; `compare` refuses without that value, or "
-     "when the file no longer matches it"],
+     "checkout that Claude Code reads and git ignores (`CLAUDE.md`, `.claude/`), the run directory and the local "
+     "map. The marker file, the hook's log, the files the running worker writes in its node directory and its own "
+     "submission do not count; a changed input file does. `snapshot` prints its file's sha256; `compare` refuses "
+     "without that value, or when the file no longer matches it"],
     ["`node_facts.py`",
      "`<task> <node>`, for `select` with `--candidates <numbers>`, for a coder with `--issue N --branch <branch>`",
-     "Checks a stored result against its contract, its recorded sha256 and the hand-back line, and a stage's JSON "
-     "with `validate_output`. Prints one JSON line: the head, each finding's key, level and `security` mark, the "
-     "sha256 of every file the result lists, of a worker's JSON only the fields the tables read (`decision`, "
-     "`issue`, `blocked`, `needs_fix`), and the record of a close once `validate` (`src/memory/record.py`) accepts "
-     "it, since its closed schema holds no free text"],
+     "Checks a stored result against its contract and its recorded sha256, a stage's JSON with `validate_output`, "
+     "and `bots-K.json` or `ci-K.json` by its form and against `findings-K.json`: one reply for each finding given, "
+     "or its ID under `needs_fix`, and none for another (T2). Prints one JSON line: the head, each finding's key, "
+     "level and `security` mark, the sha256 of every file the result lists, of a worker's JSON only the fields the "
+     "tables read (`decision`, `issue`, `blocked`, `needs_fix`), the **reply plan** (for each reply the finding's "
+     "ID, the comment or pull request it goes to, and its file's sha256), and the record of a close once `validate` "
+     "(`src/memory/record.py`) accepts it, since its closed schema holds no free text"],
     ["`map_ledger.py`", "`update <task> <node>`, `gate <task> <sha>`, `open <task> <node>`",
      "Keeps the findings ledger: `update` takes a validated review in, or a decisions file after checking it, `gate` "
      "answers whether the findings gate is open for a head, and `open` writes `open-findings.json` and prints its "
@@ -896,6 +900,8 @@ AUTODEV_MAP_RULES = {
         "submit it unread with `workmap_submit(contract_revision, result_ref)`.",
         "A review whose summary names another head than the one it was launched on does not count: it is a failed "
         "attempt (T11).",
+        "Run `node_facts.py <task> <node>`; a stored result that does not fit its contract or its recorded sha256 is "
+        "BLOCKED.",
     ],
     "Selection": [
         "It drops an issue with an open pull request, and one that a merged `autodev` pull request already "
@@ -973,9 +979,8 @@ AUTODEV_MAP_RULES = {
         "a state comment that gives one gets a second line for it, and the gate reads it there: ```text map: "
         "<task_id> rev <revision> lease g<generation> reason: <neutral text> ```",
         "The texts of a round are checked before its push.",
-        "A reply answers a finding that `findings-K.json` holds, in its thread, or on the pull request itself when "
-        "it stands in a review's body. Its text is a file of the node's directory whose sha256 `node_facts.py` "
-        "recorded.",
+        "Replies follow the reply plan that `node_facts.py` printed: an answer goes into its finding's thread, or "
+        "onto the pull request when the finding is a review, and its text is the file whose sha256 the plan names.",
         "never from `claim_lookup`, whose store a worker could have changed.",
         "`acquire`, all or none:",
         "When `acquire` is refused, another session holds the allowance: do not push, open or request in this round",
@@ -1083,7 +1088,9 @@ AUTODEV_CLOUD_RULES = {
         "they reach GitHub only to read, and their package governs, not this file's persona:",
         "It never rebases the branch or merges anything into it",
         "Item 1's conditions are the [push gate](autodev-map.md#push-gate).",
-        "`bots-K.json` (or `ci-K.json`) holds `replies`, one for each finding it was given:",
+        '`bots-K.json` (or `ci-K.json`) holds `replies`, one for each finding it was given: `{"finding": '
+        '"<comment:id or review:id>", "body_file": "reply-<id>.md"}`, whose body starts with the marker line and, '
+        "for a review, links it.",
         "In the last round, which the package names, the coder commits nothing, moves what remains to Follow-ups, "
         "and lists under `needs_fix` each finding that item 8 does not let it move.",
         "leaves the owner a `threads` decision on the map.",
@@ -1258,7 +1265,7 @@ def test_autodev_map_tables_hold_every_row_once_and_name_known_nodes():
     assert sorted(row[0] for row in rounds) == sorted(f"T{n}" for n in range(1, 21))
     assert sorted(row[0] for row in submit) == sorted([f"B{n}" for n in range(8)] + ["C1", "C2"])
     assert all(all(row) for row in rounds + submit)
-    known = {"impl", "review-k", "premortem", "risks", "verify", "bots-K"}
+    known = {"impl", "review-k", "premortem", "risks", "verify", "bots-K", "ci-K"}
     assert {name for row in rounds for name in re.findall(r"`([a-zK-]+)`", row[1])} == known
     # Both limits are the dispatcher's own inputs, with the same defaults.
     inputs = dict(row[:2] for row in _table(FlowCatalog().load("autodev").content, "| Input | Default |"))
