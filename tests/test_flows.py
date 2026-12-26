@@ -633,6 +633,156 @@ def test_autodev_push_check_reads_the_head_from_the_branch():
     assert ("`<head>` being the full SHA the checks below printed as `checked head`") in autodev
 
 
+#: What the kit's readiness check looks for: this installation's flows hold the map procedure, version 1.
+#: Raise the number only when a kit written for the old text could no longer run the new one.
+AUTODEV_MAP_MARKER = "<!-- autodev-map: 1 -->"
+
+
+def _autodev_map() -> str:
+    """The section of flows/autodev.md that a cloud run in map mode executes, with its line breaks."""
+    return (FlowCatalog().load("autodev").content.split("\n## Run it on a work map\n", 1)[1]
+            .split("\n## Review the pipeline\n", 1)[0])
+
+
+def _table(section: str, header: str) -> list[list[str]]:
+    """The rows of the Markdown table whose header line starts with ``header``."""
+    lines = section[section.index("\n" + header) + 1:].split("\n\n", 1)[0].splitlines()
+    rows = [[cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]] for line in lines]
+    assert {len(row) for row in rows} == {len(rows[0])}, header
+    return rows[2:]
+
+
+def test_autodev_names_the_map_marker_once_and_keeps_thread_mode_beside_map_mode():
+    """A cloud run picks its mode by the prompt and by this marker, so an installation without the procedure
+    must not carry it, and every other run must find its steps where they were."""
+    catalog = FlowCatalog()
+    flows = {flow_id: catalog.load(flow_id).content for flow_id in catalog.ids()}
+    assert {flow_id for flow_id, text in flows.items() if "autodev-map:" in text} == {"autodev"}
+    assert flows["autodev"].splitlines().count(AUTODEV_MAP_MARKER) == flows["autodev"].count("autodev-map:") == 1
+    section = _autodev_map()
+    assert section.strip().startswith(AUTODEV_MAP_MARKER)
+    opening = " ".join(section.split("\n### ", 1)[0].split())
+    for anchor in ('`MODE = "map"`', "[readiness check](#readiness-check)", "Every other run skips it: a runner "
+                   "session, an interactive run, and a cloud run with another `MODE` or a failed check",
+                   "**thread mode**, the interactive procedure above"):
+        assert anchor in opening, anchor
+    assert "`map mode unavailable: <missing>`" in section
+    # The one session that holds the credentials reads none of the text that could steer it.
+    assert "it keeps untrusted text out of its context" in " ".join(section.split())
+    # The interactive procedure and the runner's clients keep their place outside the section.
+    outside = flows["autodev"].replace(section, "")
+    for anchor in ("\n## Run it interactively\n", "run-now --mode dry-run", "| `{worker_cmd}` | A prepared worker",
+                   "| `{heavy_cmd}` | Heavy checks one at a time", "| `{gh_cmd} push` | `git push` with the owner's",
+                   "kept current by a rebase, not a merge", "the path lists read at\n   `<pinned>`"):
+        assert anchor in outside, anchor
+
+
+#: What a public flow must not say of the owner's cloud: the name of a token, or a place on its disks.
+PRIVATE_PLACE = re.compile(r"[A-Z]+_TOKEN|/Users/|/home/|/tmp/|~/")
+
+
+def test_autodev_map_nodes_fit_the_store_and_the_worker_exchange():
+    """The coordinator writes this table into the map and the packages as it stands."""
+    from typing import get_args
+
+    from src.schemas.subagent import ResultType
+    from src.workmap import store
+
+    catalog = FlowCatalog()
+    agents = catalog.directory.parent / "agents"
+    rows = _table(_autodev_map(), "| Node | Edges, risk |")
+    nodes = {}
+    for name, edges, worker, given, written in rows:
+        for node in re.findall(r"`([a-zK0-9-]+)`", re.split(r", K up to|, only when", name)[0]):
+            nodes[node] = (edges, worker, given, written)
+            assert store.NODE_ID.fullmatch(node.replace("K", "3")), node
+    assert set(nodes) == {"goal", "select", "impl", "review-K", "premortem", "risks", "verify", "pr", "bots-K", "ci-K",
+                          "bots-K-review", "ci-K-review", "recheck-K", "threads", "xfamily", "close"}
+    for node, (edges, worker, given, written) in nodes.items():
+        named = re.findall(r"`([a-z_]+)`", edges)
+        assert set(named) <= {*store.EDGE_TYPES, *store.RISKS, *store.NODE_KINDS, *nodes}, (node, edges)
+        if node in ("goal", "threads", "xfamily", "ci-K"):  # no worker, or the row of bots-K
+            continue
+        role, result_type = re.findall(r"`([a-z_]+)`", worker)
+        assert (agents / role / "system_prompt.mdc").is_file() and (agents / role / "subagent.mdc").is_file(), role
+        assert result_type in get_args(ResultType), node
+        assert worker.rsplit(", ", 1)[1] == ("coder" if result_type == "implementation" else "reader"), node
+        # The store prepares a node that verifies others only as a review.
+        assert ("`verifies`" not in edges) or result_type == "review", node
+        assert ("commits" in written) == (result_type == "implementation"), node
+        for flow_id in re.findall(r"\]\(([a-z-]+)\.md", given):
+            assert catalog.load(flow_id).content
+    # A pinned input is read with artifact_read, or the worker must answer input_required, which stops the task.
+    rule = (agents.parent / "rules" / "subagents" / "rule-worker-artifacts.mdc").read_text(encoding="utf-8")
+    reader = _autodev_map().split("- **A reader** runs as", 1)[1].split("- **A coder**", 1)[0]
+    assert "artifact_read" in rule and "`artifact_read`" in reader
+    assert "`workmap_submit`" in reader and "no Bash" in reader
+
+
+def test_autodev_map_tables_hold_every_row_once_and_name_known_nodes():
+    """The kit's transition test has one case per row, so an ID is never missing, reused or left without a step."""
+    section = _autodev_map()
+    rounds = _table(section, "| Row | After | When | Next |")
+    submit = _table(section, "| Row | When | Next |")
+    assert sorted(row[0] for row in rounds) == sorted(f"T{n}" for n in range(1, 21))
+    assert sorted(row[0] for row in submit) == sorted([f"B{n}" for n in range(8)] + ["C1", "C2"])
+    assert all(all(row) for row in rounds + submit)
+    # Read from the top: what ends a worker's attempt comes before what its result says.
+    order = [row[0] for row in rounds]
+    assert order[:4] == ["T11", "T1", "T20", "T2"] and order.index("T4") < order.index("T5") < order.index("T7")
+    known = {"impl", "review-k", "premortem", "risks", "verify"}
+    assert {name for row in rounds for name in re.findall(r"`([a-z-]+)`", row[1])} == known
+    # Both limits are the flow's own inputs, never a second number here.
+    assert "`max` is `max_reviews`" in section and "`max_bot_rounds` rounds are over" in section
+
+
+def test_autodev_map_describes_the_kit_without_owning_or_locating_it():
+    """The kit is the cloud installation's: this repository holds none of its files, paths, names of tokens or logins."""
+    root = FlowCatalog().directory.parent
+    section = _autodev_map()
+    tools = [row[0].strip("`") for row in _table(section, "| Tool | Call |")]
+    assert tools == ["map_ready.py", "lease.py", "cgit", "code_import.py", "marker.py", "tripwire.py", "node_facts.py",
+                     "map_ledger.py", "post_check.py", "thread_check_rest.py"]
+    assert "None of it is a file of this repository" in " ".join(section.split())
+    # A file here under a tool's name would be taken for the tool, so the flow has to tell the two apart.
+    for tool in tools:
+        for folder in ("src", "scripts", "bridge", "plugins"):
+            for path in (root / folder).rglob(tool):
+                assert f"Not the runner's `{path.relative_to(root).as_posix()}`" in section, path
+    assert not PRIVATE_PLACE.search(section)
+
+
+def test_autodev_map_push_gate_holds_the_path_rules_and_the_procedure_is_a_control_path():
+    """No label opens the paths that hold this procedure, and the push check trusts only the owner's labels."""
+    root = FlowCatalog().directory.parent
+    control = (root / ".github" / "autodev-control-paths").read_text(encoding="utf-8").splitlines()
+    protected = (root / ".github" / "autodev-protected-paths").read_text(encoding="utf-8").splitlines()
+    assert "flows/autodev*" in control and "flows/**" in protected
+    gate = " ".join(_autodev_map().split("\n### Push gate\n", 1)[1].split("\n### ", 1)[0].split())
+    for anchor in ("`check_changes`", "the path lists read at the tip of `origin/dev`", "only the labels the owner applied",
+                   "`recheck-K`", "`lease.py check`", "never by remote name and never with force",
+                   "No run merges anything into a branch or rebases one."):
+        assert anchor in gate, anchor
+    selection = " ".join(_autodev_map().split("\n### Selection\n", 1)[1].split("\n### ", 1)[0].split())
+    assert "Keep an issue only when the owner applied its pool label" in selection
+    # The interactive check beside it keeps today's form.
+    interactive = " ".join(FlowCatalog().load("autodev").content.split("\n## Run it on a work map\n", 1)[0].split())
+    assert "with the path lists read at `<pinned>` and the issue's labels" in interactive
+
+
+def test_autodev_map_claims_work_without_a_cooperation_service():
+    """A cloud installation is a standalone stdio server, which answers store_unavailable to every cooperation
+    call (src/server.py): a rule that stops every write without a claim would then never push."""
+    writes = " ".join(_autodev_map().split("\n### Writes to GitHub\n", 1)[1].split("\n### ", 1)[0].split())
+    refused, absent = writes.split("When `acquire` is refused", 1)[1].split("An installation without", 1)
+    assert "do not push, open or request in this round" in refused
+    for anchor in ("`store_unavailable`", "there is nothing to claim", "pr-review's rules for that case hold",
+                   "the allowance was not serialised"):
+        assert anchor in absent, anchor
+    server = (FlowCatalog().directory.parent / "src" / "server.py").read_text(encoding="utf-8")
+    assert "stdio has no coordinator" in server
+
+
 def test_orchestrate_tags_failures_and_reprepares_an_ended_sessions_node():
     from src.workmap import store
 
