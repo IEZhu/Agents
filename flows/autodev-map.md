@@ -42,12 +42,11 @@ the prompt's journal, whatever stopped it.
 
 A run starts with these steps, before the gate and before any worker:
 
-1. Run `marker.py start`. From then on the guard hook judges every call, and refuses
-   all but a plain read when the marker file is missing.
-2. Copy into the run directory the kit's tools, the installation's modules they
+1. Copy into the run directory the kit's tools, the installation's modules they
    import and its `scripts/dev/thread_inventory.py`, and print one digest of that
-   copy. Every later call runs from the copy.
-3. Run `map_ready.py`. It reads the installation's commit, which counts as the
+   copy, made inside it with `tar --sort=name --mtime=@0 -cf - . | sha256sum`, which
+   an added file or link changes too. Every later call runs from the copy.
+2. Run `map_ready.py`. It reads the installation's commit, which counts as the
    installed commit for the whole run, and prints
    `{"ready": <bool>, "installed": "<sha>", "missing": [...]}`. The run is ready
    when:
@@ -59,11 +58,17 @@ A run starts with these steps, before the gate and before any worker:
      checks the sha256 of its own script, fixed at setup, and refuses every call
      when it differs.
 
-   When something is missing, run in thread mode and write
-   `map mode unavailable: <missing>` into the journal.
-4. Make two clones with `cgit`, one of the target and one of the kit's history
-   branch. Record the sha256 of each stage flow, read as `builtin:<flow>`. Register
-   the keys of the [claims](#writes-to-github).
+3. Make two clones with `cgit`, one of the target and one of the kit's history
+   branch. Record the `sha256sum` of each flow that the
+   [node table](#the-map-and-its-nodes) names, from its file in the installation.
+4. Run `marker.py start`. From then on the guard hook judges every call: it passes
+   the coordinator's, holds a worker's to its tier, and refuses all but a plain read
+   when the marker file is missing. Then register the keys of the
+   [claims](#writes-to-github).
+
+When something is missing, or a step fails up to `marker.py start`, run in thread
+mode and write `map mode unavailable: <missing>` into the journal. The hook judges
+no such run.
 
 ## The kit's tools
 
@@ -73,7 +78,7 @@ file.
 
 | Tool | Call | What it does |
 |---|---|---|
-| `map_ready.py` | no argument | Step 3 of the [readiness check](#readiness-check) |
+| `map_ready.py` | no argument | Step 2 of the [readiness check](#readiness-check) |
 | `lease.py` | `acquire select`, `acquire <task> --issue N [--pr M]`, `check <task>`, `renew <task>`, `release <task> <outcome>` | Keeps one run at a time on a task, or on the selection (`select`), across machines. Exit 3: another run holds it. Exit 4: this run lost it. Exit 2: no write got through. Not the runner's `src/schedules/lease.py`, which locks one installation |
 | `persist.py` | `<task>`, with `--restore`, `--close <outcome>` or `--conflict [<outcome>]` | Writes a task's files to the history branch in one commit, or reads them back ([persist and restore](#lease-persist-and-restore)). Exit codes as `lease.py` |
 | `cgit` | like `git` | git without any user or system setting, for the two clones the coordinator made |
@@ -251,9 +256,10 @@ One worker runs at a time, and the coordinator makes no call while it runs.
 6. Run the **after-worker command**, one command in this order: with system programs
    only, end a CLI worker's process group and every process but this command's own
    that started since the launch and still runs; check the digest of the tools'
-   copy; `marker.py end <nonce>`; `tripwire.py compare <the printed sha256>`. The
-   guard hook knows this command by its nonce, the only call of yours it lets pass
-   in a worker's state. A refusal or a reported change is a
+   copy; `marker.py end <nonce>`; `tripwire.py compare <the printed sha256>`. In a
+   worker's state the guard hook lets two calls of yours pass: the launch whose text
+   is the receipt's for the marker's contract revision, once, and this command,
+   which it knows by its nonce. A refusal or a reported change is a
    [tripwire](#stop-a-task).
 7. When the worker handed back its full result, submit it unread with
    `workmap_submit(contract_revision, result_ref)`. A one-line hand-back is

@@ -776,7 +776,7 @@ AUTODEV_NODES = [
 ]
 #: The kit's tools: the call, and what it does. The kit is written from this table.
 AUTODEV_KIT = [
-    ["`map_ready.py`", "no argument", "Step 3 of the [readiness check](#readiness-check)"],
+    ["`map_ready.py`", "no argument", "Step 2 of the [readiness check](#readiness-check)"],
     ["`lease.py`",
      "`acquire select`, `acquire <task> --issue N [--pr M]`, `check <task>`, `renew <task>`, `release <task> "
      "<outcome>`",
@@ -837,14 +837,19 @@ AUTODEV_KIT = [
 #: Sentences that hold a boundary, by section of flows/autodev-map.md.
 AUTODEV_MAP_RULES = {
     "Readiness check": [
-        "1. Run `marker.py start`. From then on the guard hook judges every call, and refuses all but a plain read "
-        "when the marker file is missing.",
-        "4. Make two clones with `cgit`, one of the target and one of the kit's history branch. Record the sha256 of "
-        "each stage flow, read as `builtin:<flow>`. Register the keys of the [claims](#writes-to-github).",
+        "4. Run `marker.py start`. From then on the guard hook judges every call: it passes the coordinator's, holds "
+        "a worker's to its tier, and refuses all but a plain read when the marker file is missing. Then register the "
+        "keys of the [claims](#writes-to-github).",
+        "3. Make two clones with `cgit`, one of the target and one of the kit's history branch. Record the "
+        "`sha256sum` of each flow that the [node table](#the-map-and-its-nodes) names, from its file in the "
+        "installation.",
         "the installed copy of this file holds the marker line under its title;",
         "the hook's command checks the sha256 of its own script, fixed at setup, and refuses every call when it "
         "differs.",
-        "run in thread mode and write `map mode unavailable: <missing>` into the journal.",
+        "When something is missing, or a step fails up to `marker.py start`, run in thread mode and write `map mode "
+        "unavailable: <missing>` into the journal. The hook judges no such run.",
+        "print one digest of that copy, made inside it with `tar --sort=name --mtime=@0 -cf - . | sha256sum`, which "
+        "an added file or link changes too. Every later call runs from the copy.",
     ],
     "The kit's tools": [
         "A tool prints verdicts, numbers, IDs, keys, SHAs, hashes and names it made itself, and nothing that someone "
@@ -895,7 +900,8 @@ AUTODEV_MAP_RULES = {
         "`marker.py end <nonce>`; `tripwire.py compare <the printed sha256>`.",
         "Launch the worker with the receipt's `launch` text and nothing else, a CLI worker in the same command as "
         "`marker.py worker`, and wait until it returns.",
-        "The guard hook knows this command by its nonce, the only call of yours it lets pass in a worker's state.",
+        "In a worker's state the guard hook lets two calls of yours pass: the launch whose text is the receipt's for "
+        "the marker's contract revision, once, and this command, which it knows by its nonce.",
         "A refusal or a reported change is a [tripwire](#stop-a-task).",
         "submit it unread with `workmap_submit(contract_revision, result_ref)`.",
         "A review whose summary names another head than the one it was launched on does not count: it is a failed "
