@@ -677,8 +677,30 @@ def test_autodev_names_the_map_marker_once_and_keeps_thread_mode_beside_map_mode
         assert anchor in outside, anchor
 
 
+#: The part of each flow that says what changes in a cloud run (its first words, and what follows it), so that every
+#: other run can skip it whole, with anchors of the steps that must stand outside it: the runner's and a session's own.
+AUTODEV_CLOUD_PARTS = {
+    "autodev-gate": ("### In a cloud run\n", "\n## Done\n",
+                     ("5. **The WIP limit** is 1", "A claim younger than 6 hours gives `wait`", "run-now --mode dry-run")),
+}
 #: What a public flow must not say of the owner's cloud: the name of a token, or a place on its disks.
 PRIVATE_PLACE = re.compile(r"[A-Z]+_TOKEN|/Users/|/home/|/tmp/|~/")
+
+
+@pytest.mark.parametrize("flow_id", AUTODEV_CLOUD_PARTS)
+def test_a_flow_says_in_one_part_what_changes_in_a_cloud_run(flow_id):
+    text = FlowCatalog().load(flow_id).content
+    first, following, kept = AUTODEV_CLOUD_PARTS[flow_id]
+    assert text.count(first) == 1
+    before, rest = text.split(first, 1)
+    part, after = rest.split(following, 1)
+    assert "autodev.md#" in part[:400]  # it leads to the procedure it belongs to
+    assert not PRIVATE_PLACE.search(part)
+    if flow_id in ("autodev-implement", "code-review-pass", "change-premortem"):
+        assert "`head <sha>`" in " ".join(part.split())  # what node_facts.py compares
+    # The new part may name the runner's clients to replace them; the steps that use them stay outside it.
+    for anchor in kept:
+        assert anchor in before + after, anchor
 
 
 def test_autodev_map_nodes_fit_the_store_and_the_worker_exchange():
@@ -736,6 +758,24 @@ def test_autodev_map_tables_hold_every_row_once_and_name_known_nodes():
     assert "`max` is `max_reviews`" in section and "`max_bot_rounds` rounds are over" in section
 
 
+def test_autodev_map_and_gate_name_code_that_exists():
+    """The coordinator calls these through the kit, so a renamed function must fail here first."""
+    import ast
+
+    root = FlowCatalog().directory.parent
+    text = " ".join((_autodev_map() + FlowCatalog().load("autodev-gate").content.split("### In a cloud run", 1)[1]).split())
+    named = set(re.findall(r"`([A-Za-z_]+)` \(`(src/[a-z_/]+\.py)`\)", text))
+    named |= set(re.findall(r"`([A-Za-z_]+)` in `(src/[a-z_/]+\.py)`", text))
+    assert {name for name, _ in named} == {"OWNER_ID", "STALE_CLAIM_COMMENT", "validate_output", "selection_body",
+                                           "state_body", "check_changes", "security_signal", "quota_key"}
+    for name, path in named:
+        tree = ast.parse((root / path).read_text(encoding="utf-8"))
+        defined = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
+        defined |= {target.id for node in tree.body if isinstance(node, ast.Assign) for target in node.targets
+                    if isinstance(target, ast.Name)}
+        assert name in defined, (name, path)
+
+
 def test_autodev_map_describes_the_kit_without_owning_or_locating_it():
     """The kit is the cloud installation's: this repository holds none of its files, paths, names of tokens or logins."""
     root = FlowCatalog().directory.parent
@@ -781,6 +821,34 @@ def test_autodev_map_claims_work_without_a_cooperation_service():
         assert anchor in absent, anchor
     server = (FlowCatalog().directory.parent / "src" / "server.py").read_text(encoding="utf-8")
     assert "stdio has no coordinator" in server
+
+
+def test_autodev_map_stops_say_what_may_still_be_written():
+    """Each stop names its outcome, and a tripwire keeps the next run off the pull request until the owner acts."""
+    section = _autodev_map()
+    stops = " ".join(section.split("\n### Stop a task\n", 1)[1].split("\n### ", 1)[0].split())
+    for anchor in ("**BLOCKED.**", "**The usage gate closes.**", "**The lease is lost**", "**A tripwire**", "`conflicts/`",
+                   "make no other write to GitHub than step 2", "until the owner removes it",
+                   "with the outcome its row names, otherwise `blocked: stage`"):
+        assert anchor in stops, anchor
+    gate = " ".join(FlowCatalog().load("autodev-gate").content.split("### In a cloud run", 1)[1].split())
+    assert "one labelled `autodev:blocked`, until the owner removes the label" in gate
+    outcomes = " ".join(row[2] for row in _table(section, "| The task | Its map | Outcome |"))
+    for outcome in re.findall(r"outcome `([^`]+)`", " ".join(section.split())):
+        assert f"`{outcome}`" in outcomes, outcome
+
+
+def test_autodev_gate_states_the_cloud_run_beside_the_runners_rules():
+    gate = FlowCatalog().load("autodev-gate").content
+    rules, cloud = gate.split("### In a cloud run", 1)
+    assert "WIP limit" in rules and "at most five open self-development pull requests" not in " ".join(rules.split())
+    cloud = " ".join(cloud.split())
+    for anchor in ("at most five open self-development pull requests", "`gh api user`", "more than two hours old",
+                   "one whose lease another run holds is not due", "stale only when the lease of its task is absent or "
+                   "has expired", "`abandoned: stale claim`", "between `select` and stopping",
+                   # Rule 4 alone would leave a pull request waiting for good after its last round of fixes.
+                   "the exhausted bot-round limit does not hold back one that still waits for its bots"):
+        assert anchor in cloud, anchor
 
 
 def test_orchestrate_tags_failures_and_reprepares_an_ended_sessions_node():

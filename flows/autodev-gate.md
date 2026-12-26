@@ -100,6 +100,50 @@ runs with their `decision` and `decision_reason`. Do not reproduce the gate by
 hand from the rules above when the runner can run: the rules explain a
 decision, the code makes it.
 
+### In a cloud run
+
+An unattended cloud session cannot start the runner. It applies the rules above by
+hand to what it reads over REST, every list with `--paginate`, and executes the
+actions itself, both [on a work map](autodev.md#run-it-on-a-work-map) and in thread
+mode. These points differ:
+
+- **The stack** takes the place of rule 5: at most five open self-development
+  pull requests, the lowest into `dev` and every other into the branch of the one
+  below it. Read each base from REST.
+- **Trust.** There are no run records. A state comment counts when its
+  `user.login` and `user.id` are those of the account the session writes as
+  (`gh api user`) and its body starts with the two marker lines. The newest one
+  decides; every other marked comment is ignored and noted.
+- **Due.** Rule 4 says which pull request resumes, except that:
+  - one without a counted state comment is due once its last push is more than two
+    hours old;
+  - a check that failed after the newest counted state comment makes it due;
+  - a conflict with its base makes it due only until a counted state comment says
+    `blocked` for that conflict;
+  - the exhausted bot-round limit does not hold back one that still waits for its
+    bots: it is resumed once more, to be finished without another fix;
+  - one whose lease another run holds is not due, and neither is one labelled
+    `autodev:blocked`, until the owner removes the label.
+- **Order.** `resume` the lowest pull request of the stack that is due. Otherwise
+  `select` when the stack holds fewer than five and no issue has
+  `autodev:in-progress` without a pull request. Otherwise `wait`. When the round of
+  a resumed pull request has ended, decide once more, between `select` and
+  stopping.
+- **Leases.** The cloud installation's `lease.py` keeps one run at a time on a task
+  and on the selection ([the lease](autodev.md#lease-persist-and-restore)). It needs
+  nothing of Agents-Core, so a run in thread mode takes the leases as well: the
+  task's before it resumes, and `select` before it selects. While another run holds
+  `select`, the decision is `wait`; after acquiring it, apply the conditions for
+  `select` again.
+- **Stale claims** (rule 3). A claim older than 6 hours is stale only when the lease
+  of its task is absent or has expired, so a live run never loses its claim to a
+  cleanup. Find the task in the map line of the issue's selection comment, or by the
+  issue number in the lease files. Acquire that lease, close the task's map, if it
+  has one, with the outcome `abandoned: stale claim`, remove the label with
+  `STALE_CLAIM_COMMENT` (`src/schedules/gate.py`), and release.
+- **Merged and closed pull requests** (rule 2) also end their map, if they have one:
+  under its lease, close it as [Close the map](autodev.md#close-the-map) says.
+
 ## Done
 
 The decision, its reason, the actions it wants and the notes are reported. In a
