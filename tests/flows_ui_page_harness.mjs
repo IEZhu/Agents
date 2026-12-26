@@ -37,11 +37,14 @@ async function finish(value) {
     (error) => error ? reject(error) : resolve()));
   process.exit(0);
 }
-// Stub elements start with the classes the markup gives them, so what the page hides starts hidden.
-const markupClasses = new Map();
+// Stub elements start with the classes and the hidden attribute the markup gives them, so what the page
+// hides starts hidden.
+const markupClasses = new Map(), markupHidden = new Set();
 for (const [tag] of html.replace(/<script[\s\S]*?<\/script>/g, "").matchAll(/<[a-z][^>]*\sid="[^"]+"[^>]*>/g)) {
   const cls = tag.match(/\sclass="([^"]*)"/);
-  markupClasses.set(tag.match(/\sid="([^"]+)"/)[1], cls ? cls[1].split(/\s+/).filter(Boolean) : []);
+  const id = tag.match(/\sid="([^"]+)"/)[1];
+  markupClasses.set(id, cls ? cls[1].split(/\s+/).filter(Boolean) : []);
+  if (/\shidden(?=[\s>])/.test(tag)) markupHidden.add(id);
 }
 
 function element(id = "", tag = "") {
@@ -49,7 +52,7 @@ function element(id = "", tag = "") {
   const handlers = {};
   const self = {
     id, tag, attrs: {}, classes, children: [], dataset: {}, style: {}, value: "", textContent: "", className: "",
-    disabled: false, scrollTop: 0, handlers, focused: 0, scrolled: 0,
+    disabled: false, hidden: markupHidden.has(id), scrollTop: 0, handlers, focused: 0, scrolled: 0,
     classList: {
       add: (name) => classes.add(name), remove: (name) => classes.delete(name), contains: (name) => classes.has(name),
       toggle: (name, on) => ((on ?? !classes.has(name)) ? classes.add(name) : classes.delete(name)),
@@ -193,6 +196,7 @@ const WORKMAP_RETRIED = ["workmap_retry", "workmap_choice"];
 // for the reads that fail, and whether the list still names it.
 const WORKMAP_LATER = "thread-0badc0de";
 let workmapWritten = false, workmapRefused = null, workmapListed = true;
+let workmapRenamed = null;  // the title task:1 has now, which the list does not carry yet
 // workmap_names: a title of 120 characters with markup in it, and one of emoji, which UTF-16 counts twice.
 const WORKMAP_MARKUP = ("<img src=x onerror=alert(1)> <b>Release</b> " + "of the week ".repeat(8)).slice(0, 119) + ".";
 const WORKMAP_EMOJI = "\u{1f680}".repeat(100);
@@ -280,7 +284,8 @@ function workmapData(path) {
     if (task !== "task:1" || workmapRefused) return [404, { status: "error", error: "unknown_map: no registered workspace has a work map for task " + task }];
     const last = workmapExtra ? ["extra", "docs"] : workmapRevision > 9 ? ["build"] : ["docs", "old"];
     return [200, { ...summary, workspace: "ws-1", name: "agents", nodes: workmapNodes(), edges, verdicts: WORKMAP_VERDICTS,
-                   last_change: last, ...(params.get("workspace") ? {} : { candidates: 2 }) }];
+                   last_change: last, ...(workmapRenamed ? { title: workmapRenamed, revision: 99 } : {}),
+                   ...(params.get("workspace") ? {} : { candidates: 2 }) }];
   }
   if (path.startsWith("/ui/api/workmap/node?")) {
     const node = workmapNodes().find((item) => item.id === params.get("node"));
@@ -4188,6 +4193,11 @@ if (scenario === "workmap_link") {
   const out = { opened: { ...shown(), reads: mapReads() } };
   await follow("#workmap/task%3A1");
   out.followed = shown();
+  // A map renamed while it is on screen: the select names it as the header does, before the list is read again.
+  workmapRenamed = "The demo, renamed";
+  await poll();
+  out.renamed = { ...shown(), options: options() };
+  workmapRenamed = null;
   // An id no repository holds: the page says so, the list stays, and the polls ask for that map only.
   let before = mapReads().length;
   await follow("#workmap/" + WORKMAP_LATER);
@@ -4198,6 +4208,11 @@ if (scenario === "workmap_link") {
   out.select_kept = select.children[0] === first;  // the reader may have it open: a poll does not rebuild it
   await poll(6);
   out.unknown_later = { ...shown(), reads: [...new Set(mapReads().slice(before))] };
+  await openTab("flows");  // the reader looks at another tab: the page still waits for that map
+  await openTab("workmap");
+  out.unknown_back = { ...shown(), named: byId("wm-missing-task").textContent };
+  await follow("#workmap/ws-2/" + WORKMAP_LATER);
+  out.unknown_there = { ...shown(), where: byId("wm-missing-where").textContent };
   workmapWritten = true;  // a session writes the map: the page that waits for it opens it
   await poll();
   out.written = shown();
@@ -4228,8 +4243,11 @@ if (scenario === "workmap_link") {
   // An id cut short in the middle of an escape is refused for its form, never read as a link that names no map.
   before = mapReads().length;
   await follow("#workmap/task%3");
-  await poll();
-  out.garbled = { ...shown(), error: byId("wm-error-text").textContent, reads: [...new Set(mapReads().slice(before))] };
+  await poll(3);
+  out.garbled = { ...shown(), error: byId("wm-error-text").textContent, reads: mapReads().slice(before) };
+  fire(byId("wm-error-retry"), "click");
+  await sleep(60);
+  out.garbled_retried = mapReads().slice(before);
   // A link that names no map leaves the choice to the page. The map it chose opens once its read succeeds, with
   // the note that says so; one that is refused makes room for the next choice.
   workmapRefused = 503;
@@ -4237,6 +4255,15 @@ if (scenario === "workmap_link") {
   workmapRefused = null;
   await poll();
   out.chosen = shown();
+  // Try again asks for the page's own choice as such: refused then, it is no map somebody named.
+  workmapRefused = 503;
+  await follow("#workmap");
+  workmapRefused = 404;
+  fire(byId("wm-error-retry"), "click");
+  await sleep(60);
+  out.chosen_retried = shown();
+  workmapRefused = null;
+  await poll();
   workmapRefused = 404;
   await follow("#workmap");
   out.chosen_gone = shown();

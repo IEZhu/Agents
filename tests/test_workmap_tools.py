@@ -208,8 +208,9 @@ async def test_the_view_tells_the_parent_to_link_the_map_in_its_footer():
     assert description.startswith("Read work maps without their stage results")
     # The link names a map (#1132): a bare #workmap opened the one that any thread changed last.
     assert ("end each answer's footer with ` · [Work map](<url>#workmap/<task id>)`, <url> being the footer's "
-            "Agents-Core link and <task id> the thread's own map (thread-<first 8 characters of the session id>) if it "
-            "has one, else the map it changed last; add nothing if the footer has no such link.") in description
+            "Agents-Core link and <task id> the task id of the map this thread wrote for its own work (by convention "
+            "thread-<first 8 characters of the session id>), else of the map it changed last; add nothing if the footer "
+            "has no such link.") in description
     assert "map_url" not in description and "map_url" not in tools["workmap_update"].description
     assert "one line each with its title" in description
     plan = (Path(__file__).resolve().parents[1] / "docs" / "workmap-plan.md").read_text(encoding="utf-8")

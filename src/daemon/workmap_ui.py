@@ -150,18 +150,21 @@ class WorkmapUI:
     def _find(self, task_id: str) -> tuple[str, int]:
         """The workspace whose map of ``task_id`` was written last, for a link that names none, and
         how many workspaces hold a map of that task id. A time more than five minutes ahead
-        (``web.FUTURE_SKEW``) counts as none. A map that is there but too large to draw is refused as
-        such, never called unknown."""
+        (``web.FUTURE_SKEW``) counts as none. When no map can be shown, one that is too large to draw
+        or that cannot be read is refused as such, never called unknown."""
         task_id = _task_id(task_id)  # checked before the search: an error never repeats an unchecked value
-        newest, found, candidates, too_large, now = "", None, 0, None, time.time()
+        newest, found, candidates, too_large, unreadable, now = "", None, 0, None, None, time.time()
         for identity, root in self._workspaces():
             try:
                 history = self.cache.history(WorkmapStore(root), task_id)
             except StoreError as error:
                 if error.code == "map_too_large":
                     too_large = error
+                else:
+                    unreadable = unreadable or error
                 continue
-            except OSError:
+            except OSError as error:
+                unreadable = unreadable or error
                 continue
             if history.workmap is None:
                 continue
@@ -170,7 +173,7 @@ class WorkmapUI:
             if found is None or stamp > newest:
                 newest, found = stamp, identity
         if found is None:
-            raise too_large or WorkmapError("unknown_map", f"no registered workspace has a work map for task {task_id}")
+            raise too_large or unreadable or WorkmapError("unknown_map", f"no registered workspace has a work map for task {task_id}")
         return found, candidates
 
     def map(self, workspace: str, task_id: str) -> dict:

@@ -767,7 +767,8 @@ place of the revision line, so neither rescales the graph.
 registered workspaces. Such a link opens the map it names and no other: when there is none, the
 page says so beside the list, asks for it again with every poll and opens it once it is written.
 A map too large to draw, one that cannot be read and an id that no map can have are refused with
-their reason, beside the list as well. A link followed while the page is open changes the page
+their reason, beside the list as well; the last is asked for again only by Try again. A link that
+names only a task id keeps a map of that id that is on screen, whichever repository holds it. A link followed while the page is open changes the page
 to its map, also from another of its tabs. `/ui#workmap` opens the open map that changed last
 among each repository's 20 most recently written maps, the ones the list reads, so an open map
 with 20 more recently written maps in its repository is not chosen. When the page
@@ -834,9 +835,9 @@ panel carry what they would show.
 **Footer link.** While a thread works on an open map, each answer's footer ends with
 ` · [Work map](<url>#workmap/<task id>)`, where `<url>` is the footer's own Agents-Core link,
 the bare UI link the persona footer carries under the daemon; a footer without that link (a
-stdio server, which has no page) gets nothing. `<task id>` names the thread's own map,
-`thread-<first 8 characters of the session id>`, if it has one, else the map the thread changed
-last. The rule lives in the description of `workmap_view`, so no tool answer carries a URL.
+stdio server, which has no page) gets nothing. `<task id>` is the task id of the thread's own map, the one the thread wrote for its own work,
+else of the map it changed last. A thread that keeps a map of its own work calls it
+`thread-<first 8 characters of the session id>` by convention; nothing checks the name. The rule lives in the description of `workmap_view`, so no tool answer carries a URL.
 
 Until #1132 the link was a bare `#workmap` for every map, which opens the open map changed last.
 That saved the task id in each footer, and with several threads at work it opened another

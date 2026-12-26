@@ -223,6 +223,24 @@ async def test_a_link_to_a_map_too_large_to_draw_never_calls_it_unknown(daemon, 
 
 
 @pytest.mark.asyncio
+async def test_a_link_to_a_map_that_cannot_be_read_never_calls_it_unknown(daemon, monkeypatch):
+    http, _, project, _ = daemon
+    await login(http)
+    real = web.FoldCache.history
+
+    def history(self, store, task_id):
+        if task_id == TASK:
+            raise PermissionError(13, "Permission denied")
+        return real(self, store, task_id)
+
+    monkeypatch.setattr(web.FoldCache, "history", history)
+    response = await http.get(f"/ui/api/workmap/map?task_id={TASK}", headers=UI)
+    assert response.status_code == 500 and "unknown_map" not in response.text and str(project) not in response.text
+    response = await http.get("/ui/api/workmap/map?task_id=thread-0badc0de", headers=UI)
+    assert response.status_code == 404 and "unknown_map" in response.text
+
+
+@pytest.mark.asyncio
 async def test_the_node_record_holds_history_relations_and_artifacts_but_not_the_result(daemon):
     http, ids, _, sha = daemon
     await login(http)

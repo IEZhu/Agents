@@ -8389,15 +8389,18 @@ async function showWorkmapPage(link) {
   if (link && link.task) {
     // A link that names its map opens it at once; the list loads beside it.
     const listed = loadWorkmapList();
-    await openWorkmap(link.workspace, link.task, false, link.workspace ? null : "task").catch(workmapFailed);
+    // Try again passes the map that failed, which keeps why it was asked for.
+    const why = link.why !== undefined ? link.why : link.workspace ? null : "task";
+    await openWorkmap(link.workspace, link.task, false, why).catch(workmapFailed);
     await listed;
   } else {
     const navigation = wm.gen;  // a map opened while the list loads wins over the one this would open
     await loadWorkmapList();
     if (wm.gen === navigation) {
-      const target = link ? workmapLatest(wm.list) : wm.open || workmapLatest(wm.list);
-      const chosen = Boolean(link) || !wm.open;
-      if (target && target.task) await openWorkmap(target.workspace, target.task, Boolean(wm.open && !link), chosen ? "latest" : null).catch(workmapFailed);
+      // Back on the page: the map it showed, then the one asked for that has not opened yet, then the latest.
+      const kept = link ? null : wm.open || wm.want;
+      const target = kept || workmapLatest(wm.list);
+      if (target && target.task) await openWorkmap(target.workspace, target.task, Boolean(wm.open && !link), kept ? kept.why || null : "latest").catch(workmapFailed);
       else if (wm.list && !wm.list.length) setWorkmapState("empty");
     }
   }
@@ -8473,8 +8476,9 @@ function renderWorkmapPicker() {
     if (repo.skipped) notes.push(`${repo.skipped} unreadable`);
     group.label = repo.name + notes.map((note) => ` (${note})`).join("");
     for (const item of repo.maps) {
-      const option = workmapOption(group, repo.workspace, item);
       const open = Boolean(wm.open && wm.open.workspace === repo.workspace && wm.open.task === item.task_id);
+      // The open map goes by what the page last read of it: the list is older by up to six polls.
+      const option = workmapOption(group, repo.workspace, open && wm.data ? wm.data : item);
       if (open) option.selected = true;
       found = found || open;
     }
@@ -8534,6 +8538,7 @@ async function openWorkmap(workspace, task, keepNode = false, why = null) {
     // for it again, and no other map opens in its place. One the page chose itself (the latest) stays wanted
     // while its read may succeed later (no answer, or a 5xx); refused (4xx), it makes room for another choice.
     if (error.signedOut || (why === "latest" && error.status >= 400 && error.status < 500)) wm.want = null;
+    else if (error.status === 400) wm.want.refused = true;  // an id no map can have: only Try again asks again
     if (left) {  // the map on screen went: its name, its note and its place in the select go with it
       wm.pick = null;
       renderWorkmapPick();
@@ -8573,6 +8578,7 @@ async function pollWorkmap() {
   // While a wanted map is missing the list keeps its pace too: the reader may have the select open.
   if (!wm.list || !(wm.open || wm.want) || wm.ticks % WORKMAP_LIST_EVERY === 0) await loadWorkmapList();
   if (!wm.open) {
+    if (wm.want && wm.want.refused) return;
     const target = wm.want || workmapLatest(wm.list);  // a wanted map before the latest one
     if (target) await openWorkmap(target.workspace, target.task, false, wm.want ? wm.want.why : "latest");
     return;
@@ -8612,6 +8618,7 @@ function applyWorkmap(data) {
     }
   }
   wm.data = data;
+  if (before && (before.title !== data.title || before.closed !== data.closed)) renderWorkmapPicker();
   wm.structure = structure;
   wm.view = workmapView(data, layout);
   setWorkmapState(data.nodes.length ? "ready" : "empty");

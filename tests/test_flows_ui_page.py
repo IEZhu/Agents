@@ -2553,6 +2553,11 @@ def test_an_id_no_repository_holds_is_said_to_be_unknown_and_no_other_map_opens(
     # Seven polls later it still says so: they asked for that map alone, and left the select as it was.
     later = workmap_link["unknown_later"]
     assert later["state"] == "missing" and later["reads"] == ["task_id=thread-0badc0de"] and workmap_link["select_kept"]
+    # Another tab and back again: the page waits for that map still, and opens no other.
+    back = workmap_link["unknown_back"]
+    assert (back["on_screen"], back["state"], back["named"], back["title"]) == (True, "missing", "thread-0badc0de", "")
+    there = workmap_link["unknown_there"]  # a link that names the repository too
+    assert (there["state"], there["where"]) == ("missing", "its repository")
     # Once a session writes the map, the page that waits for it opens it: without a title it goes by its id.
     written = workmap_link["written"]
     assert (written["state"], written["title"], written["tab"]) == ("ready", "thread-0badc0de", "thread-0badc0de")
@@ -2563,13 +2568,21 @@ def test_an_id_no_repository_holds_is_said_to_be_unknown_and_no_other_map_opens(
 def test_an_id_that_can_be_no_map_opens_no_other_map_either(workmap_link):
     garbled = workmap_link["garbled"]  # a link cut short in the middle of an escape: #workmap/task%3
     assert garbled["state"] == "error" and garbled["error"].startswith("invalid_request")
-    assert garbled["reads"] == ["task_id=task%253"] and garbled["list"] and garbled["select"] == ""
+    assert garbled["reads"] == ["task_id=task%253"] and garbled["list"] and garbled["select"] == ""  # three polls later
+    assert workmap_link["garbled_retried"] == ["task_id=task%253"] * 2  # only Try again asks for it again
+
+
+def test_a_map_renamed_on_screen_has_its_new_name_in_the_select_at_once(workmap_link):
+    renamed = workmap_link["renamed"]
+    assert renamed["title"] == "The demo, renamed" and renamed["tab"] == "The demo, renamed · task:1"
+    assert ["The demo, renamed · task:1", True] in renamed["options"]
 
 
 def test_a_map_the_page_chose_itself_keeps_its_note_and_gives_way_once_it_is_refused(workmap_link):
     chosen = workmap_link["chosen"]  # a bare #workmap whose first read failed as a draining daemon answers it
     assert (chosen["state"], chosen["title"], chosen["note"]) == (
         "ready", "Ship the demo", "Opened the map changed last, 1 of 2 open")
+    assert workmap_link["chosen_retried"]["state"] == "error"  # refused after Try again: not a map somebody named
     assert workmap_link["chosen_gone"]["state"] == "error" and workmap_link["chosen_gone"]["note"] == ""
     assert (workmap_link["chosen_next"]["state"], workmap_link["chosen_next"]["title"]) == ("ready", "Other work")
 

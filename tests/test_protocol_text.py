@@ -162,8 +162,8 @@ TOOL_PINNED = {
     ("delegation", "tool-workmap"): (("workmap_view",), (
         "While a thread works on an open work map, end each answer's footer with",
         "[Work map](<url>#workmap/<task id>)", "<url> being the footer's Agents-Core link",
-        "the thread's own map (thread-<first 8 characters of the session id>) if it has one",
-        "else the map it changed last", "add nothing if the footer has no such link")),
+        "the task id of the map this thread wrote for its own work",
+        "(by convention thread-<first 8 characters of the session id>)", "else of the map it changed last", "add nothing if the footer has no such link")),
     ("delegation", "tool-prepare"): (("get_subagent_context",), (
         "Decide how much to delegate before preparing anything",
         "Size the fan-out to the parts the work actually has, never to the budget a host or setting makes available",
