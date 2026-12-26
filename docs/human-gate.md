@@ -147,6 +147,25 @@ carries `onFailure: block`. For the other MCP tools the client says that a hook 
 goes on, so a broken gate does not stop work that sends nothing. A marked action through a tool
 whose name does not say that it sends then goes on too, with that notice.
 
+## Install and remove
+
+Setup offers the gate beside the other hooks, and `--yes` accepts it. `--skip-human-gate`
+leaves it out, and so does the setup of a cloud environment, where no human answers. The gate
+needs Claude Code 2.1.295 or later. On its own:
+
+```bash
+.venv/bin/python scripts/install_human_gate.py --dry-run   # say what would change
+.venv/bin/python scripts/install_human_gate.py             # install or refresh
+.venv/bin/python scripts/install_human_gate.py --remove    # take it out again
+```
+
+The hook runs from the installation, not from a copy, so an update of the installation
+updates it. Run the command again after an update that changes the list of tools. The
+[uninstaller](install.md#uninstall) takes the entries out before the installation goes: an
+entry left behind has the client refuse every send. The gate keeps its state in `human-gate/`
+of the service's private state directory: which actions were asked about, which buttons were
+pressed, which approvals were used. It holds digests and names, never a text, for 90 days.
+
 ## What the client documents
 
 Read on 2026-12-26 at `code.claude.com/docs/en`:
@@ -183,6 +202,8 @@ home directory of its own, because the documentation does not say it:
   `ask` stands in the prompt, so the note about the missing mark goes there.
 - An answer the model writes into `AskUserQuestion` is dropped and never reported. A pressed
   button is reported as its label, a typed answer as the typed words.
+- The whole way, installed by its installer: an ordinary send was asked about, a changed text
+  was refused, and the approved letter reached the server once, without a second prompt.
 
 ## Other clients
 
@@ -196,7 +217,7 @@ which button was pressed under which question. The deciding code would stay the 
 | The owner's words of 2026-12-26 | Code | Tests |
 |---|---|---|
 | An AI may send something only when the sending was explicitly permitted, | `_permitted`, `unpermitted` | `test_an_ordinary_send_nobody_allowed_is_asked_about_in_every_mode`, `test_a_rule_of_the_human_is_a_permission_and_never_a_second_question`, `test_dont_ask_again_is_read_where_the_client_saves_it` |
-| otherwise it may not. | `onFailure: block`, and the client's refusal of a prompt nobody answers | `test_a_run_without_a_human_is_left_to_the_client_only_where_the_client_refuses_by_itself`, `test_an_event_the_hook_cannot_read_ends_it_with_a_failure` |
+| otherwise it may not. | `onFailure: block`, and the client's refusal of a prompt nobody answers | `test_a_run_without_a_human_is_left_to_the_client_only_where_the_client_refuses_by_itself`, `test_an_event_the_hook_cannot_read_ends_it_with_a_failure`, `test_a_fresh_installation_writes_three_entries_and_the_client_blocks_a_send_when_the_first_fails` |
 | A decision about a person (life, health, reputation) is acted on only after the human's fingerprint on the Mac, | `_about_a_person`, `_answered` | `test_a_signed_approval_lets_exactly_this_action_through_once`, `test_an_answer_the_passkey_did_not_sign_is_no_signature`, `test_another_text_or_addressee_than_the_signed_one_is_refused`, `test_another_text_to_the_same_place_is_refused_however_a_tool_names_the_place`, `test_a_button_does_not_count_where_a_passkey_is_enrolled` |
 | or a button in the chat where there is no fingerprint (another system and so on). | `heard`, `_button`, `_on_record` | `test_a_pressed_button_lets_exactly_this_action_through_once`, `test_a_report_the_client_never_wrote_is_refused`, `test_a_typed_yes_words_beside_a_button_and_a_question_that_ran_out_are_no_button` |
 | A decision about another person is signed even when the AI only answers. | `ask` without `action` | `test_a_decision_without_an_action_is_signed_and_lets_nothing_through` |
@@ -207,5 +228,7 @@ which button was pressed under which question. The deciding code would stay the 
 [src/decisions/gate.py](../src/decisions/gate.py) (the table, the two levels, the marks and
 the approvals taken), [src/decisions/action.py](../src/decisions/action.py) (the question
 about one exact action), [scripts/human_gate.py](../scripts/human_gate.py) (the hook's
-process), and the test [tests/test_human_gate.py](../tests/test_human_gate.py), which asks the
-hook's real process.
+process), [scripts/install_human_gate.py](../scripts/install_human_gate.py),
+[src/uninstall.py](../src/uninstall.py), and the tests
+[tests/test_human_gate.py](../tests/test_human_gate.py), which ask the hook's real process, and
+[tests/test_human_gate_installer.py](../tests/test_human_gate_installer.py).

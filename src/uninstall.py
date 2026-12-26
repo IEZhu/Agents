@@ -15,6 +15,8 @@ create, prints it grouped by kind, asks once, and then:
   unchanged copied runtimes; modified adapters and runtimes are reported and kept;
 * removes unchanged thread-status hooks and their unused copied runtimes; modified or shared
   copies and the per-chat turn records are reported and kept;
+* removes this installation's gate for sends and for decisions about people from Claude Code's
+  settings; a gate of another installation is reported and kept;
 * removes the state, data, cache and log directories, the one-command installation directory
   (``~/.agents-core``), the autodev trusted clone and the autodev sandbox decoys (fake secrets in
   the home directory and the opt-in decoy keychain item);
@@ -80,6 +82,7 @@ THREAD_STATUS_RUNTIMES = (
     # Copied for Claude only; an absent copy in another profile is simply skipped.
     (THREAD_STATUS_INTERRUPT, "scripts/thread_status_interrupt.py"),
 )
+HUMAN_GATE_SCRIPT = "scripts/human_gate.py"  # scripts/install_human_gate.py: run from the installation, never copied
 # scripts/_helpers/inject_claude_md.py
 MARKERS = (
     (b"# >>> Agents-Core Routing Protocol (managed by init_repo) >>>",
@@ -1564,6 +1567,57 @@ def thread_status_items(ctx: Context, backups: Backups, installation: Path) -> l
     return items
 
 
+# --- the gate for decisions about people --------------------------------------------------------
+
+def _human_gate_script(handler, installation: Path) -> bool:
+    """A handler that runs this installation's gate, whatever its other options: one left behind runs a script that is
+    gone, and the client then refuses every send."""
+    arguments = handler.get("args") if isinstance(handler, dict) else None
+    return (isinstance(arguments, list) and bool(arguments) and isinstance(arguments[-1], str)
+            and os.path.normcase(arguments[-1]) == os.path.normcase(str(installation / HUMAN_GATE_SCRIPT)))
+
+
+def remove_human_gate(content: bytes, installation: Path) -> bytes | None:
+    """Take this installation's gate out of Claude Code's settings without touching anything else."""
+    document = json.loads(content.decode("utf-8-sig"))
+    hooks = document.get("hooks") if isinstance(document, dict) else None
+    removals, empty = [], []
+    for event, groups in hooks.items() if isinstance(hooks, dict) else ():
+        for index in reversed(range(len(groups) if isinstance(groups, list) else 0)):
+            handlers = groups[index].get("hooks") if isinstance(groups[index], dict) else None
+            owned = [place for place, handler in enumerate(handlers if isinstance(handlers, list) else [])
+                     if _human_gate_script(handler, installation)]
+            if owned and len(owned) == len(handlers):
+                removals.append((("hooks", event, index), None))
+            else:
+                removals += [(("hooks", event, index, "hooks", place), None) for place in reversed(owned)]
+            if owned and ("hooks", event) not in empty:
+                empty.append(("hooks", event))
+    return remove_json_members(content, removals, drop_if_empty=[*empty, ("hooks",)] if empty else [], delete_when=[{}])
+
+
+def human_gate_items(ctx: Context, backups: Backups, installation: Path) -> list[Item]:
+    source = "scripts/install_human_gate.py"
+    target = (ctx.env_path("CLAUDE_CONFIG_DIR") or ctx.home / ".claude") / "settings.json"
+
+    def transform(content: bytes) -> bytes | None:
+        return remove_human_gate(content, installation)
+    try:
+        original = target.read_bytes()
+        updated = transform(original)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        original = updated = b""  # reported below only when it can be read and names the gate
+    if updated != original:
+        return [Item("registration", str(target), "edit", source, "this installation's gate for sends and for decisions "
+                     "about people; a backup first", lambda: edit_file(ctx, backups, target, transform))]
+    if HUMAN_GATE_SCRIPT.rpartition("/")[2].encode() in original:
+        return [Item("registration", str(target), "keep", source, "the gate's hook belongs to another installation; "
+                     "remove it yourself when that one is gone, or the client refuses every send")]
+    return []
+
+
 def _is_decoy(path: Path, marker: str) -> bool:
     """A small regular file, never a link, that holds its registered decoy marker."""
     try:
@@ -1738,6 +1792,7 @@ def build_plan(ctx: Context, *, keep_data: bool = False) -> list[Item]:
                           lambda path=path, transform=transform: edit_file(ctx, backups, path, transform)))
     items += readiness_items(ctx, backups, installation)
     items += thread_status_items(ctx, backups, installation)
+    items += human_gate_items(ctx, backups, installation)
     plugin = ctx.home / ".gemini/config/plugins/agents-core"
     if plugin.exists() or _is_link(plugin):
         items.append(Item("registration", str(plugin), "remove",
