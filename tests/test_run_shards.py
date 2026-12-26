@@ -10,6 +10,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -26,13 +27,20 @@ import pytest
 
 HERE = pathlib.Path(__file__).parent
 
+BEAT = ("import sys, time\\n"
+        "for _ in range({WAIT * 20}):\\n"
+        "    open(sys.argv[1], 'a').write('.')\\n"
+        "    time.sleep(0.05)\\n")
+OWN = {{"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}} if os.name == "nt" else {{"start_new_session": True}}
+
 def beat(name):
-    code = ("import sys, time\\n"
-            "for _ in range({WAIT * 20}):\\n"
-            "    open(sys.argv[1], 'a').write('.')\\n"
-            "    time.sleep(0.05)\\n")
-    own = {{"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}} if os.name == "nt" else {{"start_new_session": True}}
-    subprocess.Popen([sys.executable, "-c", code, str(HERE / name)], **own)
+    subprocess.Popen([sys.executable, "-c", BEAT, str(HERE / name)], **OWN)
+
+def orphan(name):
+    # The same, started by a process that has ended: neither a parent nor a group leads to it.
+    start = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', *sys.argv[1:]], **{{OWN!r}})"
+    subprocess.run([sys.executable, "-c", start, BEAT, str(HERE / name)], check=True)
+    wait_for(HERE / name)
 
 def wait_for(path):
     deadline = time.monotonic() + {WAIT}
@@ -328,8 +336,94 @@ def test_a_shard_that_crashes_fails_the_run_and_shows_where_it_was(tmp_path, cap
     arguments = sample(tmp_path, "def test_crashes():\n    os._exit(3)\n")
     assert run_shards.run(1, arguments) == 1
     end = summary(capsys.readouterr().out)
-    assert "shard 0/1: exit 3, 1 of 1 tests" in end
+    assert "shard 0/1: exit 3 before its end, 1 of 1 tests" in end
     assert "before it ended: test_sample.py::test_crashes" in end and "its last lines:" in end
+
+
+@pytest.mark.parametrize("leave, ended", [("os._exit(0)", "exit 0 before its end"), ("os._exit(5)", "exit 5 before its end"),
+                                          ("pytest.exit('enough', returncode=0)", "passed")])
+def test_a_shard_that_leaves_early_with_a_good_status_fails_the_run(tmp_path, capsys, leave, ended):
+    # os._exit ends the process without a word from pytest, so a failure before it is in no summary of
+    # pytest's; pytest.exit ends the session, and the tests after it never run.
+    failing, leaving, never = (in_shard(0, prefix=prefix) for prefix in ("test_a", "test_b", "test_c"))
+    before = "assert False" if leave.startswith("os.") else "pass"
+    arguments = sample(tmp_path, f"""
+def {failing}():
+    {before}
+
+def {leaving}():
+    {leave}
+
+def {never}():
+    pass
+
+def {in_shard(1)}():
+    pass
+""")
+    assert run_shards.run(2, arguments) == 1
+    output = capsys.readouterr().out
+    assert f"shard 0/2: {ended}, 2 of 3 tests" in summary(output) and "shard 1/2: passed" in summary(output)
+    if before != "pass":
+        assert f"1 failed:\n  test_sample.py::{failing} (shard 0)" in summary(output) and "assert False" in output
+
+
+def test_a_failure_fails_the_run_whatever_status_the_session_ends_with(tmp_path, capsys):
+    arguments = sample(tmp_path, """
+def test_a():
+    assert False
+
+def test_b():
+    pytest.exit('enough', returncode=0)
+""")
+    assert run_shards.run(1, arguments) == 1
+    assert "shard 0/1: failed, 2 of 2 tests, 1 failed" in summary(capsys.readouterr().out)
+
+
+def test_what_a_test_leaves_behind_ends_with_its_shard(tmp_path):
+    # In a session of its own whose parent has ended: nothing but the shard's marker still leads to it.
+    arguments = sample(tmp_path, "def test_leaves_a_process():\n    orphan('left')\n")
+    assert run_shards.run(1, arguments) == 0
+    assert still_growing(tmp_path / "left") == []
+
+
+def test_the_shards_stop_together_and_one_that_cannot_be_ended_hides_nothing(tmp_path, monkeypatch, capsys):
+    arguments = sample(tmp_path, "\n".join(f"""
+def {in_shard(index)}():
+    orphan("alive-{index}")
+    time.sleep({4 * WAIT})
+""" for index in range(2)))
+    alive = [tmp_path / "alive-0", tmp_path / "alive-1"]
+    together, stop = threading.Barrier(2), run_shards.Shard.stop
+
+    def stop_when_both_do(shard, why):
+        together.wait(timeout=WAIT)  # breaks when the second one waits for the first to end
+        stop(shard, why)
+        if shard.index == 0:
+            shard.problem += "; could not be ended: refused"
+    monkeypatch.setattr(run_shards.Shard, "stop", stop_when_both_do)
+    assert run_shards.run(2, arguments, minutes=1,
+                          now=lambda: 60.0 if all(file.exists() for file in alive) else 0.0) == 1
+    output = capsys.readouterr().out
+    assert "shard 0/2: stopped at the limit of 1 minutes; could not be ended: refused" in summary(output)
+    assert "shard 1/2: stopped at the limit of 1 minutes, 1 of 1 tests" in summary(output)
+    assert output.count("::group::") == 2 and still_growing(*alive) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a job object ends everything at once there")
+def test_a_failing_sweep_is_reported_and_the_run_goes_on(tmp_path, monkeypatch, capsys):
+    arguments = sample(tmp_path, f"def {in_shard(0)}():\n    pass\n\ndef {in_shard(1)}():\n    pass\n")
+    supervise = run_shards.supervision()
+    sweep = supervise.terminate_tree
+
+    def refuse_once(process, **options):
+        sweep(process, **options)
+        if refuse:
+            raise refuse.pop()
+    refuse = [OSError("no process table")]
+    monkeypatch.setattr(supervise, "terminate_tree", refuse_once)
+    assert run_shards.run(2, arguments) == 1
+    end = summary(capsys.readouterr().out)
+    assert end.count("could not be ended: no process table, 1 of 1 tests") == 1 and end.count(": passed, 1 of 1 tests") == 1
 
 
 @pytest.mark.parametrize("settings", [{}, {"AGENTS_TEST_SHARD_COUNT": "0"}, {"AGENTS_TEST_SHARD_COUNT": "four"},

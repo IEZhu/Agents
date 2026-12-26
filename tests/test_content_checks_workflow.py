@@ -197,6 +197,9 @@ PYTHON_VALUE_OPTIONS = frozenset({"-W", "-X", "-c", "-m"})
 # to every pytest process it starts (tests/test_run_shards.py), so an interpreter
 # running it is a pytest run with those arguments.
 SHARD_LAUNCHER = "tests/run_shards.py"
+# Interpreter options, alone or behind others in one word, that run no script: `-c`
+# takes its program from the command line, and the others print and exit.
+RUNS_NO_SCRIPT = re.compile(r"^(?:-[bBdEiIOPqRsSuvx]*[chV?].*|--version|--help.*)$")
 # pytest options that take the next token, so their value is not a path pytest
 # will collect. An option missing here keeps its value in the path list, which
 # can only make this guard readier to believe a file runs, and only if that
@@ -431,10 +434,10 @@ def pytest_invocation(command):
     other caller and knows its own boundaries: `recorded_argv` gives it the
     argv, and `pytest_arguments` is what both of them ask.
     """
-    return pytest_arguments(command.split())
+    return pytest_arguments(command.split(), written=True)
 
 
-def pytest_arguments(tokens):
+def pytest_arguments(tokens, *, written=False):
     """pytest's own arguments when this argv runs pytest, otherwise None.
 
     The command position decides it. Three prefixes are stepped over first,
@@ -446,7 +449,8 @@ def pytest_arguments(tokens):
     names pytest. `python -m pip install pytest` fails on that `-m`, which is
     the one other place these workflows write the word. An interpreter running
     `SHARD_LAUNCHER` is the fourth form, with the launcher's arguments for
-    pytest's own.
+    pytest's own. A shell takes the quotes off a `written` name; in a recorded
+    argv it did so already, and a quote that is left belongs to the name.
     """
     index = command_position(tokens)
     if index >= len(tokens):
@@ -457,9 +461,11 @@ def pytest_arguments(tokens):
         return None
     index += 1
     while index < len(tokens) and tokens[index] != "-m":
+        if RUNS_NO_SCRIPT.match(tokens[index]):
+            return None
         if not tokens[index].startswith("-"):
-            launched = unquoted(tokens[index]).removeprefix("./") == SHARD_LAUNCHER
-            return tokens[index + 1 :] if launched else None
+            script = unquoted(tokens[index]) if written else tokens[index]
+            return tokens[index + 1 :] if script.removeprefix("./") == SHARD_LAUNCHER else None
         index += 2 if tokens[index] in PYTHON_VALUE_OPTIONS else 1
     if tokens[index + 1 : index + 2] != ["pytest"]:
         return None
@@ -2227,6 +2233,13 @@ def test_the_matcher_accepts_a_real_pytest_invocation(command):
     # The launcher itself is a file like any other, and another script is no launcher.
     "ls tests/run_shards.py tests/test_skill_freshness.py",
     "python -B tests/other.py tests/test_skill_freshness.py",
+    # An interpreter that runs a program from the command line, or prints and exits, runs no script.
+    "python -c pass tests/run_shards.py tests/test_skill_freshness.py",
+    "python -Bcpass tests/run_shards.py tests/test_skill_freshness.py",
+    "python -V tests/run_shards.py tests/test_skill_freshness.py",
+    "python --version tests/run_shards.py tests/test_skill_freshness.py",
+    "python -h tests/run_shards.py tests/test_skill_freshness.py",
+    "python --help tests/run_shards.py tests/test_skill_freshness.py",
 ])
 def test_the_matcher_rejects_what_does_not_run_the_file(command):
     """Naming it is not running it: an echo, a neighbouring path, a suffix, another tool."""
@@ -2568,6 +2581,14 @@ def test_a_condition_on_the_job_or_the_step_disqualifies_it(job, step, expected)
     runs this file on the calendar.
     """
     assert is_unconditional(job, step) is expected
+
+
+def test_a_quote_left_in_a_recorded_launcher_name_belongs_to_the_name():
+    """The shell removed its own quotes before a shim recorded the argv, so these name another file."""
+    path = "tests/test_skill_freshness.py"
+    assert pytest_arguments(["python", "tests/run_shards.py", path]) == [path]
+    assert pytest_arguments(["python", "'tests/run_shards.py'", path]) is None
+    assert pytest_invocation(f"python 'tests/run_shards.py' {path}") == [path]
 
 
 # Every whole word that starts or installs pytest in a script, found in the raw text.
