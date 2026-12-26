@@ -74,7 +74,7 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    `stale_contract` when that contract is no longer the node's current attempt. Count the
    result recorded only when `workmap_submit` answers `valid: true` without
    `workmap.refused`. A node that has moved on already holds what the worker submitted.
-   `validate_subagent_result` records nothing.
+   `validate_subagent_result` never records on the map.
 4. **Handle what needs you.** The view's `needs attention:` list names nodes in
    `needs_attention` or `disputed`, and every `validated`, `verified`, `accepted` or `done`
    node below the level its dependants need (V1, or V2 where the node needs V3; a `done`
