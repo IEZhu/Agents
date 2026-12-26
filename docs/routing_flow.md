@@ -435,11 +435,13 @@ Mandatory rules and core skills are distinct from extra retrieved components.
 Standard and deep tiers select relevant extras under the agent's declared skill
 constraints. Refresh reads current source content before calculating its revision.
 
-`RULES_ENABLED=0` disables the shared rules layer. The web UI's installation-wide
+`RULES_ENABLED=0` disables the shared rules layer except `human-decides`, the
+[priority-zero rule](../rules/README.md#priority-zero-human-decides) that nothing below
+leaves out of a bundle either. The web UI's installation-wide
 switches (`flows/.user/components.json`, read on every build) leave a switched-off
 rule, skill or implant out of persona bundles: its block, its `*_loaded` entry, its
-footer entry and therefore `bundle_revision`; with every rule off, `rules_block` is
-empty. A flow persona's exact component lists and the per-query path ignore the
+footer entry and therefore `bundle_revision`; with every other rule off, `rules_block`
+holds `human-decides` alone. A flow persona's exact component lists and the per-query path ignore the
 switches; see the [flow editor](shared-mcp-daemon.md#flow-editor). The optional intent classifier
 is off by default (`INTENT_CLASSIFIER_ENABLED=0`). When enabled, it can contribute
 the initial bundle tier. Per-query skill/implant budgets, persona-format
@@ -455,7 +457,7 @@ declared implants fill first in declaration order but no longer raise; and
 `agent-cooperation` and `thread-status` (`HEADLESS_OMITTED_RULES`) are left out of
 `rules_block`, `rules_loaded` and the footer as if switched off in the web UI,
 because a one-shot run has no chat title to keep and no peer sessions to coordinate
-with. A flow persona's exact rule list is unchanged
+with. A flow persona's exact rule list is unchanged, with `human-decides` added as always
 ([rules](../rules/README.md#loading)).
 
 The semantic router uses `NumpyVectorStore`, local ONNX Runtime embeddings and a

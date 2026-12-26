@@ -91,7 +91,7 @@ Agents/
 | **Agents** | Specialized personas with unique system prompts |
 | **Skills** | Domain-specific knowledge chunks (retrieved via RAG) |
 | **Implants** | Cognitive patterns & reasoning strategies |
-| **Rules** | [Shared directives](../rules/README.md) included in every loaded bundle when enabled, unless a flow persona names an exact set |
+| **Rules** | [Shared directives](../rules/README.md) included in every loaded bundle when enabled, unless a flow persona names an exact set; `human-decides` is in every bundle and worker package |
 | **Router** | Semantic matching + caching for fast agent selection |
 | **Persona bundle** | Versioned role instructions, rules, skills, and implants retained by the client |
 | **Flows** | [Markdown workflows](../flows/README.md) served to the caller's repository through `run_flow`, optionally with their own persona |

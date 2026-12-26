@@ -325,3 +325,10 @@ async def test_a_refresh_brings_it_to_an_activation_older_than_the_rule(shipped,
              "skills_loaded": [], "implants_loaded": [], "rules_loaded": ["no-fabrication"]}
     answer = json.loads(await persona.load_persona(router, "medical_expert", "A", [], older, refresh=True))
     assert answer["status"] == "SUCCESS" and answer["persona"]["rules_loaded"][0] == RULE
+
+
+def test_the_manual_fallback_reads_it_whatever_the_flow_lists():
+    """Without the MCP server a model reads the files itself, so the instructions have to name this one."""
+    text = (ROOT / "flows/README.md").read_text(encoding="utf-8")
+    section = text.split("### Without Agents-Core MCP", 1)[1].split("\n## ", 1)[0]
+    assert f"`rules/rule-{RULE}.mdc`" in section

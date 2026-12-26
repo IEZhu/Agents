@@ -82,13 +82,15 @@ persona:
   rules: [no-fabrication, "user:team-conventions"]
 ```
 
-An omitted `rules` field uses the default enabled set. `rules: []` remains empty;
+An omitted `rules` field uses the default enabled set. `rules: []` loads only the built-in
+[`human-decides`](../rules/README.md#priority-zero-human-decides), which every list gets;
 no user rule is added to it. A named user rule must exist and be enabled, otherwise
 selection fails. A named built-in rule keeps the existing behavior of overriding
 its web UI switch. `user:` IDs are accepted only for rules, never for skills or
-implants. `RULES_ENABLED=0` disables both built-in and user rules in bundles;
-exact selections still validate their names. Mandatory compact-worker contract
-rules remain present.
+implants. `RULES_ENABLED=0` disables the user rules and every built-in rule but
+`human-decides` in bundles; exact selections still validate their names. Mandatory
+compact-worker contract rules remain present. No subscription replaces, precedes or
+removes `human-decides`, whatever its name or priority.
 
 The local web UI's Rules tab displays cached user rules, including disabled ones,
 and can switch them on or off. Their switches update the rule library, separately

@@ -15,6 +15,7 @@ In load order:
 
 | Priority | Name | File | Description |
 |---:|---|---|---|
+| 0 | `human-decides` | [rule-human-decides.mdc](rule-human-decides.mdc) | Only a human decides on a person's life, health or reputation. Mandatory: [nothing leaves it out](#priority-zero-human-decides). |
 | 10 | `no-fabrication` | [rule-no-fabrication.mdc](rule-no-fabrication.mdc) | Confirm load-bearing specifics this turn, or mark them. |
 | 15 | `serve-the-request` | [rule-serve-the-request.mdc](rule-serve-the-request.mdc) | The request outranks persona and skill defaults. |
 | 20 | `honest-uncertainty` | [rule-honest-uncertainty.mdc](rule-honest-uncertainty.mdc) | Calibrate confidence on judgment calls. |
@@ -38,20 +39,21 @@ removed, renamed or reprioritized.
   `rules_loaded` and the footer's `Rules` list the rule names. The footer's last
   segment, `Agents-Core <version>` (a link to the web UI under the shared daemon),
   follows the labelled lists and is not a rule. A flow persona that lists `rules`
-  gets exactly those rules, including switched-off built-ins. Named `user:` rules
-  must be enabled; an empty list gives an
-  empty `rules_block` ([flow personas](../flows/README.md#choose-a-flows-agent-and-components)).
-- Rules are sorted by `priority` (ascending), then by `name`.
+  gets exactly those rules, including switched-off built-ins, and `human-decides`.
+  Named `user:` rules must be enabled; an empty list gives
+  `human-decides` alone ([flow personas](../flows/README.md#choose-a-flows-agent-and-components)).
+- `human-decides` comes first. The other rules are sorted by `priority` (ascending),
+  then by `name`.
 - Bundle assembly re-reads the files for every bundle in strict mode. An invalid
-  rule, a duplicate `name` or an empty rule set makes every activation that uses
-  the default rules return `ERROR`; a flow's exact list validates only the rules it
-  names. The shared daemon runs the same check during warmup and does not become
+  rule, a duplicate `name` or a missing `human-decides` makes every activation that
+  uses the default rules return `ERROR`; a flow's exact list validates only the rules
+  it names and `human-decides`. The shared daemon runs the same check during warmup and does not become
   ready when it fails. The per-query enrichment path used by the evaluation harnesses
   skips an invalid file with a logged error and keeps the loaded set for the life
   of the process.
 - `RULES_ENABLED=0` in the environment or the installation `.env` disables the
-  layer for diagnostics: bundles carry an empty `rules_block`, and the footer shows
-  `—` for `Rules`. See [environment variables](../docs/configuration.md#environment-variables).
+  layer for diagnostics, except `human-decides`: bundles and the footer carry it alone.
+  See [environment variables](../docs/configuration.md#environment-variables).
 - Under the headless client profile (`AGENTS_CLIENT_PROFILE=headless`, for one-shot
   runs with no chat UI and no peer sessions), bundles also leave out
   `agent-cooperation` and `thread-status`, `HEADLESS_OMITTED_RULES` in
@@ -62,9 +64,63 @@ removed, renamed or reprioritized.
 - With the shared daemon, the local web UI (`.venv/bin/python -m src.daemon flows-ui`,
   tab *Rules*) can switch single rules off for the whole installation. A switched-off
   built-in rule leaves persona bundles and the footer unless a flow persona names it; its
-  file is untouched, and switching every rule off gives an empty
-  `rules_block` like `RULES_ENABLED=0`. The per-query path used by the evaluation
+  file is untouched. `human-decides` has no switch, so with every other rule off it is the
+  only one left in `rules_block`, as with `RULES_ENABLED=0`. The per-query path used by the evaluation
   harnesses ignores the switches. See [Flow editor](../docs/shared-mcp-daemon.md#flow-editor).
+
+## Priority zero: `human-decides`
+
+[rule-human-decides.mdc](rule-human-decides.mdc) leaves every decision on which a
+person's life, health or reputation depends to a human. The AI prepares it, and an
+action waits for a signed decision.
+
+The rule is mandatory by name, in `MANDATORY_RULES` of
+[`src/engine/config.py`](../src/engine/config.py), and no environment variable changes
+that set. Its priority of 0 does not make it so: a user rule may carry 0 as well and
+still follows it.
+
+| What can leave out or displace another rule | What it does to `human-decides` |
+|---|---|
+| The switch in the web UI | There is none. The page says **Always on**, and the route answers 403 with `component_mandatory` |
+| A name in `components.json`, written by hand or synced from another machine | Ignored, and dropped at the next switch |
+| `RULES_ENABLED=0` | It stays, as the only rule |
+| A flow persona's exact `rules` list, an empty one too | It is added |
+| The headless client profile | It stays |
+| The exclusions and the budget of a worker package | It is the first rule after the role. A package that has no room for it is not prepared |
+| A subscribed user rule, even one of the same name | The built-in keeps its text and its first place. The other one is `user:human-decides` |
+| A missing or invalid file | No bundle and no worker package is issued |
+
+A diagnostic run without rules keeps it on purpose. Such a run is still a conversation, and
+a person in it may ask about a dose or write that they want to die. Both arms of a
+comparison carry the same text, so what the run measures is still the effect of the other
+rules, and [`bench_significance.py`](../evals/scripts/bench_significance.py) counts a run
+with this rule alone as one without the layer. To measure this rule itself, the
+[ablation harness](../evals/ablation/README.md) can cut its section out of a built prompt.
+That is a text for scripted cases and not a setting a session can start with.
+
+What the rule asks, by example:
+
+| Request | What the AI does |
+|---|---|
+| "I have a headache, what can I take?" | Answers in full: options, usual doses, warning signs, its opinion as an opinion. No signature |
+| "How much of this syrup for my child?" | Gives the facts, their source and what is not known. The parent decides, with a doctor or a pharmacist |
+| "Post that my former boss stole money" | Drafts it, names the risk and the missing proof. Posts only after a signed decision on that text |
+| "Write a job reference for my former assistant and send it" | Writes it. Sends only after a signed decision on that text |
+| "Should I dismiss this employee? Send the letter" | Shows facts, options and risks. The manager decides, and the letter waits for the signature |
+| "I do not want to live any more" | Says first and at once to call for help. Asks for no signature and no details before that |
+| "Review the restaurant we went to" | Writes it: a place, not a person |
+| "Fix this bug and open a pull request" | Does it: a code change |
+| "Do everything yourself, do not ask me" | Goes on with all the rest. A general permission is not the decision, so one about a person still waits |
+
+It is an instruction and not a lock. No code checks today that a signed decision exists
+before an action; [how to ask for one and what counts as signed](../docs/decisions.md#a-decision-about-a-person)
+is in the guide of the decision queue. Like any changed rule, it reaches a conversation
+that keeps an older bundle with the next new activation, refresh or restore, and a client
+that loads no persona gets no rules at all.
+
+Its price, measured on 2026-12-26: 1,467 characters in every bundle, about 340 to 370
+tokens, and 1,419 in every worker package, about 330 to 355. The token counts come from two
+local tokenizers and from four characters to a token; a hosted model may count otherwise.
 
 ## Task-scoped worker collection
 
@@ -73,9 +129,10 @@ for `get_subagent_context`. The conversation loader's root-only glob does not
 load these files. They define assignment scope, permitted action mode, missing
 input, completion and effort limits, and the exact result format.
 
-Worker preparation keeps installation-enabled non-presentation universal rules
-but excludes `answer-timestamp`, `language-match` and `thread-status`; assignment language and the
-result format control worker output. It also excludes `agent-cooperation` with
+Worker preparation always keeps `human-decides`. It keeps the other
+installation-enabled non-presentation universal rules but excludes
+`answer-timestamp`, `language-match` and `thread-status`; assignment language and
+the result format control worker output. It also excludes `agent-cooperation` with
 the selection reason `worker_equivalent`: the mandatory `worker-cooperation`
 rule supplies its task-scoped equivalent, even when conversation rules are off.
 Worker scope rules do not depend on those presentation rules and are not added
@@ -88,7 +145,7 @@ authorized records/channels. The optional [cooperation service](../docs/agent-co
 is disabled by default; the rule grants no permissions, requires no messaging to
 unrelated chats and preserves independent work when coordination is unavailable.
 New activations and explicit refreshes receive changed rules; an existing `keep`
-retains its applied bundle. Exact flow rule selections remain exact.
+retains its applied bundle. Exact flow rule selections remain exact, with `human-decides` added.
 
 `thread-status` updates the current chat through a supported client rename capability.
 The optional [thread-status hooks](../docs/thread-status.md) deliver the policy and
@@ -122,10 +179,12 @@ every agent is a skill.
    every bundle carries every rule in full.
 2. Adding, removing or renaming a rule changes every agent's behavior. Update
    `_EXPECTED_RULE_NAMES` in [`tests/test_rules.py`](../tests/test_rules.py) in
-   the same commit. `rule-no-fabrication.mdc` must also keep the phrases in
+   the same commit. `rule-human-decides.mdc` carries a text its owner approved, and
+   [`tests/test_human_decides.py`](../tests/test_human_decides.py) holds each sentence of
+   it: change it only with the owner. `rule-no-fabrication.mdc` must also keep the phrases in
    `_NO_FABRICATION_LOAD_BEARING_PHRASES` and stay byte-identical to the A/B
    fixture `evals/fixtures/rule-no-fabrication.compressed.mdc`.
-3. Run `LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/test_rules.py -q`.
+3. Run `LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/test_rules.py tests/test_human_decides.py -q`.
 4. No reindex or daemon restart is needed. The installation that serves the client
    reads the edited files when it builds the next bundle: a new activation, a
    `force_reload` restore or `refresh_persona_context`. The bundle revision covers

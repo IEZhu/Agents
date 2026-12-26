@@ -410,7 +410,11 @@ result contract must fit the budget together. If they do not fit, return a
 
 ## Worker rules
 
-Keep the installation-enabled non-presentation universal rules (including honesty
+Every package carries the universal rule
+[`human-decides`](../rules/README.md#priority-zero-human-decides), whatever the switches and
+`RULES_ENABLED` say; a package without room for it is not prepared. A worker that meets such a
+decision returns `input_required` with it, and the parent asks the user.
+Keep the other installation-enabled non-presentation universal rules (including honesty
 and uncertainty). Omit `answer-timestamp`, `language-match` and `thread-status`: they
 govern conversation presentation and chat titles, rather than the task worker.
 Language requirements can be stated in the assignment. The output is the data
