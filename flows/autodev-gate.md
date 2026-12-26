@@ -127,11 +127,11 @@ differ:
     `waiting_bots`: it is resumed to be finished, without another fix;
   - one whose lease another run holds is not due, and neither is one labelled
     `autodev:blocked`, until the owner removes the label.
-- **Order.** `resume` the lowest pull request of the stack that is due. Otherwise
-  `select` when the stack holds fewer than five and no issue has
-  `autodev:in-progress` without a pull request. Otherwise `wait`. When the round of
-  a resumed pull request has ended, decide once more, between `select` and
-  stopping.
+- **Order.** The cleanups of rules 2 and 3 come first. Then `resume` the lowest pull
+  request of the stack that is due. Otherwise `select` when the stack holds fewer
+  than five and no issue has `autodev:in-progress` without a pull request. Otherwise
+  `wait`. When the round of a resumed pull request has ended, decide once more,
+  between `select` and stopping.
 - **Leases.** The cloud installation's `lease.py` keeps one run at a time on a task
   and on the selection ([the lease](autodev-map.md#lease-persist-and-restore)). It
   needs nothing of Agents-Core, so a run in thread mode takes the leases as well,
@@ -156,10 +156,11 @@ differ:
   `STALE_CLAIM_COMMENT` (`src/schedules/gate.py`), and then close the task's map
   with the outcome `abandoned: stale claim`, which releases the lease; without a
   map, release it. A claim that names no task has no lease: remove it as rule 3
-  says.
-- **Merged and closed pull requests** (rule 2) also end their map, if they have one:
+  says. An open map that names neither an issue nor a pull request is left from a
+  selection that was lost: close it the same way, under the lease `select`.
+- **Merged and closed pull requests** (rule 2) also end their map, if one is open:
   acquire its lease, remove the claim, and then close it as
-  [Close the map](autodev-map.md#close-the-map) says.
+  [Close the map](autodev-map.md#close-the-map) says, without a `close` worker.
 
 ## Done
 
