@@ -858,7 +858,10 @@ AUTODEV_MAP_RULES = {
     "What the coordinator trusts": [
         "a tool that reads such a file checks it against the sha256 in `attempts.jsonl`.",
         "The coordinator holds the credentials, so it keeps untrusted text out of its context:",
-        "A REST read of its own selects fields with `--jq`: numbers, IDs, logins, labels, times, SHAs and states.",
+        "A REST read of its own selects fields with `--jq`: numbers, IDs, logins, labels, times, SHAs, states and "
+        "the names of the repository's own branches. Of a comment of its own account it takes the state's JSON, the "
+        "map line and, by a test in `--jq`, whether the reason starts with `base conflict`; it never prints a "
+        "reason.",
         "It reads no worker's result and no file a worker wrote. Single fields of a worker's JSON come from "
         "`node_facts.py`.",
         "It prints no diff, no log and no commit message.",
