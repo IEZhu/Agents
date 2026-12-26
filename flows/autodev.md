@@ -26,7 +26,7 @@ stage flows below.
 | `mode` | `run` | `run`; `dry-run` (the gate and the selection only, nothing written); `resume` (the submit stage right away for `pr`) |
 | `pr` | none | With `resume`: the self-development pull request |
 | `max_reviews` | 3 | Reviews in the implementation stage, at most two rounds of fixes |
-| `max_bot_rounds` | 3 | Bot rounds per pull request over its whole history |
+| `max_bot_rounds` | 3 | Heads of a pull request that the bots review, over its whole history; findings on the last one go to Follow-ups |
 | `max_wait_minutes` | 120 | The longest single wait for a bot before the next attempt |
 
 The limits come from `limits` in `autodev.json`, which the owner edits; a session

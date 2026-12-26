@@ -958,11 +958,11 @@ governs, not this file's persona:
   rebases the branch or merges anything into it, so
   [keeping the branch current](#keep-the-branch-current-and-git-healthy) does not
   apply. `bots-K.json` (or `ci-K.json`) holds `replies`, each
-  `{"comment_id": <the thread's first comment, or null for the pull request itself>,
-  "body_file": "<name>"}`, whose body starts with the marker line. A description that
-  no longer fits goes to `pr-body.md`. When the package says that the round limit is
-  reached, the coder commits nothing, moves what remains to Follow-ups, and names
-  under `needs_fix` each finding that item 8 does not let it move.
+  `{"comment_id": <the thread's first comment, or null for the pull request itself>, "body_file": "<name>"}`,
+  whose body starts with the marker line. A description that no longer fits goes to
+  `pr-body.md`. In the last round, which the package names, the coder commits
+  nothing, moves what remains to Follow-ups, and lists under `needs_fix` each
+  finding that item 8 does not let it move.
 
 Three items change for such a run. Item 1's conditions are the
 [push gate](autodev-map.md#push-gate). Item 5 also claims an allowance
@@ -1059,12 +1059,13 @@ and leaves the owner a `threads` decision on the map.
 7. **Follow-ups** are only listed under "Follow-ups" in the description, with
    their links; no follow-up issue is opened.
 8. **The bot-round limit** is `max_bot_rounds` per pull request over its whole
-   history, counted as in [Keep the cycle converging](#keep-the-cycle-converging).
-   At the limit, the remaining findings go to Follow-ups and, once item 10's
-   thread check passes, the result is `review_status: complete_with_followups`;
-   the runner notifies the owner. A remaining finding that needs a fix
-   (security, or `critical`/`high` from a trusted bot) is not a follow-up: the
-   result is `review_status: blocked` with a neutral reason, for the owner.
+   history, counted as in [Keep the cycle converging](#keep-the-cycle-converging):
+   every head the bots reviewed is one round. The last round commits nothing for its
+   findings: the remaining ones go to Follow-ups and, once item 10's thread check
+   passes, the result is `review_status: complete_with_followups`; the runner
+   notifies the owner. A remaining finding that needs a fix (security, or
+   `critical`/`high` from a trusted bot) is not a follow-up: the result is
+   `review_status: blocked` with a neutral reason, for the owner.
 9. **No waiting inside the session.** When the current head waits for a bot
    review (queued, running or paused), end the session with
    `review_status: waiting_bots` and `next_attempt`, the earliest time to look

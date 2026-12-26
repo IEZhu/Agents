@@ -120,8 +120,8 @@ points differ:
   - a check that failed after the newest counted state comment makes it due;
   - a conflict with its base makes it due only until a counted state comment says
     `blocked` for that conflict;
-  - the exhausted bot-round limit does not hold back one that still waits for its
-    bots: it is resumed once more, to be finished without another fix;
+  - the exhausted bot-round limit does not hold back one whose state is still
+    `waiting_bots`: it is resumed to be finished, without another fix;
   - one whose lease another run holds is not due, and neither is one labelled
     `autodev:blocked`, until the owner removes the label.
 - **Order.** `resume` the lowest pull request of the stack that is due. Otherwise

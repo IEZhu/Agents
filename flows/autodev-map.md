@@ -117,15 +117,15 @@ the view's `ready:`, `needs attention:` and `loops and stalls:` lists, which can
 show a node as waiting that a table already lets run. And the coordinator accepts
 no node, because accepting work is the owner's.
 
-The `task_id` is `autodev-<UTC yyyymmddThhmm>Z`, made when the gate says
-`select` and the pool holds a candidate. A pull request that thread mode opened
-gets `autodev-pr<N>`, and one whose map is closed `autodev-pr<N>-<UTC
-yyyymmddThhmm>Z`, with the closed map named in the goal. Such a map starts with
-`goal` and a `done` node `adopted`, whose `ref` is the pull request, for the
-work that came before. Any other map starts with `goal` and `select`; after a
-`task` decision add `impl`, `review-1`, `premortem`, `risks` and `pr`, and every
-further node when a row below calls for it. K counts from 1; for `bots-K` and
-`ci-K` it is the pull request's round over its whole history.
+The `task_id` is `autodev-<UTC yyyymmddThhmm>Z`, made when the gate says `select`
+and the pool holds a candidate. A pull request that thread mode opened gets
+`autodev-pr<N>`, and one whose map is closed `autodev-pr<N>-<UTC yyyymmddThhmm>Z`,
+with the closed map named in the goal. Such a map starts with `goal` and a `done`
+node `adopted`, whose `ref` is the pull request, for the work that came before. Any
+other map starts with `goal` and `select`; after a `task` decision add `impl`,
+`review-1`, `premortem`, `risks` and `pr`, and every further node when a row below
+calls for it. K counts from 1; for `bots-K` and `ci-K` it is the pull request's
+[round](#bot-rounds-ci-and-completion).
 
 | Node | Edges, risk | Worker: role, result type, tier | Its flow, and what it gets | What it writes |
 |---|---|---|---|---|
@@ -137,7 +137,7 @@ further node when a row below calls for it. K counts from 1; for `bots-K` and
 | `risks` | `depends_on` `premortem`; `load_bearing`, `critical` once it commits | `software_engineer`, `implementation`, coder | [autodev-implement](autodev-implement.md), steps 5 and 6; pinned `premortem`, `impl` and the last review; `open-findings.json` | commits, `risks.json`, `decisions-risks.json`, `risk-<key>.md` |
 | `verify`, only when `risks` committed | `verifies` `risks`; `load_bearing` | `code_reviewer`, `review`, reader | [code-review-pass](code-review-pass.md); pinned `risks`, `premortem` and the last review; files as for a review | |
 | `pr` | `depends_on` `risks`, and `verify` when it exists; `routine` | `code_reviewer`, `generic`, reader | [pr-review](pr-review.md#autodev-mode), autodev mode, item 2; pinned `select`, `impl` and `risks` | `pr-title.txt`, `pr-body.md` |
-| `bots-K`, K up to `max_bot_rounds`, and one more that fixes nothing (B7) | `depends_on` the last node that committed; `critical` | `software_engineer`, `implementation`, coder | [pr-review](pr-review.md#autodev-mode), autodev mode; pinned the last node that committed and the last review; `findings-K.json`, the logs of failed jobs | commits, `bots-K.json`, reply files, `pr-body.md` when it changes |
+| `bots-K`, one per round, the last of which commits nothing (B7) | `depends_on` the last node that committed; `critical` | `software_engineer`, `implementation`, coder | [pr-review](pr-review.md#autodev-mode), autodev mode; pinned the last node that committed and the last review; `findings-K.json`, the logs of failed jobs | commits, `bots-K.json`, reply files, `pr-body.md` when it changes |
 | `ci-K` | as `bots-K` | as `bots-K` | as `bots-K`, with the logs alone | as `bots-K`, in `ci-K.json` |
 | `bots-K-review`, `ci-K-review` | `verifies` `bots-K` or `ci-K`; `load_bearing` | `code_reviewer`, `review`, reader | as `verify`; pinned the node it verifies and the last review | |
 | `recheck-K` | `verifies` the node whose head the next push takes; `load_bearing` | `code_reviewer`, `review`, reader | as `verify`; pinned the node it verifies | |
@@ -350,26 +350,30 @@ opens one `autodev:risk` issue per `risk-<key>.md` (at most three per run) and
 links it, posts the first state comment, and adds `bots-1` as `blocked` with what
 it waits for.
 
-A round is one head that the bots review. `bots-K` handles everything that came
-back on round K's head, its failed CI jobs included, so that one push carries
-every fix; `ci-K` takes its place when only CI failed. Each has one review of its
-own. The state comment stays the gate's authority for the rounds, the findings
-and `next_attempt`. Nothing waits inside the session: while a bot or a job is
-pending and there is nothing to fix, `bots-K` stays `blocked` with that reason and
-the run ends `waiting_bots` ([pr-review](pr-review.md#autodev-mode), item 9).
+A **round** is one head that the bots review: round K is the K-th over the pull
+request's whole history, and the current head is always the newest. `max_bot_rounds`
+is the number of those heads, so a round below it may push fixes, and from round
+`max_bot_rounds` on nothing is committed (B7). `bots-K` handles everything that came
+back on round K's head, its failed CI jobs included, so that one push carries every
+fix; `ci-K` takes its place when only CI failed. Each has one review of its own. The
+state comment stays the gate's authority for the findings, `next_attempt` and
+`rounds`, the rounds whose findings are answered: 0 at the opening, K after B2 and
+B4. Nothing waits inside the session: while a bot or a job is pending and there is
+nothing to fix, `bots-K` stays `blocked` with that reason and the run ends
+`waiting_bots` ([pr-review](pr-review.md#autodev-mode), item 9).
 
 After a worker, rows T11 and T20 come first here too, then this table:
 
 | Row | When | Next |
 |---|---|---|
 | B0 | On `resume`, REST reports a conflict with the base: `mergeable` is false or `mergeable_state` is `dirty` (read again while `mergeable` is null) | BLOCKED without any worker, `close` included; outcome `blocked: base conflict`. The state comment gives the reason `base conflict: the owner merges or rebases` |
-| B1 | On `resume` without a conflict | Fetch the pull request's head into the coordinator's clone and run the change check (T20). Save the trusted findings (pr-review, item 3) as `findings-K.json` and the logs of failed jobs, set `bots-K` to `planned` and launch it, after the last round as B7 says. With neither findings nor failed jobs, B6 or the wait above |
-| B2 | `bots-K` made no commit: every finding is declined or answered | Post the replies and the state comment; B6 once the bots are done |
+| B1 | On `resume` without a conflict | Fetch the pull request's head into the coordinator's clone and run the change check (T20). Save the trusted findings (pr-review, item 3) as `findings-K.json` and the logs of failed jobs, set `bots-K` to `planned` and launch it, from round `max_bot_rounds` on with the order of B7. With neither findings nor failed jobs, B6 or the wait above |
+| B2 | `bots-K` made no commit: every finding is declined or answered | Post the replies, the new description when one was drafted, and the state comment; B6 once the bots are done |
 | B3 | `bots-K` or `ci-K` committed | Import and check (T20), then its review, as a verification |
 | B4 | That review reports nothing in its scope | Push gate and push. Post the replies, and the new description when one was drafted. Read the bots' replies to them, then post the state comment, which lists among its findings each such reply that raises nothing new. Add `bots-(K+1)` as `blocked` |
 | B5 | That review reports a finding in its scope | BLOCKED |
 | B6 | No new trusted finding, the bots are done and CI is green | The thread check below |
-| B7 | `max_bot_rounds` rounds are over and findings remain | Launch `bots-K` with the order to commit nothing: it answers each finding and lists it under Follow-ups in `pr-body.md` (pr-review, item 8), then B2. A finding it reports under `needs_fix`, or a CI failure in the code, is BLOCKED |
+| B7 | K is `max_bot_rounds` or more | `bots-K` has the order to commit nothing: it answers each finding and lists it under Follow-ups in `pr-body.md` (pr-review, item 8), then B2. A commit all the same is a failed attempt (T11). A finding it lists under `needs_fix`, or a CI failure in the code, is BLOCKED |
 | C1 | Only CI failed on the head, because of the code | `ci-K` with the logs, then B3 to B5 |
 | C2 | A job was cancelled because no runner took it | Re-run the failed jobs over REST and report the head as waiting for CI |
 

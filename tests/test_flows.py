@@ -696,9 +696,10 @@ AUTODEV_BOT_ROUNDS = [
     ["B1", "On `resume` without a conflict",
      "Fetch the pull request's head into the coordinator's clone and run the change check (T20). Save the trusted "
      "findings (pr-review, item 3) as `findings-K.json` and the logs of failed jobs, set `bots-K` to `planned` and "
-     "launch it, after the last round as B7 says. With neither findings nor failed jobs, B6 or the wait above"],
+     "launch it, from round `max_bot_rounds` on with the order of B7. With neither findings nor failed jobs, B6 or "
+     "the wait above"],
     ["B2", "`bots-K` made no commit: every finding is declined or answered",
-     "Post the replies and the state comment; B6 once the bots are done"],
+     "Post the replies, the new description when one was drafted, and the state comment; B6 once the bots are done"],
     ["B3", "`bots-K` or `ci-K` committed", "Import and check (T20), then its review, as a verification"],
     ["B4", "That review reports nothing in its scope",
      "Push gate and push. Post the replies, and the new description when one was drafted. Read the bots' replies to "
@@ -706,10 +707,10 @@ AUTODEV_BOT_ROUNDS = [
      "`bots-(K+1)` as `blocked`"],
     ["B5", "That review reports a finding in its scope", "BLOCKED"],
     ["B6", "No new trusted finding, the bots are done and CI is green", "The thread check below"],
-    ["B7", "`max_bot_rounds` rounds are over and findings remain",
-     "Launch `bots-K` with the order to commit nothing: it answers each finding and lists it under Follow-ups in "
-     "`pr-body.md` (pr-review, item 8), then B2. A finding it reports under `needs_fix`, or a CI failure in the "
-     "code, is BLOCKED"],
+    ["B7", "K is `max_bot_rounds` or more",
+     "`bots-K` has the order to commit nothing: it answers each finding and lists it under Follow-ups in "
+     "`pr-body.md` (pr-review, item 8), then B2. A commit all the same is a failed attempt (T11). A finding it lists "
+     "under `needs_fix`, or a CI failure in the code, is BLOCKED"],
     ["C1", "Only CI failed on the head, because of the code", "`ci-K` with the logs, then B3 to B5"],
     ["C2", "A job was cancelled because no runner took it",
      "Re-run the failed jobs over REST and report the head as waiting for CI"],
@@ -752,7 +753,7 @@ AUTODEV_NODES = [
     ["`verify`, only when `risks` committed", "`verifies` `risks`; `load_bearing`",
      "`code_reviewer`, `review`, reader"],
     ["`pr`", "`depends_on` `risks`, and `verify` when it exists; `routine`", "`code_reviewer`, `generic`, reader"],
-    ["`bots-K`, K up to `max_bot_rounds`, and one more that fixes nothing (B7)",
+    ["`bots-K`, one per round, the last of which commits nothing (B7)",
      "`depends_on` the last node that committed; `critical`",
      "`software_engineer`, `implementation`, coder"],
     ["`ci-K`", "as `bots-K`", "as `bots-K`"],
@@ -864,6 +865,13 @@ AUTODEV_MAP_RULES = {
         "Record the push and persist once `git ls-remote` shows it.",
         "No run merges anything into a branch or rebases one.",
     ],
+    "Bot rounds, CI and completion": [
+        "A **round** is one head that the bots review: round K is the K-th over the pull request's whole history, "
+        "and the current head is always the newest.",
+        "`max_bot_rounds` is the number of those heads, so a round below it may push fixes, and from round "
+        "`max_bot_rounds` on nothing is committed (B7).",
+        "`rounds`, the rounds whose findings are answered: 0 at the opening, K after B2 and B4.",
+    ],
     "Writes to GitHub": [
         "Before each: 1. `lease.py check <task>`.",
         "A text that fails goes back to its worker as a failed attempt (T11); the coordinator does not edit it.",
@@ -901,7 +909,8 @@ AUTODEV_CLOUD_RULES = {
         "A state comment counts when its `user.login` and `user.id` are those of the account the session writes as "
         "(`gh api user`) and its body starts with the two marker lines.",
         "one without a counted state comment is due once its last push is more than two hours old;",
-        "the exhausted bot-round limit does not hold back one that still waits for its bots:",
+        "the exhausted bot-round limit does not hold back one whose state is still `waiting_bots`: it is resumed to "
+        "be finished, without another fix;",
         "one whose lease another run holds is not due, and neither is one labelled `autodev:blocked`, until the "
         "owner removes the label.",
         "decide once more, between `select` and stopping.",
@@ -935,6 +944,8 @@ AUTODEV_CLOUD_RULES = {
         "they reach GitHub only to read, and their package governs, not this file's persona:",
         "It never rebases the branch or merges anything into it",
         "Item 1's conditions are the [push gate](autodev-map.md#push-gate).",
+        "In the last round, which the package names, the coder commits nothing, moves what remains to Follow-ups, "
+        "and lists under `needs_fix` each finding that item 8 does not let it move.",
         "leaves the owner a `threads` decision on the map.",
     ],
     "thread-close": [
@@ -1070,7 +1081,7 @@ def test_autodev_map_nodes_fit_the_store_and_the_worker_exchange():
     assert [row[:3] for row in rows] == AUTODEV_NODES
     nodes = {}
     for name, edges, worker, given, written in rows:
-        for node in re.findall(r"`([a-zK0-9-]+)`", re.split(r", K up to|, only when", name)[0]):
+        for node in re.findall(r"`([a-zK0-9-]+)`", re.split(r", K up to|, one per|, only when", name)[0]):
             nodes[node] = (edges, worker, given, written)
             assert store.NODE_ID.fullmatch(node.replace("K", "3")), node
     assert set(nodes) == {"goal", "select", "impl", "review-K", "premortem", "risks", "verify", "pr", "bots-K", "ci-K",
@@ -1124,6 +1135,21 @@ def test_autodev_map_and_gate_cite_only_rows_and_tools_the_tables_define():
     assert sorted(set(re.findall(r"\b([TBC]\d{1,2})\b", text)) - rows) == []
     tools = {row[0].strip("`") for row in AUTODEV_KIT}
     assert sorted(set(re.findall(r"`([a-z_]+\.py)\b", text)) - tools) == []
+
+
+def test_the_bot_round_limit_means_the_same_everywhere():
+    """The dispatcher, the submit stage, the gate and the map turn on one number: the heads the bots review. Where one
+    of them counted fixing rounds instead, a pull request would get another head or wait for good."""
+    catalog = FlowCatalog()
+    inputs = {row[0]: row[2] for row in _table(catalog.load("autodev").content, "| Input | Default |")}
+    assert inputs["`max_bot_rounds`"] == ("Heads of a pull request that the bots review, over its whole history; "
+                                          "findings on the last one go to Follow-ups")
+    limit = _flat(catalog.load("pr-review").content.split("8. **The bot-round limit**", 1)[1].split("\n9. ", 1)[0])
+    assert ("counted as in [Keep the cycle converging](#keep-the-cycle-converging): every head the bots reviewed is "
+            "one round. The last round commits nothing for its findings: the remaining ones go to Follow-ups") in limit
+    counted = _flat(catalog.load("pr-review").content.split("\n### Keep the cycle converging\n", 1)[1])
+    assert "each head with a completed bot review is one." in counted
+    assert "- `rounds` reached `max_bot_rounds` (3 by default): `wait`;" in _flat(catalog.load("autodev-gate").content)
 
 
 def test_autodev_map_and_gate_name_code_that_exists():
