@@ -2,7 +2,10 @@
 import io
 from http.client import IncompleteRead
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tarfile
 from types import SimpleNamespace
 import weakref
@@ -34,6 +37,31 @@ def test_catalog_preserves_all_dense_model_variants():
     assert runtime.TextEmbedding.list_supported_models()[0]["sources"]["hf"] != "mutated"
     with pytest.raises(ValueError, match="not supported"):
         runtime.TextEmbedding._spec("missing/model")
+
+
+def test_loading_the_runtime_leaves_no_telemetry_behind(tmp_path):
+    # In a process of its own: the switch counts only before the import. Every directory the library
+    # could choose for its device identifier and event store is in here.
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    env = {name: value for name, value in os.environ.items() if name != "ORT_DISABLE_TELEMETRY"}
+    env.update(dict.fromkeys(("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+                              "XDG_CONFIG_HOME", "XDG_STATE_HOME", "TMPDIR", "TEMP", "TMP"), str(profile)))
+    code = ("import os, sys; from src.engine import onnx_embedding\n"
+            "assert 'onnxruntime' not in sys.modules\n"
+            "onnx_embedding._onnxruntime().SessionOptions()\n"
+            "assert os.environ['ORT_DISABLE_TELEMETRY'] == '1'")
+    subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(__file__).resolve().parents[1], env=env,
+                   check=True, timeout=120)
+    assert [path.relative_to(profile).as_posix() for path in profile.rglob("*")] == []
+
+
+@pytest.mark.parametrize("chosen, kept", [("0", "0"), ("1", "1"), ("", "1")])
+def test_a_telemetry_choice_of_the_user_stays(monkeypatch, chosen, kept):
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace())  # the import itself would start it
+    monkeypatch.setenv("ORT_DISABLE_TELEMETRY", chosen)
+    runtime._onnxruntime()
+    assert os.environ["ORT_DISABLE_TELEMETRY"] == kept
 
 
 # The dense catalog is a class-level list, so a registration outlives the test that made it

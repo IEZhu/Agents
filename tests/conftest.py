@@ -133,6 +133,10 @@ os.environ["AGENTS_ROUTER_DATA_DIR"] = os.path.join(TEST_DATA_DIR, "router")
 # it would outrank the cwd that client-root tests control and aim memory and
 # flows at the live project.
 os.environ.pop("CLAUDE_PROJECT_DIR", None)
+
+# Some tests import onnxruntime themselves, past the engine's own switch, and the import starts its
+# telemetry (#1123).
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 # The service's private state (`src.daemon.state.state_dir`): the daemon's files, the autodev
 # schedule's configuration, run records and run lease. Without this, a test that reads or writes
 # state would use the live installation's directory under ~/Library/Application Support. The

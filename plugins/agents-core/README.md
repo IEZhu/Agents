@@ -95,7 +95,8 @@ server and receives no data from it.
 **Data collection.** The server processes what Claude sends to its tools: the task text used to
 choose a persona, workflow text you ask it to save, and the turn summaries Claude logs. It
 collects no analytics or telemetry, and it does not read your conversations beyond what Claude
-passes to a tool.
+passes to a tool. ONNX Runtime, the library that computes its embeddings, has telemetry of its
+own, which the server switches off before it loads the library.
 
 **Usage and storage.** Everything stays on your computer:
 
