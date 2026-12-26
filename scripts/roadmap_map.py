@@ -474,9 +474,9 @@ class GitHub:
 
 def merge_known(answer) -> bool:
     """Whether asking GitHub again would add nothing: it said whether the pull request merges, or failed on that
-    field or on the whole pull request, or the pull request is no longer open, and of such a one GitHub says
-    UNKNOWN for good."""
-    return isinstance(answer, dict) and (answer.get("refused") or answer.get("mergeable") in ("MERGEABLE", "CONFLICTING")
+    field, or the pull request is not open: refused whole it has no state, and of a merged or closed one GitHub
+    says UNKNOWN for good."""
+    return isinstance(answer, dict) and (answer.get("mergeable") in ("MERGEABLE", "CONFLICTING")
                                          or "mergeable" in answer.get("unread", ()) or answer.get("state") != "OPEN")
 
 

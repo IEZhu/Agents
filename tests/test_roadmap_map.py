@@ -781,7 +781,8 @@ def merge_answer(number, sha, mergeable="MERGEABLE", resolved=0, unresolved=0, c
     """GitHub's answer to MERGE_QUERY for an open pull request, by default one whose merge nothing stops."""
     threads = [{"isResolved": True}] * resolved + [{"isResolved": False}] * unresolved
     checks = [head_check("documentation")] if checks is None else checks
-    return {"number": number, "state": "OPEN", "mergeable": mergeable, "headRefOid": sha, "baseRefName": base,
+    return {"number": number, "state": "OPEN", "mergeable": mergeable, "reviewDecision": None, "headRefOid": sha,
+            "baseRefName": base,
             "reviewThreads": {"totalCount": len(threads), "nodes": threads},
             "statusCheckRollup": {"contexts": {"totalCount": len(checks), "nodes": checks}} if checks else None}
 
@@ -1831,6 +1832,17 @@ def test_a_note_names_what_github_left_out_of_its_answers():
     source["merge_states"]["873"] = {"number": 873, "refused": True}
     assert build(source)["source"]["notes"][-1:] == [
         "GitHub left out a part of its answer for 2 open pull requests: the pull request itself, workflowRun."]
+
+
+def test_the_query_asks_for_every_field_that_the_tests_answer_with():
+    # GitHub sends no field that the query leaves out, so a reason read from one would never appear.
+    def names(value):
+        if isinstance(value, dict):
+            return set(value).union(*map(names, value.values()))
+        return set().union(*map(names, value)) if isinstance(value, list) else set()
+
+    asked = set(re.findall(r"\w+", rm.MERGE_QUERY))
+    assert names(merge_answer(840, SHA840, unresolved=1)) - asked == set()
 
 
 def test_a_review_that_asks_for_changes_stops_a_merge_and_a_missing_approval_does_not():
