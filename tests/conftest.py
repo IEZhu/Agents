@@ -233,6 +233,16 @@ def persona_components(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def patient_git(monkeypatch):
+    """Library sync stops a local git command after 10 seconds, so that the service stays responsive. With
+    a suite on every CPU of a Windows runner, a plain ``git read-tree`` took longer in ten tests of one run,
+    and none of them is about the limit. The tests that are (test_user_sync_gitcmd.py) set their own."""
+    if os.name == "nt":  # nowhere else did a command take that long
+        from src.user_sync import gitcmd
+        monkeypatch.setattr(gitcmd, "LOCAL_TIMEOUT", 120)
+
+
+@pytest.fixture(autouse=True)
 def scheduled_sync_calls(monkeypatch):
     """Tests never reach the OS scheduler (#168) through the daemon.
 
@@ -364,6 +374,27 @@ def no_real_instruction_files(monkeypatch):
     check = client_instructions.drift_warnings
     monkeypatch.setattr(client_instructions, "drift_warnings",
                         lambda context=None: [] if context is None else check(context))
+
+
+@pytest.fixture(autouse=True)
+def server_clock(monkeypatch):
+    """Every test reads one fixed server date, 2026-12-07 in UTC+01:00 (#869).
+
+    A persona answer states today's date and a worker contract hashes the date of its
+    preparation. On the real clock a test that activates or prepares twice and compares the two
+    would fail in the run that crosses midnight, and one that names the date would depend on the
+    host's time zone. The date is a past one, so no run can meet it on the real clock and pass
+    without this fixture. Returns a function that moves the clock to a moment carrying its UTC
+    offset; ``test_clock.py`` overrides this fixture and reads the real clock.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from src.engine import clock
+
+    def move(moment):
+        monkeypatch.setattr(clock, "now", lambda: moment)
+    move(datetime(2026, 12, 7, 9, 30, tzinfo=timezone(timedelta(hours=1))))
+    return move
 
 
 @pytest.fixture(autouse=True)

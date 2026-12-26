@@ -50,18 +50,7 @@ WORKFLOW_DIRECTORY = Path(".github/workflows")
 # file it matches fails until a step names it or, where the workflow may not be edited, until
 # the pattern is recorded here. A recorded pattern fails once that no longer describes its
 # workflow, so the record only describes the tree.
-KNOWN_PARTLY_RUN: dict[str, tuple[str, ...]] = {
-    "shared-runtime.yml": (
-        "tests/test_cooperation*.py",
-        "tests/test_subagent*.py",
-        "tests/test_workmap_*.py",
-    ),
-    "workspace-bindings.yml": (
-        "tests/test_daemon*.py",
-        "tests/test_user_sync.py",
-        "tests/test_user_sync_history.py",
-    ),
-}
+KNOWN_PARTLY_RUN: dict[str, tuple[str, ...]] = {}
 WIRING_ADVICE = ("name the file in a pytest step that runs on every platform the test needs, or, where the "
                  "workflow may not be edited, record the pattern in KNOWN_PARTLY_RUN in tests/test_prepush_checks.py")
 RECORD_ADVICE = "remove it from KNOWN_PARTLY_RUN in tests/test_prepush_checks.py"

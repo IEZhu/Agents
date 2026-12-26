@@ -97,7 +97,7 @@ run (10 in `shared-runtime.yml`, 16 in `workspace-bindings.yml`); the full suite
 `KNOWN_PARTLY_RUN` in the test module records the six filter patterns they fall under, so the
 check fails only for a file that a pattern outside that record matches: a family that is
 already partly run takes a new file without a change, and two pull requests that each add one
-stay green together.
+stay green together. #1128 removed both workflows on 2026-12-26, so the record is empty since then.
 
 ## Repeat the measurement
 
@@ -109,7 +109,7 @@ destination. For the first form, record two numbers: all its findings, and the s
 would report, which leaves out every file of a workflow that runs no pytest, holds a command
 the check cannot read or has a `paths:` filter it cannot read, and a file of any other
 workflow only when every pattern of its filter that matches the file, a negated one aside, is
-recorded in `KNOWN_PARTLY_RUN` (today `tests/test_cooperation*.py` is one of six); compare
+recorded in `KNOWN_PARTLY_RUN` (none since #1128); compare
 check coverage on the subset.
 Count a test that no step runs on a pull request into a branch other than `dev` or `main`
 separately as well. The class table above needs the titles read again; the

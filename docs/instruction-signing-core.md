@@ -120,7 +120,7 @@ fail closed. ECDSA P-256/SHA-256 is the only supported key/signature profile.
 Install the optional reference tests in a development environment:
 
 ~~~bash
-python -m pip install -r requirements.txt -e ".[signing-tests]"
+python -m pip install -r requirements.txt -e ".[signing-tests]" pyOpenSSL
 LANGFUSE_TRACING_ENABLED=false python -B -m pytest tests/test_instruction_signing.py tests/test_instruction_signing_authority.py tests/test_instruction_signing_interop.py tests/test_instruction_inventory.py -q -p no:cacheprovider
 uv lock --check
 ~~~
@@ -133,8 +133,10 @@ then verifies the result with our strict release profile. Unicode resource names
 raw-digest ordering, PEM key hints and content changes are covered. Tests do not
 use keyless signing, network verification or real owner keys.
 
-The [Instruction signing workflow](../.github/workflows/instruction-signing.yml)
-runs the focused tests on Linux, macOS and Windows. Passing them does not enable
+The [Full suite workflow](../.github/workflows/full-suite.yml) runs these tests
+on Linux, macOS and Windows with the `signing-tests` extra and pyOpenSSL installed,
+without which the reference checks skip: model-signing 1.1.1 imports OpenSSL and does
+not declare it. Passing them does not enable
 protection of the daemon, updater, library or system files; implementation of
 #237 through #243 remains necessary. Authority tests use temporary local state,
 real ephemeral P-256 keys, fault injection and competing owners. Native Windows
