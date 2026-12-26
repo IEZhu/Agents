@@ -103,6 +103,7 @@ One map per workspace and `task_id`. It holds nodes and edges.
 | `risk` | `routine`, `load_bearing` (default) or `critical`, the importance scale of validated claims |
 | `status` | See the table below |
 | `level` | `V0` to `V4`, the thread-close and claims scale: V0 claimed, V1 read, V2 executed, V3 independently reviewed, V4 accepted by the owner |
+| `failure_class` | Why the node's work failed, as the parent tagged it: one of the ten [failure classes](#failure-classes), or none |
 | `refs` | `contract_revision` and `attempt_id` of the current attempt, the `inputs` pinned for it as `{node: result_sha256}`, and the recorded `result_sha256` |
 | `checks` | Counts only: passed, failed, not run; plus the count of limitations and of findings by severity |
 | `handback`, `result_status`, `question`, `escalation` | Whether the result arrived as the worker's one line or in full, the worker's own status, its question cut to 300 characters and the escalation validation named |
@@ -177,7 +178,10 @@ already exists, and any other `expected_revision` refuses a stale write the same
 server-owned status is refused with `status_reserved`, `accepted` on a node that is not
 `validated`, `verified` or `accepted` with `invalid_transition`, a `depends_on` cycle with `cycle`, a
 `depends_on` edge onto a goal with `invalid_request`, and any write to a closed map with
-`map_closed`. The parent sets level `V4` only together with `accepted`.
+`map_closed`. The parent sets level `V4` only together with `accepted`. `update_node` also
+takes a [`failure_class`](#failure-classes): one outside the closed set is refused with
+`invalid_request`, and one on a node the operation leaves `accepted` with
+`invalid_transition`.
 
 **`workmap_view(task_id?, node?, since?, detail?, budget?, workspace?)`** renders text,
 never the raw event log.
@@ -396,6 +400,68 @@ description of `validate_subagent_result` states the exception for bound package
 
 By default the parent does not read results or evidence; `detail="result"` is a decision
 it states.
+
+### Failure classes
+
+A node that is not accepted says in its status that something went wrong, not what. The
+parent can tag why with `update_node` and `failure_class`, alone or together with a status,
+on any node the operation does not leave `accepted`:
+
+| Class | The node's work failed because |
+|---|---|
+| `specification_violation` | the result breaks a requirement the assignment or its package states |
+| `step_repetition` | the worker repeated steps it had already done, or looped |
+| `context_loss` | the worker lost or ignored context it had been given or had produced earlier |
+| `no_clarification` | the worker guessed where the assignment was unclear instead of asking |
+| `task_drift` | the worker did other work than the assignment |
+| `reasoning_action_mismatch` | what the worker did differs from what it reasoned or reported |
+| `premature_stop` | the worker stopped before the work was done |
+| `no_verification` | the result came back without the checks it needed |
+| `wrong_verification` | a check or a verifier passed wrong work, or failed work that was right |
+| `infrastructure` | a tool, the host, a limit or the network failed, not the worker |
+
+The set is closed, so that shares compare from period to period; a class set again replaces
+the one before, and none can be withdrawn. The node keeps its class until it is prepared
+again or the parent accepts it: both clear it, and the events stay in the log. Every
+`prepared` event clears it, also the same package issued again, which the Work map tab does
+not count as a new attempt. So the parent tags a failure before it prepares the node's next
+package: a class set afterwards would describe the new attempt. A result does not clear
+it, so a class set on a node whose worker still delivers stays, and counts. The fold
+refuses a class it does not know, as it refuses every value the writer would not write: a
+later change to the set has to reach every server that reads a map before one writes the
+new value. The node record of `workmap_view` shows it as `failure class: <class>` between
+the summary and the reason; the map's lines and the Work map tab do not.
+
+The class is the parent model's own reading of a failure, so it is triage and never a gate:
+it changes no status, level or readiness, and nothing refuses or prepares a node because of
+it. The description of `workmap_update` only names the field; the ten names and the rules
+stand in its `ops` argument, because Claude Code cuts a tool description at 2,048
+characters. What it feeds is a frequency report, run from an Agents-Core checkout with
+Python 3.11 or later and nothing beyond the standard library and the checkout's `src/`:
+
+```bash
+python -m src.workmap.failure_report --workspace <repository>
+python -m src.workmap.failure_report --workspace <repository> --days 7 --json
+```
+
+It reads every map log of the workspace and writes none; a log it cannot read is named
+under the table, not skipped in silence. A tagged failure is the span in which a node
+carries a class: it starts at the event that tags an untagged node and is dated by that
+event, a class set again within the span corrects it, and the span ends where the map
+clears the class, so a node that fails and is tagged again counts again. Failures are
+grouped into periods of `--days` days (14 by default, at most 366), counted in UTC from
+Monday 1970-01-05, so that no boundary depends on what the maps hold and a 7-day period is
+a calendar week. The table prints, per period and newest first, each class with its number
+of failures and its share of the period's failures; `--json` adds every tagged failure
+(`task_id`, `node`, `failure_class`, and the time `at` and revision `rev` of its first
+tag), which is the list to spot-check tags against their nodes. Decide on shares that hold
+from period to period, not on single tags. The periods do not start with the tagging: a
+reading of its first two weeks adds the counts of the two periods it spans, unless it began
+on one of their Mondays. The shares are of the tagged failures only: a failure nobody
+tagged is in none of them, and the report does not say how many there are. It reads the
+directory it is given, and a session in a linked worktree keeps its maps in the main
+checkout. A failure's log is `data/workmap/<key>.jsonl`, the key as under
+[Storage](#storage), and `rev` is the revision of the tagging event in it.
 
 ### Web view and footer link
 
