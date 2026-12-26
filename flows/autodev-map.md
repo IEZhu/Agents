@@ -219,10 +219,9 @@ One worker runs at a time, and the coordinator makes no call while it runs.
    `workmap_submit(contract_revision, result_ref)`. A one-line hand-back is
    neither validated nor submitted.
 8. Run `node_facts.py <task> <node>`. Append its line to `{task}/attempts.jsonl`
-   with the receipt's `bundle_revision`, the flow's sha256 and the installed
-   commit, and print the file's new sha256. A review whose summary names another
-   head than the one it was launched on does not count: set its node to `planned`
-   and run it again.
+   with the receipt's `bundle_revision`, the flow's sha256 and the installed commit,
+   and print the file's new sha256. A review whose summary names another head than
+   the one it was launched on does not count: it is a failed attempt (T11).
 9. [Persist](#lease-persist-and-restore), then read the next row.
 
 Before a failed node is prepared again, tag why it failed, as orchestrate's step 4
@@ -292,7 +291,7 @@ stage's JSON counts once `validate_output` accepts it with the run's `issue` and
 
 | Row | After | When | Next |
 |---|---|---|---|
-| T11 | any worker | No valid result with status `completed`: `partial`, `failed`, `input_required`, a fifth invalid submission, or a worker that ended without a recorded result | `input_required`: BLOCKED, since nobody answers. Otherwise a new attempt, at most three for one purpose (per round for `impl`, per launch by T12 or T15 for `risks`, per node for the others), then BLOCKED |
+| T11 | any worker | Its node is not `validated`: a result `partial`, `failed` or `input_required`, a `completed` one that lists a failed check, a fifth invalid submission, or no recorded result; or a file it had to write is missing or refused, a stage's JSON by `validate_output` | `input_required`: BLOCKED, since nobody answers. Otherwise a new attempt, at most three for one purpose (per round for `impl`, per launch by T12 or T15 for `risks`, per node for the others), then BLOCKED |
 | T1 | `impl`, `risks` | Its JSON says `blocked: true` | BLOCKED, outcome `blocked: stage` |
 | T20 | any coder, and a resume (B1) | The bundle does not import, or its tip is not the head the result names; or the change check refuses a commit of `<pinned>..H`: a merge or root commit, or a path | The bundle: a failed attempt, as T11. The change check: BLOCKED with its reason, outcome `blocked: change check`, before any review of H |
 | T2 | `impl`, `risks` | The decisions file fails its check, a given item has no decision, or a finding is `fixed` while H is still the head of the review that reported it | The same round again, with the reasons in `context`; the second time in one round, BLOCKED |

@@ -645,8 +645,9 @@ AUTODEV_MAP_MARKER = "<!-- autodev-map: 1 -->"
 #: The rounds before the pull request: row, after, when, next.
 AUTODEV_ROUNDS = [
     ["T11", "any worker",
-     "No valid result with status `completed`: `partial`, `failed`, `input_required`, a fifth invalid submission, or "
-     "a worker that ended without a recorded result",
+     "Its node is not `validated`: a result `partial`, `failed` or `input_required`, a `completed` one that lists a "
+     "failed check, a fifth invalid submission, or no recorded result; or a file it had to write is missing or "
+     "refused, a stage's JSON by `validate_output`",
      "`input_required`: BLOCKED, since nobody answers. Otherwise a new attempt, at most three for one purpose (per "
      "round for `impl`, per launch by T12 or T15 for `risks`, per node for the others), then BLOCKED"],
     ["T1", "`impl`, `risks`", "Its JSON says `blocked: true`", "BLOCKED, outcome `blocked: stage`"],
@@ -832,8 +833,8 @@ AUTODEV_MAP_RULES = {
         "`marker.py end <nonce>`; `tripwire.py compare <the printed sha256>`.",
         "A refusal or a reported change is a [tripwire](#stop-a-task).",
         "submit it unread with `workmap_submit(contract_revision, result_ref)`.",
-        "A review whose summary names another head than the one it was launched on does not count: set its node to "
-        "`planned` and run it again.",
+        "A review whose summary names another head than the one it was launched on does not count: it is a failed "
+        "attempt (T11).",
     ],
     "Selection": [
         "Drop an issue with an open pull request, and one that a merged `autodev` pull request already delivered.",
