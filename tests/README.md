@@ -130,25 +130,29 @@ The plugin hashes each node ID modulo the count, so another count selects other
 tests; invalid or incomplete settings fail before collection.
 `AGENTS_TEST_SHARD_MINUTES` limits the whole run.
 
-The counts and limits in the workflow's matrix rest on these figures, taken on
-2026-12-26 on `dev` at `bdd13e02`. "One process" is the sum of the shards of
+The counts and limits in the workflow's matrix rest on these figures of 2026-12-26.
+"One process" is the sum of the shards of
 [run 51908608154](https://github.com/IEZhu/Agents/actions/runs/51908608154), each on
 a machine of its own; one of the six Windows shards hung there and counts as the mean
-of the others. "Measured" is the longest of the parallel processes on one machine in
-[run 51949786096](https://github.com/IEZhu/Agents/actions/runs/51949786096).
+of the others. "Suite" is the longest of the parallel processes and "job" the whole
+job with its other checks in
+[run 51960867331](https://github.com/IEZhu/Agents/actions/runs/51960867331), the first
+one with this layout.
 
-| System | Hosted runner | One process | Processes | Measured | Limit |
-|---|---|---|---|---|---|
-| Linux | 4 CPUs, 16 GB | 27 min | 4 | 15 min | 30 min |
-| macOS | 3 CPUs, 7 GB | 119 min | 5 | 56 min (58 min with 3 processes) | 90 min |
-| Windows | 4 CPUs, 16 GB | about 220 min | 4 | 84 min for three of the four processes; the fourth hung on a bug that is fixed since | 130 min |
+| System | Hosted runner | One process | Processes | Suite | Job | Limit of the suite |
+|---|---|---|---|---|---|---|
+| Linux | 4 CPUs, 16 GB | 27 min | 4 | 17 min | 20 min | 30 min |
+| macOS | 3 CPUs, 7 GB | 119 min | 5 | 59 min | 60 min | 90 min |
+| Windows | 4 CPUs, 16 GB | about 220 min | 4 | 70 min, and 8 min for the listed files | 86 min | 110 min, and 30 min |
 
-The sums of the 14 runs before that one differ by up to 28%, so keep at least that
+The sums of the 14 runs before the first one differ by up to 28%, so keep at least that
 much room above a new measurement. More processes than CPUs help little: a test
 that starts git or another interpreter already uses a second CPU. One test,
 `test_lazy_retrievers_use_the_test_copy` in `test_data_isolation.py`, embeds the whole
 skill and implant library, 7 minutes on Linux and 21 to 35 on macOS under this load,
-so its shard ends last.
+so its shard ends last: on macOS the other four were done after 28 to 32 minutes.
+A loaded machine also slows single commands down, which is why `conftest.py` gives
+library sync's git commands two minutes instead of ten seconds.
 
 Each system collects the whole directory less its exclusions. The local autodev
 runner, `src/schedules`, supports macOS alone (#210 brings the others), so
