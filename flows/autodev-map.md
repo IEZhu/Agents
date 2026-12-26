@@ -74,7 +74,7 @@ file.
 | Tool | Call | What it does |
 |---|---|---|
 | `map_ready.py` | no argument | Step 3 of the [readiness check](#readiness-check) |
-| `lease.py` | `acquire <task> --issue N [--pr M]`, `check <task>`, `renew <task>`, `release <task> <outcome>` | Keeps one run at a time on a task, or on the selection (`select`), across machines. Exit 3: another run holds it. Exit 4: this run lost it. Exit 2: no write got through. Not the runner's `src/schedules/lease.py`, which locks one installation |
+| `lease.py` | `acquire select`, `acquire <task> --issue N [--pr M]`, `check <task>`, `renew <task>`, `release <task> <outcome>` | Keeps one run at a time on a task, or on the selection (`select`), across machines. Exit 3: another run holds it. Exit 4: this run lost it. Exit 2: no write got through. Not the runner's `src/schedules/lease.py`, which locks one installation |
 | `persist.py` | `<task>`, with `--restore`, `--close <outcome>` or `--conflict [<outcome>]` | Writes a task's files to the history branch in one commit, or reads them back ([persist and restore](#lease-persist-and-restore)). Exit codes as `lease.py` |
 | `cgit` | like `git` | git without any user or system setting, for the two clones the coordinator made |
 | `inputs.py` | `pool [<task>]`, `criteria <task> <node>`, `findings <task> <node>`, `close <task>` | Writes the [input files](#input-files) that come from GitHub, read over REST with every page, or from the transcript |
@@ -145,11 +145,12 @@ no node, because accepting work is the owner's.
 The `task_id` is `autodev-<UTC yyyymmddThhmm>Z`, made when the gate says `select`
 and the pool holds a candidate. A pull request that thread mode opened gets
 `autodev-pr<N>`, and one whose map is closed `autodev-pr<N>-<UTC yyyymmddThhmm>Z`,
-with the closed map named in the goal. Such a map starts with `goal` and a `done`
-node `adopted`, whose `ref` is the pull request, for the work that came before. Any
-other map starts with `goal` and `select`; after a `task` decision add `impl`,
-`review-1`, `premortem`, `risks` and `pr`, and every further node when a row below
-calls for it. K counts from 1; for `bots-K` and `ci-K` it is the pull request's
+with the closed map named in the goal. Such a map starts with `goal` and a node
+`adopted` for the work that came before, a `routine` stage set to `done` in the same
+call with a reason and the pull request as its `ref`. Any other map starts with
+`goal` and `select`; after a `task` decision add `impl`, `review-1`, `premortem`,
+`risks` and `pr`, and every further node when a row below calls for it. K counts
+from 1; for `bots-K` and `ci-K` it is the pull request's
 [round](#bot-rounds-ci-and-completion).
 
 | Node | Edges, risk | Worker: role, result type, tier | Its flow, and what it gets | What it writes |
@@ -274,10 +275,10 @@ says.
    `actor.id`. It drops an issue with an open pull request, and one that a merged
    `autodev` pull request already delivered. An empty pool ends the run without a
    map and without a worker.
-2. **Selection lease.** Acquire the lease `select`. While another run holds it,
-   the decision is `wait`. Once it is yours, read GitHub again and apply the
-   gate's conditions for `select` once more; when they no longer hold, release it
-   and `wait`.
+2. **Selection lease.** Acquire the lease `select`. While another run holds it, the
+   decision is `wait`. Once it is yours, read GitHub again and apply the gate's
+   conditions for `select` once more; when they no longer hold, release it and
+   `wait`. Until the task has a lease of its own, persist under this one.
 3. **Worker.** Create the map and launch `select`. Its `select.json` counts once
    `validate_output` (`src/schedules/stages.py`) accepts it with the pool's issue
    numbers as `candidates`, as `inputs.py pool <task>` printed them and not as
@@ -291,8 +292,9 @@ says.
    `code_import.py branch` reads without printing it. **`none`:** close the map with
    the outcome `none selected`.
 
-Release the selection lease when the pull request opens, when the task ends
-without one, or in the journal.
+Release the selection lease when the pull request opens, when the task ends without
+one, or in the journal. A map that ends before an issue is chosen is closed in the
+commit that releases it, and nothing is posted on an issue.
 
 ## Rounds before the pull request
 
@@ -380,9 +382,10 @@ owner's (B0).
 ## Bot rounds, CI and completion
 
 `pr` drafts the title and the description. The coordinator then passes the push
-gate, pushes, opens the pull request into its base, adds the label `autodev`, opens
-the risk issues, posts the first state comment, and adds `bots-1` as `blocked` with
-what it waits for.
+gate, pushes, opens the pull request into its base, records its number in the lease
+(`lease.py acquire <task> --issue N --pr M`), adds the label `autodev`, opens the
+risk issues, posts the first state comment, and adds `bots-1` as `blocked` with what
+it waits for.
 
 **A risk issue,** labelled `autodev:risk` and at most three per run, is opened for a
 `risk-<key>.md` only when the ledger holds that key as a pre-mortem risk of level
@@ -500,17 +503,18 @@ allowance was not serialised.
 
 ## Lease, persist and restore
 
-**The lease.** `acquire` it before anything else for a task: at the claim, at every
-resume, and at the cleanup of a stale claim. The task of a pull request is the one
-that the map line of its newest counted state comment names; without such a line,
-the one whose lease file names the pull request, and otherwise `autodev-pr<N>`. When
-another run holds the lease, or no write gets through, skip the task. `renew` it in
-every persist and before every launch, `check` it before every write to GitHub, and
-`release` it in the journal, when the usage gate closes and when the task ends.
-Without the task's lease there is no write for the task; when the history branch
-cannot be reached at all, the run ends `autodev: lease unavailable` after the
-journal attempt. Every job that writes to autodev pull requests takes the lease; one
-that does not must not run beside a map run.
+**The lease.** `acquire` it before anything else for a task: at the claim, again
+with the pull request's number once that is open, at every resume, and at the
+cleanup of a stale claim. The task of a pull request is the one that the map line of
+its newest counted state comment names; without such a line, the one whose lease
+file names the pull request, and otherwise `autodev-pr<N>`. When another run holds
+the lease, or no write gets through, skip the task. `renew` it in every persist and
+before every launch, `check` it before every write to GitHub, and `release` it in
+the journal, when the usage gate closes and when the task ends. Without the task's
+lease there is no write for the task; when the history branch cannot be reached at
+all, the run ends `autodev: lease unavailable` after the journal attempt. Every job
+that writes to autodev pull requests takes the lease; one that does not must not run
+beside a map run.
 
 **Persist** at the claim, after every settled node, after every push, when the usage
 gate closes, and in the journal, always with `persist.py <task>` and never with git
@@ -538,8 +542,9 @@ steps look for damage, and step 7 keeps a forged fact from reaching a push.
    the pull request's branch or in its bundle, and every stage file must match its
    sha256. A node that fails goes back to `planned`, with
    `restore: <what is missing>` in its summary, and runs again. Each node that
-   depends on it or verifies it is `superseded`; a new node under its name with a
-   letter added (`review-2b`) takes its place in the tables.
+   depends on it or verifies it is `superseded`, with the reason `restore`; a new
+   node under its name with a letter added (`review-2b`) takes its place in the
+   tables.
 4. The pull request's head must be the last one the map recorded as pushed, or a
    settled head of the map, whose push you then record. Any other head came from
    someone else and is never pushed over. When the owner's account
@@ -608,7 +613,7 @@ prompt says, and hand `close-record.json` to the closing log.
 | The task | Its map | Outcome |
 |---|---|---|
 | waits for a bot or CI | stays open | none |
-| `complete`, `complete_with_followups` | stays open until the gate's cleanup finds the pull request merged or closed. That run marks `xfamily` `done`, with the link to the owner's review or merge as its `ref`, and closes the map | `merged as is`, `merged after <n> owner commits`, `closed` |
+| `complete`, `complete_with_followups` | stays open until the gate's cleanup finds the pull request merged or closed. That run marks `xfamily` `done`, with a reason and with the owner's review, the merge or the closed pull request as its `ref`, and closes the map | `merged as is`, `merged after <n> owner commits`, `closed` |
 | ended for the owner | closed; `threads` and `xfamily` stay open in it as what is left to do | `blocked: stage`, `blocked: change check`, `blocked: base conflict`, `blocked: thread check`, `blocked: handed to the owner`, `blocked: tripwire` |
 | found nothing to select | closed | `none selected` |
 | was abandoned | closed | `abandoned: usage gate`, `abandoned: stale claim`, `abandoned: thread mode` |

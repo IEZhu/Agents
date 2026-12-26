@@ -724,7 +724,8 @@ AUTODEV_OUTCOMES = [
     ["waits for a bot or CI", "stays open", "none"],
     ["`complete`, `complete_with_followups`",
      "stays open until the gate's cleanup finds the pull request merged or closed. That run marks `xfamily` `done`, "
-     "with the link to the owner's review or merge as its `ref`, and closes the map",
+     "with a reason and with the owner's review, the merge or the closed pull request as its `ref`, and closes the "
+     "map",
      "`merged as is`, `merged after <n> owner commits`, `closed`"],
     ["ended for the owner", "closed; `threads` and `xfamily` stay open in it as what is left to do",
      "`blocked: stage`, `blocked: change check`, `blocked: base conflict`, `blocked: thread check`, `blocked: handed "
@@ -773,7 +774,9 @@ AUTODEV_NODES = [
 #: The kit's tools: the call, and what it does. The kit is written from this table.
 AUTODEV_KIT = [
     ["`map_ready.py`", "no argument", "Step 3 of the [readiness check](#readiness-check)"],
-    ["`lease.py`", "`acquire <task> --issue N [--pr M]`, `check <task>`, `renew <task>`, `release <task> <outcome>`",
+    ["`lease.py`",
+     "`acquire select`, `acquire <task> --issue N [--pr M]`, `check <task>`, `renew <task>`, `release <task> "
+     "<outcome>`",
      "Keeps one run at a time on a task, or on the selection (`select`), across machines. Exit 3: another run holds "
      "it. Exit 4: this run lost it. Exit 2: no write got through. Not the runner's `src/schedules/lease.py`, which "
      "locks one installation"],
@@ -857,6 +860,7 @@ AUTODEV_MAP_RULES = {
     ],
     "The map and its nodes": [
         "the coordinator accepts no node, because accepting work is the owner's.",
+        "a `routine` stage set to `done` in the same call with a reason and the pull request as its `ref`.",
     ],
     "Packages and tiers": [
         "`max_context_chars` 32000",
@@ -891,6 +895,9 @@ AUTODEV_MAP_RULES = {
         "delivered.",
         "Once it is yours, read GitHub again and apply the gate's conditions for `select` once more; when they no "
         "longer hold, release it and `wait`.",
+        "Until the task has a lease of its own, persist under this one.",
+        "A map that ends before an issue is chosen is closed in the commit that releases it, and nothing is posted "
+        "on an issue.",
         "accepts it with the pool's issue numbers as `candidates`, as `inputs.py pool <task>` printed them and not "
         "as `pool.json` holds them, which the worker could have changed.",
         "An issue or a score outside the pool is a failed attempt (T11).",
@@ -923,6 +930,8 @@ AUTODEV_MAP_RULES = {
         "the file's first line is the title; the body is the marker line, the rest of the file, and `From the "
         "pre-mortem of <pull request URL>`. One whose text fails its check is not opened, and the journal names its "
         "key.",
+        "opens the pull request into its base, records its number in the lease (`lease.py acquire <task> --issue N "
+        "--pr M`)",
         "A **round** is one head that the bots review: round K is the K-th over the pull request's whole history, "
         "and the current head is always the newest.",
         "`max_bot_rounds` is the number of those heads, so a round below it may push fixes, and from round "
