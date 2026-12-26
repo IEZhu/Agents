@@ -61,6 +61,7 @@ Agents/
 │   │   └── language.py   # Language detection
 │   ├── memory/           # Repository summary, journal and typed turn records, what an entry says about how current it is and what a search does with it (entry_actuality.py), managed sections, the native-memory reader (read_shared_memory), the Stop-hook turn logger of headless and interactive Claude Code sessions
 │   ├── claims/           # Validated-claims store: verdicts filtered into a confidence (claim_record, claim_lookup)
+│   ├── decisions/        # The decision queue: a tamper-evident log of questions and signed answers, and the gate that holds an action about a person until it is signed
 │   ├── workmap/          # Per-task work maps of delegated stages, folded from events (workmap_update, workmap_view, workmap_submit; web.py backs the read-only Work map tab)
 │   ├── safe_store.py     # Private append-only JSON-lines files under data/ that claims/ and workmap/ share
 │   ├── actuality.py      # The server clock and each row's as_of, as_of_source and age_days in read_history, read_shared_memory and claim_lookup
