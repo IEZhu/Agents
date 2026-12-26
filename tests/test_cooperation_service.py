@@ -4263,14 +4263,18 @@ def test_a_restart_does_not_move_the_absolute_ttl(h):
     _renewed_until(h, start + LEASE_TTL_SECONDS - 60)
     deadline = _restart(h)
     assert deadline == start + LEASE_TTL_SECONDS + 60
-    # Inside the window a renewal is accepted and confirms the participant, but the bound counted
-    # from the participant's own last call has passed, so it gives no time beyond the window.
+    # The bound counted from the participant's own last call runs out inside the window. From then
+    # on a renewal gives it no time and says nothing for it, so it does not confirm it either.
+    h.now = start + LEASE_TTL_SECONDS
+    answer = h.service.renew_lease(PROCESS)
+    assert (answer["renewed"], answer["live_for"]) == (0, 60), answer
+    assert _state(h, holder) == ("active", None, h.service.epoch - 1)
     h.now = deadline
     answer = h.service.renew_lease(PROCESS)
-    assert (answer["renewed"], answer["live_for"]) == (1, 0), answer
+    assert (answer["renewed"], answer["live_for"]) == (0, 0), answer
     h.now = deadline + 1
     assert h.service.renew_lease(PROCESS)["error"] == "unauthorized_actor"
-    assert _state(h, holder) == ("suspect", "heartbeat_overdue", h.service.epoch)
+    assert _state(h, holder) == ("suspect", "coordinator_restart", h.service.epoch - 1)
 
 
 def test_a_renewal_does_not_bring_back_a_participant_that_was_suspect_before_the_start(h):
@@ -4313,6 +4317,32 @@ def test_a_renewal_makes_the_new_owner_of_a_handoff_eligible_after_a_restart(h):
     _restart(h, down=600)
     assert h.apply(old, action)["error"] == "stale_generation"
     assert h.service.renew_lease(PROCESS)["renewed"] == 2
+    assert h.apply(old, action)["status"] == "ok"
+    assert [claim["participant_id"] for claim in h.read()["claims"]] == [new["participant_id"]]
+
+
+@pytest.mark.parametrize("renewed_after", [LEASE_TTL_SECONDS - 10, LEASE_TTL_SECONDS, LEASE_TTL_SECONDS + 1],
+                         ids=["before the bound", "at the bound", "past the bound"])
+def test_a_new_owner_silent_past_the_bound_is_handed_no_claim_after_a_restart(h, renewed_after):
+    """The window of the start alone keeps it live then, and the claim would go into quarantine when that closes."""
+    with _through(h, PROCESS):
+        old, new, action = _pending_handoff(h)
+    start = h.now
+    _renewed_until(h, start + LEASE_TTL_SECONDS - 30)
+    h.now += 5
+    deadline = _restart(h, down=5)
+    assert deadline > start + LEASE_TTL_SECONDS + 60
+    h.now = start + renewed_after
+    # Before the bound its process still speaks for it. A second later that no longer counts.
+    assert h.service.renew_lease(PROCESS)["renewed"] == (2 if renewed_after < LEASE_TTL_SECONDS else 0)
+    h.now = start + LEASE_TTL_SECONDS + 10
+    assert _status(h, new) == ("active", None)
+    refused = h.apply(old, action)
+    assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
+    (claim,) = h.read()["claims"]
+    assert (claim["participant_id"], claim["quarantined"]) == (old["participant_id"], False)
+    # The new owner's own call shows that its session is there, and the same handoff goes through.
+    assert h.apply(new, {"kind": "heartbeat"})["status"] == "ok"
     assert h.apply(old, action)["status"] == "ok"
     assert [claim["participant_id"] for claim in h.read()["claims"]] == [new["participant_id"]]
 

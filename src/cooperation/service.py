@@ -170,12 +170,12 @@ UNREGISTERED_REPOSITORY = (
 #: that waits for the claim by reading and polling refreshes nothing, so the
 #: message says which calls count.
 NEW_OWNER_UNCONFIRMED = (
-    "The new owner has not been confirmed since the coordinator restarted, and nothing was handed off. Only a new "
-    "accepted call that refreshes its liveness confirms it, or a renewal of its lease by its session process. Such a "
-    "call is a cooperation_apply action of its own or relayed for it, for example a heartbeat with a new "
-    "operation_id, or a cooperation_send, a cooperation_ack or a cooperation_request_update. A read, an inbox poll, a "
-    "request-status read, a wait and a retry answered from its stored receipt do not count, and its recover would "
-    "void its acceptance. Repeat the handoff once it is confirmed.")
+    "The new owner has not been confirmed since the coordinator restarted, or only by a renewal that no longer "
+    "counts, and nothing was handed off. Only a new accepted call that refreshes its liveness confirms it, or a "
+    "renewal of its lease by its session process. Such a call is a cooperation_apply action of its own or relayed for "
+    "it, for example a heartbeat with a new operation_id, or a cooperation_send, a cooperation_ack or a "
+    "cooperation_request_update. A read, an inbox poll, a request-status read, a wait and a retry answered from its "
+    "stored receipt do not count, and its recover would void its acceptance. Repeat the handoff once it is confirmed.")
 
 
 def digest(value):
@@ -260,6 +260,11 @@ def _live_until(participant, windows):
 def _lapsed_holder(holder, now, windows):
     """Whether this holder has gone quiet past its liveness deadline."""
     return now > _live_until(holder, windows)
+
+
+def _renewable_until(participant):
+    """The time from which a renewal says nothing more for a participant that has not called again (``LEASE_TTL_SECONDS``)."""
+    return participant["last_seen"] + LEASE_TTL_SECONDS
 
 
 def _stale_assignment(holder, resource, agreement, now, windows):
@@ -1671,14 +1676,16 @@ class CooperationService:
             raise CooperationError("unauthorized_actor")
         new = self._participant(db, repo, action["new_owner"])
         self._live(new)
-        if new["service_epoch"] != self.epoch:
+        if new["service_epoch"] != self.epoch or now >= _renewable_until(new):
             # Inside its reconnection window a participant is live on the
             # strength of what happened before the coordinator stopped, or of
             # mailbox retries answered from their receipts (#901).
             # That keeps what it holds; it is not enough to be handed a claim,
             # since a session that ended while the coordinator was away would
             # take the claim into quarantine with it, out of the old owner's
-            # reach.
+            # reach. The same holds for one that a renewal confirmed in the
+            # window and whose bound has run out since: only the window still
+            # keeps it live, and no renewal can carry it past that.
             raise CooperationError("stale_generation", NEW_OWNER_UNCONFIRMED, generation=new["generation"],
                                    service_epoch=self.epoch, participant_id=new["participant_id"])
         if new["running"] or any(c["participant_id"] == new["participant_id"] for c in bodies(db, "claims", repo)):
@@ -1803,8 +1810,8 @@ class CooperationService:
                 "guidance": "Recovery leaves earlier consent behind: acknowledge a still-proposed agreement again; a committed one needs a fresh agreement before conflicting work"}
 
     @staticmethod
-    def _vouched(db, participant):
-        """Whether a session process's renewal may keep this silent participant live (#900).
+    def _vouched(db, participant, now):
+        """Whether a session process's renewal may keep this silent participant live at ``now`` (#900).
 
         A process proves that its client runs, not that the model behind a
         participant still works: a conversation that ended or lost its context
@@ -1821,7 +1828,16 @@ class CooperationService:
         file holder as an allowance's owner would end that holder's renewals.
         Nor does a process vouch for a declared next unit, whose place in the
         ready queue refuses the acquires behind it.
+
+        And it vouches for nobody whose own last call is ``LEASE_TTL_SECONDS``
+        old (``_renewable_until``). The window of a coordinator start can keep
+        such a participant live a little longer. A renewal in that time gives
+        it nothing and says nothing about its model, so it does not confirm it
+        either: a handoff would otherwise move a claim to an owner that lapses
+        when the window closes.
         """
+        if now >= _renewable_until(participant):
+            return False
         repo, identifier = participant["repository_id"], participant["participant_id"]
         held = [claim["resource"]["resource_type"] for claim in bodies(db, "claims", repo)
                 if claim["participant_id"] == identifier]
@@ -1852,7 +1868,8 @@ class CooperationService:
         generation, and the first renewal inside its reconnection window also
         confirms it in the new epoch (``_confirm``), so that its silence once
         renewals stop is an ordinary lapse and not a missed reconnection. A
-        participant this process may not vouch for is not confirmed either.
+        participant this process may not vouch for is not confirmed either, one
+        past the bound included: it has the window for a call of its own.
 
         A process whose grants leave no live participant is refused, so a key
         that is not the holder's renews nothing and the process can stop. One
@@ -1893,9 +1910,9 @@ class CooperationService:
                             or _lapsed_holder(participant, now, windows[repo])):
                         continue
                     live.append(participant)
-                    if self._vouched(db, participant):
+                    if self._vouched(db, participant, now):
                         self._extend_window(db, participant, windows[repo], min(
-                            now + HEARTBEAT_DEADLINE_SECONDS, participant["last_seen"] + LEASE_TTL_SECONDS))
+                            now + HEARTBEAT_DEADLINE_SECONDS, _renewable_until(participant)))
                         if participant["service_epoch"] != self.epoch:
                             self._confirm(participant)
                             self._save_participant(db, participant)
