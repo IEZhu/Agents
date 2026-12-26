@@ -682,6 +682,18 @@ def test_autodev_names_the_map_marker_once_and_keeps_thread_mode_beside_map_mode
 AUTODEV_CLOUD_PARTS = {
     "autodev-gate": ("### In a cloud run\n", "\n## Done\n",
                      ("5. **The WIP limit** is 1", "A claim younger than 6 hours gives `wait`", "run-now --mode dry-run")),
+    "autodev-select": ("**As a work-map reader**", "\n\n",
+                       ("candidate data from `{inputs_file}`", "(`--tools Read,Grep,Glob`", "with the owner's `gh`")),
+    "autodev-implement": ("## As a work-map worker\n", "\n## 0. Recover",
+                          ("`{state_copy}/worker-log.json`", "{exchange_dir}/handover.bundle",
+                           "1. **Start** with `{worker_cmd} review", "`{worker_cmd} premortem",
+                           """{worker_cmd} decide '{"key": "<16 hex>", "decision": "fixed"}'""",
+                           "<python> -m pytest tests/ -q")),
+    "code-review-pass": ("### As a work-map reader\n", "\n## Inputs\n",
+                         ("read `head/<path>`, not", "`decisions.json` (earlier decisions",
+                          "the runner prepares a `code_reviewer`")),
+    "change-premortem": ("### As a work-map reader\n", "\n## Inputs\n",
+                         ("`reviews.json`", "the runner prepares the package")),
 }
 #: What a public flow must not say of the owner's cloud: the name of a token, or a place on its disks.
 PRIVATE_PLACE = re.compile(r"[A-Z]+_TOKEN|/Users/|/home/|/tmp/|~/")
