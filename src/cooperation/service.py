@@ -10,7 +10,7 @@ import time
 import uuid
 
 from .identity import CooperationIdentity, IdentityError, normalize_resource
-from .models import MAX_ITEMS, PROTOCOL, EventEnvelope, ApplyResponse
+from .models import MAX_CHECKPOINT_INTERVAL_SECONDS, MAX_ITEMS, PROTOCOL, EventEnvelope, ApplyResponse
 from .policy import resources_conflict, find_cycle, cyclic_components, ordered_ready, effective_priorities
 from .quota import ACCESS as EXTERNAL_QUOTA_ACCESS, RESOURCE_TYPE as EXTERNAL_QUOTA
 from .store import AdministrationLock, CooperationError, Store, bodies, canonical
@@ -415,7 +415,9 @@ class CooperationService:
                 # stop while no call recorded it: the journal holds neither the
                 # stop nor the absence, so it looks like one whose time ran out
                 # while nobody could call or renew.
-                reconnect_by = self.clock() + RECONNECT_WINDOW_SECONDS
+                now = self.clock()
+                self._cut_future_times(db, now)
+                reconnect_by = now + RECONNECT_WINDOW_SECONDS
                 for repo in db.execute("SELECT id FROM repositories").fetchall():
                     windows = self._windows(db, repo[0])
                     for participant in bodies(db, "participants", repo[0]):
@@ -502,6 +504,24 @@ class CooperationService:
         if held is None or until > held:
             self._set_window(db, participant, until)
             windows[participant["participant_id"]] = until
+
+    def _cut_future_times(self, db, now):
+        """Cut the times that a clock which ran ahead left in the journal to what this start allows (#900).
+
+        Liveness compares stored times with the current one, so once the clock
+        is right again, a call or a window dated an hour ahead would keep a
+        silent participant live, and its allowance excluded, for that hour. No
+        call came after this start, and no window reaches further than that of
+        the longest unit acquired just before it. While the clock was right
+        nothing in the journal is later than that, so nothing is cut.
+        """
+        latest = now + MAX_CHECKPOINT_INTERVAL_SECONDS
+        db.execute("UPDATE participant_windows SET checkpoint_due=? WHERE checkpoint_due>?", (latest, latest))
+        for (body,) in db.execute("SELECT body FROM participants").fetchall():
+            participant = json.loads(body)
+            if participant["last_seen"] > now:
+                participant["last_seen"] = now
+                self._save_participant(db, participant)
 
     @staticmethod
     def _bind_lease(db, holder, *participant_ids):

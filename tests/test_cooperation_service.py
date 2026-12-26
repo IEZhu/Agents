@@ -4214,3 +4214,27 @@ def test_a_renewal_makes_the_new_owner_of_a_handoff_eligible_after_a_restart(h):
     assert h.service.renew_lease(PROCESS)["renewed"] == 2
     assert h.apply(old, action)["status"] == "ok"
     assert [claim["participant_id"] for claim in h.read()["claims"]] == [new["participant_id"]]
+
+
+@pytest.mark.parametrize("suspected", [False, True])
+def test_a_start_cuts_the_times_that_a_clock_ahead_wrote(h, suspected):
+    """The clock ran an hour ahead while the holder called and is right again at the start (#900)."""
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    short = {"trigger": "unit done", "max_interval_seconds": 60}
+    h.now = 10_000.0
+    holder, other = h.register("holder", scope=[allowance]), h.register("other", scope=[allowance])
+    assert h.acquire(holder, allowance, checkpoint=short)["status"] == "ok"
+    if suspected:
+        assert h.apply(holder, {"kind": "cancel", "reason": "stop the round"})["cancel_pending"]
+    _restart(h, down=-3600)
+    start = h.now
+    # The holder is gone. Its last call and its unit's window are dated an hour after this start; kept
+    # as they are, they would hold the allowance for that hour. Cut, they hold it for no longer than
+    # the longest unit acquired just before the stop would.
+    for at in (100, 200, WINDOW):
+        h.now = start + at
+        assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+        assert h.acquire(other, allowance)["error"] == "claim_conflict"
+    h.now = start + WINDOW + 1
+    assert _status(h, holder) == ("suspect", "cancel_requested" if suspected else "coordinator_restart")
+    assert h.acquire(other, allowance)["status"] == "ok"
