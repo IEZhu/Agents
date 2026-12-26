@@ -119,13 +119,30 @@ What the rule asks, by example:
 
 It is an instruction and not a lock. No code checks today that a signed decision exists
 before an action; [how to ask for one and what counts as signed](../docs/decisions.md#a-decision-about-a-person)
-is in the guide of the decision queue. Like any changed rule, it reaches a conversation
-that keeps an older bundle with the next new activation, refresh or restore, and a client
-that loads no persona gets no rules at all.
+is in the guide of the decision queue.
 
-Its price, measured on 2026-12-26: 1,866 characters in every bundle, about 430 to 470
-tokens, and 1,818 in every worker package, about 420 to 450. The token counts come from two
+New conversations have it. A conversation begun before the update goes on without it until
+it changes its role or is reloaded (`refresh_persona_context`, or `get_agent_context` with
+`force_reload=True`). A compaction alone does not bring it: in Claude Code the
+[session hook](../docs/session-readiness.md#persona-restore-after-compaction) puts back the
+bundle the conversation had. The owner decided so on 2026-12-26: a running conversation is
+not changed after the fact.
+
+A client that loads no persona gets no rules at all. A session without the server gets no
+bundle, so every text it follows names this file, and a text it may hold without the file
+also states the rule in one sentence.
+
+Its price, measured on 2026-12-26: 2,017 characters in every bundle, about 460 to 500
+tokens, and 1,969 in every worker package, about 450 to 490. The token counts come from two
 local tokenizers and from four characters to a token; a hosted model may count otherwise.
+The sentence for a session without the server adds 161 characters to the managed section,
+which every client holds in every conversation.
+
+It takes room from worker packages too. The mandatory text of a review package is 16,578 to
+17,748 characters, over the 47 profiles and both result formats. A caller that still passes
+16,000, the default until 2026-12-11, gets no review package at all. At the default of
+24,000 a package with three skills leaves 3,951 to 7,433 characters beside a one-line task,
+for its criteria and its context. A test keeps at least 3,500.
 
 ## Task-scoped worker collection
 

@@ -24,7 +24,7 @@ from src.engine.persona_bundle import ComponentSelection, build_persona_bundle
 from src.engine.skills import SkillRetriever
 from src.flows import FlowError
 from src.schedules import stages
-from src.schemas.subagent import PreparationError, PreparedPackage
+from src.schemas.subagent import Budgets, PreparationError, PreparedPackage
 from src.utils import prompt_loader
 from tests.test_persona_bundle import bundle_tree  # noqa: F401  (fixture)
 from tests.test_server_flows import environment  # noqa: F401  (fixture)
@@ -324,12 +324,16 @@ def test_a_tight_worker_budget_drops_skills_or_fails_but_never_it(shipped):
     assert [error.code for error in refused.errors] == ["context_budget_exceeded"]
 
 
-def test_every_shipped_worker_profile_carries_it_within_the_default_budget(shipped):
+@pytest.mark.parametrize("result_format", ["text", "json"])
+def test_every_shipped_worker_profile_has_room_for_the_work_beside_it(shipped, result_format):
+    """Measured with the largest contract, a review, a one-line task and three skills, at the default budget."""
     profiles = sorted(path.parent.name for path in (ROOT / "agents").glob("*/subagent.mdc"))
     assert len(profiles) > 40
     for agent in profiles:
-        package = assert_package_keeps_it(agent_name=agent)
+        package = assert_package_keeps_it(agent_name=agent, result_type="review", result_format=result_format)
         assert not [item.id for item in package.selection if item.reason == "context_budget"], agent
+        room = Budgets.model_fields["max_context_chars"].default - package.context_chars
+        assert room >= 3500, f"{agent}: {room} characters left for the task, its criteria and its context"
 
 
 @pytest.mark.asyncio
@@ -432,13 +436,19 @@ def test_no_worker_package_is_prepared_without_it(worker_tree, monkeypatch, dama
 
 
 @pytest.mark.asyncio
-async def test_a_refresh_brings_it_to_an_activation_older_than_the_rule(shipped, monkeypatch):
+async def test_an_older_conversation_gets_it_when_its_role_changes_or_is_reloaded(shipped, monkeypatch):
+    """Not before: the owner decided on 2026-12-26 that a running conversation is not changed after the fact.
+    So the plain call for the role it has keeps the older bundle, as rules/README.md says."""
     monkeypatch.setattr(persona, "_repo_context", AsyncMock(return_value=None))
     router = SimpleNamespace(update_cache=AsyncMock())
     older = {"agent": "medical_expert", "activation_id": "older", "bundle_revision": "0" * 64, "scope": "Scope",
              "skills_loaded": [], "implants_loaded": [], "rules_loaded": ["no-fabrication"]}
-    answer = json.loads(await persona.load_persona(router, "medical_expert", "A", [], older, refresh=True))
-    assert answer["status"] == "SUCCESS" and answer["persona"]["rules_loaded"][0] == RULE
+    kept = json.loads(await persona.load_persona(router, "medical_expert", "A", [], older))
+    assert kept["status"] == "NO_CHANGE" and kept["persona"]["rules_loaded"] == ["no-fabrication"]
+    for agent, options in (("medical_expert", {"refresh": True}), ("medical_expert", {"force_reload": True}),
+                           ("psychologist", {})):
+        answer = json.loads(await persona.load_persona(router, agent, "A", [], older, **options))
+        assert answer["status"] == "SUCCESS" and answer["persona"]["rules_loaded"][0] == RULE, (agent, options)
 
 
 # --- without the server ----------------------------------------------------------------------
