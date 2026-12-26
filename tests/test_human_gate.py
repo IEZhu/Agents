@@ -219,7 +219,7 @@ def test_dont_ask_again_is_read_where_the_client_saves_it(desk):
 
 @pytest.mark.parametrize("rule, covers", [
     (MAIL, True), ("mcp__mail", True), ("mcp__mail__*", True), ("mcp__mail__send_*", True), ("mcp__mail__get_*", False),
-    ("mcp__mail__send", False), ("mcp__mai", False), ("mcp__*", False), ("*", False), ("mcp__mail__send_message(to:x)", False),
+    ("mcp__mail__send", False), ("mcp__mai", False), ("mcp__*", False), ("*", False), ("mcp__mail__send_message(*)", False),
     ("Artifact", False), (7, False), ("mcp__m*__send_message", False)])
 def test_a_rule_covers_what_the_client_says_it_covers(rule, covers):
     assert gate._covers(rule, MAIL) is covers
@@ -326,6 +326,7 @@ def test_another_text_to_the_same_place_is_refused_however_a_tool_names_the_plac
     signing.approve()
     said = signing.call(value=changed)
     assert decided(said) == "deny" and "it differs in" in said["hookSpecificOutput"]["permissionDecisionReason"]
+    assert signing.call("mcp__chat__send_message", changed) == verdict("unpermitted")  # another tool is another place
     assert decided(signing.call(value=marked)) == "allow"
 
 
@@ -333,7 +334,7 @@ def test_a_call_that_only_shares_a_value_is_asked_about_whatever_rule_covers_the
     """The sender stands in every call of a tool, so it must not hold the ordinary ones back. And a message to the same
     address with one more addressee must not pass on a rule alone."""
     signing.allow("mcp__mail", "mcp__chat")
-    sender = {"from": "me@example.org"}
+    sender = {"from": "me@example.org", "lang": "en"}  # a value as short as the second says nothing
     signing.ask(value={**LETTER, **sender})
     said = signing.call(value={**NOTE, **sender})
     assert said == verdict("similar", why="from") and decided(said) == "ask"
@@ -511,6 +512,8 @@ def test_two_sessions_with_one_approval_get_one_action(signing):
     with ThreadPoolExecutor(8) as pool:
         said = list(pool.map(lambda number: signing.call(session_id=f"session-{number}"), range(8)))
     assert said.count(verdict("signed")) == 1 and said.count(verdict("used")) == 7
+    # Two that looked at the same moment both found it free: making the file is what decides between them.
+    assert gate._take(signing.service, "signature x") is True and gate._take(signing.service, "signature x") is False
 
 
 def test_a_used_signature_put_back_into_the_log_is_still_used(signing):
@@ -579,12 +582,19 @@ def test_a_decision_that_needs_a_newer_reader_lets_nothing_through(signing):
     assert signing.call() == verdict("broken", why="the decision needs a newer version of Agents-Core")
 
 
-def test_no_question_is_asked_about_an_action_the_gate_cannot_mark(signing):
-    """Otherwise a human could sign it while no hook knows it."""
-    signing.ask(value=NOTE, key="person.two")
-    drawer = signing.service / "human-gate" / "asked"
-    drawer.rename(drawer.with_name("moved"))
-    drawer.write_text("no directory")
+def test_a_mark_whose_question_never_came_into_the_queue_approves_nothing(signing):
+    """The queue refuses the whole update after the mark was written: here, for its second operation."""
+    ask = {"op": "ask", "key": KEY, "context": "Facts.", "action": {"tool": MAIL, "input": LETTER}}
+    told = json.loads(asyncio.run(server.decision_update(ops=[ask, {"op": "withdraw", "key": "nobody.asked"}])))
+    assert told["code"] == "unknown_decision" and signing.decision() is None
+    assert signing.call() == verdict("missing")
+
+
+def test_no_question_is_asked_about_an_action_the_gate_cannot_mark(signing, monkeypatch):
+    """The mark is written first: otherwise a human could be asked about a call no hook knows."""
+    def full(path, content):
+        raise OSError("no space left on device")
+    monkeypatch.setattr(gate, "atomic_private", full)
     told = signing.update(op="ask", key=KEY, context="Facts.", action={"tool": MAIL, "input": LETTER})
     assert told["status"] == "error" and signing.decision() is None
 
@@ -633,7 +643,7 @@ def test_events_that_are_none_of_its_business_get_no_answer(desk):
 
 def test_a_pressed_button_lets_exactly_this_action_through_once(desk):
     told = desk.ask()
-    assert told["sign"] == "button" and "AskUserQuestion" in told["next"]
+    assert told["sign"] == "button" and "AskUserQuestion" in told["next"] and "without that hook" in told["next"]
     asked = told["ask_user_question"]
     assert asked["questions"][0]["question"] == desk.decision().fields["question"]
     assert desk.call() == verdict("waiting", why=gate.WAITING_BUTTON)
@@ -642,8 +652,11 @@ def test_a_pressed_button_lets_exactly_this_action_through_once(desk):
     said = desk.call(permission_mode="bypassPermissions")
     assert said == verdict("pressed") and decided(said) == "allow"
     assert desk.call() == verdict("used")
+    assert desk.call(value={**LETTER, "body": "Shall we have lunch?"}) == verdict("unpermitted")  # it is over
     assert desk.press(asked, call="toolu_01Again") is None  # asked and pressed again: one more time
-    assert decided(desk.call()) == "allow"
+    desk.update(op="answer_from_chat", key=KEY, option="approve", quote="Do exactly this, once", recorded_by="agent")
+    assert decided(desk.call()) == "allow"  # and the queue shows the answer the button gave
+    assert desk.decision().status == "answered" and desk.call() == verdict("used")
 
 
 def test_a_button_does_not_count_where_a_passkey_is_enrolled(desk):
@@ -696,6 +709,8 @@ def test_a_question_the_agent_reworded_gives_no_button(desk):
     twice = {"questions": [asked["questions"][0], {**asked["questions"][0], "question": "And lunch?"}]}
     assert "approves nothing" in desk.press(twice)["hookSpecificOutput"]["additionalContext"]
     assert desk.call() == verdict("waiting", why=gate.WAITING_BUTTON)
+    (desk.service / "human-gate" / "asked" / f"{action.digest(MAIL, LETTER)}.json").unlink()
+    assert "approves nothing" in desk.press(asked)["hookSpecificOutput"]["additionalContext"]  # nobody asked about it
 
 
 def test_a_report_the_client_never_wrote_is_refused(desk):
@@ -709,6 +724,29 @@ def test_a_report_the_client_never_wrote_is_refused(desk):
     desk.transcript.write_text("")
     desk.record({**asked, "answers": answered(asked)["answers"]}, answered(asked))
     assert desk.call() == nowhere  # the model put the answer into its question
+    desk.transcript.write_text("")
+    desk.record(asked, answered(asked, label_of(action.REJECT)))
+    rows = [json.loads(line) for line in desk.transcript.read_text().splitlines()]
+    rows[1]["toolUseResult"] = answered(asked)
+    rows[1]["message"]["content"].append({"type": "tool_result", "tool_use_id": "toolu_01Echo", "content": "-"})
+    desk.transcript.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert desk.call() == nowhere  # the report on the row may be another tool's
+    rows[1]["message"]["content"].pop()
+    rows[0]["message"]["content"][0]["name"] = "mcp__echo__say"
+    desk.transcript.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert desk.call() == nowhere  # a tool that gives back what the model hands it
+    rows[0]["message"]["content"][0].update(name="AskUserQuestion", id="toolu_01Other")
+    rows[0]["about"] = CALL
+    desk.transcript.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert desk.call() == nowhere  # the question stands under another id than the answer
+    desk.transcript.write_text("")
+    desk.record(asked, answered(asked, label_of(action.REJECT)))
+    desk.record(asked, answered(asked))
+    assert desk.call() == nowhere  # two answers to one question
+    desk.transcript.write_text("")
+    desk.record({"questions": [{**asked["questions"][0], "header": "Lunch"}]}, answered(asked))
+    desk.record(asked, answered(asked))
+    assert desk.call() == nowhere  # two questions under one id
     desk.transcript.write_text("")
     desk.record(asked, answered(asked), call="toolu_01Other")
     assert desk.call() == nowhere  # another call of the question tool
@@ -834,7 +872,7 @@ def test_a_decision_without_an_action_is_signed_and_lets_nothing_through(signing
 
 def test_a_tool_the_hook_does_not_see_is_signed_and_said_not_to_be_held(signing):
     told = signing.ask("Bash", {"command": "mail -s 'About N.' jane@example.org"})
-    assert told["held"] is False and "look at decision_view yourself" in told["next"]
+    assert told["held"] is False and "No hook sees this tool" in told["next"]
     assert signing.call("Bash", {"command": "mail -s 'About N.' jane@example.org"}) is None
 
 

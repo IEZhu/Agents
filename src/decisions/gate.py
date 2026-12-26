@@ -233,13 +233,13 @@ def _allow_rules(path: Path) -> list:
 
 def _covers(rule: object, tool: str) -> bool:
     """Whether an allow rule covers the whole tool, by the client's own syntax: the tool's name, its MCP server, or a
-    pattern after a server written out. A rule for some of a tool's calls covers none for an MCP tool."""
+    pattern after a server written out. A rule for some of a tool's calls, in parentheses, matches no MCP tool."""
     if not isinstance(rule, str):
         return False
     if rule == tool or (tool in BUILT_IN and rule == f"{tool}(*)"):
         return True
     server, separator, name = rule.removeprefix("mcp__").partition("__")
-    if not rule.startswith("mcp__") or not server or "*" in server or "(" in rule:
+    if not rule.startswith("mcp__") or not server or "*" in server:
         return False
     if not separator:
         return tool.startswith(f"{rule}__") and "__" not in tool.removeprefix(f"{rule}__")
@@ -348,11 +348,13 @@ def update(store, ops: object, *, memory=None, now: float | None = None) -> dict
     result = store.apply([plain if index == named[0] else item for index, item in enumerate(ops)], origin="agent",
                          memory=memory)
     told = {"key": key, "sign": "passkey" if SignerBook(directory).enrolled() else "button", "held": seen(tool)}
-    told["next"] = ((WAITING_PASSKEY if told["sign"] == "passkey" else f"Pass ask_user_question to {action.QUESTION_TOOL} "
-                     "unchanged: only a pressed button counts.")
-                    + " Then make exactly this call, once."
-                    + ("" if told["held"] else " No hook sees this tool, so nothing holds the call: look at decision_view "
-                                               "yourself before you make it."))
+    told["next"] = " ".join((
+        WAITING_PASSKEY if told["sign"] == "passkey" else f"Pass ask_user_question to {action.QUESTION_TOOL} unchanged: only "
+        "a pressed button counts. Record the answer with answer_from_chat.",
+        "Then make exactly this call, once.",
+        "The gate's hook in Claude Code holds it until then; without that hook, look at decision_view yourself before you make "
+        "it." if told["held"] else "No hook sees this tool, so nothing holds the call: look at decision_view yourself before "
+        "you make it."))
     if told["sign"] == "button":
         told["ask_user_question"] = action.buttons(plain["question"])
     return {**result, "action": told}
@@ -570,7 +572,7 @@ def _answered(state, decision, passkey: bool, directory: Path, now: float) -> St
     if passkey and (answer["by"] != "ui" or answer["signer_enrolled"] is not True):
         return Standing("unsigned", "it was given in the chat" if answer["by"] != "ui" else
                         "it carries no signature" if answer["signer"] is None else "another key signed it", old=old)
-    if answer["option"] != action.APPROVE or answer["text"]:
+    if (answer["option"], answer["text"]) != (action.APPROVE, ""):
         return Standing("corrected", "they wrote words of their own", old=old)
     if set(after) - {"reveal", "publish"}:
         return Standing("corrected", "they wrote a comment after it", old=old)
@@ -603,24 +605,24 @@ def _button(text: str, event: dict | None, directory: Path, now: float) -> Stand
 
 def _on_record(transcript: object, press: dict, text: str) -> float | None:
     """When the button was pressed, by the client's own transcript of the session: it shows this very question, asked as
-    decision_update wrote it and without an answer of the model's, and this button as its result. The hook's input can
-    be written by whoever runs the hook, these rows only by the client or by a process with the user's own rights. None
-    when they are not there."""
+    decision_update wrote it and without an answer of the model's, and this button as its only result. The hook's input
+    can be written by whoever runs the hook, these rows only by the client or by a process with the user's own rights.
+    None when they are not there."""
     if not isinstance(transcript, str):
         return None
     deadline = time.monotonic() + TRANSCRIPT_SECONDS
     while True:
-        asked, at = False, None
+        asked, answers = [], []
         for row in _rows(transcript, press["call"]):
-            for block in row["message"]["content"]:
-                if row["type"] == "assistant" and block.get("type") == "tool_use" and block.get("id") == press["call"]:
-                    asked = block.get("name") == action.QUESTION_TOOL and block.get("input") == action.buttons(text)
-                elif (row["type"] == "user" and block.get("type") == "tool_result"
-                      and block.get("tool_use_id") == press["call"]
-                      and action.pressed(row.get("toolUseResult"), text) == press["answer"]):
-                    at = _moment(row.get("timestamp"))
-        if asked and at is not None:
-            return at
+            blocks = row["message"]["content"]
+            asked += [block.get("name") == action.QUESTION_TOOL and block.get("input") == action.buttons(text)
+                      for block in blocks if block.get("type") == "tool_use" and block.get("id") == press["call"]]
+            # The report stands on the row and not on the block, so a row with a second result says nothing about this one.
+            if [block.get("tool_use_id") for block in blocks if block.get("type") == "tool_result"] == [press["call"]]:
+                same = action.pressed(row.get("toolUseResult"), text) == press["answer"]
+                answers.append(_moment(row.get("timestamp")) if same else None)
+        if asked and all(asked) and answers and None not in answers:
+            return min(answers)
         if time.monotonic() >= deadline:
             return None
         time.sleep(0.1)

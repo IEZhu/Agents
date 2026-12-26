@@ -334,10 +334,11 @@ general permission.
 
 Where no passkey can sign, because there is no web UI, no enrolled passkey or no fingerprint
 reader, a button takes its place: the agent passes `ask_user_question` to `AskUserQuestion` in
-Claude Code unchanged. The client shows the question and returns the answer, so the model
-cannot press the button, while a typed yes could answer anything. The button counts for this
-one action and on this machine only: where a passkey is enrolled, the passkey signs. A client
-with neither leaves the act to the user, and the agent hands over what it prepared.
+Claude Code unchanged, and records the answer with `answer_from_chat`. The client shows the
+question and returns the answer, so the model cannot press the button, while a typed yes could
+answer anything. The button counts for this one action and on this machine only: where a
+passkey is enrolled, the passkey signs. A client with neither leaves the act to the user, and
+the agent hands over what it prepared.
 
 In Claude Code the [gate for decisions about people](human-gate.md) holds the action back
 until then: a hook reads the conditions above before the call, writes the question again from

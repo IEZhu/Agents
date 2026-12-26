@@ -118,8 +118,9 @@ def test_a_linked_settings_file_is_refused(profile):
     target = profile / "dotfiles.json"
     write(target, OWN)
     settings(profile).symlink_to(target)
-    with pytest.raises(ValueError, match="symbolic link"):
-        installer.install()
+    for dry_run in (True, False):  # a dry run says so too
+        with pytest.raises(ValueError, match="symbolic link"):
+            installer.install(dry_run=dry_run)
     assert json.loads(target.read_text()) == OWN
 
 

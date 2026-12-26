@@ -40,7 +40,8 @@ does not mark is level 1.
    names is shown with its size and its SHA-256. The agent cannot word any of this.
 3. The human signs in the Decisions tab. Without an enrolled passkey, the answer of
    `decision_update` holds the input for `AskUserQuestion`. The agent passes it on
-   unchanged, and the human presses a button.
+   unchanged, the human presses a button, and the agent records the answer with
+   `answer_from_chat`, so the queue shows it. The record alone approves nothing.
 4. The agent makes exactly that call. The gate writes the question again from the call,
    compares it with the signed one and lets the call through once. The client does not ask
    a second time.
@@ -122,6 +123,8 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 - **What a tool sends by reference**, such as a stored draft or a document's id. The question
   says that the text itself is not shown. A file is read when the gate checks it, a moment
   before the tool reads it.
+- **A letter that looks like another**, such as a Cyrillic one in a Latin address. The question
+  shows it as it is, and what is signed is what is sent.
 - **Clients without this hook**, and sessions that switch hooks off (`disableAllHooks`,
   `--bare`). Cloud sessions do not read the user's local settings, so the hook is not there.
 - **A process with the user's own rights** that writes the gate's state, the transcript, the
