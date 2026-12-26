@@ -873,6 +873,13 @@ def test_the_workflow_is_read_only_outside_its_deploy_job():
     assert triggers["push"]["branches"] == ["main"] and "docs/roadmap.md" in triggers["push"]["paths"]
 
 
+def test_the_site_is_built_from_dev():
+    # Built from main, the page showed the plan and the script of the last release for 18 days.
+    [checkout] = [step for step in load_workflow()["jobs"]["build"]["steps"] if "actions/checkout@" in step.get("uses", "")]
+    assert checkout["with"] == {"ref": "${{ github.ref == 'refs/heads/main' && 'dev' || github.ref }}",
+                                "persist-credentials": "false"}
+
+
 def _words(expression: str) -> str:
     return " ".join(expression.split())
 

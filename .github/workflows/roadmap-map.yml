@@ -87,11 +87,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # The site shows the development as dev has it: its script, page and roadmap, not those of the
+          # last release (#969). A manual run on another branch builds that branch, and deploys nothing.
+          ref: ${{ github.ref == 'refs/heads/main' && 'dev' || github.ref }}
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.11'
-      - name: Build the site from the roadmap and the GitHub API (read-only, at most 40 requests)
+      - name: Build the site from the roadmap and the GitHub API (read-only, at most 80 requests)
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python -B scripts/roadmap_map.py --repo "$GITHUB_REPOSITORY" --out _site
