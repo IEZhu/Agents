@@ -698,6 +698,7 @@ AUTODEV_CLOUD_PARTS = {
                   ("| Push the run's branch | `{gh_cmd} push", "| Open the pull request, once | `{gh_cmd} pr_create",
                    "`{gh_cmd} push` accepts only a head", "{exchange_dir}/handover.bundle",
                    "a runner session with `{gh_cmd} check_complete", "N --check-complete --mode autodev`, where")),
+    "thread-close": ("- **As a worker.**", "\n- **Scope.**", ("--session <id>", "this turn's single `log_interaction` call")),
 }
 #: What a public flow must not say of the owner's cloud: the name of a token, or a place on its disks.
 PRIVATE_PLACE = re.compile(r"[A-Z]+_TOKEN|/Users/|/home/|/tmp/|~/")
@@ -876,6 +877,21 @@ def test_orchestrate_tags_failures_and_reprepares_an_ended_sessions_node():
                    "A node that a session left `prepared` when it ended gets a new attempt under a new `attempt_id`"):
         assert anchor in step, anchor
     assert "one of the ten" in step and len(store.FAILURE_CLASSES) == 10
+
+
+def test_close_and_retro_flows_read_what_a_cloud_run_leaves():
+    root = FlowCatalog().directory.parent
+    close = " ".join(FlowCatalog().load("thread-close").content.split("- **As a worker.**", 1)[1]
+                     .split("\n- **Scope.**", 1)[0].split())
+    for anchor in ("`draft` mode", "`close-report.md`", "`close-record.json`", "makes no `log_interaction` call",
+                   "The parent publishes the report"):
+        assert anchor in close, anchor
+    retro = FlowCatalog().load("autodev-retro").content.split("6. **Cloud runs**", 1)[1].split("\nReport how many", 1)[0]
+    for anchor in ("src.workmap.failure_report --workspace", "scripts/thread_close_miss_rate.py", "`autodev:close-report`",
+                   "autodev-gate.md#in-a-cloud-run", "evidence, not fact"):
+        assert anchor in " ".join(retro.split()), anchor
+    assert (root / "src" / "workmap" / "failure_report.py").is_file()
+    assert (root / "scripts" / "thread_close_miss_rate.py").is_file()
 
 
 def test_delegated_step_flows_defer_to_the_prepared_package():
