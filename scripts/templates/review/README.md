@@ -22,8 +22,8 @@ prose English with ordinary punctuation, and keep every instruction under the
 schema's 20000-character limit.
 `tests/test_install_review_config.py` checks those properties for every shipped
 fragment, so a malformed addition fails the suite rather than a review. That
-file runs in the regular `pytest tests/` suite; no path-filtered workflow
-runs it yet, so run it locally after editing a fragment.
+file is part of the regular `pytest tests/` suite, which CI runs on every pull
+request.
 
 ## Adding a stack
 

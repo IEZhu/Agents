@@ -26,7 +26,7 @@ from typing import Callable, Iterable
 import unicodedata
 import uuid
 
-from src import safe_store
+from src import actuality, safe_store
 from src.claims import model
 from src.safe_store import StoreError
 
@@ -189,7 +189,11 @@ class Claim:
 
 
 def view(claim: Claim, assessment: model.Assessment) -> dict:
-    """The compact form of a claim's state, as both tools return it."""
+    """The compact form of a claim's state, as both tools return it.
+
+    Its dates (``src/actuality.py``) are stated against the moment the assessment was carried
+    to: ``as_of`` is the newest verdict, which is what the claim's age and ``freshness`` count from.
+    """
     return {
         "key": claim.key,
         "subject": claim.subject,
@@ -208,6 +212,8 @@ def view(claim: Claim, assessment: model.Assessment) -> dict:
         "last_verdict": assessment.last_verdict,
         "last_checked": _iso(assessment.last_at),
         "last_surprise": round(assessment.surprise, 4),
+        **actuality.dates(assessment.last_at, actuality.LAST_VERDICT, assessment.as_of),
+        "freshness": round(model.freshness(assessment.last_at, assessment.revalidate_at, assessment.as_of), 4),
     }
 
 

@@ -197,20 +197,26 @@ def update(state: Path, change) -> Settings:
 
 def digest_key(state: Path) -> bytes:
     """The random key of the private digests, created on first use."""
+    return ensure_digest_key(state)[0]
+
+
+def ensure_digest_key(state: Path) -> tuple[bytes, bool]:
+    """The digest key and whether this call wrote it: a missing or empty key file gets a new key."""
     with _reading(state) as present:
         existing = _key_from(_read_bytes(directory(state) / KEY_FILE)) if present else None
     if existing is not None:
-        return existing
+        return existing, False
     from src.daemon.state import atomic_private
     with _locked(state) as folder:
         existing = _key_from(_read_bytes(folder / KEY_FILE))
-        if existing is None:
+        written = existing is None
+        if written:
             _refuse_link(folder / KEY_FILE)
             atomic_private(folder / KEY_FILE, secrets.token_hex(32) + "\n")
             existing = _key_from(_read_bytes(folder / KEY_FILE))
         if existing is None:
             raise SettingsError("the digest key could not be created")
-        return existing
+        return existing, written
 
 
 def _key_from(data: bytes | None) -> bytes | None:
