@@ -1499,7 +1499,14 @@ class CooperationService:
             if any(bound.get(party["participant_id"]) != party["generation"] for party in parties):
                 continue
             checkpoints = [party.get("checkpoint") for party in parties]
-            completed_checks = all(cp and cp["agreement_id"] == agreement["agreement_id"] and cp["release_ready"] and cp["checks"] and all(check["status"] == "passed" for check in cp["checks"]) for cp in checkpoints)
+            # A checkpoint names its agreement and not the revision it was
+            # recorded under. None is accepted while a revision is proposed,
+            # so one from after the current revision was proposed belongs to
+            # it, and an earlier one says nothing about its terms.
+            proposal = db.execute("SELECT body FROM proposals WHERE repository_id=? AND agreement_id=? AND revision=?",
+                                  (repo, agreement["agreement_id"], agreement["proposal_revision"])).fetchone()
+            proposed_at = json.loads(proposal[0])["revision"]
+            completed_checks = all(cp and cp["agreement_id"] == agreement["agreement_id"] and cp["revision"] > proposed_at and cp["release_ready"] and cp["checks"] and all(check["status"] == "passed" for check in cp["checks"]) for cp in checkpoints)
             accepted_contracts = True
             for contract in contracts:
                 artifact = db.execute("SELECT participant_id FROM artifacts WHERE repository_id=? AND id=?", (repo, contract["artifact_id"])).fetchone()

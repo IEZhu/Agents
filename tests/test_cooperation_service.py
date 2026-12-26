@@ -2143,6 +2143,41 @@ def test_a_checkpoint_an_older_coordinator_took_on_left_behind_consent_never_com
     assert (agreement["state"], agreement.get("terminal_at")) == ("checkpointed", None)
 
 
+@pytest.mark.parametrize("missed", [False, True])
+def test_a_checkpoint_from_before_a_revision_does_not_complete_the_revised_agreement(h, missed):
+    """The reviewer checkpointed under revision 1. A start no longer makes it recover, which used to clear that
+    checkpoint (#901), and revision 2 gives it other work and lets the writer wait for its artifact."""
+    writer, reviewer, stranger = h.register("writer"), h.register("reviewer"), h.register("stranger")
+    passed = [{"name": "checks", "status": "passed"}]
+    first = h.apply(writer, h.proposal([writer, reviewer]))["agreement"]
+    assert h.ack(writer, first)["status"] == h.ack(reviewer, first)["status"] == "ok"
+    assert h.checkpoint(reviewer, checkpoint_id="r1", agreement_id="agreement", checks=passed)["status"] == "ok"
+    _restart(h, down=30)
+    for _ in range(3 if missed else 1):  # the writer's window closes, or it recovers inside it
+        for party in (reviewer, stranger):
+            assert h.apply(party, {"kind": "heartbeat"})["status"] == "ok"
+        h.now += 61 if missed else 0
+    h.read()
+    assert h.recover(writer)["status"] == "ok"
+    assert [a["state"] for a in h.read()["agreements"]] == ["suspended"]
+    new = {**resource("new.py"), "owner": reviewer["participant_id"]}
+    second = h.proposal([writer, reviewer], resources=[new], dependencies=[
+        {"producer_task": "reviewer", "consumer_task": "writer", "artifact_id": "report"}])
+    second.update(proposal_revision=2, supersedes=1)
+    second = h.apply(writer, second)["agreement"]
+    assert h.ack(writer, second)["status"] == "ok"
+    assert h.ack(reviewer, second)["agreement"]["state"] == "committed"
+    assert h.checkpoint(writer, checkpoint_id="w2", agreement_id="agreement", checks=passed)["status"] == "ok"
+    (agreement,) = h.read()["agreements"]
+    assert (agreement["state"], agreement["terminal_at"]) == ("checkpointed", None)
+    # What the revision gave the reviewer stays the reviewer's, and the writer still waits for the artifact.
+    assert h.acquire(stranger, resource("new.py")).get("error") == "claim_conflict"
+    assert h.acquire(writer, agreement_id="agreement").get("error") == "dependency_wait"
+    # Once the reviewer has recorded under the revision too, the agreement completes as any other.
+    assert h.checkpoint(reviewer, checkpoint_id="r2", agreement_id="agreement", checks=passed)["status"] == "ok"
+    assert [a["state"] for a in h.read()["agreements"]] == ["completed"]
+
+
 def test_an_agreement_completes_on_consent_given_after_a_recovery(h):
     """Completion compares each party with its binding, not with its first generation."""
     writer, reviewer = h.register("writer"), h.register("reviewer")
