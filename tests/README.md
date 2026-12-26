@@ -105,9 +105,15 @@ as parallel pytest processes on the job's machine, one for each shard of the opt
 `tests.ci_shard` plugin, which assigns each node ID to exactly one shard; ordinary
 pytest runs stay unchanged. The launcher prints the shards' progress every minute,
 each shard's log in a group of its own and a closing summary that names every
-failed test. At its time limit, or when it is stopped, it ends what still runs with
-every process a test started, names the test each shard was in and shows the end of
-its log. `test_run_shards.py` checks each of these on small samples;
+failed test. A shard counts as passed only when its pytest came to its own end with
+every selected test run, so a test that ends the process with status 0 fails the run.
+At its time limit, or when it is stopped, the launcher ends what still runs, all
+shards at once, names the test each one was in and shows the end of its log. However
+a shard ends, the processes that its tests left behind end with it: Windows holds them
+in a job object, and elsewhere a marker in their environment finds them, or a scan
+every five seconds while their parent lives. A process that empties its environment
+and loses its parent between two scans escapes.
+`test_run_shards.py` checks each of these on small samples;
 `test_ci_shard.py` checks that the shards cover the collection completely, once and
 independently of its order, and that the workflow keeps the layout described here.
 
@@ -135,7 +141,7 @@ of the others. "Measured" is the longest of the parallel processes on one machin
 |---|---|---|---|---|---|
 | Linux | 4 CPUs, 16 GB | 27 min | 4 | 15 min | 30 min |
 | macOS | 3 CPUs, 7 GB | 119 min | 5 | 56 min (58 min with 3 processes) | 90 min |
-| Windows | 4 CPUs, 16 GB | about 220 min | 4 | not yet; about 120 min at the rate of Linux | 180 min |
+| Windows | 4 CPUs, 16 GB | about 220 min | 4 | 84 min for three of the four processes; the fourth hung on a bug that is fixed since | 130 min |
 
 The sums of the 14 runs before that one differ by up to 28%, so keep at least that
 much room above a new measurement. More processes than CPUs help little: a test
@@ -149,7 +155,8 @@ runner, `src/schedules`, supports macOS alone (#210 brings the others), so
 `conftest.py` leaves the test files that import its POSIX-only modules out of Windows
 collection, where they cannot be imported, runs its other tests there, and skips,
 visibly, the seven runner files whose worker launches assume macOS on Linux; macOS
-runs them all. The macOS job selects the Command Line Tools as the developer
+runs them all. The `test_local_inference_*.py` files stay out of Windows too, since
+native inference is POSIX-only. The macOS job selects the Command Line Tools as the developer
 directory, since the runner's stage sandbox allows only their git (#854).
 
 [windows_known_failures.txt](windows_known_failures.txt) lists the test files with
@@ -182,7 +189,7 @@ it concluded, so one run shows everything, and a failure in any of them fails th
 | Workspace resolution, the installer's migration and the journal: the 26 files the two steps name | Windows with Python 3.13 | Another interpreter |
 | `test_uninstall.py`, `test_uninstall_thread_status.py` and the uninstaller's entry point | all | They run before the server's dependencies are installed, because the uninstaller has to work without them |
 | `test_installer_windows.py`, `test_daemon_peer.py` and the other files of [the Windows installer](#native-windows-installer-checks) | Windows | The same: the installer meets a machine without them. The suite runs these files again with everything installed |
-| Collection of the library history, user sync and executables tests with PyYAML alone | all | The sync engine needs no other package at import; its tests run in the suite |
+| The library history, user sync and executables tests with PyYAML alone | Linux; macOS and Windows only collect them | The sync engine needs no other package. The suite runs these tests again with everything installed |
 | Collection of the whole suite with `requirements.txt` alone | Linux | An installation has nothing else, and the extras would hide an import it cannot make. `test_check_docs.py` and `test_openrouter_provider.py` are left out, since they import `markdown-it-py` and `openai` |
 | The `slow` marker's tests | Linux all of them, macOS and Windows `test_startup_handshake.py` | The regular selection leaves the marker out |
 | `bridge/test.mjs` and the context compaction mod's `compaction.test.js` | all | They are Node tests, run with Node 22 |

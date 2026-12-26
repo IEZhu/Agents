@@ -42,9 +42,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-latest, processes: 4, suite_minutes: 30, job_minutes: 80}
-          - {os: macos-latest, processes: 5, suite_minutes: 90, job_minutes: 140}
-          - {os: windows-latest, processes: 4, suite_minutes: 180, job_minutes: 280, known_failures: tests/windows_known_failures.txt}
+          # The launcher stops at suite_minutes and shows what still ran. GitHub's own limit of the
+          # step, 10 minutes later, is for a launcher that hangs itself.
+          - {os: ubuntu-latest, processes: 4, suite_minutes: 30, step_minutes: 40, job_minutes: 150}
+          - {os: macos-latest, processes: 5, suite_minutes: 90, step_minutes: 100, job_minutes: 190}
+          - {os: windows-latest, processes: 4, suite_minutes: 130, step_minutes: 140, job_minutes: 330, known_failures: tests/windows_known_failures.txt}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.job_minutes }}
     env:
@@ -159,10 +161,20 @@ jobs:
           tests/test_backup_file.py tests/test_install_client_hooks.py tests/test_hook_config_concurrency.py
           tests/test_installer_sync.py tests/test_protocol_migration.py
           tests/test_daemon_peer.py tests/test_file_lock.py tests/test_env_file.py -q -p no:cacheprovider
-      # The suite runs these files with everything installed. Here they only have to import with PyYAML
-      # alone, so a new dependency of the sync engine at module level shows.
+      # The suite runs these files with everything installed. Library sync has to work with PyYAML alone,
+      # so they run here without the rest once, on Linux, which needs a quarter of the others' time.
+      # macOS and Windows only have to import them.
+      - name: Library sync with PyYAML alone
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        timeout-minutes: 25
+        env:
+          AGENTS_TEST_SHARD_COUNT: ${{ matrix.processes }}
+          AGENTS_TEST_SHARD_MINUTES: "15"
+        run: |
+          python -m pip install -c requirements.txt pyyaml
+          python -B tests/run_shards.py tests/test_library_history.py tests/test_user_sync*.py tests/test_executables.py -q -p no:cacheprovider -rfEs
       - name: Library sync imports with PyYAML alone
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
         timeout-minutes: 5
         shell: bash
         run: |
@@ -216,7 +228,7 @@ jobs:
           TRANSFORMERS_OFFLINE: "0"
         run: python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
       - name: Save the downloaded model for the next run
-        if: ${{ !cancelled() && steps.download.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && steps.model.outputs.cache-primary-key != '' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/fastembed
@@ -224,6 +236,7 @@ jobs:
 
       - name: The regular suite, one process per shard
         if: ${{ !cancelled() }}
+        timeout-minutes: ${{ matrix.step_minutes }}
         env:
           AGENTS_TEST_SHARD_COUNT: ${{ matrix.processes }}
           AGENTS_TEST_SHARD_MINUTES: ${{ matrix.suite_minutes }}
@@ -234,6 +247,7 @@ jobs:
         id: known_failures
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         continue-on-error: true
+        timeout-minutes: 55
         env:
           AGENTS_TEST_SHARD_COUNT: ${{ matrix.processes }}
           AGENTS_TEST_SHARD_MINUTES: "45"

@@ -119,17 +119,23 @@ def test_a_failed_check_never_hides_the_ones_after_it():
     assert suite["if"] == "${{ !cancelled() }}"  # on every system
     # A check that hangs ends by its own limit, so the later ones still run: a job that its limit
     # cancels says nothing. The launcher stops the suite and names what it was in.
-    limits = []
-    for step in job["steps"]:
-        if "tests/run_shards.py" in step.get("run", ""):
-            limits.append(step["env"]["AGENTS_TEST_SHARD_MINUTES"])
-        elif _runs_a_check(step):
-            assert int(step["timeout-minutes"]) <= 15, step["name"]
     assert job["timeout-minutes"] == "${{ matrix.job_minutes }}"
-    for name, system in systems.items():
-        minutes = [int(system["suite_minutes"] if "matrix" in limit else limit) for limit in limits]
-        launched = sum(minutes) if "known_failures" in system else minutes[0]
-        assert int(system["job_minutes"]) - launched >= 45, name
+    names = {"ubuntu-latest": "Linux", "macos-latest": "macOS", "windows-latest": "Windows"}
+    for system, entry in systems.items():
+        def minutes(value):
+            return int(entry[name.group(1)] if (name := re.fullmatch(r"\$\{\{ matrix\.(\w+) \}\}", value)) else value)
+        spent = 0
+        for step in filter(_runs_a_check, job["steps"]):
+            limit = minutes(step["timeout-minutes"])
+            if "tests/run_shards.py" in step["run"]:  # a launcher that hangs itself ends too, but never first
+                assert limit - minutes(step["env"]["AGENTS_TEST_SHARD_MINUTES"]) >= 10, step["name"]
+            else:
+                assert limit <= 15, step["name"]
+            only, excluded = (re.search(rf"runner\.os {sign} '(\w+)'", step.get("if", "")) for sign in ("==", "!="))
+            if not (only and only.group(1) != names[system]) and not (excluded and excluded.group(1) == names[system]):
+                spent += limit
+        # Every check can use its whole limit and the last one still runs, after half an hour of setup.
+        assert int(entry["job_minutes"]) - spent >= 30, f"{system}: {spent} minutes of checks"
 
 
 def test_any_failure_fails_the_job_but_one_in_a_file_known_to_fail_on_windows():
@@ -163,7 +169,13 @@ def test_each_environment_is_complete_when_its_checks_run():
     for file in ("tests/test_uninstall.py", "scripts/uninstall.sh", "scripts/uninstall.ps1", "tests/test_installer_windows.py"):
         assert pytest_alone < _index(steps, file) < pyyaml, file
     assert pyyaml < requirements < extras < steps["steps"].index(suite)
-    assert "--collect-only" in steps["steps"][pyyaml]["run"] and "--collect-only" in steps["steps"][requirements]["run"]
+    assert "--collect-only" in steps["steps"][requirements]["run"]
+    # Library sync keeps private material back until it is approved, and it may have PyYAML alone.
+    linux, others = steps["steps"][pyyaml], steps["steps"][pyyaml + 1]
+    assert "runner.os == 'Linux'" in linux["if"] and "runner.os != 'Linux'" in others["if"]
+    assert "--collect-only" not in linux["run"] and "--collect-only" in others["run"]
+    for step in (linux, others):
+        assert {"tests/test_library_history.py", "tests/test_user_sync*.py", "tests/test_executables.py"} <= set(step["run"].split())
     # model-signing imports OpenSSL without declaring it, and its tests skipped for two months.
     assert "pyOpenSSL" in steps["steps"][extras]["run"]
     # The project goes again after its extras: an installation does not have it.
@@ -173,15 +185,51 @@ def test_each_environment_is_complete_when_its_checks_run():
     assert "node --version" in steps["steps"][there]["run"] and extras < there < steps["steps"].index(suite)
 
 
+@pytest.mark.parametrize("system, needed", [
+    ("Windows", ["python-version: 3.14", "tests/test_install_instructions.py", "tests/test_backup_file.py"]),
+    ("Windows", ["python-version: 3.13", "tests/test_workspace_auto.py", "tests/test_python_stdio_bridge.py"]),
+    ("Windows", ["python-version: 3.13", "tests/test_history.py", "tests/test_memory_acceptance.py"]),
+    ("Windows", ["python-version: 3.11", "tests/test_installer_windows.py", "AGENTS_TEST_PYTHON310"]),
+    ("Windows", ["python-version: 3.11", "scripts\\dev\\peer_check_probe.py", "Start-Process"]),
+    ("Linux", ["python-version: 3.11", "pytest tests/", "-m slow"]),
+    ("macOS", ["python-version: 3.11", "tests/test_startup_handshake.py", "-m slow"]),
+    ("Windows", ["python-version: 3.11", "tests/test_startup_handshake.py", "-m slow"]),
+    *((system, ["node-version: 22", "node --test", "bridge/test.mjs", "tests/compaction.test.js"])
+      for system in ("Linux", "macOS", "Windows")),
+])
+def test_no_check_beside_the_suite_is_lost(system, needed):
+    # What the suite cannot run stands here by name: a deleted step leaves every other rule of this
+    # file satisfied, and the reader of the green result would not know.
+    job, _, _ = _suite()
+    versions = {}
+    for step in job["steps"]:
+        condition = step.get("if", "")
+        if re.search(rf"runner\.os == '(?!{system}')", condition) or f"runner.os != '{system}'" in condition:
+            continue
+        for tool in ("python-version", "node-version"):
+            if tool in step.get("with", {}) and "id" not in step:  # the interpreter with an id is only a path
+                versions[tool] = f"{tool}: {step['with'][tool]}"
+        text = " ".join([*versions.values(), step.get("run", ""), *step.get("env", {})])
+        if all(part in text for part in needed):
+            return
+    pytest.fail(f"no step on {system} has {needed}")
+
+
 def test_the_suite_sets_every_switch_that_opts_a_test_in():
     # A test behind an unset switch skips, and a skip reads as green: the switches the test files read
-    # must all reach the run that is the only one on macOS and Windows.
-    read = re.compile(r"environ(?:\.get\(|\[)\"(AGENTS_TEST_[A-Z0-9_]+)\"")
+    # must all reach the run that is the only one on macOS and Windows, with a value that turns them on.
+    read = re.compile(r"""(?:environ(?:\.get\(|\[)|getenv\()\s*["'](AGENTS_TEST_[A-Z0-9_]+)["']""")
     switches = {name for path in (ROOT / "tests").glob("test_*.py")
                 for name in read.findall(path.read_text(encoding="utf-8"))}
     assert {"AGENTS_TEST_REAL_SCHEDULER", "AGENTS_TEST_PYTHON310"} <= switches
     job, _, suite = _suite()
-    assert switches <= set(job["env"]) | set(suite["env"])
+    [python310] = [step for step in job["steps"] if step.get("with", {}).get("python-version") == "3.10"]
+    path = f"${{{{ steps.{python310['id']}.outputs.python-path }}}}"
+    given = {**job["env"], **suite["env"]}
+    assert {name: given.get(name) for name in switches} == {
+        name: path if name == "AGENTS_TEST_PYTHON310" else "1" for name in switches}
+    assert all(step["env"]["AGENTS_TEST_PYTHON310"] == path
+               for step in job["steps"] if "tests/test_installer_windows.py" in step.get("run", ""))
 
 
 def test_the_platform_scoped_test_files_exist():
