@@ -55,6 +55,7 @@ local-inference-redis = [
 ]
 signing-tests = [
     { name = "model-signing" },
+    { name = "pyopenssl" },
     { name = "pytest" },
 ]
 thread-status = [
@@ -83,6 +84,7 @@ requires-dist = [
     { name = "pdf2image", specifier = ">=1.16.0" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pydantic", specifier = ">=2.0" },
+    { name = "pyopenssl", marker = "extra == 'signing-tests'" },
     { name = "pytest", marker = "extra == 'evals'", specifier = ">=8.0" },
     { name = "pytest", marker = "extra == 'signing-tests'", specifier = ">=8.0" },
     { name = "python-dotenv" },

@@ -33,6 +33,8 @@ thread-status = [
 signing-tests = [
     "pytest>=8.0",
     "model-signing==1.1.1",
+    # model-signing imports OpenSSL without declaring it; sigstore brought it until 4.5.0.
+    "pyOpenSSL",
 ]
 local-inference = [
     "httpx>=0.28.1,<0.29",
