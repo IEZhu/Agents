@@ -82,6 +82,27 @@ def test_probe_failures_are_bounded(monkeypatch):
     assert readiness.run_local(["git"], time.monotonic() - 1) is None
 
 
+def test_probes_never_get_the_server_stdin(monkeypatch):
+    stdin = []
+    def run(arguments, **options):
+        stdin.append(options.get("stdin"))
+        return subprocess.CompletedProcess(arguments, 0, stdout="answer", stderr="")
+    monkeypatch.setattr(readiness.shutil, "which", lambda _: "/fake")
+    monkeypatch.setattr(readiness.subprocess, "run", run)
+    assert readiness.run_local(["git", "status"], time.monotonic() + 3) == "answer"
+    assert stdin == [subprocess.DEVNULL]
+
+
+def test_a_probe_ends_while_the_server_reads_its_stdin(repository, pending_stdin_read):
+    """The MCP fallback never answered on Windows: git waited on the server's stdin, and
+    ``subprocess.run`` waited after its timeout for the pipes that git still held.
+
+    ``repository`` comes first: its own git calls would inherit the pending read."""
+    started = time.monotonic()
+    readiness.git_summary(str(repository), time.monotonic() + 3)  # within its 0.75 s it may find nothing
+    assert time.monotonic() - started < pending_stdin_read
+
+
 def test_ip_reads_local_interfaces_without_dns_or_network(monkeypatch):
     monkeypatch.setattr(readiness.sys, "platform", "darwin")
     calls = []
@@ -665,6 +686,20 @@ async def test_mcp_stdio_handshake_and_read_only_tool(tmp_path):
             unbound = await session.call_tool("get_session_readiness", {})
             unbound_document = unbound.structuredContent or json.loads(unbound.content[0].text)
             assert unbound_document["workspace"] is None
+
+
+def test_mcp_helper_imports_runtime_under_safe_path(tmp_path):
+    """The installed helper sits beside its runtime; PYTHONSAFEPATH=1 must not break the import."""
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    for name in ("session_readiness.py", "session_readiness_mcp.py"):
+        (hooks / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+    environment = {**os.environ, "PYTHONSAFEPATH": "1"}
+    completed = subprocess.run([sys.executable, str(hooks / "session_readiness_mcp.py")],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               env=environment, cwd=str(tmp_path), timeout=60)
+    assert "ModuleNotFoundError" not in completed.stderr
+    assert completed.returncode == 0, completed.stderr
 
 
 def test_install_preserves_prior_backups_during_repeated_updates(tmp_path, monkeypatch):

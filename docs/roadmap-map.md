@@ -473,6 +473,12 @@ push to `main` that changes the roadmap, the script, the page or the workflow. G
 schedule, like the events below, only from the default branch's copy of the workflow, so a change
 to the workflow takes effect once a promotion of `dev` brings it to `main`.
 
+The build checks out `dev`, so the site has the script, the page and the roadmap of `dev`, and a
+merge there shows within one build. What stays `main`'s is the workflow file: a change on `dev` that
+needs another permission or another command line has to keep working with `main`'s copy until the
+next promotion. A build that fails publishes nothing, and a page that draws wrongly is taken back by
+a revert on `dev`. A manual run on another branch builds that branch and deploys nothing.
+
 The schedule is only a fallback: GitHub may start a scheduled run hours late or drop it, and on
 2026-12-06 none of the 20-minute slots ran in the six hours after the workflow reached `main`.
 The map therefore also rebuilds on the events that change what it shows: an issue opened,
