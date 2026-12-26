@@ -196,7 +196,7 @@ Agreements whose merge trigger is free text are not integrated; that is stage 2.
 - **Errors are not swallowed** (review correction). HTTP and parse errors are counted per target and shown in `watch_list` and `/health`; after several identical errors in a row a watch resolves `failed` and wakes its waiter. The hand-written watcher on #815 failed to parse JSON 80 times, wrote only to stderr and waited 40 minutes after both bots had finished.
 - **Authentication and missing objects.** A 401 puts the service into a degraded state; a 404 resolves the watch `not_found`.
 - **Budget.** Exhaustion slows watches and never fails them.
-- **Restart.** Updates restart the daemon. On start the service reloads active watches and their ETags, so the first polls are conditional again, and evaluates the deadlines that passed during the downtime before letting them expire. A restart of the cooperation coordinator, which marks every participant suspect, leaves watches alone, and a suspect participant can still read its notifications (`allow_terminal`).
+- **Restart.** Updates restart the daemon. On start the service reloads active watches and their ETags, so the first polls are conditional again, and evaluates the deadlines that passed during the downtime before letting them expire. A restart of the cooperation coordinator, which gives every active participant a window to reconnect and suspects those that miss it, leaves watches alone, and a suspect participant can still read its notifications (`allow_terminal`).
 - **Daemon down.** While the daemon is stopped or updating, nothing is polled; level-triggered predicates and evaluation before expiry recover every change still visible when polling resumes.
 
 ### Security

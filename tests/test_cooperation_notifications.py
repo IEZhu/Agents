@@ -347,7 +347,10 @@ async def test_notification_cursors_and_request_states_survive_coordinator_resta
     assert [(event["request_state"], event["request_revision"]) for event in events] == [("accepted", 2)]
     assert result["next_cursor"] > first["next_cursor"]
     assert status(h, sender, message)["request"]["state"] == "accepted"
-    assert all(participant["status"] == "suspect" for participant in h.read()["participants"])
+    # The restart suspected nobody, and a wait or a status read confirms nobody
+    # in the new epoch: both are still waiting to reconnect.
+    assert all((participant["status"], participant["service_epoch"]) == ("active", first["service_epoch"])
+               for participant in h.read()["participants"])
 
 
 @pytest.mark.asyncio

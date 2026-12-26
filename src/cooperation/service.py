@@ -22,6 +22,13 @@ HEARTBEAT_DEADLINE_SECONDS = 120
 #: coordinator's. Skew is tolerated; a date beyond it is refused, because a
 #: future observation would hold the reviewer until that date for everyone.
 OBSERVATION_SKEW_SECONDS = 300
+#: How long after a coordinator start a participant that was active before it
+#: may stay silent before it is suspected (#901). It is the silence a live
+#: participant is allowed anyway, counted from the start: the time the
+#: coordinator was away is not the participant's silence. A value of its own,
+#: equal to the heartbeat deadline today: the documents state it as a number,
+#: and retuning the heartbeat must not move it unnoticed.
+RECONNECT_WINDOW_SECONDS = 120
 #: Agreement states that bind nobody any more.
 TERMINAL_AGREEMENT_STATES = frozenset({"completed", "cancelled", "expired", "rejected", "superseded"})
 #: Actions on the caller's own work unit. Their ``expected_revision`` is
@@ -179,6 +186,9 @@ def _live_until(participant, windows):
     after its last successful call and never sooner than 120. A relayed call is
     the relaying parent's own call too: it refreshes the parent's
     ``last_seen``, and a relayed acquire's window covers the parent (#782).
+    A coordinator start is the one exception to those bounds: it extends the
+    window of every participant it finds active to its reconnection deadline
+    (``CooperationService.start``), however long ago that participant called.
     """
     deadline = participant["last_seen"] + HEARTBEAT_DEADLINE_SECONDS
     due = windows.get(participant["participant_id"])
@@ -251,8 +261,8 @@ def _concerning_allowances(snapshots, keys, now, holders, windows):
 
     Each claim carries ``live``: whether it still excludes other sessions at
     ``now``, the snapshot time, as conflict detection decides it
-    (``_lapsed_allowance``). A restart or another suspicion quarantines a claim
-    whose holder may still be live, and such a claim keeps refusing an acquire
+    (``_lapsed_allowance``). A suspicion such as a cancel request quarantines a
+    claim whose holder may still be live, and such a claim keeps refusing an acquire
     until that holder lapses, so it is the current blocker. Liveness reads the
     holder's last_seen, which an accepted send, delivery acknowledgement or
     request update of a suspected holder, or of its parent relaying for it,
@@ -336,11 +346,31 @@ class CooperationService:
                 row = db.execute("SELECT value FROM metadata WHERE key='epoch'").fetchone()
                 self.epoch = int(row[0]) + 1 if row else 1
                 db.execute("INSERT OR REPLACE INTO metadata VALUES ('epoch',?)", (str(self.epoch),))
+                # A start suspects nobody (#901): the coordinator was away, not
+                # the participants. Each one it finds active keeps its claims
+                # and agreements and gets a reconnection deadline, written as
+                # its liveness window so that every reader of liveness honours
+                # it and never cutting a window it already has. Its next new
+                # refreshing call confirms it in this epoch (``_refresh``; a
+                # mailbox retry answered from its receipt refreshes liveness
+                # but confirms nobody); if it is still unconfirmed when its
+                # liveness ends, ``_reconcile`` suspects it as a start used to
+                # suspect everyone. A participant that was
+                # already suspect stays so, with its own reason. Every start
+                # gives the deadline anew, also to a participant that left an
+                # earlier start unanswered: the journal cannot tell one that
+                # ignored that start from one the coordinator could not be
+                # reached by in between, and holding the deadline back would
+                # suspect the second kind as a start used to. The price is
+                # that a silent participant stays live until the window of
+                # the last start closes, however many starts came before it.
+                reconnect_by = self.clock() + RECONNECT_WINDOW_SECONDS
                 for repo in db.execute("SELECT id FROM repositories").fetchall():
+                    windows = self._windows(db, repo[0])
                     for participant in bodies(db, "participants", repo[0]):
-                        if participant["status"] != "cancelled":
-                            self._suspect(db, participant, "coordinator_restart")
-                            self._reconciliation_event(db, participant, "coordinator_restart", self.clock())
+                        if participant["status"] == "active":
+                            held = windows.get(participant["participant_id"], reconnect_by)
+                            self._set_window(db, participant, max(held, reconnect_by))
             self.started = True
         except BaseException:
             self.lock.close()
@@ -396,8 +426,10 @@ class CooperationService:
 
     @staticmethod
     def _windows(db, repo):
-        """Each participant's work-unit window in ``repo``, kept out of its body (see store.WINDOWS_TABLE).
+        """Each participant's liveness window in ``repo``, kept out of its body (see store.WINDOWS_TABLE).
 
+        It is the ``checkpoint_due`` of its work unit or, when later, the
+        reconnection deadline a coordinator start gave it (``start``).
         A row written for another generation is ignored: an older coordinator
         recovers or cleans up a participant without deleting it.
         """
@@ -537,7 +569,34 @@ class CooperationService:
             raise CooperationError("scope_denied", "A new assignment requires a new prepared attempt")
 
     def _is_live(self, participant):
-        return participant["status"] == "active" and participant["service_epoch"] == self.epoch
+        """Whether a participant counts as live, asked only after ``_reconcile`` in the same transaction.
+
+        An active participant from an earlier epoch is one a coordinator start
+        left waiting to reconnect (#901). It stays live until its reconnection
+        deadline, or 120 seconds after a later mailbox retry answered from its
+        receipt, which refreshes liveness without confirming it, and
+        ``_reconcile`` has already suspected it when that passed, so the epoch
+        is not compared here.
+        """
+        return participant["status"] == "active"
+
+    def _refresh(self, participant, now, *, confirm=True):
+        """Record an accepted call that a participant, or its relaying parent for it, made at ``now``.
+
+        It refreshes liveness and, for an active participant that a coordinator
+        start left waiting to reconnect, confirms it in this epoch (#901): from
+        then on its silence is an ordinary lapse again. ``confirm=False`` is for
+        the replay of a mailbox operation answered from its stored receipt: it
+        refreshes liveness as the original did, but it is no new act, so it
+        confirms nobody and cannot make a participant the new owner of a
+        handoff. A suspect participant keeps the epoch it has: ``_revive_idle``
+        reads it to tell a lapse of this epoch, which the participant's own
+        next action can end, from an earlier one, which only ``recover`` ends.
+        The caller saves the participant.
+        """
+        participant["last_seen"] = now
+        if confirm and participant["status"] == "active":
+            participant["service_epoch"] = self.epoch
 
     def _live(self, participant):
         if not self._is_live(participant):
@@ -641,8 +700,11 @@ class CooperationService:
         windows = self._windows(db, repo)
         for participant in bodies(db, "participants", repo):
             if participant["status"] == "active" and now > _live_until(participant, windows):
-                self._suspect(db, participant, "heartbeat_overdue")
-                self._reconciliation_event(db, participant, "heartbeat_overdue", now)
+                # No call has confirmed a participant from an earlier epoch
+                # since the coordinator started: it did not reconnect (#901).
+                reason = "heartbeat_overdue" if participant["service_epoch"] == self.epoch else "coordinator_restart"
+                self._suspect(db, participant, reason)
+                self._reconciliation_event(db, participant, reason, now)
         for agreement in bodies(db, "agreements", repo):
             if agreement["state"] == "proposed" and now > agreement["deadline"]:
                 agreement["state"] = "expired"
@@ -945,14 +1007,14 @@ class CooperationService:
                     raise CooperationError("stale_revision", STALE_REVISION_RETRY, revision=revision)
                 revision += 1
                 result = getattr(self, "_" + kind)(db, subject, actor, action, now, revision)
-                subject["last_seen"] = now
+                self._refresh(subject, now)
                 self._save_participant(db, subject)
                 if actor["participant_id"] != subject["participant_id"]:
                     # The relaying parent's model composed this call, so it is
                     # the parent's own act as well, as a relayed send is in the
                     # mailbox: the participant that holds claims stays live (#782).
                     relaying = self._participant(db, repo, actor["participant_id"])
-                    relaying["last_seen"] = now
+                    self._refresh(relaying, now)
                     self._save_participant(db, relaying)
                 self._wait_clocks(db, repo, now, revision)
                 if kind in ("checkpoint", "release", "accept_artifact"):
@@ -1068,9 +1130,12 @@ class CooperationService:
           current generation, and renewing consent never waits on another
           party's recovery, or two recovered consenters would block each other.
         - ``commit``: every party is on the generation that consented, since a
-          recovery leaves earlier consent behind. Only the final
-          acknowledgement reaches it: a renewal by a party that has already
-          consented never completes the set.
+          recovery leaves earlier consent behind. Among acknowledgements only
+          the final one reaches it: a renewal by a party that has already
+          consented never completes the set. A checkpoint that names an
+          agreement checks at this stage the binding of the participant it
+          is recorded for, the child for a relayed call (``_checkpoint``),
+          because the parties' checkpoints complete it.
         - ``execute``: the same, and every party is live.
 
         Only execution needs the other participants live. Consent is each
@@ -1392,6 +1457,15 @@ class CooperationService:
                 raise CooperationError("unauthorized_actor")
             if agreement["state"] not in ("active", "checkpointed", "committed"):
                 raise CooperationError("scope_denied")
+            # A checkpoint toward an agreement counts toward its completion, so
+            # it needs the consent of the participant it is recorded for (the
+            # child, for a relayed call), as acquire and handoff do: a recovery leaves earlier consent behind, and a
+            # committed agreement refuses a revision, so the new generation
+            # works under a fresh agreement instead of completing this one.
+            binding = next((b for b in agreement["task_bindings"] if b["participant_id"] == subject["participant_id"]), None)
+            if binding is None:
+                raise CooperationError("scope_denied", "Bind every required task exactly once")
+            self._check_bindings(db, subject, agreement, {subject["participant_id"]: binding}, "commit")
             agreement.update(state="checkpointed", revision=revision)
             self._save_agreement(db, repo, agreement)
         return {"checkpoint_id": action["checkpoint_id"]}
@@ -1412,8 +1486,27 @@ class CooperationService:
             if agreement["state"] != "checkpointed" or any(c["agreement_id"] == agreement["agreement_id"] for c in claims):
                 continue
             contracts = agreement["terms"]["artifact_contracts"]
-            checkpoints = [self._participant(db, repo, identifier).get("checkpoint") for identifier in agreement["required_participants"]]
-            completed_checks = all(cp and cp["agreement_id"] == agreement["agreement_id"] and cp["release_ready"] and cp["checks"] and all(check["status"] == "passed" for check in cp["checks"]) for cp in checkpoints)
+            parties = [self._participant(db, repo, identifier) for identifier in agreement["required_participants"]]
+            # Every checkpoint counted here must come from the generation that
+            # consented. ``_checkpoint`` refuses any other, and a recovery
+            # clears the checkpoint it leaves behind, so a journal this
+            # coordinator wrote passes. A checkpoint that a coordinator from
+            # before that refusal recorded for a recovered party is carried
+            # across an upgrade unchecked, and a start no longer suspends its
+            # agreement (#901), so the consent is checked again where it is
+            # consumed.
+            bound = {binding["participant_id"]: binding["generation"] for binding in agreement["task_bindings"]}
+            if any(bound.get(party["participant_id"]) != party["generation"] for party in parties):
+                continue
+            checkpoints = [party.get("checkpoint") for party in parties]
+            # A checkpoint names its agreement and not the revision it was
+            # recorded under. None is accepted while a revision is proposed,
+            # so one from after the current revision was proposed belongs to
+            # it, and an earlier one says nothing about its terms.
+            proposal = db.execute("SELECT body FROM proposals WHERE repository_id=? AND agreement_id=? AND revision=?",
+                                  (repo, agreement["agreement_id"], agreement["proposal_revision"])).fetchone()
+            proposed_at = json.loads(proposal[0])["revision"]
+            completed_checks = all(cp and cp["agreement_id"] == agreement["agreement_id"] and cp["revision"] > proposed_at and cp["release_ready"] and cp["checks"] and all(check["status"] == "passed" for check in cp["checks"]) for cp in checkpoints)
             accepted_contracts = True
             for contract in contracts:
                 artifact = db.execute("SELECT participant_id FROM artifacts WHERE repository_id=? AND id=?", (repo, contract["artifact_id"])).fetchone()
@@ -1440,6 +1533,19 @@ class CooperationService:
             raise CooperationError("unauthorized_actor")
         new = self._participant(db, repo, action["new_owner"])
         self._live(new)
+        if new["service_epoch"] != self.epoch:
+            # Inside its reconnection window a participant is live on the
+            # strength of calls it made before the coordinator stopped, or of
+            # mailbox retries answered from their receipts (#901).
+            # That keeps what it holds; it is not enough to be handed a claim,
+            # since a session that ended while the coordinator was away would
+            # take the claim into quarantine with it, out of the old owner's
+            # reach.
+            raise CooperationError("stale_generation",
+                                   "New owner has made no new call since the coordinator restarted (a mailbox retry answered "
+                                   "from its stored receipt does not count); hand off after its next new call",
+                                   generation=new["generation"], service_epoch=self.epoch,
+                                   participant_id=new["participant_id"])
         if new["running"] or any(c["participant_id"] == new["participant_id"] for c in bodies(db, "claims", repo)):
             raise CooperationError("claim_conflict", "New owner already holds a work unit")
         if _task(new) in {consumer for _, consumer in self._dependencies(db, repo)}:
@@ -1544,6 +1650,13 @@ class CooperationService:
                 message += ("; this participant has no checkpoint and holds no claim, so once its execution "
                             "has stopped and its state is inspected, report execution_evidence kind stopped")
             raise CooperationError("scope_denied", message)
+        if subject["status"] == "active" and subject["service_epoch"] != self.epoch:
+            # No call has confirmed this participant since the coordinator
+            # started (#901). A start used to suspect it before any recovery,
+            # so the recovery leaves its agreements as that suspicion did:
+            # suspended, to be revised with fresh bindings, never completed
+            # by the new generation on the consent the stopped execution gave.
+            self._suspect(db, subject, "coordinator_restart")
         # Reconciliation releases enumerated claims. Fresh generation must acquire anew.
         for claim in claims:
             db.execute("DELETE FROM claims WHERE id=?", (claim["claim_id"],))

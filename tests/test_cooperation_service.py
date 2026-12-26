@@ -16,6 +16,7 @@ from src.cooperation import quota
 from src.cooperation.models import (PROTOCOL, ApplyResponse, Participant, ReadResponse, RegisterSuccess, parse_apply,
                                     parse_read, parse_register)
 from src.cooperation.service import REGISTER_GUIDANCE, STALE_REVISION_RETRY, CooperationService, _published_next_free
+from src.cooperation.service import RECONNECT_WINDOW_SECONDS
 from src.cooperation.store import CooperationError, Store, canonical
 
 #: The default and largest checkpoint interval: a holder that makes no further
@@ -177,8 +178,308 @@ def test_stale_restart_recovery_keeps_quarantine_c06_c07_c27(h):
     assert h.service.epoch == before + 1
     assert h.recover(a)["status"] == "ok"
     assert h.apply(a, {"kind": "heartbeat"}, expected_generation=1)["error"] == "stale_generation"
-    assert h.recover(b)["status"] == "ok"
+    # The restart suspected nobody: the peer that was live acquires on the
+    # generation it had, with no recovery of its own (#901).
     assert h.acquire(b)["status"] == "ok"
+    assert b["generation"] == 1
+
+
+# A coordinator start used to suspect every participant and quarantine every
+# claim, so each restart of the daemon cost every live session a recover. Now a
+# start suspects nobody: a participant that was active keeps its state while it
+# calls again before its reconnection deadline, and only one that stays silent
+# past it is suspected, with the reason a start used to give everyone (#901).
+
+
+def _restart(h, *, down=0.0):
+    """Stop the coordinator, keep it down for ``down`` seconds and start it; returns the reconnection deadline."""
+    h.service.close()
+    h.now += down
+    h.service.start()
+    return h.now + RECONNECT_WINDOW_SECONDS
+
+
+def _state(h, actor):
+    participant = _participant(h, actor)
+    return participant["status"], participant.get("reason"), participant["service_epoch"]
+
+
+def _committed_agreement(h, proposer, peer, *, owner):
+    proposed = h.apply(proposer, h.proposal([proposer, peer], owner=owner,
+                                            resources=[{**resource("agreed.py"), "owner": owner["participant_id"]}]))["agreement"]
+    assert h.ack(proposer, proposed)["status"] == "ok"
+    committed = h.ack(peer, proposed)["agreement"]
+    assert committed["state"] == "committed"
+    return committed
+
+
+def test_a_start_advances_the_epoch_once_and_leaves_the_journal_as_it_was(h):
+    holder, peer = h.register("holder"), h.register("peer")
+    assert h.acquire(holder)["status"] == "ok"
+    _committed_agreement(h, holder, peer, owner=peer)
+    before = h.read()
+    for _ in range(2):
+        epoch = h.service.epoch
+        _restart(h)
+        assert h.service.epoch == epoch + 1
+    after = h.read(cursor=before["snapshot_cursor"])
+    assert after["service_epoch"] == before["service_epoch"] + 2
+    # Nobody is suspected, no claim quarantined, no agreement suspended, and
+    # the starts wrote no event and moved no revision.
+    assert (after["revision"], after["events"]) == (before["revision"], [])
+    for records in ("participants", "claims", "agreements"):
+        assert after[records] == before[records], records
+
+
+def test_a_participant_that_calls_inside_the_reconnection_window_keeps_its_state_and_claims(h):
+    holder = h.register("holder")
+    assert h.acquire(holder)["status"] == "ok"
+    held = h.read()["claims"]
+    # Prepared before the restart: a start moves no revision, so it is still current.
+    heartbeat = h.request(holder, {"kind": "heartbeat"})
+    # An hour of downtime is the coordinator's silence, not the holder's: both
+    # its 120 seconds and its unit's window ran out while nobody could call.
+    deadline = _restart(h, down=3600)
+    h.now = deadline
+    answered = h.service.apply(heartbeat, h.identity)
+    assert (answered["status"], answered["generation"], answered["service_epoch"]) == ("ok", 1, h.service.epoch)
+    # Confirmed in the new epoch on the generation it had, with the same claims.
+    confirmed = _participant(h, holder)
+    assert (confirmed["status"], confirmed["generation"], confirmed["running"]) == ("active", 1, True)
+    assert (confirmed["service_epoch"], confirmed["last_seen"]) == (h.service.epoch, deadline)
+    assert h.read()["claims"] == held
+    assert not held[0]["quarantined"]
+    # Its unit goes on as if the coordinator had never stopped.
+    assert h.checkpoint(holder)["status"] == "ok"
+    assert _release(h, holder)["status"] == "ok"
+
+
+def test_a_participant_that_misses_the_reconnection_window_is_suspected_as_a_start_used_to(h):
+    holder, peer = h.register("holder"), h.register("peer")
+    assert h.acquire(holder)["status"] == "ok"
+    _committed_agreement(h, holder, peer, owner=peer)
+    deadline = _restart(h, down=3600)
+    # The peer reconnects in the window's last second; the holder never calls.
+    h.now = deadline
+    assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
+    inside = h.read()
+    assert {p["status"] for p in inside["participants"]} == {"active"}
+    assert not inside["claims"][0]["quarantined"]
+    h.now = deadline + 1
+    after = h.read(cursor=inside["snapshot_cursor"])
+    assert _state(h, holder) == ("suspect", "coordinator_restart", h.service.epoch - 1)
+    assert _state(h, peer) == ("active", None, h.service.epoch)
+    # One reconcile event, for the participant that did not reconnect.
+    assert [(event["kind"], event["subject_id"], event["payload"]["reason"]) for event in after["events"]] == [
+        ("reconcile", holder["participant_id"], "coordinator_restart")]
+    assert after["revision"] == inside["revision"] + 1
+    assert after["claims"][0]["quarantined"]
+    assert [(a["state"], a["reason"]) for a in after["agreements"]] == [("suspended", "coordinator_restart")]
+    # From here on it is the path a restart always took: refused with the
+    # reason and the epoch to recover in, then recovered into a new generation.
+    refused = h.apply(holder, {"kind": "heartbeat"})
+    assert _suspected(refused, holder, "coordinator_restart"), refused
+    assert refused["service_epoch"] == h.service.epoch
+    assert h.recover(holder)["status"] == "ok"
+    assert (holder["generation"], _state(h, holder)) == (2, ("active", None, h.service.epoch))
+    assert h.read()["claims"] == []
+
+
+def test_a_start_never_cuts_the_window_of_a_work_unit(h):
+    holder = h.register("holder")
+    due = h.acquire(holder)["claims"][0]["checkpoint_due"]
+    assert _restart(h) < due
+    # Silent past the reconnection deadline, but inside the window its acquire advertised (#628).
+    h.now = due
+    assert _state(h, holder) == ("active", None, h.service.epoch - 1)
+    h.now = due + 1
+    assert _state(h, holder) == ("suspect", "coordinator_restart", h.service.epoch - 1)
+
+
+def test_each_start_opens_a_new_reconnection_window(h):
+    """A coordinator that could not be reached after one start costs nobody its window at the next."""
+    holder, idle = h.register("holder"), h.register("idle")
+    assert h.acquire(holder)["status"] == "ok"
+    held = h.read()["claims"]
+    # A start, five seconds of service in which nobody calls, ten minutes
+    # away, and a second start: the first start's deadline is long past.
+    first = _restart(h)
+    h.now += 5
+    second = _restart(h, down=600)
+    assert second > first + RECONNECT_WINDOW_SECONDS
+    h.now = second
+    for actor in (holder, idle):
+        assert h.apply(actor, {"kind": "heartbeat"})["status"] == "ok"
+        assert (actor["generation"], _state(h, actor)) == (1, ("active", None, h.service.epoch))
+    assert h.read()["claims"] == held
+
+
+def test_a_silent_holder_stays_live_until_the_window_of_the_last_start_closes(h):
+    """The documented price of a window at every start: starts closer than the window keep a silent holder live."""
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    silent, peer = h.register("silent", scope=[allowance]), h.register("peer", scope=[allowance])
+    short = {"trigger": "unit done", "max_interval_seconds": 60}
+    assert h.acquire(silent, allowance, checkpoint=short)["status"] == "ok"
+    first = _restart(h, down=3600)
+    # The peer answers every start; the holder answers none.
+    assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
+    for _ in range(5):
+        h.now += 100
+        last = _restart(h)
+        assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
+        assert h.acquire(peer, allowance)["error"] == "claim_conflict"
+    assert h.now > first + 3 * RECONNECT_WINDOW_SECONDS
+    assert _state(h, silent) == ("active", None, h.service.epoch - 6)
+    h.now = last
+    assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
+    assert _state(h, silent) == ("active", None, h.service.epoch - 6)
+    # Once the starts stop, the last window closes and the allowance is free.
+    h.now = last + 1
+    assert _state(h, silent) == ("suspect", "coordinator_restart", h.service.epoch - 6)
+    assert h.acquire(peer, allowance)["status"] == "ok"
+
+
+def test_a_start_gives_no_window_to_a_participant_that_was_already_suspect(h):
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    lapsed = h.register("lapsed", scope=[allowance])
+    short = {"trigger": "unit done", "max_interval_seconds": 60}
+    due = h.acquire(lapsed, allowance, checkpoint=short)["claims"][0]["checkpoint_due"]
+    h.now += RECONNECT_WINDOW_SECONDS + 1
+    # This registration's reconciliation suspects the silent holder.
+    other = h.register("other", scope=[allowance])
+    before = h.read()
+    assert _state(h, lapsed) == ("suspect", "heartbeat_overdue", h.service.epoch)
+    _restart(h)
+    after = h.read(cursor=before["snapshot_cursor"])
+    # It keeps its reason and its epoch, and the start wrote nothing about it.
+    assert _state(h, lapsed) == ("suspect", "heartbeat_overdue", h.service.epoch - 1)
+    assert (after["revision"], after["events"]) == (before["revision"], [])
+    with h.service.store.transaction(write=False) as db:
+        windows = dict(db.execute("SELECT participant_id, checkpoint_due FROM participant_windows").fetchall())
+    assert windows == {lapsed["participant_id"]: due, other["participant_id"]: h.now + RECONNECT_WINDOW_SECONDS}
+    # So its quarantined allowance stays free for the next session, as before the start.
+    assert h.acquire(other, allowance)["status"] == "ok"
+
+
+def test_an_idle_participant_that_calls_inside_the_reconnection_window_needs_no_recover(h):
+    idle, _ = _idle_after_a_unit(h)
+    deadline = _restart(h, down=3600)
+    h.now = deadline
+    # Accepted on the generation it had: a restart inside the window is no lapse to revive.
+    assert h.acquire(idle, resource("next.py"))["status"] == "ok"
+    assert (idle["generation"], _state(h, idle)) == (1, ("active", None, h.service.epoch))
+
+
+def test_an_idle_lapse_from_before_a_start_keeps_its_reason_and_still_needs_recover(h):
+    idle, due = _idle_after_a_unit(h)
+    _suspected_by_a_peer_read(h, idle, due)
+    _restart(h)
+    # Only a lapse of the current epoch is revived by the participant's own
+    # call (#620); this one is refused with the reason it was suspected for.
+    refused = h.acquire(idle, resource("next.py"))
+    assert _suspected(refused, idle, "heartbeat_overdue"), refused
+    assert _recover_from_checkpoint(h, idle)["status"] == "ok"
+    assert h.acquire(idle, resource("next.py"))["status"] == "ok"
+
+
+def test_a_party_inside_its_reconnection_window_counts_as_live_for_its_peers(h):
+    proposer, peer = h.register("proposer"), h.register("peer")
+    proposed = h.apply(proposer, h.proposal([proposer, peer], owner=peer))["agreement"]
+    assert h.ack(proposer, proposed)["status"] == "ok"
+    _restart(h, down=600)
+    # The proposer has not called since the start. Its consent stands, the
+    # final acknowledgement commits instead of suspending, and the owner
+    # executes under the agreement, which needs every party live.
+    committed = h.ack(peer, proposed)["agreement"]
+    assert (committed["state"], committed.get("reason")) == ("committed", None)
+    assert h.acquire(peer, agreement_id="agreement")["status"] == "ok"
+    assert _state(h, proposer) == ("active", None, h.service.epoch - 1)
+
+
+def test_a_recover_inside_the_reconnection_window_suspends_the_agreements_a_start_used_to(h):
+    writer, reviewer = h.register("writer"), h.register("reviewer")
+    agreement = h.apply(writer, h.proposal([writer, reviewer]))["agreement"]
+    assert h.ack(writer, agreement)["status"] == "ok"
+    assert h.ack(reviewer, agreement)["agreement"]["state"] == "committed"
+    _restart(h, down=600)
+    assert h.apply(reviewer, {"kind": "heartbeat"})["status"] == "ok"
+    # The writer stops and recovers before any call has confirmed it. A start
+    # used to suspend its agreement first; the recover now does, so the new
+    # generation cannot complete the consent the stopped execution gave.
+    assert h.recover(writer)["status"] == "ok"
+    assert (writer["generation"], _state(h, writer)) == (2, ("active", None, h.service.epoch))
+    assert [(a["state"], a.get("reason")) for a in h.read()["agreements"]] == [("suspended", "coordinator_restart")]
+    passed = [{"name": "checks", "status": "passed"}]
+    for party in (writer, reviewer):
+        refused = h.checkpoint(party, agreement_id="agreement", checks=passed)
+        assert refused["error"] == "scope_denied", refused
+    assert [a["state"] for a in h.read()["agreements"]] == ["suspended"]
+    # As after any suspension, a revision with fresh bindings and fresh
+    # acknowledgements commits again, on the writer's new generation.
+    revised = h.apply(writer, {**h.proposal([writer, reviewer]), "supersedes": 1, "proposal_revision": 2})
+    assert revised["status"] == "ok", revised
+    assert h.ack(writer, revised["agreement"])["status"] == "ok"
+    recommitted = h.ack(reviewer, revised["agreement"])["agreement"]
+    assert recommitted["state"] == "committed", recommitted
+    assert {b["participant_id"]: b["generation"] for b in recommitted["task_bindings"]}[writer["participant_id"]] == 2
+
+
+def _pending_handoff(h):
+    """A committed handoff whose old owner holds the claim and has recorded the checkpoint the new owner accepted."""
+    old, new = h.register("old"), h.register("new")
+    claims = h.acquire(old)["claims"]
+    proposal = h.apply(old, h.proposal([old, new], owner=new, pattern="handoff"))["agreement"]
+    assert h.ack(old, proposal)["status"] == "ok"
+    assert h.checkpoint(old)["status"] == "ok"
+    assert h.ack(new, proposal, accepted_checkpoint="cp")["agreement"]["state"] == "committed"
+    action = {"kind": "handoff", "claims": [{"claim_id": c["claim_id"], "expected_revision": c["revision"]} for c in claims],
+              "old_owner": old["participant_id"], "new_owner": new["participant_id"], "old_generation": 1, "new_generation": 1,
+              "checkpoint_id": "cp", "agreement_id": "agreement"}
+    return old, new, action
+
+
+def test_a_handoff_waits_for_a_new_owner_that_has_not_called_since_the_start(h):
+    """Inside its window a participant keeps what it holds; it is not handed a claim before it has called."""
+    old, new, action = _pending_handoff(h)
+    _restart(h, down=7200)
+    refused = h.apply(old, action)
+    assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
+    assert (refused["generation"], refused["service_epoch"]) == (1, h.service.epoch)
+    assert "has made no new call since the coordinator restarted" in refused["message"]
+    assert [c["participant_id"] for c in h.read()["claims"]] == [old["participant_id"]]
+    # One call of the new owner's own, and the same handoff goes through.
+    assert h.apply(new, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.apply(old, action)["status"] == "ok"
+    assert [c["participant_id"] for c in h.read()["claims"]] == [new["participant_id"]]
+
+
+def test_a_new_owner_that_never_reconnects_leaves_the_claim_with_the_old_owner(h):
+    """The session that was to receive the claim ended while the coordinator was away."""
+    old, new, action = _pending_handoff(h)
+    deadline = _restart(h, down=7200)
+    assert h.apply(old, action)["error"] == "stale_generation"
+    h.now = deadline
+    assert h.apply(old, action)["error"] == "stale_generation"
+    assert h.apply(old, {"kind": "heartbeat"})["status"] == "ok"
+    h.now = deadline + 1
+    assert _state(h, new) == ("suspect", "coordinator_restart", h.service.epoch - 1)
+    # The claim is still the old owner's, unquarantined, to release or keep.
+    (claim,) = h.read()["claims"]
+    assert (claim["participant_id"], claim["quarantined"]) == (old["participant_id"], False)
+    assert _release(h, old)["status"] == "ok"
+
+
+def test_a_relayed_call_inside_the_reconnection_window_confirms_the_parent_and_the_child(h):
+    parent = h.register("parent")
+    child = _relayed_child(h, parent)
+    deadline = _restart(h, down=3600)
+    assert h.apply(parent, {"kind": "heartbeat"}, **_relay(child))["status"] == "ok"
+    for actor in (parent, child):
+        assert _state(h, actor) == ("active", None, h.service.epoch)
+    # Confirmed, their later silence is an ordinary lapse, not a missed reconnection.
+    h.now = deadline + 1
+    for actor in (parent, child):
+        assert _state(h, actor) == ("suspect", "heartbeat_overdue", h.service.epoch)
 
 
 def test_parent_authority_scope_and_relay_c11_c12_c13(h):
@@ -422,9 +723,17 @@ def test_process_crash_transaction_boundary_c07(h, after_commit):
     h.service.close()
     h.service.start()
     if after_commit:
-        assert h.read()["claims"][0]["quarantined"]
+        # The committed claim survives the restart unquarantined while its
+        # holder may still reconnect (#901).
+        assert not h.read()["claims"][0]["quarantined"]
         # Original committed receipt remains recoverable after a restart.
         assert h.service.apply(request, h.identity)["status"] == "ok"
+        # A replayed receipt is no call of the holder's: it neither refreshes
+        # nor confirms it, so a holder that stays silent past its unit's window
+        # is quarantined as one that missed its reconnection.
+        h.now += WINDOW + 1
+        assert h.read()["claims"][0]["quarantined"]
+        assert _state(h, actor) == ("suspect", "coordinator_restart", h.service.epoch - 1)
 
 
 def test_busy_and_unknown_schema_preserve_data(h):
@@ -552,7 +861,7 @@ def test_snapshot_time_pins_aging_across_queue_pages(h):
     assert h.read(snapshot_time=h.now + 1)["error"] == "invalid_request"
 
 
-def test_proposal_expiry_and_restart_advance_snapshot_revision(h):
+def test_proposal_expiry_and_a_missed_reconnection_advance_snapshot_revision(h):
     a, b = h.register("a"), h.register("b")
     proposal = h.proposal([a, b])
     proposal["terms"]["acknowledgement_timeout_seconds"] = 1
@@ -564,9 +873,15 @@ def test_proposal_expiry_and_restart_advance_snapshot_revision(h):
     assert expired["events"][0]["payload"]["reason"] == "proposal_expired"
     h.service.close()
     h.service.start()
+    # A start writes nothing to the journal; the epoch says that it happened.
     restarted = h.read(cursor=expired["snapshot_cursor"])
-    assert restarted["revision"] > expired["revision"]
-    assert all(e["payload"]["reason"] == "coordinator_restart" for e in restarted["events"])
+    assert (restarted["revision"], restarted["events"]) == (expired["revision"], [])
+    assert restarted["service_epoch"] == expired["service_epoch"] + 1
+    # Neither party calls inside the reconnection window.
+    h.now += RECONNECT_WINDOW_SECONDS + 1
+    missed = h.read(cursor=expired["snapshot_cursor"])
+    assert missed["revision"] == expired["revision"] + 2
+    assert [e["payload"]["reason"] for e in missed["events"]] == ["coordinator_restart"] * 2
 
 
 def test_task_attempt_composites_and_snapshot_pagination(h):
@@ -1299,7 +1614,7 @@ def test_a_read_by_quota_keys_flags_the_live_claim_and_orders_holders_without_li
 
 
 def test_a_read_by_quota_keys_flags_a_quarantined_claim_that_still_excludes_on_every_page(h):
-    """A restart quarantines every claim, and an allowance claim keeps excluding until its holder lapses."""
+    """A cancel request quarantines its holder's claim, and an allowance claim keeps excluding until that holder lapses."""
     rabbit, copilot = _allowance("coderabbitai[bot]"), _allowance("copilot-pull-request-reviewer[bot]")
     holder = h.register("holder", scope=[rabbit])
     assert h.acquire(holder, rabbit)["status"] == "ok"
@@ -1308,8 +1623,9 @@ def test_a_read_by_quota_keys_flags_a_quarantined_claim_that_still_excludes_on_e
     lapsed = h.register("lapsed", scope=[copilot])
     short = {"trigger": "unit done", "max_interval_seconds": 60}
     assert h.acquire(lapsed, copilot, checkpoint=short)["status"] == "ok"
-    h.service.close()
-    h.service.start()
+    # A holder that asks to cancel is suspected at once, live or not.
+    for actor in (holder, lapsed):
+        assert h.apply(actor, {"kind": "cancel", "reason": "stop the round"})["cancel_pending"]
     # The newer claim's holder lapsed 130 seconds after the first acquire; the
     # older claim's unit window runs until WINDOW after it.
     h.now += 200
@@ -1356,8 +1672,12 @@ def test_a_read_by_quota_keys_decides_live_at_its_snapshot_time(h):
     assert h.checkpoint(publisher, external_quota=[_pause(h, "coderabbitai[bot]", wait=7200)])["status"] == "ok"
     short = {"trigger": "unit done", "max_interval_seconds": 60}
     assert h.acquire(holder, rabbit, checkpoint=short)["status"] == "ok"
-    h.service.close()
-    h.service.start()
+    # Both are settled before the first page, so that no reconciliation moves
+    # the revision between the pages: the holder's cancel request quarantines
+    # its claim while it is still live, and the publisher, which holds
+    # nothing, ends.
+    assert h.apply(holder, {"kind": "cancel", "reason": "stop the round"})["cancel_pending"]
+    assert h.apply(publisher, {"kind": "cancel", "reason": "pause published"})["cancelled"]
     keys = [rabbit["resource_key"]]
     h.now = start + 30
     first = h.read(quota_keys=keys, limit=1)
@@ -1675,14 +1995,16 @@ def test_turn_based_sessions_commit_an_agreement_minutes_apart_across_a_recover(
 
 
 def test_a_peers_quiet_spell_does_not_void_consent_inside_the_window(h):
-    # The same half without the window: a coordinator restart makes both
-    # parties suspect before the default deadline. The earlier consent still
-    # counts, and the peer that recovered first consents from its new generation.
+    # The same half without the window: a coordinator restart that neither
+    # party answers in time makes both suspect before the default deadline. The
+    # earlier consent still counts, and the peer that recovered first consents
+    # from its new generation.
     proposer, peer = h.register("proposer"), h.register("peer")
     proposed = h.apply(proposer, h.proposal([proposer, peer]))["agreement"]
     assert h.ack(proposer, proposed)["status"] == "ok"
     h.service.close()
     h.service.start()
+    h.now += RECONNECT_WINDOW_SECONDS + 1
     assert h.recover(peer)["status"] == "ok"
     committed = h.ack(peer, proposed)
     assert committed["status"] == "ok", committed
@@ -1736,6 +2058,142 @@ def test_a_party_that_recovers_after_the_commit_cannot_execute_on_its_old_consen
     refused = h.acquire(writer, agreement_id="agreement")
     assert (refused.get("error"), refused.get("participant_id")) == ("stale_generation", writer["participant_id"]), refused
 
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_party_that_recovers_after_the_commit_cannot_complete_the_agreement_on_its_old_consent(h, restart):
+    # An agreement with no claims and no artifact contracts completes on the
+    # parties' release-ready checkpoints alone, so a checkpoint is the one way
+    # the new generation could use the consent its stopped execution gave.
+    writer, reviewer = h.register("writer"), h.register("reviewer")
+    proposed = h.apply(writer, h.proposal([writer, reviewer]))["agreement"]
+    assert h.ack(writer, proposed)["status"] == "ok"
+    assert h.ack(reviewer, proposed)["agreement"]["state"] == "committed"
+    if restart:
+        # Both parties confirm themselves in the new epoch first, so the
+        # recover is an ordinary one of the current epoch and suspends nothing.
+        _restart(h, down=600)
+        for party in (writer, reviewer):
+            assert h.apply(party, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.recover(writer)["status"] == "ok"
+    assert [a["state"] for a in h.read()["agreements"]] == ["committed"]
+    passed = [{"name": "checks", "status": "passed"}]
+    request = h.request(writer, {"kind": "checkpoint", "checkpoint_id": "cp", "release_ready": True,
+                                 "agreement_id": "agreement", "checks": passed})
+    before = h.read()
+    refused = h.service.apply(request, writer["identity"])
+    assert (refused.get("error"), refused.get("participant_id")) == ("stale_generation", writer["participant_id"]), refused
+    assert "consent behind" in refused["message"]
+    assert h.read() == before
+    with h.service.store.transaction(write=False) as db:
+        assert db.execute("SELECT 1 FROM receipts WHERE operation_id=?", (request.operation_id,)).fetchone() is None
+    # The reviewer, on the generation that consented, still checkpoints, and
+    # the agreement waits for a writer checkpoint that cannot come.
+    assert h.checkpoint(reviewer, agreement_id="agreement", checks=passed)["status"] == "ok"
+    assert [a["state"] for a in h.read()["agreements"]] == ["checkpointed"]
+
+
+def test_a_relayed_checkpoint_needs_the_consent_of_the_child_it_is_recorded_for(h):
+    parent = h.register("parent")
+    child = h.register("child", parent=parent, scope=[resource()], communication_mode="parent_relay")
+    relay = {"subject_id": child["participant_id"], "expected_generation": child["generation"]}
+    proposal = h.apply(parent, h.proposal([parent, child]))["agreement"]
+    assert h.ack(parent, proposal)["status"] == "ok"
+    ack = {"kind": "acknowledge", "agreement_id": "agreement", "proposal_revision": 1,
+           "terms_digest": proposal["terms_digest"], "acceptance_mode": "parent_relay"}
+    assert h.apply(parent, ack, **relay)["agreement"]["state"] == "committed"
+    # The binding checked is the child's, the subject of the relayed call, not
+    # the relaying parent's.
+    checkpoint = {"kind": "checkpoint", "checkpoint_id": "cp", "release_ready": True, "agreement_id": "agreement",
+                  "checks": [{"name": "checks", "status": "passed"}]}
+    assert h.apply(parent, checkpoint, **relay)["status"] == "ok"
+    recovered = h.recover(parent, subject=child, reconciliation={"checkpoint_id": "cp", "inspected": True,
+                                                                 "summary": "dirty state inspected"})
+    assert recovered["status"] == "ok", recovered
+    relay["expected_generation"] = recovered["generation"]
+    request = h.request(parent, {**checkpoint, "checkpoint_id": "cp2"}, **relay)
+    before = h.read()
+    refused = h.service.apply(request, parent["identity"])
+    assert (refused.get("error"), refused.get("participant_id")) == ("stale_generation", child["participant_id"]), refused
+    assert "consent behind" in refused["message"]
+    assert h.read() == before
+    with h.service.store.transaction(write=False) as db:
+        assert db.execute("SELECT 1 FROM receipts WHERE operation_id=?", (request.operation_id,)).fetchone() is None
+
+
+
+def test_a_checkpoint_an_older_coordinator_took_on_left_behind_consent_never_completes_the_agreement(h, monkeypatch):
+    """Completion checks consent itself: an upgrade carries such a checkpoint, and a start no longer suspends (#901)."""
+    writer, reviewer = h.register("writer"), h.register("reviewer")
+    proposed = h.apply(writer, h.proposal([writer, reviewer]))["agreement"]
+    assert h.ack(writer, proposed)["status"] == "ok"
+    assert h.ack(reviewer, proposed)["agreement"]["state"] == "committed"
+    assert h.recover(writer)["status"] == "ok"
+    passed = [{"name": "checks", "status": "passed"}]
+    # A coordinator from before the binding check accepted this checkpoint of
+    # the recovered generation toward the agreement it never consented to.
+    with monkeypatch.context() as older:
+        older.setattr(CooperationService, "_check_bindings", lambda *args, **kwargs: None)
+        assert h.checkpoint(writer, agreement_id="agreement", checks=passed)["status"] == "ok"
+    assert [a["state"] for a in h.read()["agreements"]] == ["checkpointed"]
+    # The upgrade starts the current coordinator, which suspends nothing, and
+    # the reviewer's checkpoint is the last one the agreement waits for.
+    _restart(h, down=60)
+    assert h.checkpoint(reviewer, agreement_id="agreement", checks=passed)["status"] == "ok"
+    (agreement,) = h.read()["agreements"]
+    assert (agreement["state"], agreement.get("terminal_at")) == ("checkpointed", None)
+
+
+@pytest.mark.parametrize("missed", [False, True])
+def test_a_checkpoint_from_before_a_revision_does_not_complete_the_revised_agreement(h, missed):
+    """The reviewer checkpointed under revision 1. A start no longer makes it recover, which used to clear that
+    checkpoint (#901), and revision 2 gives it other work and lets the writer wait for its artifact."""
+    writer, reviewer, stranger = h.register("writer"), h.register("reviewer"), h.register("stranger")
+    passed = [{"name": "checks", "status": "passed"}]
+    first = h.apply(writer, h.proposal([writer, reviewer]))["agreement"]
+    assert h.ack(writer, first)["status"] == h.ack(reviewer, first)["status"] == "ok"
+    assert h.checkpoint(reviewer, checkpoint_id="r1", agreement_id="agreement", checks=passed)["status"] == "ok"
+    _restart(h, down=30)
+    for _ in range(3 if missed else 1):  # the writer's window closes, or it recovers inside it
+        for party in (reviewer, stranger):
+            assert h.apply(party, {"kind": "heartbeat"})["status"] == "ok"
+        h.now += 61 if missed else 0
+    h.read()
+    assert h.recover(writer)["status"] == "ok"
+    assert [a["state"] for a in h.read()["agreements"]] == ["suspended"]
+    new = {**resource("new.py"), "owner": reviewer["participant_id"]}
+    second = h.proposal([writer, reviewer], resources=[new], dependencies=[
+        {"producer_task": "reviewer", "consumer_task": "writer", "artifact_id": "report"}])
+    second.update(proposal_revision=2, supersedes=1)
+    second = h.apply(writer, second)["agreement"]
+    assert h.ack(writer, second)["status"] == "ok"
+    assert h.ack(reviewer, second)["agreement"]["state"] == "committed"
+    assert h.checkpoint(writer, checkpoint_id="w2", agreement_id="agreement", checks=passed)["status"] == "ok"
+    (agreement,) = h.read()["agreements"]
+    assert (agreement["state"], agreement["terminal_at"]) == ("checkpointed", None)
+    # What the revision gave the reviewer stays the reviewer's, and the writer still waits for the artifact.
+    assert h.acquire(stranger, resource("new.py")).get("error") == "claim_conflict"
+    assert h.acquire(writer, agreement_id="agreement").get("error") == "dependency_wait"
+    # Once the reviewer has recorded under the revision too, the agreement completes as any other.
+    assert h.checkpoint(reviewer, checkpoint_id="r2", agreement_id="agreement", checks=passed)["status"] == "ok"
+    assert [a["state"] for a in h.read()["agreements"]] == ["completed"]
+
+
+def test_an_agreement_completes_on_consent_given_after_a_recovery(h):
+    """Completion compares each party with its binding, not with its first generation."""
+    writer, reviewer = h.register("writer"), h.register("reviewer")
+    proposed = h.apply(writer, h.proposal([writer, reviewer]))["agreement"]
+    assert h.ack(writer, proposed)["status"] == "ok"
+    # The reviewer recovers while the agreement is still proposed and consents
+    # from its new generation, so its binding is generation 2.
+    assert h.recover(reviewer)["status"] == "ok"
+    assert reviewer["generation"] == 2
+    assert h.ack(reviewer, proposed)["agreement"]["state"] == "committed"
+    passed = [{"name": "checks", "status": "passed"}]
+    assert h.checkpoint(writer, agreement_id="agreement", checks=passed)["status"] == "ok"
+    assert h.checkpoint(reviewer, agreement_id="agreement", checks=passed)["status"] == "ok"
+    (agreement,) = h.read()["agreements"]
+    assert agreement["state"] == "completed"
+    assert {b["participant_id"]: b["generation"] for b in agreement["task_bindings"]}[reviewer["participant_id"]] == 2
 
 def test_two_recovered_consenters_can_each_renew_their_consent(h):
     # Renewing consent never waits on another party's recovery; only the final
@@ -2335,9 +2793,11 @@ def test_a_participant_that_never_finished_a_unit_still_needs_recover(h):
 
 
 def test_an_idle_participant_suspected_by_a_restart_still_needs_recover(h):
-    idle, _ = _idle_after_a_unit(h)
+    idle, due = _idle_after_a_unit(h)
     h.service.close()
     h.service.start()
+    # Past the unit's window, which outlasts the reconnection window here.
+    h.now = due + 1
     refused = h.acquire(idle, resource("next.py"))
     assert _suspected(refused, idle, "coordinator_restart"), refused
     assert _recover_from_checkpoint(h, idle)["status"] == "ok"
