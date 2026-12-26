@@ -24,7 +24,7 @@ the send as a decision about a person.
 exactly this action. With an enrolled passkey only the signature in the Decisions tab
 counts. A button in the chat counts only where no passkey is enrolled. A changed letter does
 not become an ordinary send: another text to the same place is refused too, and so is the
-marked text on another way.
+marked text sent another way.
 
 ## How an action is marked and signed
 
@@ -112,7 +112,8 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 ## What the gate cannot see
 
 - **Shell commands.** `Bash` can send mail or call an API, and the gate does not look at it.
-  Nor does it see a click on a page in a browser, or a command given to a terminal tool.
+  Nor does it see a click on a page in a browser, or a command given to a terminal tool. An
+  agent can ask about such an action and have it signed, and is told that nothing holds it.
 - **An action nobody marked.** The gate cannot tell that a text is about a person. The human
   sees at each send that it was not marked.
 - **A marked text in other words**, sent to somebody else, or as part of a longer text. That

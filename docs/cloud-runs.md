@@ -260,9 +260,11 @@ used by the [ablation runbook](../evals/ablation/README.md) answered
    `EMBEDDING_MODEL_GENERATION` from `src/model_migration.py`, so the
    [model switch](configuration.md#model-switch-on-update) keeps the seeded model. The
    verification in step 6 fails if `.env` still enables auto-update.
-3. Runs `install.sh --skip-index`, which installs the dependencies, registers
-   Agents-Core as a user-scope stdio server in `~/.claude.json` and writes the
-   protocol 2 section to `~/.claude/CLAUDE.md`.
+3. Runs `install.sh --skip-index --skip-human-gate`, which installs the
+   dependencies, registers Agents-Core as a user-scope stdio server in
+   `~/.claude.json` and writes the protocol 2 section to `~/.claude/CLAUDE.md`. The
+   [gate for sends](human-gate.md) stays out: it asks a human, and an unattended
+   run has none.
 4. Downloads the embedding model, then builds the indexes with
    `python -m src.reindex`. For a model without a pinned copy, such as MiniLM-L12,
    the order matters: its index fingerprint includes the model revision from the
