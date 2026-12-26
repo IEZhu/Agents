@@ -2,7 +2,11 @@
 import io
 from http.client import IncompleteRead
 import json
+import os
 from pathlib import Path
+import re
+import subprocess
+import sys
 import tarfile
 from types import SimpleNamespace
 import weakref
@@ -34,6 +38,70 @@ def test_catalog_preserves_all_dense_model_variants():
     assert runtime.TextEmbedding.list_supported_models()[0]["sources"]["hf"] != "mutated"
     with pytest.raises(ValueError, match="not supported"):
         runtime.TextEmbedding._spec("missing/model")
+
+
+#: The first request for the library ends up here, before any of its code runs. Where it is imported and
+#: what it writes differ by version and system, and on a CI runner it switches its telemetry off by
+#: itself, so the value at this moment is the one proof that holds everywhere.
+_AT_THE_IMPORT = """
+import importlib.abc, json, os, sys
+
+class Watch(importlib.abc.MetaPathFinder):
+    seen = []
+    def find_spec(self, name, path, target=None):
+        if name == "onnxruntime":
+            self.seen.append(os.environ.get("ORT_DISABLE_TELEMETRY"))
+
+sys.meta_path.insert(0, Watch())
+from src.engine import onnx_embedding
+assert not Watch.seen
+try:
+    onnx_embedding.TextEmbedding(specific_model_path=sys.argv[1], cache_dir=sys.argv[2], local_files_only=True)
+except onnx_embedding.InvalidModelCache:
+    print(json.dumps(Watch.seen))
+"""
+#: The variables by which the library knows a CI runner or its own unit tests, and stays silent
+#: (telemetry_environment.h of 1.32.0).
+_SILENT_BY_ITSELF = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "GITLAB_CI")
+
+
+def test_a_model_loads_the_runtime_with_its_telemetry_off(tmp_path):
+    # Through the constructor that the product uses, in a process of its own: this one has the switch
+    # from tests/conftest.py. The empty model directory stops it right after the import.
+    profile, model, cache = (tmp_path / name for name in ("profile", "model", "cache"))
+    for directory in (profile, model, cache):
+        directory.mkdir()
+    env = {name: value for name, value in os.environ.items() if name != "ORT_DISABLE_TELEMETRY"}
+    env.update(dict.fromkeys(("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+                              "XDG_CONFIG_HOME", "XDG_STATE_HOME", "TMPDIR", "TEMP", "TMP"), str(profile)))
+    child = subprocess.run([sys.executable, "-B", "-c", _AT_THE_IMPORT, str(model), str(cache)], env=env,
+                           cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120)
+    assert child.returncode == 0 and json.loads(child.stdout) == ["1"], child.stdout + child.stderr
+    # Where the library would write, nothing is left either. On Windows its identifier is a registry
+    # value, which this does not see, and on a runner it proves nothing.
+    if not any(os.environ.get(name) for name in _SILENT_BY_ITSELF):
+        assert [path.relative_to(profile).as_posix() for path in profile.rglob("*")] == []
+
+
+def test_nothing_else_in_the_product_imports_the_runtime():
+    root = Path(__file__).resolve().parents[1]
+    importers = [path.relative_to(root).as_posix() for top in ("src", "scripts", "evals", "bridge", "plugins")
+                 for path in (root / top).rglob("*.py")
+                 if re.search(r"^\s*(?:import|from)\s+onnxruntime\b", path.read_text(encoding="utf-8"), re.M)]
+    assert importers == ["src/engine/onnx_embedding.py"]
+    source = (root / importers[0]).read_text(encoding="utf-8")
+    assert re.findall(r"^\s*import onnxruntime.*$", source, re.M) == ["    import onnxruntime"]  # in _onnxruntime()
+
+
+@pytest.mark.parametrize("chosen, kept", [("0", "0"), ("false", "false"), (" Off ", " Off "), ("no", "no"),
+                                          ("1", "1"), ("", "1"), (" ", "1"), ("enabled", "1"), ("2", "1")])
+def test_only_a_plain_choice_of_the_user_keeps_the_telemetry(monkeypatch, chosen, kept):
+    calls = []  # a stand-in, since the import itself would start it
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(disable_telemetry_events=lambda: calls.append(1)))
+    monkeypatch.setenv("ORT_DISABLE_TELEMETRY", chosen)
+    runtime._onnxruntime()
+    assert os.environ["ORT_DISABLE_TELEMETRY"] == kept
+    assert calls == ([1] if kept == "1" else [])  # what Windows builds before 1.31 listen to
 
 
 # The dense catalog is a class-level list, so a registration outlives the test that made it
