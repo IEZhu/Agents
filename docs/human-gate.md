@@ -155,7 +155,9 @@ whose name does not say that it sends then goes on too, with that notice.
 
 Setup offers the gate beside the other hooks, and `--yes` accepts it. `--skip-human-gate`
 leaves it out, and so does the setup of a cloud environment, where no human answers. The gate
-needs Claude Code 2.1.295 or later. On its own:
+needs Claude Code 2.1.295 or later. Where there is a fingerprint reader,
+[enroll a passkey](decisions.md#signed-answers) next: until then a button is enough. The gate
+on its own:
 
 ```bash
 .venv/bin/python scripts/install_human_gate.py --dry-run   # say what would change
