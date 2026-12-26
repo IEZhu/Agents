@@ -84,19 +84,19 @@ def wilson_ci(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 
 def _rules_state(runs: list[dict[str, Any]]) -> str:
     """ON if any run loaded a rule that RULES_ENABLED=0 leaves out, OFF if none did,
-    'unknown' if the field is absent. Lets ablation reports self-identify: a run
-    without the layer still carries the mandatory rules, and an older one no rule."""
-    seen = False
-    any_loaded = False
-    for r in runs:
-        meta = r.get("mcp", {}).get("mcp_meta") or {}
-        if "rules_loaded" in meta:
-            seen = True
-            if set(meta.get("rules_loaded") or ()) - MANDATORY_RULES:
-                any_loaded = True
-    if not seen:
+    'unknown' if the field is absent. Lets ablation reports self-identify.
+
+    Both states also say when they differ from the usual one in the mandatory rules,
+    whose text is in the prompt as well: a run without the layer carries them today and
+    carried no rule before, and a full run lacks them when it is older or when their
+    file did not load."""
+    metas = [r.get("mcp", {}).get("mcp_meta") or {} for r in runs]
+    loaded = [set(meta["rules_loaded"] or ()) for meta in metas if "rules_loaded" in meta]
+    if not loaded:
         return "unknown"
-    return "ON" if any_loaded else "OFF"
+    if not any(names - MANDATORY_RULES for names in loaded):
+        return "OFF (mandatory only)" if any(loaded) else "OFF"
+    return "ON" if all(MANDATORY_RULES <= names for names in loaded) else "ON (mandatory missing)"
 
 
 def analyze(report: dict[str, Any]) -> dict[str, Any]:

@@ -78,17 +78,26 @@ class TestWilson:
 
 class TestRulesState:
     def test_on_when_any_loaded(self):
-        runs = [_run("q1", "mcp", rules_loaded=["honest-uncertainty"]), _run("q2", "tie", rules_loaded=[])]
+        full = ["human-decides", "honest-uncertainty"]
+        runs = [_run("q1", "mcp", rules_loaded=full), _run("q2", "tie", rules_loaded=full)]
         assert _rules_state(runs) == "ON"
+
+    def test_a_full_run_without_the_mandatory_rule_is_marked(self):
+        # Older than the rule, or its file did not load: the prompt lacks the text either way.
+        runs = [_run("q1", "mcp", rules_loaded=["human-decides", "honest-uncertainty"]),
+                _run("q2", "tie", rules_loaded=["honest-uncertainty"])]
+        assert _rules_state(runs) == "ON (mandatory missing)"
+        assert _rules_state(runs[1:]) == "ON (mandatory missing)"
 
     def test_off_when_all_empty(self):
         runs = [_run("q1", "mcp", rules_loaded=[]), _run("q2", "tie", rules_loaded=[])]
         assert _rules_state(runs) == "OFF"
 
     def test_off_when_only_the_mandatory_rule_loaded(self):
-        # What RULES_ENABLED=0 leaves is not the layer: the arm without rules must not read as ON.
+        # What RULES_ENABLED=0 leaves is not the layer: the arm without rules must not read as ON, nor as an
+        # older report whose runs loaded no rule at all.
         runs = [_run("q1", "mcp", rules_loaded=["human-decides"]), _run("q2", "tie", rules_loaded=["human-decides"])]
-        assert _rules_state(runs) == "OFF"
+        assert _rules_state(runs) == "OFF (mandatory only)"
         runs.append(_run("q3", "mcp", rules_loaded=["human-decides", "no-fabrication"]))
         assert _rules_state(runs) == "ON"
 
@@ -102,10 +111,10 @@ class TestAnalyze:
         report = {
             "config": {"model": "m"},
             "runs": [
-                _run("q1", "mcp", rules_loaded=["r"]),
-                _run("q2", "mcp", rules_loaded=["r"]),
-                _run("q3", "vanilla", rules_loaded=["r"]),
-                _run("q4", "tie", rules_loaded=["r"]),
+                _run("q1", "mcp", rules_loaded=["human-decides", "r"]),
+                _run("q2", "mcp", rules_loaded=["human-decides", "r"]),
+                _run("q3", "vanilla", rules_loaded=["human-decides", "r"]),
+                _run("q4", "tie", rules_loaded=["human-decides", "r"]),
             ],
         }
         s = analyze(report)
