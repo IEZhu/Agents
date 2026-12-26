@@ -84,21 +84,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        shard: [0, 1, 2, 3, 4, 5]
-        # macOS keeps shards 0 and 1 of two; each runs about three times as many tests as a job of
-        # six, so its limits are longer.
-        exclude:
-          - {os: macos-latest, shard: 2}
-          - {os: macos-latest, shard: 3}
-          - {os: macos-latest, shard: 4}
-          - {os: macos-latest, shard: 5}
         include:
-          - {os: ubuntu-latest, shards: 6, suite_minutes: 50, job_minutes: 75}
-          - {os: windows-latest, shards: 6, suite_minutes: 50, job_minutes: 75}
-          - {os: macos-latest, shards: 2, suite_minutes: 100, job_minutes: 130}
+          - {os: ubuntu-latest, processes: 4}
+          - {os: macos-latest, processes: 3}
+          - {os: macos-latest, processes: 5}
+          - {os: windows-latest, processes: 4}
+          - {os: windows-latest, processes: 7}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.job_minutes }}
+    timeout-minutes: 240
     # Windows is informational until #855: its first full run failed in 29 files no workflow had run
     # there. Its jobs still run on every pull request, but only their test step may fail without
     # failing the job: continue-on-error on the job would keep the workflow green yet still show each
@@ -108,8 +101,6 @@ jobs:
     env:
       LANGFUSE_TRACING_ENABLED: "false"
       PYTHONDONTWRITEBYTECODE: "1"
-      AGENTS_TEST_SHARD_COUNT: ${{ matrix.shards }}
-      AGENTS_TEST_SHARD_INDEX: ${{ matrix.shard }}
     steps:
       - name: Preserve exact source bytes
         run: git config --global core.autocrlf false
@@ -143,12 +134,12 @@ jobs:
         run: python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
       - name: Run this shard of the regular suite
         id: suite
-        timeout-minutes: ${{ matrix.suite_minutes }}
+        timeout-minutes: 215
         continue-on-error: ${{ matrix.os == 'windows-latest' }}
         env:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
-        run: python -B -m pytest tests/ -p tests.ci_shard -q -p no:cacheprovider -rfEs
+        run: python -B tests/run_shards.py ${{ matrix.processes }} -q -p no:cacheprovider -rfEs --durations=20
       - name: Flag a failed Windows shard, informational until #855
         if: runner.os == 'Windows' && steps.suite.outcome == 'failure'
         shell: bash
