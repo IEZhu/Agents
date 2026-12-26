@@ -103,37 +103,102 @@ to the workflow's pytest command: `AGENTS_TEST_SHARD_COUNT=4` with
 each node ID modulo the count, so a count other than the job's selects other tests. Invalid or incomplete settings fail before
 collection. `test_ci_shard.py` checks complete, disjoint and stable coverage.
 
-The [Full suite workflow](../.github/workflows/full-suite.yml) is the one run of
-the whole regular selection, what `pytest tests/` selects, for every pull
-request into `dev` or `main` and every push to them, on Linux, macOS and
-Windows, less the platform exclusions described below. One process takes about an hour and a half (a run on macOS on
-2026-12-07: 14,661 passed, 223 skipped), so Linux and Windows run six jobs each
-with the same `tests.ci_shard` plugin, `AGENTS_TEST_SHARD_COUNT=6` and an index
-from 0 to 5, and macOS runs two longer ones, `AGENTS_TEST_SHARD_COUNT=2` with
-index 0 or 1: hosted macOS runners are scarce, a macOS job can wait hours for one,
-and a job no runner picks up is cancelled, so fewer macOS jobs finish sooner.
-Every test a platform collects runs in exactly one of its jobs, and
-`test_ci_shard.py` checks that the workflow names every index of each platform's
-count. The jobs install `requirements.txt`, the `evals` extra and
-`markdown-it-py`, restore the embedding model that the `model` job downloads
-once for Linux and for Windows into the Actions cache (a macOS job, or a job
-whose platform's preparation failed, downloads it itself), and then run offline;
-the test step stops at 50 minutes, 100 on macOS, so a shard that hangs fails
-rather than cancels its job. Its `slow` job runs
-the slow marker's tests on Linux. The local autodev runner, `src/schedules`,
-supports macOS alone (#210 brings the others), so `conftest.py` leaves the test
-files that import its POSIX-only modules out of Windows collection, where they
-cannot be imported, runs its other tests there, and skips, visibly, the seven runner files whose worker launches
-assume macOS on Linux; macOS runs them all. The macOS jobs select the Command
-Line Tools as the developer directory, since the runner's stage sandbox allows
-only their git (#854). Windows jobs are informational until #855: they run on
-every pull request, and a failed Windows test step leaves a warning annotation, a
-line in the run's summary and its log, while the job and the pull request's
-checks stay green. Tests that need a live service, credentials
-or the owner's runtime skip themselves when it is absent, and no job provides
-one. To reproduce one job, use its platform's count:
-`AGENTS_TEST_SHARD_COUNT=6 AGENTS_TEST_SHARD_INDEX=2 LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/ -p tests.ci_shard -q`
-for a Linux or Windows job, `AGENTS_TEST_SHARD_COUNT=2` with index 0 or 1 for a macOS one.
+### The suite in CI
+
+The [Full suite workflow](../.github/workflows/full-suite.yml) runs the whole
+regular selection, what `pytest tests/` selects, for every pull request and every
+push to `dev` or `main`, in one job per system: Linux, macOS and Windows, less the
+platform exclusions described below. No other workflow starts a macOS or Windows
+runner. The organization's plan runs 20 hosted jobs at once, five of them on macOS,
+so a job per topic and shard made pull requests wait for each other.
+
+One process would take up to three and a half hours, so `run_shards.py` runs the suite
+as parallel pytest processes on the job's machine, one for each shard of the opt-in
+`tests.ci_shard` plugin, which assigns each node ID to exactly one shard; ordinary
+pytest runs stay unchanged. The launcher prints the shards' progress every minute,
+each shard's log in a group of its own and a closing summary that names every
+failed test. At its time limit, or when it is stopped, it ends what still runs with
+every process a test started, names the test each shard was in and shows the end of
+its log. `test_run_shards.py` checks each of these on small samples;
+`test_ci_shard.py` checks that the shards cover the collection completely, once and
+independently of its order, and that the workflow keeps the layout described here.
+
+To run a selection the same way, set the number of processes; every argument goes to
+pytest. A process can take 3 GB, so on a machine that does other work run one shard
+at a time, by its index:
+
+```bash
+AGENTS_TEST_SHARD_COUNT=4 LANGFUSE_TRACING_ENABLED=false .venv/bin/python -B tests/run_shards.py tests/ -q
+AGENTS_TEST_SHARD_COUNT=4 AGENTS_TEST_SHARD_INDEX=2 LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/ -p tests.ci_shard -q
+```
+
+The plugin hashes each node ID modulo the count, so another count selects other
+tests; invalid or incomplete settings fail before collection.
+`AGENTS_TEST_SHARD_MINUTES` limits the whole run.
+
+The counts and limits in the workflow's matrix rest on these figures, taken on
+2026-12-26 on `dev` at `bdd13e02`. "One process" is the sum of the shards of
+[run 51908608154](https://github.com/IEZhu/Agents/actions/runs/51908608154), each on
+a machine of its own; one of the six Windows shards hung there and counts as the mean
+of the others. "Measured" is the longest of the parallel processes on one machine in
+[run 51949786096](https://github.com/IEZhu/Agents/actions/runs/51949786096).
+
+| System | Hosted runner | One process | Processes | Measured | Limit |
+|---|---|---|---|---|---|
+| Linux | 4 CPUs, 16 GB | 27 min | 4 | 15 min | 30 min |
+| macOS | 3 CPUs, 7 GB | 119 min | 5 | 56 min (58 min with 3 processes) | 90 min |
+| Windows | 4 CPUs, 16 GB | about 220 min | 4 | not yet; about 120 min at the rate of Linux | 180 min |
+
+The sums of the 14 runs before that one differ by up to 28%, so keep at least that
+much room above a new measurement. More processes than CPUs help little: a test
+that starts git or another interpreter already uses a second CPU. One test,
+`test_lazy_retrievers_use_the_test_copy` in `test_data_isolation.py`, embeds the whole
+skill and implant library, 7 minutes on Linux and 21 to 35 on macOS under this load,
+so its shard ends last.
+
+Each system collects the whole directory less its exclusions. The local autodev
+runner, `src/schedules`, supports macOS alone (#210 brings the others), so
+`conftest.py` leaves the test files that import its POSIX-only modules out of Windows
+collection, where they cannot be imported, runs its other tests there, and skips,
+visibly, the seven runner files whose worker launches assume macOS on Linux; macOS
+runs them all. The macOS job selects the Command Line Tools as the developer
+directory, since the runner's stage sandbox allows only their git (#854).
+
+[windows_known_failures.txt](windows_known_failures.txt) lists the test files with
+tests that fail on Windows until #855 fixes them. The launcher leaves them out of the
+suite there (`AGENTS_TEST_LEAVE_OUT` names the list) and runs them in a step of their
+own (`AGENTS_TEST_ONLY`), whose log names their failures and which turns them into a
+warning. Every other failure on Windows fails the job. Take a file off the list with
+the fix of its failures.
+
+The suite runs offline with `requirements.txt`, what the `evals` and `signing-tests`
+extras add, `markdown-it-py` and the embedding model from the Actions cache, which the
+job downloads and saves when the key is new. The project itself is not installed, as
+in a real installation, so a script that does not find `src` by itself fails here too.
+The job sets the switches that opt a test in to the runner's own services:
+`AGENTS_TEST_REAL_SCHEDULER` installs, queries and removes a real scheduled job,
+`AGENTS_TEST_REAL_SECRET_STORE` writes and deletes a uniquely named Keychain or
+Credential Manager item, `AGENTS_TEST_REQUIRE_SYMLINKS` fails the symbolic-link cases
+where the runner lacks the privilege instead of skipping them, and
+`AGENTS_TEST_PYTHON310` names the interpreter the Windows installer has to refuse.
+`test_ci_shard.py` fails when a test file reads a switch that the job does not set.
+Tests that need a live service, credentials or the owner's runtime skip themselves
+when it is absent, and no job provides one.
+
+The steps around the suite run what it cannot. Each runs whatever the checks before
+it concluded, so one run shows everything, and a failure in any of them fails the job:
+
+| Check | Systems | Why it is a step of its own |
+|---|---|---|
+| The installers that write instruction files: the 5 files the step names | Windows with Python 3.14 | The newest interpreter, where replacing `CLAUDE.md` once failed (#577) |
+| Workspace resolution, the installer's migration and the journal: the 26 files the two steps name | Windows with Python 3.13 | Another interpreter |
+| `test_uninstall.py`, `test_uninstall_thread_status.py` and the uninstaller's entry point | all | They run before the server's dependencies are installed, because the uninstaller has to work without them |
+| `test_installer_windows.py`, `test_daemon_peer.py` and the other files of [the Windows installer](#native-windows-installer-checks) | Windows | The same: the installer meets a machine without them. The suite runs these files again with everything installed |
+| Collection of the library history, user sync and executables tests with PyYAML alone | all | The sync engine needs no other package at import; its tests run in the suite |
+| Collection of the whole suite with `requirements.txt` alone | Linux | An installation has nothing else, and the extras would hide an import it cannot make. `test_check_docs.py` and `test_openrouter_provider.py` are left out, since they import `markdown-it-py` and `openai` |
+| The `slow` marker's tests | Linux all of them, macOS and Windows `test_startup_handshake.py` | The regular selection leaves the marker out |
+| `bridge/test.mjs` and the context compaction mod's `compaction.test.js` | all | They are Node tests, run with Node 22 |
+| `scripts/dev/peer_check_probe.py` as a temporary standard user | Windows | The runner's own account is an administrator |
 
 ### Checks outside pytest
 

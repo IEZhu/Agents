@@ -97,6 +97,7 @@ import warnings
 import pytest
 import yaml
 
+from tests.run_shards import listed_files
 from tests.test_content_checks_workflow import (  # the #632 harness, not a second one
     EXECUTES_STEPS,
     could_run_pytest,
@@ -1101,6 +1102,18 @@ def test_an_ignored_path_is_not_a_trigger():
     triggering = {"on": {"pull_request": {"paths": ["scripts/install_x.py"]}}}
     assert trigger_paths(ignoring) == set()
     assert trigger_paths(triggering) == {"scripts/install_x.py"}
+
+
+def test_the_suite_leaves_none_of_these_files_out_on_windows():
+    """What a launcher's step leaves out is in its environment, where no replay sees it.
+
+    The Full suite's Windows job runs `tests/` without the files that this list
+    names, whose failures are only a warning there. The recorded argv is the same
+    on every system, so a file of this module on that list would still be
+    credited while nothing on Windows could fail on it.
+    """
+    left_out = set(listed_files("tests/windows_known_failures.txt"))
+    assert left_out.isdisjoint(RECORDED_FILES), sorted(left_out & RECORDED_FILES)
 
 
 def test_only_a_pull_request_trigger_without_a_filter_covers_every_path():

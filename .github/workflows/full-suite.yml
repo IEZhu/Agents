@@ -1,32 +1,29 @@
 name: Full suite
 
-# Runs the regular test suite, everything `pytest tests/` selects (#410), on Linux, macOS and
-# Windows, with the exclusions below, for every pull request into dev or main and every push to
-# them. The focused workflows run chosen files on each change; this one is the only run of the whole
-# directory, so a green focused run no longer stands in for it.
+# The Python suite and the platform checks of this repository, on one hosted runner per operating
+# system. Every pull request and every push to dev or main starts it, and no other workflow starts a
+# macOS or Windows runner: the organization's plan runs 20 hosted jobs at once, 5 of them on macOS,
+# and one job per topic, shard and system made pull requests wait for each other.
 #
-# The suite takes about an hour and a half in one process, so Linux and Windows run it in six jobs
-# each and macOS in two longer ones. Hosted macOS runners are scarce: a macOS job can queue for
-# hours, and one that no runner picks up is cancelled, so every extra macOS job adds a wait and a
-# chance of a cancelled check. Each job collects the whole directory and keeps the tests that the
-# opt-in tests.ci_shard plugin assigns to its index, by a hash of the node ID: every test a platform
-# collects lands in exactly one of its jobs, and together they run what `pytest tests/` selects on
-# that platform (tests/test_ci_shard.py). pytest-xdist is not used.
+# tests/run_shards.py runs everything `pytest tests/` selects (#410) as parallel pytest processes,
+# one per shard of the tests.ci_shard plugin, so every test a system collects runs in exactly one of
+# them. It prints each shard's log and a closing summary that names every failed test, and at the
+# time limit it stops what still runs. tests/README.md holds the measurement behind the counts and
+# limits in the matrix; pytest-xdist is not used.
 #
-# Tests that build the skill and implant stores need the embedding model. The model job downloads it
-# once per platform with six jobs into the Actions cache, keyed by the files that pin it (src/engine/
-# embedding_prompts.py holds the export revisions), and every shard restores it before the tests
-# run offline. The two macOS jobs restore it too and download it themselves on a cold key, which
-# costs less than waiting for one more macOS runner before either can start. The slow marker's
-# tests are not in this selection; the slow job runs them on Linux.
+# The steps around the suite run what it cannot: checks with another interpreter, without the
+# server's dependencies or under another account, the slow marker's tests and the Node tests. Every
+# check runs whatever the ones before it concluded, so one run shows everything, and any failure
+# fails the job. The one exception is the step for the files that tests/windows_known_failures.txt
+# lists: on Windows they are left out of the suite and run on their own, and their failures are a
+# warning until #855.
 #
 # Not every platform runs every file. The local autodev runner supports macOS alone (#210), so on
 # Windows tests/conftest.py leaves out the test files that import its POSIX-only modules, and on
 # Linux the seven runner files whose worker launches assume macOS skip visibly; macOS runs them all.
-# The Windows jobs are informational until #855. tests/README.md describes both exclusions.
 on:
+  # No filter: a pull request stacked on another branch has no other run of these tests.
   pull_request:
-    branches: [dev, main]
   push:
     branches: [dev, main]
   workflow_dispatch:
@@ -39,89 +36,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  model:
-    strategy:
-      fail-fast: false
-      matrix:
-        # Not macOS: its two test jobs download the model themselves on a cold key (see above).
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    # Preparing the model only saves the shards a download each: every shard can still download
-    # it itself, so a failed preparation does not fail the run.
-    continue-on-error: true
-    env:
-      PYTHONDONTWRITEBYTECODE: "1"
-    steps:
-      - name: Preserve exact source bytes, so the cache key matches the shards'
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Restore the embedding model
-        id: model
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/fastembed
-          key: fastembed-${{ runner.os }}-${{ hashFiles('src/model_migration.py', 'src/engine/embedding_catalog.json', 'src/engine/embedding_prompts.py') }}
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
-        if: steps.model.outputs.cache-hit != 'true'
-        with:
-          python-version: '3.11'
-      - name: Download the embedding model into the cache
-        if: steps.model.outputs.cache-hit != 'true'
-        timeout-minutes: 20
-        shell: bash
-        run: |
-          python -m pip install -r requirements.txt
-          python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
-
   tests:
-    # Waits for the model jobs so a cold key is downloaded once, but runs whatever they concluded:
-    # every job can download the model itself, and one platform's failure must not skip the others.
-    needs: model
-    if: ${{ !cancelled() }}
+    name: tests (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        shard: [0, 1, 2, 3, 4, 5]
-        # macOS keeps shards 0 and 1 of two; each runs about three times as many tests as a job of
-        # six, so its limits are longer.
-        exclude:
-          - {os: macos-latest, shard: 2}
-          - {os: macos-latest, shard: 3}
-          - {os: macos-latest, shard: 4}
-          - {os: macos-latest, shard: 5}
         include:
-          - {os: ubuntu-latest, shards: 6, suite_minutes: 50, job_minutes: 75}
-          - {os: windows-latest, shards: 6, suite_minutes: 50, job_minutes: 75}
-          - {os: macos-latest, shards: 2, suite_minutes: 100, job_minutes: 130}
+          - {os: ubuntu-latest, processes: 4, suite_minutes: 30, job_minutes: 80}
+          - {os: macos-latest, processes: 5, suite_minutes: 90, job_minutes: 140}
+          - {os: windows-latest, processes: 4, suite_minutes: 180, job_minutes: 280, known_failures: tests/windows_known_failures.txt}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.job_minutes }}
-    # Windows is informational until #855: its first full run failed in 29 files no workflow had run
-    # there. Its jobs still run on every pull request, but only their test step may fail without
-    # failing the job: continue-on-error on the job would keep the workflow green yet still show each
-    # failed job as a failed check on the pull request. A failed Windows test step leaves a warning and
-    # a summary line instead. A job cancelled by its timeout would still show as cancelled, so the test
-    # step has its own, shorter limit, with room left for the setup before it.
     env:
       LANGFUSE_TRACING_ENABLED: "false"
       PYTHONDONTWRITEBYTECODE: "1"
-      AGENTS_TEST_SHARD_COUNT: ${{ matrix.shards }}
-      AGENTS_TEST_SHARD_INDEX: ${{ matrix.shard }}
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      # These switches opt a test in, and tests/test_ci_shard.py fails when one is missing. The runners
+      # are throwaway: a real scheduled job is installed, queried and removed, and a uniquely named item
+      # of the real Keychain or Credential Manager is written and deleted. The hosted Linux runner has
+      # no Secret Service session, so that test skips itself there. A runner without the
+      # symbolic-link privilege fails the symlink cases instead of skipping them.
+      AGENTS_TEST_REAL_SCHEDULER: "1"
+      AGENTS_TEST_REAL_SECRET_STORE: "1"
+      AGENTS_TEST_REQUIRE_SYMLINKS: "1"
     steps:
       - name: Preserve exact source bytes
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
-        with:
-          python-version: '3.11'
-      - name: Install runtime and test dependencies
-        shell: bash
-        run: python -m pip install -r requirements.txt -e ".[evals]" 'markdown-it-py>=3,<5'
       - name: Select the Command Line Tools, whose git the autodev stage sandbox allows (#854)
         if: runner.os == 'macOS'
         run: |
@@ -130,63 +74,214 @@ jobs:
             sudo xcode-select -s /Library/Developer/CommandLineTools
             echo "now: $(xcode-select -p)"
           fi
-      - name: Restore the embedding model
-        id: model
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/fastembed
-          key: fastembed-${{ runner.os }}-${{ hashFiles('src/model_migration.py', 'src/engine/embedding_catalog.json', 'src/engine/embedding_prompts.py') }}
-      - name: Download the embedding model
-        if: steps.model.outputs.cache-hit != 'true'
-        timeout-minutes: 20
-        shell: bash
-        run: python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
-      - name: Run this shard of the regular suite
-        id: suite
-        timeout-minutes: ${{ matrix.suite_minutes }}
-        continue-on-error: ${{ matrix.os == 'windows-latest' }}
-        env:
-          HF_HUB_OFFLINE: "1"
-          TRANSFORMERS_OFFLINE: "1"
-        run: python -B -m pytest tests/ -p tests.ci_shard -q -p no:cacheprovider -rfEs
-      - name: Flag a failed Windows shard, informational until #855
-        if: runner.os == 'Windows' && steps.suite.outcome == 'failure'
-        shell: bash
-        run: |
-          echo "::warning title=Windows shard ${AGENTS_TEST_SHARD_INDEX}::Its tests failed; Windows is informational until #855, so the job stays green. The failures are in the step above."
-          echo "Windows shard ${AGENTS_TEST_SHARD_INDEX}: tests failed (informational until #855); see the test step's log." >> "$GITHUB_STEP_SUMMARY"
 
-
-  slow:
-    needs: model
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    # Room for a fallback model download (20 minutes) and the slow tests after it.
-    timeout-minutes: 45
-    env:
-      LANGFUSE_TRACING_ENABLED: "false"
-      PYTHONDONTWRITEBYTECODE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
+      # Interpreters other than the suite's, on Windows. Python 3.14 once refused every replacement of
+      # CLAUDE.md there, because it reports a file's times differently (#577).
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.14'
+      - name: Install pytest alone for Python 3.14
+        if: runner.os == 'Windows'
+        run: python -m pip install -c requirements.txt pytest python-dotenv
+      - name: Write instruction files through the installers with Python 3.14
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        run: >-
+          python -B -m pytest tests/test_install_instructions.py
+          tests/test_protocol_migration.py tests/test_installer_instructions.py
+          tests/test_codex_instructions.py tests/test_backup_file.py -q -p no:cacheprovider
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        with:
+          python-version: '3.13'
+      - name: Install the server's dependencies for Python 3.13
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: python -m pip install -r requirements.txt
+      - name: Workspace resolution, installer migration and memory writes with Python 3.13
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 15
+        run: >-
+          python -B -m pytest tests/test_workspace_auto.py tests/test_config_client_root.py
+          tests/test_daemon.py tests/test_daemon_clients.py tests/test_daemon_registrations.py
+          tests/test_codex_mcp.py tests/test_startup.py tests/test_server_describe.py
+          tests/test_server_flows.py tests/test_installer_instructions.py
+          tests/test_daemon_runtime_override.py tests/test_python_stdio_bridge.py
+          tests/test_python_workspace_hook.py tests/test_standalone_workspace.py
+          tests/test_standalone_workspace_mcp.py tests/test_workspace_mismatch.py -q -p no:cacheprovider
+      - name: Journal reads, durable acceptance and retry recovery with Python 3.13
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 10
+        run: >-
+          python -B -m pytest tests/test_history.py tests/test_turn_record.py tests/test_memory_acceptance.py
+          tests/test_history_artifact_safety.py tests/test_usage_stats.py tests/test_history_ui.py
+          tests/test_read_history_size.py tests/test_log_interaction_contract.py tests/test_thread_close_miss_rate.py
+          tests/test_entry_actuality.py -q -rs -p no:cacheprovider
+      - name: Python 3.10, which the Windows installer has to refuse
+        id: python310
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.10'
+
+      # From here on python is 3.11. Until the server's dependencies are installed it has pytest alone.
+      # That is what the uninstaller has to work with, since a broken environment must not stop it, and
+      # what the Windows installer meets on a new machine.
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        if: ${{ !cancelled() }}
         with:
           python-version: '3.11'
+      - name: Install pytest alone
+        if: ${{ !cancelled() }}
+        run: python -m pip install -c requirements.txt pytest python-dotenv
+      - name: The uninstaller without the server's dependencies
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: python -B -m pytest tests/test_uninstall.py tests/test_uninstall_thread_status.py -q -p no:cacheprovider
+      - name: The uninstaller's entry point (POSIX)
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        timeout-minutes: 5
+        run: scripts/uninstall.sh --help
+      - name: The uninstaller's entry point (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./scripts/uninstall.ps1 --help
+      - name: The Windows installer and its helpers without the server's dependencies
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 10
+        env:
+          AGENTS_TEST_PYTHON310: ${{ steps.python310.outputs.python-path }}
+        run: >-
+          python -B -m pytest tests/test_installer_windows.py
+          tests/test_installer_instructions.py tests/test_codex_instructions.py tests/test_codex_mcp.py
+          tests/test_install_instructions.py tests/test_installer_profiles.py
+          tests/test_backup_file.py tests/test_install_client_hooks.py tests/test_hook_config_concurrency.py
+          tests/test_installer_sync.py tests/test_protocol_migration.py
+          tests/test_daemon_peer.py tests/test_file_lock.py tests/test_env_file.py -q -p no:cacheprovider
+      # The suite runs these files with everything installed. Here they only have to import with PyYAML
+      # alone, so a new dependency of the sync engine at module level shows.
+      - name: Library sync imports with PyYAML alone
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          python -m pip install -c requirements.txt pyyaml
+          python -B -m pytest tests/test_library_history.py tests/test_user_sync*.py tests/test_executables.py --collect-only -qq -p no:cacheprovider
+
+      # An installation has requirements.txt and nothing else. The packages that the extras add below
+      # would hide an import it cannot make. Linux is enough: no module imports a package on one system
+      # alone, and no requirement is limited to one.
+      - name: The suite imports with requirements.txt alone
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        timeout-minutes: 10
+        run: |
+          python -m pip install -r requirements.txt
+          python -B -m pytest tests/ --collect-only -qq -p no:cacheprovider --ignore=tests/test_check_docs.py --ignore=tests/test_openrouter_provider.py
+      # The project itself goes again: an installation does not have it, and with it a hook or script
+      # would find src from any directory.
       - name: Install runtime and test dependencies
-        run: python -m pip install -r requirements.txt -e ".[evals]" 'markdown-it-py>=3,<5'
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          python -m pip install -r requirements.txt -e ".[evals,signing-tests]" 'markdown-it-py>=3,<5'
+          python -m pip uninstall -y agents-private
+      - name: The signing reference and Node are there; without them their tests would skip
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          python -c "import model_signing"
+          node --version
+          git version
+          ssh -V
+      # Tests that build the skill and implant stores need the embedding model. The key names the
+      # files that pin it: src/engine/embedding_prompts.py holds the export revisions. The model is
+      # saved right after its download, since a job that then fails a test saves nothing at its end.
       - name: Restore the embedding model
         id: model
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/fastembed
           key: fastembed-${{ runner.os }}-${{ hashFiles('src/model_migration.py', 'src/engine/embedding_catalog.json', 'src/engine/embedding_prompts.py') }}
       - name: Download the embedding model
-        if: steps.model.outputs.cache-hit != 'true'
+        id: download
+        if: ${{ !cancelled() && steps.model.outputs.cache-hit != 'true' }}
         timeout-minutes: 20
-        run: python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
-      - name: The slow marker's tests
+        shell: bash
         env:
-          HF_HUB_OFFLINE: "1"
-          TRANSFORMERS_OFFLINE: "1"
+          HF_HUB_OFFLINE: "0"
+          TRANSFORMERS_OFFLINE: "0"
+        run: python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
+      - name: Save the downloaded model for the next run
+        if: ${{ !cancelled() && steps.download.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/fastembed
+          key: ${{ steps.model.outputs.cache-primary-key }}
+
+      - name: The regular suite, one process per shard
+        if: ${{ !cancelled() }}
+        env:
+          AGENTS_TEST_SHARD_COUNT: ${{ matrix.processes }}
+          AGENTS_TEST_SHARD_MINUTES: ${{ matrix.suite_minutes }}
+          AGENTS_TEST_LEAVE_OUT: ${{ matrix.known_failures }}
+          AGENTS_TEST_PYTHON310: ${{ steps.python310.outputs.python-path }}
+        run: python -B tests/run_shards.py tests/ -q -p no:cacheprovider -rfEs --durations=20
+      - name: The files known to fail on Windows (#855), which only warn
+        id: known_failures
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        continue-on-error: true
+        env:
+          AGENTS_TEST_SHARD_COUNT: ${{ matrix.processes }}
+          AGENTS_TEST_SHARD_MINUTES: "45"
+          AGENTS_TEST_ONLY: ${{ matrix.known_failures }}
+        run: python -B tests/run_shards.py -q -p no:cacheprovider -rfEs
+      - name: Warn about the known failures
+        if: ${{ !cancelled() && steps.known_failures.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo "::warning title=Known Windows failures::Files that tests/windows_known_failures.txt lists failed again. The end of the step above names the tests; the job stays green until #855 fixes them."
+
+      - name: The slow marker's tests
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        timeout-minutes: 15
         run: python -B -m pytest tests/ -q -p no:cacheprovider -rfEs -m slow
+      - name: Slow startup readiness, with a fake embedding adapter
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        timeout-minutes: 10
+        run: python -B -m pytest tests/test_startup_handshake.py -q -p no:cacheprovider -rfEs -m slow
+      # After the pytest steps, whose own Node tests keep the runner's version.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: ${{ !cancelled() }}
+        with:
+          node-version: '22'
+      - name: The Node bridge and the context compaction mod, with Node 22
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: node --test bridge/test.mjs plugins/agents-core-context-compaction/tests/compaction.test.js
+      # The last step: it changes access rights on the checkout, the interpreter and the runner's
+      # temporary directory.
+      - name: Recognize a same-user connection as a standard (non-administrator) user
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $plain = 'Pc1!' + [guid]::NewGuid().ToString('N')
+          $secure = ConvertTo-SecureString $plain -AsPlainText -Force
+          New-LocalUser -Name peercheck -Password $secure -AccountNeverExpires | Out-Null
+          $python = (Get-Command python).Source
+          $root = Split-Path (Split-Path $python)
+          foreach ($path in @($env:GITHUB_WORKSPACE, $root, $env:RUNNER_TEMP)) {
+            icacls $path /grant 'peercheck:(OI)(CI)RX' /T /C /Q | Out-Null
+          }
+          $out = Join-Path $env:RUNNER_TEMP 'peer-out.txt'
+          $err = Join-Path $env:RUNNER_TEMP 'peer-err.txt'
+          icacls $env:RUNNER_TEMP /grant 'peercheck:(OI)(CI)M' /C /Q | Out-Null
+          $credential = [pscredential]::new("$env:COMPUTERNAME\peercheck", $secure)
+          $process = Start-Process -FilePath $python -Credential $credential -Wait -PassThru `
+            -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardOutput $out -RedirectStandardError $err `
+            -ArgumentList @("$env:GITHUB_WORKSPACE\scripts\dev\peer_check_probe.py", $env:GITHUB_WORKSPACE)
+          Get-Content $out, $err -ErrorAction SilentlyContinue
+          Remove-LocalUser -Name peercheck
+          if ($process.ExitCode -ne 0) { throw "peer check failed for a standard user: $($process.ExitCode)" }

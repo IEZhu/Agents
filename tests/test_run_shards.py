@@ -350,3 +350,12 @@ def test_a_pytest_that_a_test_starts_does_not_write_into_the_shard_s_report(tmp_
         "register": staticmethod(lambda plugin, name: registered.append(plugin.path))})})
     ci_shard.pytest_configure(config)
     assert registered == [str(report)] and ci_shard.REPORT not in os.environ
+
+
+def test_the_known_windows_failures_name_files_that_exist():
+    # An entry for a renamed file would leave nothing out, so the file's failures would block, and the
+    # run that only warns would stop at pytest's "file not found" instead of showing the others.
+    files = run_shards.listed_files("tests/windows_known_failures.txt")
+    assert files == sorted(set(files))
+    names = {f"tests/{path.name}" for path in (ROOT / "tests").glob("test_*.py")}
+    assert set(files) <= names, sorted(set(files) - names)
