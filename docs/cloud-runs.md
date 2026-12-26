@@ -322,7 +322,12 @@ script, about six seconds after it was created, with the server connected. The c
 environment's setup-script field or allowed hosts change, not when the downloaded
 script changes: a commit to `main` reaches new sessions when the cache expires
 after about seven days, or earlier when the field changes, for example by editing
-a comment line in it. The standalone auto-updater stays off, because each session starts
+a comment line in it. The cloud run of autodev on a work map depends on this: it needs
+an installation that holds the commit its prompt names, checks that at its start and
+otherwise falls back to its thread mode
+([readiness check](../flows/autodev.md#readiness-check)), so edit the field after the
+release that brings that commit to `main`.
+The standalone auto-updater stays off, because each session starts
 from the snapshot and would fetch and rebuild indexes in every new VM.
 
 **In a session.** Verified on 2026-10-03, with that model, in new and cached
