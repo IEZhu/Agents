@@ -6,6 +6,7 @@ import pytest
 
 from src.cooperation import quota
 from src.flows import FlowCatalog, FlowError, execution_bundle
+from src.schedules.paths import PathClasses
 
 
 @pytest.fixture
@@ -1317,6 +1318,11 @@ def test_the_map_procedure_is_a_control_path_and_the_interactive_check_keeps_its
     control = (root / ".github" / "autodev-control-paths").read_text(encoding="utf-8").splitlines()
     protected = (root / ".github" / "autodev-protected-paths").read_text(encoding="utf-8").splitlines()
     assert "flows/autodev*" in control and "flows/**" in protected
+    # Nor may a self-development pull request change the code the flow names, or the map's store, without the owner.
+    classes = PathClasses.from_text("\n".join(protected), "\n".join(control))
+    named = {path for path in re.findall(r"`(src/[a-z_/]+\.py)`", _autodev_map()) if (root / path).is_file()}
+    assert "src/cooperation/quota.py" in named
+    assert [path for path in sorted(named | {"src/workmap/store.py"}) if classes.classify(path) is None] == []
     interactive = _flat(FlowCatalog().load("autodev").content)
     assert "with the path lists read at `<pinned>` and the issue's labels" in interactive
 

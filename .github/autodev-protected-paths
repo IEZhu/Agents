@@ -52,6 +52,14 @@ src/calendar_version.py
 src/version.py
 src/estimation/__init__.py
 src/estimation/kalman.py
+# What the coordinator of a cloud run on a work map copies and runs (flows/autodev-map.md). The transcript usage
+# module is named before it exists, so that its first version is already the owner's to open.
+src/workmap/**
+src/safe_store.py
+src/cooperation/quota.py
+src/estimation/rate.py
+src/memory/record.py
+src/transcript_usage.py
 install.sh
 requirements*.txt
 pyproject.toml

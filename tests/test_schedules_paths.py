@@ -205,7 +205,11 @@ def test_protected_paths_with_the_current_lists(path):
 
 
 @pytest.mark.parametrize("path", ["pyproject.toml", "docs/cloud-runs.md", "CLAUDE.md", ".claude/x.json",
-                                  "src/schemas/protocol.py", "scripts/run_tests.sh"])
+                                  "src/schemas/protocol.py", "scripts/run_tests.sh",
+                                  # what a cloud run on a work map copies and runs
+                                  "src/workmap/store.py", "src/workmap/view.py", "src/safe_store.py",
+                                  "src/cooperation/quota.py", "src/estimation/rate.py", "src/memory/record.py",
+                                  "src/transcript_usage.py"])
 def test_protected_but_not_control_paths(path):
     assert CURRENT.classify(path) is PathClass.PROTECTED
 

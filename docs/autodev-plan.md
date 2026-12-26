@@ -166,6 +166,12 @@ src/calendar_version.py
 src/version.py
 src/estimation/__init__.py
 src/estimation/kalman.py
+src/workmap/**
+src/safe_store.py
+src/cooperation/quota.py
+src/estimation/rate.py
+src/memory/record.py
+src/transcript_usage.py
 install.sh
 requirements*.txt
 pyproject.toml
@@ -177,7 +183,7 @@ docs/cloud-runs.md
   Amended by #347: `src/flow_execution.py` (the capability table the runner imports) joined both lists. After the #347 review the rest of the runner's import closure joined them too, from `src/__init__.py` to `src/version.py` (`src/daemon/state.py` sets the modes of the run records, for example); `tests/test_schedules_paths.py` computes the closure, including imports inside functions, and fails on a module outside the control paths. `src/calendar_version.py` joined both lists when `src/version.py` began to import it (#451, #508). `src/estimation/__init__.py` and `src/estimation/kalman.py` joined both lists when `src/engine/warmup_estimate.py` began to import the Kalman filter (#726). After the implementation stage the runner runs the change check itself on the imported head; a control-path refusal there, or a blocked stage output whose commits touch one, writes `<run_dir>/export/<run-id>.patch` (`git format-patch`) and a verified `<run-id>.bundle` (`repos.TrustedRepository.export_commits`) and moves the branch to `refs/autodev/quarantine/<run-id>/final`. A submit stage that ends blocked because the broker refused its push for one writes the same two files but leaves the branch at `refs/heads/<branch>`. The run report and the owner's notification name both files ([autodev-sequence.md](autodev-sequence.md)).
   Amended on 2026-10-15: `.coderabbit*` joined both lists. CodeRabbit reads `.coderabbit.yaml` from the branch under review, so a run's branch could otherwise change how its own pull request is reviewed.
   Amended on 2026-12-22: `.trivyignore*` joined both lists. The vulnerability scan reads `.trivyignore.yaml` from the branch it scans, so a run's branch could otherwise accept its own vulnerabilities.
-- **The other protected paths** are opened by the `autodev:next` label (9.3, rule 6).
+- **The other protected paths** are opened by the `autodev:next` label (9.3, rule 6). Amended on 2026-12-26: the code that the coordinator of a cloud run [on a work map](../flows/autodev-map.md) copies and runs joined them, from `src/workmap/**` to `src/transcript_usage.py`, a module that is still to come (#1048).
 - **The broker performs the check, not the model:** before each push it compares the changed paths with the list. It rejects:
   - a match without permission;
   - a path that, after case folding, matches an existing one;
