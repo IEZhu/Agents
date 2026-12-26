@@ -671,6 +671,19 @@ def copilot_review(sha, body="## Pull request overview\n\nThe change is small.")
     return {"user": {"login": rm.COPILOT_REVIEWER}, "state": "COMMENTED", "commit_id": sha, "body": body}
 
 
+# Copilot's answers that it could not review, verbatim from the review bodies of this repository's pull requests.
+# On 2026-12-24 there were 179 of them in these four wordings, among 1,377 Copilot reviews.
+_COPILOT_QUOTA = "Copilot was unable to review this pull request because the user who requested the review has "
+COPILOT_REFUSALS = {
+    "quota limit reached": _COPILOT_QUOTA + "reached their quota limit.",
+    "insufficient quota": _COPILOT_QUOTA + "insufficient remaining quota.",
+    "insufficient quota for the effort": (_COPILOT_QUOTA + "insufficient remaining quota. Try requesting a review at "
+                                          "a lower effort level."),
+    "error": ("Copilot encountered an error and was unable to review this pull request. You can try again by "
+              "re-requesting a review."),
+}
+
+
 def with_ready_pull(source, number, sha, **changes):
     """source plus a member's open pull request into dev that no issue names and whose head is ready to
     merge: green checks, both review bots on it, and no review thread."""
@@ -782,6 +795,36 @@ def test_an_outdated_thread_leaves_a_pull_request_ready_and_unread_threads_do_no
         False, "its review comments were not read")
     assert rm.merge_ready(SHA840, source["check_runs"][SHA840], source["reviews"]["840"], [], cut=True) == (
         False, "its review comments fill more than the page read")
+
+
+@pytest.mark.parametrize("refusal", sorted(COPILOT_REFUSALS))
+def test_a_copilot_refusal_is_no_review_of_the_head_and_the_reason_names_it(refusal):
+    # GitHub records the refusal as a COMMENTED review of the head with a body, like a finished review.
+    body = COPILOT_REFUSALS[refusal]
+    source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
+    source["reviews"]["840"] = [copilot_review(SHA840, body)]
+    data = build(copy.deepcopy(source))
+    pull = next(pull for pull in data["owner_pulls"] if pull["number"] == 840)
+    assert 840 not in [item["number"] for item in data["owner"]["ready"]]
+    assert (pull["ready"], pull["bots"]) == (False, {"coderabbit": True, "copilot": False})
+    assert pull["why"] == "Copilot answered that it was unable to review its head"
+    # A refusal of an earlier head says nothing about this one.
+    source["reviews"]["840"] = [copilot_review(SHA841, body)]
+    assert rm.merge_ready(SHA840, source["check_runs"][SHA840], source["reviews"]["840"], []) == (
+        False, "Copilot has not reviewed its head with a body")
+
+
+def test_a_copilot_review_of_the_head_counts_beside_a_refusal_and_when_it_quotes_one():
+    runs, refusals = green_runs(SHA840), [copilot_review(SHA840, body) for body in COPILOT_REFUSALS.values()]
+    review = copilot_review(SHA840)
+    # A repeated request refused after the review, or one answered after a refusal, leaves the head reviewed.
+    for reviews in ([review], [review, *refusals], [*refusals, review]):
+        assert rm.bot_state(SHA840, runs, reviews) == {"coderabbit": True, "copilot": True}
+        assert rm.merge_ready(SHA840, runs, reviews, [])[0]
+    # Only an answer that opens with the refusal is one: a review of a change to these texts may quote them.
+    for body in COPILOT_REFUSALS.values():
+        quoting = [copilot_review(SHA840, f"## Pull request overview\n\nThe map stops counting this answer:\n\n{body}")]
+        assert rm.merge_ready(SHA840, runs, quoting, [])[0]
 
 
 @pytest.mark.parametrize("changes", [
@@ -2126,6 +2169,51 @@ def test_only_the_review_bots_count_and_a_reply_starts_no_finding():
     assert rm.review_rounds(None, comments) is None
 
 
+@pytest.mark.parametrize("refusal", sorted(COPILOT_REFUSALS))
+def test_a_head_that_copilot_only_refused_to_review_is_no_round(refusal):
+    coderabbit, copilot = {"id": 136622811, "type": "Bot"}, {"id": 175728472, "type": "Bot"}
+
+    def review(number, user, head, body):
+        return {"id": number, "user": user, "commit_id": head, "submitted_at": f"2026-12-06T0{number}:00:00Z",
+                "body": body}
+
+    def rounds(*reviews, comments=()):
+        return [(item["n"], item["head"], item["at"][11:13], item["bots"])
+                for item in rm.review_rounds(list(reviews), list(comments))]
+
+    body = COPILOT_REFUSALS[refusal]
+    refused = review(1, copilot, SHA840, body)
+    assert rounds(refused) == []
+    # Another bot's review makes the head a round, from the time of that review and without Copilot.
+    assert rounds(refused, review(2, coderabbit, SHA840, "Review.")) == [(1, SHA840, "02", ["coderabbit"])]
+    # So does Copilot's own once it answers a later request, and one that quotes the refusal.
+    assert rounds(refused, review(3, copilot, SHA840, f"## Overview\n\nNo longer a round:\n\n{body}")) == [
+        (1, SHA840, "03", ["copilot"])]
+    # The words are Copilot's: another bot's review that opens with them is a review.
+    assert rounds(review(4, coderabbit, SHA840, body)) == [(1, SHA840, "04", ["coderabbit"])]
+
+
+def test_a_refused_head_between_rounds_does_not_hide_a_repeated_path():
+    # Findings landed in one file in each of the three rounds. The head after the second, which Copilot refused to
+    # review and nobody else did, counted as a round without findings and broke the run.
+    coderabbit, copilot = {"id": 136622811, "type": "Bot"}, {"id": 175728472, "type": "Bot"}
+    reviews, comments = [], []
+    for n in (1, 2, 3, 4):
+        head, at = str(n) * 40, f"2026-12-0{n}T08:00:00Z"
+        if n == 3:
+            reviews.append({"id": n, "user": copilot, "commit_id": head, "submitted_at": at,
+                            "body": COPILOT_REFUSALS["insufficient quota"]})
+            continue
+        reviews.append({"id": n, "user": coderabbit, "commit_id": head, "submitted_at": at, "body": "Review."})
+        comments.append({"id": 10 * n, "user": coderabbit, "pull_request_review_id": n, "path": "a/x.py",
+                         "body": "_Potential issue_ | _Minor_", "created_at": at})
+    source = rm.read_fixture(FIXTURE)
+    source["reviews"]["836"], source["review_comments"]["836"] = reviews, comments
+    row = {row["number"]: row for row in build(source)["rounds"]}[836]
+    assert (row["count"], [item["head"][0] for item in row["rounds"]]) == (3, ["1", "2", "4"])
+    assert row["repeat"] == {"path": "a/x.py", "kind": "file", "rounds": 3, "findings": 3, "first": 1, "last": 3}
+
+
 def test_each_bots_severity_is_read_from_its_own_words():
     assert rm.coderabbit_severity("<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img alt=\"\"></picture> Major** · "
                                   "**Functional Correctness**\n\n**Fix a minor slip.**") == "major"
@@ -2169,6 +2257,13 @@ def test_the_review_bots_are_the_accounts_the_autodev_gate_allowlists():
     # the pipeline's, which opens the self-development pull requests and writes their state comments.
     ids = {int(found) for found in re.findall(r'"user":\s*\{\s*"id":\s*(\d+)', FIXTURE.read_text(encoding="utf-8"))}
     assert ids == set(rm.REVIEW_BOTS) | {PIPELINE["id"]}
+
+
+def test_the_gate_and_the_map_recognise_the_same_copilot_refusal():
+    # The script imports nothing of src, so each keeps the pattern and the login, and this holds them together.
+    from src.schedules import gate
+    assert (gate.COPILOT_REVIEWER, gate.COPILOT_REFUSAL.pattern, gate.COPILOT_REFUSAL.flags) == (
+        rm.COPILOT_REVIEWER, rm.COPILOT_REFUSAL.pattern, rm.COPILOT_REFUSAL.flags)
 
 
 def test_every_read_is_a_get_and_the_closed_issues_reach_back_over_the_widest_window():

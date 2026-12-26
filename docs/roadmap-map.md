@@ -150,7 +150,8 @@ its base changed while the map read it, and on that head:
 - both trusted review bots finished: the `CodeRabbit` check run of the `coderabbitai` app
   concluded `success`, and `copilot-pull-request-reviewer[bot]` left a review of that head (its
   `commit_id`) with a body. Copilot leaves an empty `COMMENTED` review when it only replies in a
-  thread, so an empty one does not count;
+  thread, so an empty one does not count, and neither does its answer that it "was unable to review
+  this pull request", for a quota or an error, which GitHub records as a review with a body;
 - no review thread is open on its current lines.
 
 GitHub's REST answers do not say whether a review thread is resolved; its GraphQL API does, and the
@@ -272,8 +273,10 @@ The Review rounds level, `#rounds`, has a row for each open pull request toward 
 reviews were not read says why, and a draft's never are.
 
 A round is a head that a trusted review bot reviewed: CodeRabbit or Copilot left a review of that
-head with a body, or a finding on it. Each head counts once, in the order the bots first reviewed
-it, as the [review flow](../flows/pr-review.md#keep-the-cycle-converging) counts rounds. The two
+head with a body, or a finding on it. Copilot's answer that it "was unable to review this pull
+request" is no review, as for [ready to merge](#ready-to-merge). Each head counts once, in the
+order the bots first reviewed it, as the
+[review flow](../flows/pr-review.md#keep-the-cycle-converging) counts rounds. The two
 bots are matched by their numeric account ids, the accounts `src/schedules/gate.py` allowlists:
 GitHub names Copilot's account one way on a review and another on an inline comment, and an id
 does not change.
