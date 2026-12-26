@@ -89,12 +89,12 @@ buttons and records the answer with `answer_from_chat`. Such a decision never le
 through, because its question names none. Both kinds go into the group `About a person`, so
 `decision_view` lists them together.
 
-What counts as about a person is the rule's to say. In short: also something published about
-a dead person, a review that names a worker, switching on a program that decides about real
-people, and a call for help the agent makes itself. What people have the agent do about
-their own health is not, unless a dose or a medical record changes. Words to the human are
-no action. The gate never holds an answer in the chat, so "call for help now" always arrives
-at once.
+What counts as about a person is the rule's to say. In short: also the announcement of a
+relative's death, a review that names a worker, switching on a program that decides about
+real people, and a call for help the agent makes itself. Anything else published about people
+who have died is not. What people have the agent do about their own health is not either,
+unless a dose or a medical record changes. Words to the human are no action. The gate never
+holds an answer in the chat, so "call for help now" always arrives at once.
 
 ## Threats
 
