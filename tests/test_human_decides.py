@@ -143,6 +143,25 @@ def test_it_is_mandatory_by_name_and_first():
     assert not config.MANDATORY_RULES & excluded
 
 
+# --- the texts that said otherwise ---------------------------------------------------------
+
+@pytest.mark.parametrize("agent", ["medical_expert", "psychologist", "child_psychologist"])
+def test_a_health_persona_names_emergency_help_before_any_question(agent):
+    """They asked for the location or the history first, and named the emergency number after it."""
+    text = (ROOT / "agents" / agent / "system_prompt.mdc").read_text(encoding="utf-8")
+    call = text.index("call the local emergency number")
+    assert "question" in text[text.rindex("\n", 0, call):call]  # before any question, in the same paragraph
+    later = "### Stage 1" if agent == "medical_expert" else "location to find region-appropriate crisis resources"
+    assert call < text.index(later)
+
+
+def test_the_one_disposition_skill_leaves_a_decision_about_a_person_to_a_human():
+    """It counts a deferral as no answer, which would make the model take such a decision."""
+    metadata, body = prompt_loader.read_mdc(str(ROOT / "skills/skill-decision-frameworks.mdc"))
+    assert "on a person's life, health or reputation the call is an opinion and a human decides" in metadata["compiled"]
+    assert "a human takes the decision (`human-decides`)" in body
+
+
 # --- the ways to leave a rule out ----------------------------------------------------------
 
 @pytest.mark.asyncio
