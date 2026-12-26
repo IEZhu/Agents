@@ -775,6 +775,9 @@ AUTODEV_KIT = [
      "Keeps one run at a time on a task, or on the selection (`select`), across machines. Exit 3: another run holds "
      "it. Exit 4: this run lost it. Exit 2: no write got through. Not the runner's `src/schedules/lease.py`, which "
      "locks one installation"],
+    ["`persist.py`", "`<task>`, with `--restore`, `--close <outcome>` or `--conflict [<outcome>]`",
+     "Writes a task's files to the history branch in one commit, or reads them back ([persist and "
+     "restore](#lease-persist-and-restore)). Exit codes as `lease.py`"],
     ["`cgit`", "like `git`", "git without any user or system setting, for the repositories the coordinator made"],
     ["`code_import.py`", "as the prompt says",
      "Imports a coder's bundle into the coordinator's clone, runs the change check on it, and checks out the tree a "
@@ -892,11 +895,14 @@ AUTODEV_MAP_RULES = {
     ],
     "Lease, persist and restore": [
         "Without the task's lease there is no write for the task;",
+        "always with `persist.py <task>` and never with git by hand.",
+        "and pushes it without force. When another run's commit came first, it fetches, checks the lease and the "
+        "next two rules again, and makes its commit on top.",
         "The branch's copy of the map must be a prefix of yours, byte for byte; otherwise another run wrote it, and "
         "the lease is lost.",
         "Never write a map again that the branch holds under `closed/`.",
         "Any other head came from someone else and is never pushed over.",
-        "Compare `attempts.jsonl` and the ledger with the sha256 values in the last persist's commit message. A "
+        "compares `attempts.jsonl` and the ledger with the sha256 values in the last persist's commit message. A "
         "difference is handled as a [tripwire](#stop-a-task).",
         "A head that GitHub does not hold gets a `recheck-K` review before the push gate can open, unless its own "
         "review runs after the restore and so stands for it.",
@@ -911,10 +917,17 @@ AUTODEV_MAP_RULES = {
         "Launch no worker for the task and make no other write to GitHub than step 2.",
         "Give the evidence in the journal as references, counts and hashes, never as text, and run no tool there "
         "that uses the installation's interpreter.",
+        "post one marked comment on the issue with neutral blockers and the task's ID, under which the history "
+        "branch keeps its commits for the owner,",
+        "remove `autodev:in-progress`, and close the map as `abandoned: usage gate`.",
+        "Write nothing more to GitHub for the task, keep your copy of the map with `persist.py <task> --conflict`, "
+        "which writes only under `conflicts/`, and go to the journal.",
         "The label keeps the gate from resuming the pull request until the owner removes it.",
     ],
     "Close the map": [
         "launch `close`, except after B0.",
+        "Then, after the last post for the task, `persist.py <task> --close <outcome>` makes the last commit:",
+        "drops the bundles except the last one whose commits GitHub does not hold, and releases the lease.",
     ],
 }
 #: The same for what the other flows say of a cloud run.
@@ -933,8 +946,11 @@ AUTODEV_CLOUD_RULES = {
         "decide once more, between `select` and stopping.",
         "A claim older than 6 hours is stale only when the lease of its task is absent or has expired, so a live run "
         "never loses its claim to a cleanup.",
-        "Acquire that lease, close the task's map, if it has one, with the outcome `abandoned: stale claim`, remove "
-        "the label with `STALE_CLAIM_COMMENT` (`src/schedules/gate.py`), and release.",
+        "Acquire that lease, remove the label with `STALE_CLAIM_COMMENT` (`src/schedules/gate.py`), and then close "
+        "the task's map with the outcome `abandoned: stale claim`, which releases the lease; without a map, release "
+        "it.",
+        "acquire its lease, remove the claim, and then close it as [Close the map](autodev-map.md#close-the-map) "
+        "says.",
     ],
     "autodev-select": [
         "you have no Bash and make no GitHub call.",

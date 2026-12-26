@@ -139,11 +139,13 @@ points differ:
 - **Stale claims** (rule 3). A claim older than 6 hours is stale only when the lease
   of its task is absent or has expired, so a live run never loses its claim to a
   cleanup. Find the task in the map line of the issue's selection comment, or by the
-  issue number in the lease files. Acquire that lease, close the task's map, if it
-  has one, with the outcome `abandoned: stale claim`, remove the label with
-  `STALE_CLAIM_COMMENT` (`src/schedules/gate.py`), and release.
+  issue number in the lease files. Acquire that lease, remove the label with
+  `STALE_CLAIM_COMMENT` (`src/schedules/gate.py`), and then close the task's map
+  with the outcome `abandoned: stale claim`, which releases the lease; without a
+  map, release it.
 - **Merged and closed pull requests** (rule 2) also end their map, if they have one:
-  under its lease, close it as [Close the map](autodev-map.md#close-the-map) says.
+  acquire its lease, remove the claim, and then close it as
+  [Close the map](autodev-map.md#close-the-map) says.
 
 ## Done
 

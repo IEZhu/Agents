@@ -63,6 +63,7 @@ When something is missing, run in thread mode and write
 |---|---|---|
 | `map_ready.py` | no argument | The readiness check |
 | `lease.py` | `acquire <task> --issue N [--pr M]`, `check <task>`, `renew <task>`, `release <task> <outcome>` | Keeps one run at a time on a task, or on the selection (`select`), across machines. Exit 3: another run holds it. Exit 4: this run lost it. Exit 2: no write got through. Not the runner's `src/schedules/lease.py`, which locks one installation |
+| `persist.py` | `<task>`, with `--restore`, `--close <outcome>` or `--conflict [<outcome>]` | Writes a task's files to the history branch in one commit, or reads them back ([persist and restore](#lease-persist-and-restore)). Exit codes as `lease.py` |
 | `cgit` | like `git` | git without any user or system setting, for the repositories the coordinator made |
 | `code_import.py` | as the prompt says | Imports a coder's bundle into the coordinator's clone, runs the change check on it, and checks out the tree a reader reads |
 | `marker.py` | `end <nonce>` | Ends the worker state in the marker file, which tells the guard hook who is calling; refuses when the file holds anything else |
@@ -464,13 +465,15 @@ for the task; when the history branch cannot be reached at all, the run ends
 autodev pull requests takes the lease; one that does not must not run beside a
 cloud run.
 
-**Persist** at the claim, after every settled node, after every push, when the
-usage gate closes, and in the journal. One commit on the history branch carries the
-map's files, the stage files still needed with their sha256 in `attempts.jsonl`,
-one bundle for each coder's commits that GitHub does not hold, and the renewed
-lease. The branch's copy of the map must be a prefix of yours, byte for byte;
-otherwise another run wrote it, and the lease is lost. Never write a map again
-that the branch holds under `closed/`.
+**Persist** at the claim, after every settled node, after every push, when the usage
+gate closes, and in the journal, always with `persist.py <task>` and never with git
+by hand. It makes one commit on the history branch, with the map's files, the stage
+files still needed with their sha256 in `attempts.jsonl`, one bundle for each
+coder's commits that GitHub does not hold, and the renewed lease, and pushes it
+without force. When another run's commit came first, it fetches, checks the lease
+and the next two rules again, and makes its commit on top. The branch's copy of the
+map must be a prefix of yours, byte for byte; otherwise another run wrote it, and
+the lease is lost. Never write a map again that the branch holds under `closed/`.
 
 **Restore** after `acquire` on a resume. What comes back is untrusted data: the
 steps look for damage, and step 7 keeps a forged fact from reaching a push.
@@ -480,16 +483,16 @@ steps look for damage, and step 7 keeps a forged fact from reaching a push.
    new lease while you still hold the old one, and release the old one after the
    first state comment that names the new map. A pull request without any map is
    taken over the same way.
-2. Copy the map's files into the workspace's `data/workmap/` and the stage files
-   into `{task}`. Compare `attempts.jsonl` and the ledger with the sha256 values in
-   the last persist's commit message. A difference is handled as a
-   [tripwire](#stop-a-task).
-3. The head of every settled coder's node must be on the pull request's branch or
-   in its bundle, and every stage file must match its sha256. A node that fails
-   goes back to `planned`, with `restore: <what is missing>` in its summary, and
-   runs again. Each node that depends on it or verifies it is `superseded`; a new
-   node under its name with a letter added (`review-2b`) takes its place in the
-   tables.
+2. `persist.py <task> --restore` copies the map's files into the workspace's
+   `data/workmap/` and the stage files into `{task}`, and compares `attempts.jsonl`
+   and the ledger with the sha256 values in the last persist's commit message. A
+   difference is handled as a [tripwire](#stop-a-task).
+3. It names each node that fails: the head of every settled coder's node must be on
+   the pull request's branch or in its bundle, and every stage file must match its
+   sha256. A node that fails goes back to `planned`, with
+   `restore: <what is missing>` in its summary, and runs again. Each node that
+   depends on it or verifies it is `superseded`; a new node under its name with a
+   letter added (`review-2b`) takes its place in the tables.
 4. The pull request's head must be the last one the map recorded as pushed, or a
    settled head of the map, whose push you then record. Any other head came from
    someone else and is never pushed over. When the owner's account
@@ -508,7 +511,8 @@ steps look for damage, and step 7 keeps a forged fact from reaching a push.
 ## Stop a task
 
 **BLOCKED.** Launch no further worker but `close` (after B0 not even that). Without
-a pull request, post one marked comment on the issue with neutral blockers, label it
+a pull request, post one marked comment on the issue with neutral blockers and the
+task's ID, under which the history branch keeps its commits for the owner, label it
 `autodev:blocked` and remove `autodev:in-progress`. With one, post a state comment
 with `review_status: blocked`, the neutral reason, a null `next_attempt` and, as its
 `findings`, every trusted finding the run read, answered or not, so that only
@@ -518,13 +522,13 @@ the outcome its row names, otherwise `blocked: stage`.
 **The usage gate closes.** Finish at a clean point and launch nothing more, `close`
 included. With a pull request, persist and post the state comment with
 `review_status: waiting_bots` and, as `next_attempt`, the time the usage gate opens
-again. Without one, close the map as `abandoned: usage gate`, post one marked
-comment on the issue that the run stopped at the usage gate and published nothing,
-and remove `autodev:in-progress`.
+again. Without one, post one marked comment on the issue that the run stopped at the
+usage gate and published nothing, remove `autodev:in-progress`, and close the map as
+`abandoned: usage gate`.
 
 **The lease is lost** (exit 4, or a copy that is no prefix). Write nothing more to
-GitHub for the task, persist only under `conflicts/` on the history branch, and go
-to the journal.
+GitHub for the task, keep your copy of the map with `persist.py <task> --conflict`,
+which writes only under `conflicts/`, and go to the journal.
 
 **A tripwire** is a change or a refusal that `tripwire.py compare` reports, a
 refusal of `marker.py end`, a hash that differs from the printed one, or a call of
@@ -537,9 +541,9 @@ the coordinator that the guard hook refuses because the marker file is missing:
    that head before merging it.
 3. Give the evidence in the journal as references, counts and hashes, never as
    text, and run no tool there that uses the installation's interpreter.
-4. Persist your copy of the map under `conflicts/`, never over the branch's copy.
-   That one moves under `closed/` with the outcome `blocked: tripwire` in the
-   commit that releases the lease.
+4. `persist.py <task> --conflict "blocked: tripwire"` keeps your copy of the map
+   under `conflicts/`, never over the branch's copy, moves that one under `closed/`
+   with the outcome, and releases the lease.
 
 The label keeps the gate from resuming the pull request until the owner removes
 it. When the hook refuses these steps too, end with the final message alone: the
@@ -562,11 +566,13 @@ prompt says, and hand `close-record.json` to the closing log.
 | was abandoned | closed | `abandoned: usage gate`, `abandoned: stale claim` |
 
 To close a map, use one `workmap_update` call: set every stage whose work did not
-finish to `blocked` with the outcome as its reason, put the outcome into the
-goal's summary, and `close`. The commit that releases the lease moves the map's
-files under `closed/` and drops its bundles and stage files, except
-`attempts.jsonl` and the ledger. A later selection of the same issue starts a new
-map whose goal names the closed one.
+finish to `blocked` with the outcome as its reason, put the outcome into the goal's
+summary, and `close`. Then, after the last post for the task,
+`persist.py <task> --close <outcome>` makes the last commit: it moves the map's
+files under `closed/`, drops the stage files except `attempts.jsonl` and the ledger,
+drops the bundles except the last one whose commits GitHub does not hold, and
+releases the lease. A later selection of the same issue starts a new map whose goal
+names the closed one.
 
 ## Done
 
