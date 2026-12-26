@@ -709,6 +709,26 @@ def test_backup_failure_prevents_runtime_and_config_changes(tmp_path, monkeypatc
     assert script.read_bytes() == b"previous runtime"
 
 
+def test_failed_write_after_backup_leaves_no_unnamed_backup(tmp_path, monkeypatch):
+    monkeypatch.setattr(installer, "client_home", lambda _: tmp_path)
+    target = tmp_path / "settings.json"
+    target.write_bytes(b'{"model": "opus"}')
+    script = tmp_path / "hooks" / installer.SCRIPT_NAME
+    script.parent.mkdir()
+    script.write_bytes(b"previous runtime")
+    real_atomic_write = installer.atomic_write
+    def fail_runtime_write(path, content):
+        if path == script:
+            raise PermissionError("synthetic runtime write failure")
+        real_atomic_write(path, content)
+    monkeypatch.setattr(installer, "atomic_write", fail_runtime_write)
+    with pytest.raises(PermissionError, match="synthetic runtime write failure"):
+        installer.install("claude")
+    assert target.read_bytes() == b'{"model": "opus"}'
+    assert script.read_bytes() == b"previous runtime"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["hooks", "settings.json"]
+
+
 def test_git_probe_ignores_inherited_repository_locations(repository, tmp_path, monkeypatch):
     other = tmp_path.with_name(tmp_path.name + "-foreign")
     other.mkdir()
