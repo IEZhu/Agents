@@ -44,6 +44,8 @@ on:
       - src/memory/turn_log_hook.py
       - src/memory/turn_redaction.py
       - src/memory/shared.py
+      - src/memory/entry_actuality.py
+      - tests/test_entry_actuality.py
       - src/user_sync/history.py
       - src/user_sync/scope.py
       - src/schedules/scan.py
@@ -126,7 +128,7 @@ jobs:
           python -B -m pytest tests/test_history.py tests/test_turn_record.py tests/test_memory_acceptance.py
           tests/test_history_artifact_safety.py tests/test_usage_stats.py tests/test_history_ui.py
           tests/test_read_history_size.py tests/test_log_interaction_contract.py tests/test_thread_close_miss_rate.py
-          -q -rs -p no:cacheprovider
+          tests/test_entry_actuality.py -q -rs -p no:cacheprovider
 
   # The Stop hook that logs a turn (#701): its own tests, the redaction of what it writes, and its
   # records for user sync on two machines. The hook imports the runtime's dependencies (pydantic,

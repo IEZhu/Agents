@@ -15,6 +15,10 @@ from src.memory.history import (
     HistoryReader,
     HistoryStore,
     HistoryWriter,
+    MachineHistory,
+    RangeError,
+    range_bounds,
+    set_sync,
 )
 
 
@@ -204,6 +208,92 @@ class TestArchivesAndTags:
         assert reader.find(archived["entry_id"]).metadata["record"] == record
 
 
+class TestRange:
+    """``since`` and ``until`` bound a recency read on both sides (#867)."""
+
+    def test_until_is_a_prefix_that_keeps_its_whole_period(self, months):
+        assert [e.id for e in months.read_recent(until="2026-09-10")] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"]
+        assert [e.id for e in months.read_recent(until="2026-09")] == ["ccccccccccc3", "bbbbbbbbbbb2", "aaaaaaaaaaa1"]
+        assert [e.id for e in months.read_recent(until="2026-09-10T10:00:00+00:00")] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"]
+        assert [e.id for e in months.read_recent(until="2026-09-10T09:59:59+00:00")] == ["aaaaaaaaaaa1"]
+        assert months.read_recent(until="2026-07") == []
+
+    def test_both_bounds_cut_a_window(self, months):
+        assert [e.id for e in months.read_recent(since="2026-09-10", until="2026-09-11")] == [
+            "ccccccccccc3", "bbbbbbbbbbb2"]
+        assert [e.id for e in months.read_recent(since="2026-09-11", until="2026-09-11")] == ["ccccccccccc3"]
+        assert months.read_recent(since="2026-09-12", until="2026-09-30") == []
+        assert len(months.read_recent(since="  ", until="")) == 4  # blank bounds bound nothing
+
+    def test_until_reads_older_months_until_the_limit_is_filled(self, months):
+        # The one entry of history.md is newer than the bound: it must not count towards the limit.
+        assert [e.id for e in months.read_recent(limit=1, until="2026-09")] == ["ccccccccccc3"]
+        assert [e.id for e in months.read_recent(limit=2, until="2026-09-10")] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"]
+
+    def test_a_bound_filters_with_a_tag(self, months):
+        assert [e.id for e in months.read_recent(tag="thread-close", until="2026-09")] == ["aaaaaaaaaaa1"]
+        assert [e.id for e in months.read_recent(tag="thread-close", since="2026-09")] == ["ddddddddddd4"]
+
+    @pytest.mark.parametrize("moment", ["2026-09-10T10:00:00Z", "2026-09-10T13:00:00+03:00",
+                                        "2026-09-10T05:00:00.250-05:00", "2026-09-10 10:00:00+00:00"])
+    def test_a_whole_time_means_the_same_moment_in_any_zone(self, months, moment):
+        assert [e.id for e in months.read_recent(since=moment)] == ["ddddddddddd4", "ccccccccccc3", "bbbbbbbbbbb2"]
+        assert [e.id for e in months.read_recent(until=moment)] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"]
+
+    @pytest.mark.parametrize("moment", ["2026-09-10T10:00:00", "2026-09-10 10:00:00", "2026-09-10 10:00", "2026-09-10T10",
+                                        "2026-09-10t10:00"])
+    def test_a_time_without_a_zone_is_utcs(self, months, moment):
+        assert [e.id for e in months.read_recent(since=moment)] == ["ddddddddddd4", "ccccccccccc3", "bbbbbbbbbbb2"]
+        assert [e.id for e in months.read_recent(until=moment)] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"]
+
+    @pytest.mark.parametrize("period", ["2026-09-10T10Z", "2026-09-10T10:00z", "2026-09-10T13+03:00", "2026-09-10T15:30+0530",
+                                        "2026-09-10T05-05"])
+    def test_a_zoned_partial_time_is_read_in_its_zone(self, months, period):
+        # Each of these hours and minutes begins at 10:00:00 UTC, the entry's own second, however its zone
+        # is spelled. That it also reaches its last second is the next test's and the table's to show.
+        assert [e.id for e in months.read_recent(since=period)] == ["ddddddddddd4", "ccccccccccc3", "bbbbbbbbbbb2"]
+        assert [e.id for e in months.read_recent(until=period)] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"]
+
+    @pytest.mark.parametrize("period", ["2026-09-10T15+05:30", "2026-09-10T15+0530", "2026-09-10T06-03:30"])
+    def test_a_zoned_hour_reaches_from_its_first_second_to_its_last(self, months, period):
+        # 09:30:00 to 10:29:59 UTC: the entry of 10:00:00 lies inside, after the hour's first second,
+        # so an until cut down to that first second would lose it.
+        assert [e.id for e in months.read_recent(until=period)] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"]
+        assert [e.id for e in months.read_recent(since=period)] == ["ddddddddddd4", "ccccccccccc3", "bbbbbbbbbbb2"]
+        assert [e.id for e in months.read_recent(since=period, until=period)] == ["bbbbbbbbbbb2"]
+
+    def test_a_bound_reads_as_the_first_or_the_last_second_of_its_period(self):
+        assert range_bounds("2026-12", "2026-12") == ("2026-12-01T00:00:00", "2026-12-31T23:59:59")
+        assert range_bounds("2024", "2024-02") == ("2024-01-01T00:00:00", "2024-02-29T23:59:59")
+        assert range_bounds("2026-12-07T10", "2026-12-07T10:30") == ("2026-12-07T10:00:00", "2026-12-07T10:30:59")
+        assert range_bounds("2026-12-07T10:00:00.9Z", "2026-12-07T10+05:30") == ("2026-12-07T10:00:00", "2026-12-07T05:29:59")
+        assert range_bounds("2026-12-07T10:30+05:30", "2026-12-07T10:30+05:30") == (
+            "2026-12-07T05:00:00", "2026-12-07T05:00:59")  # a zoned minute keeps its last second too
+        assert range_bounds(" 9999 ", "9999") == ("9999-01-01T00:00:00", "9999-12-31T23:59:59")
+        assert range_bounds(None, "  ") == (None, None)
+
+    @pytest.mark.parametrize("value", ["yesterday", "now", "Dec 7", "20261207", "2026-13", "2026-02-30", "2026-12-07Z",
+                                       "2026-12-07T24:00", "0000", "2026-12-07T10:00:00+99:00", "2026-12-07T10:00:00 UTC",
+                                       "2026-00", "2026-00-07", "2026-12-00", "2026-00-00", "2026-12-00T10:30Z",
+                                       "2026-12-07T10:00+00:99", "\u0662\u0660\u0662\u0666-\u0661\u0662-\u0660\u0667",
+                                       "\uff12\uff10\uff12\uff16-12-07"])
+    def test_a_bound_that_names_no_date_is_refused_not_compared_as_text(self, months, value):
+        # Compared as the text it is, such an until kept every entry and such a since kept none or all.
+        for argument in ("since", "until"):
+            with pytest.raises(RangeError) as refused:
+                months.read_recent(**{argument: value})
+            assert str(refused.value).startswith(f"{argument} is an ISO 8601 date or time") and value in str(refused.value)
+
+    def test_a_refused_bound_is_repeated_only_in_part(self, months):
+        with pytest.raises(RangeError) as refused:
+            months.read_recent(until="x" * 5_000)
+        assert len(str(refused.value)) < 300
+
+    def test_a_year_alone_is_a_bound(self, months):
+        assert len(months.read_recent(since="2026")) == 4 and len(months.read_recent(until="2026")) == 4
+        assert months.read_recent(since="2027") == [] and months.read_recent(until="2025") == []
+
+
 class TestRotation:
     def test_triggers_when_threshold_exceeded(self, tmp_path, history_path):
         archive_dir = str(tmp_path / "history")
@@ -353,6 +443,266 @@ class TestSemanticStore:
         both = store.search("semantic recall", limit=5, embed_query=embedder.embed_query,
                             embed_texts=embedder.embed_texts, tag="thread-close")
         assert sorted(r["intent"] for r in both) == ["bake bread", "semantic recall one"]
+
+    @pytest.fixture
+    def november_and_december(self, tmp_path, history_path):
+        """The probe of #867: entries from 14 to 24 November, which a search for them ranks first,
+        and two from 7 and 9 December."""
+        Path(history_path).write_text("---\nrepo: r\n---\n" + "".join((
+            _block("aaaaaaaaaaa1", "2026-11-14T09:00:00+00:00", ("#probe",)).replace("**Intent:** aaaaaaaaaaa1",
+                                                                                     "**Intent:** release plan one"),
+            _block("bbbbbbbbbbb2", "2026-11-24T18:30:00+00:00").replace("**Intent:** bbbbbbbbbbb2",
+                                                                        "**Intent:** release plan two"),
+            _block("ccccccccccc3", "2026-12-07T00:00:00+00:00", ("#probe",)).replace("**Intent:** ccccccccccc3",
+                                                                                     "**Intent:** bake bread"),
+            _block("ddddddddddd4", "2026-12-09T12:00:00+00:00").replace("**Intent:** ddddddddddd4",
+                                                                        "**Intent:** release plan three"))))
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        embedder = FakeEmbedder(["release plan", "bake bread"])
+
+        def search(**arguments):
+            counts = {}
+            found = store.search("release plan", embed_query=embedder.embed_query, embed_texts=embedder.embed_texts,
+                                 counts=counts, **arguments)
+            return [row["id"] for row in found], counts
+        return search
+
+    def test_a_search_honours_since(self, november_and_december):
+        ids, counts = november_and_december(limit=5, since="2026-12-07")
+        # Only December, although both November entries are nearer to the query than the bread.
+        assert ids == ["ddddddddddd4", "ccccccccccc3"] and counts == {"range_excluded": 2}
+        unbounded, counts = november_and_december(limit=5)
+        assert len(unbounded) == 4 and unbounded[-1] == "ccccccccccc3" and counts == {}
+
+    def test_a_search_honours_until_and_both_bounds(self, november_and_december):
+        ids, counts = november_and_december(limit=5, until="2026-11-24")
+        assert sorted(ids) == ["aaaaaaaaaaa1", "bbbbbbbbbbb2"] and counts == {"range_excluded": 2}
+        ids, counts = november_and_december(limit=5, since="2026-11-20", until="2026-12-07")
+        assert sorted(ids) == ["bbbbbbbbbbb2", "ccccccccccc3"] and counts == {"range_excluded": 2}
+        assert november_and_december(limit=5, since="2027") == ([], {"range_excluded": 4})
+
+    def test_the_count_goes_on_past_a_full_page_and_covers_only_what_a_tag_keeps(self, november_and_december):
+        ids, counts = november_and_december(limit=1, until="2026-12-07")
+        assert len(ids) == 1 and ids[0] in ("aaaaaaaaaaa1", "bbbbbbbbbbb2") and counts == {"range_excluded": 1}
+        ids, counts = november_and_december(limit=5, since="2026-12-07", tag="probe")
+        assert ids == ["ccccccccccc3"] and counts == {"range_excluded": 1}
+
+    def test_a_search_refuses_a_bound_that_names_no_date_before_it_reads_anything(self, tmp_path, history_path):
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        counts = {}
+        with pytest.raises(RangeError):
+            store.search("anything", until="yesterday", counts=counts, embed_query=pytest.fail,
+                         embed_texts=pytest.fail)
+        assert counts == {} and not (tmp_path / "memory_data").exists()
+
+    @pytest.fixture
+    def rotated(self, tmp_path, history_path):
+        """A journal whose November went to the archive: without sync a search covers December alone."""
+        (tmp_path / "history").mkdir()
+        (tmp_path / "history" / "2026-11.md").write_text(
+            _block("aaaaaaaaaaa1", "2026-11-14T09:00:00+00:00").replace("**Intent:** aaaaaaaaaaa1",
+                                                                        "**Intent:** release plan one")
+            + _block("bbbbbbbbbbb2", "2026-11-24T18:30:00+00:00").replace("**Intent:** bbbbbbbbbbb2",
+                                                                          "**Intent:** release plan two"))
+        Path(history_path).write_text("---\nrepo: r\n---\n" + "".join((
+            _block("ccccccccccc3", "2026-12-07T00:00:00+00:00").replace("**Intent:** ccccccccccc3",
+                                                                        "**Intent:** bake bread"),
+            _block("ddddddddddd4", "2026-12-09T12:00:00+00:00").replace("**Intent:** ddddddddddd4",
+                                                                        "**Intent:** release plan three"))))
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        embedder = FakeEmbedder(["release plan", "bake bread"])
+
+        def search(**arguments):
+            counts = {}
+            found = store.search("release plan", limit=5, embed_query=embedder.embed_query,
+                                 embed_texts=embedder.embed_texts, counts=counts, **arguments)
+            return sorted(row["id"] for row in found), counts
+        return search
+
+    def test_a_search_says_when_its_range_reaches_into_archives_it_does_not_hold(self, rotated):
+        """The pre-mortem of #867: an empty page must not read as "nothing was recorded then"."""
+        assert rotated(until="2026-11-30") == ([], {"range_excluded": 2, "unsearched_before": "2026-12-07T00:00:00"})
+        assert rotated(since="2026-11-20") == (["ccccccccccc3", "ddddddddddd4"],
+                                               {"range_excluded": 0, "unsearched_before": "2026-12-07T00:00:00"})
+        assert rotated(until="2026-12-08")[1] == {"range_excluded": 1, "unsearched_before": "2026-12-07T00:00:00"}
+        # The newest archived entry is 24 November 18:30:00, and a bound at that very second reaches it.
+        assert rotated(since="2026-11-24T18:30:00")[1] == {"range_excluded": 0,
+                                                          "unsearched_before": "2026-12-07T00:00:00"}
+
+    def test_a_range_inside_the_index_or_no_range_says_nothing_of_archives(self, rotated):
+        assert rotated(since="2026-12-07") == (["ccccccccccc3", "ddddddddddd4"], {"range_excluded": 0})
+        # The archive of November holds nothing later than its newest entry, 24 November 18:30:00,
+        # so these ranges are covered although they start before the oldest indexed entry.
+        assert rotated(since="2026-12-02") == (["ccccccccccc3", "ddddddddddd4"], {"range_excluded": 0})
+        assert rotated(since="2026-11-24T18:30:01") == (["ccccccccccc3", "ddddddddddd4"], {"range_excluded": 0})
+        assert rotated(since="2026-12-08", until="2026-12-31") == (["ddddddddddd4"], {"range_excluded": 1})
+        assert rotated() == (["ccccccccccc3", "ddddddddddd4"], {})
+
+    def test_an_index_emptied_by_rotation_says_so(self, tmp_path, history_path):
+        (tmp_path / "history").mkdir()
+        (tmp_path / "history" / "2026-11.md").write_text(_block("aaaaaaaaaaa1", "2026-11-14T09:00:00+00:00"))
+        Path(history_path).write_text("---\nrepo: r\n---\n")
+        counts = {}
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        assert store.search("anything", until="2026-11-30", counts=counts, embed_query=pytest.fail,
+                            embed_texts=pytest.fail) == []
+        assert counts == {"range_excluded": 0, "unsearched_before": ""}
+
+    def test_a_rotation_that_finishes_before_the_index_reads_history_is_still_announced(
+            self, tmp_path, history_path, monkeypatch):
+        """CodeRabbit on #1050: no archive exists when the search starts, and a rotation finishes
+        before the index reads history.md, so the index is empty and the archive must count."""
+        Path(history_path).write_text("---\nrepo: r\n---\n" + _block("aaaaaaaaaaa1", "2026-11-14T09:00:00+00:00"))
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        read_index = store._ensure
+
+        def rotate_then_read(machines, embed_texts=None):
+            (tmp_path / "history").mkdir()
+            (tmp_path / "history" / "2026-11.md").write_text(_block("aaaaaaaaaaa1", "2026-11-14T09:00:00+00:00"))
+            Path(history_path).write_text("---\nrepo: r\n---\n")
+            return read_index(machines, embed_texts)
+
+        monkeypatch.setattr(store, "_ensure", rotate_then_read)
+        counts = {}
+        assert store.search("anything", until="2026-11-30", counts=counts, embed_query=pytest.fail,
+                            embed_texts=pytest.fail) == []
+        assert counts == {"range_excluded": 0, "unsearched_before": ""}
+
+    def test_a_pending_rotation_without_an_archive_is_announced(self, tmp_path, history_path):
+        """CodeRabbit on #1050: an interrupted first rotation leaves November in history.md.rotating
+        before history/ exists; the index reads history.md alone, so the range is not covered."""
+        Path(history_path + ".rotating").write_text("---\nrepo: r\n---\n" + "".join((
+            _block("aaaaaaaaaaa1", "2026-11-14T09:00:00+00:00").replace("**Intent:** aaaaaaaaaaa1",
+                                                                        "**Intent:** release plan one"),
+            _block("bbbbbbbbbbb2", "2026-11-24T18:30:00+00:00").replace("**Intent:** bbbbbbbbbbb2",
+                                                                        "**Intent:** release plan two"))))
+        Path(history_path).write_text("---\nrepo: r\n---\n" + _block(
+            "ccccccccccc3", "2026-12-07T00:00:00+00:00").replace("**Intent:** ccccccccccc3",
+                                                                 "**Intent:** release plan three"))
+        assert not (tmp_path / "history").exists()
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        embedder = FakeEmbedder(["release plan"])
+        counts = {}
+        assert store.search("release plan", limit=5, until="2026-11-30", counts=counts,
+                            embed_query=embedder.embed_query, embed_texts=embedder.embed_texts) == []
+        assert counts == {"range_excluded": 1, "unsearched_before": "2026-12-07T00:00:00"}
+        counts = {}  # the pending file's reach is not read, so a range inside the index is announced too
+        store.search("release plan", limit=5, since="2026-12-07", counts=counts,
+                     embed_query=embedder.embed_query, embed_texts=embedder.embed_texts)
+        assert counts == {"range_excluded": 0, "unsearched_before": "2026-12-07T00:00:00"}
+
+    def test_an_adopted_older_entry_does_not_hide_the_archives(self, tmp_path, history_path):
+        """CodeRabbit on #1050: a turn moved in from the fallback journal keeps its time, so
+        history.md can start on 1 November while 14 November lies in the archive."""
+        (tmp_path / "history").mkdir()
+        (tmp_path / "history" / "2026-11.md").write_text(_block("bbbbbbbbbbb2", "2026-11-14T09:00:00+00:00"))
+        Path(history_path).write_text("---\nrepo: r\n---\n" + "".join((
+            _block("ccccccccccc3", "2026-12-07T00:00:00+00:00"),
+            _block("aaaaaaaaaaa1", "2026-11-01T08:00:00+00:00"))))  # adopted last, with its own time
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        embedder = FakeEmbedder(["anything"])
+        counts = {}
+        assert store.search("anything", limit=5, since="2026-11-10", until="2026-11-30", counts=counts,
+                            embed_query=embedder.embed_query, embed_texts=embedder.embed_texts) == []
+        assert counts == {"range_excluded": 2, "unsearched_before": "2026-11-01T08:00:00"}
+
+    def test_the_newest_archive_bounds_the_older_ones(self, tmp_path, history_path):
+        """Review of #1050: September's archive ends before November's month begins, so a range
+        from 15 October reaches November's archive, which only the newest name tells."""
+        (tmp_path / "history").mkdir()
+        (tmp_path / "history" / "2026-09.md").write_text(_block("aaaaaaaaaaa1", "2026-09-10T09:00:00+00:00"))
+        (tmp_path / "history" / "2026-11.md").write_text(_block("bbbbbbbbbbb2", "2026-11-14T09:00:00+00:00"))
+        Path(history_path).write_text("---\nrepo: r\n---\n" + _block("ccccccccccc3", "2026-12-07T00:00:00+00:00"))
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        embedder = FakeEmbedder(["anything"])
+        counts = {}
+        store.search("anything", limit=5, since="2026-10-15", counts=counts,
+                     embed_query=embedder.embed_query, embed_texts=embedder.embed_texts)
+        assert counts == {"range_excluded": 0, "unsearched_before": "2026-12-07T00:00:00"}
+
+    def test_an_archive_whose_own_month_was_deleted_does_not_hide_the_older_ones(self, tmp_path, history_path):
+        """An entry deleted from an archive leaves its name: November's archive may then hold only
+        an October entry older than October's archive holds, so only the month bounds them."""
+        (tmp_path / "history").mkdir()
+        (tmp_path / "history" / "2026-10.md").write_text(_block("aaaaaaaaaaa1", "2026-10-20T09:00:00+00:00"))
+        (tmp_path / "history" / "2026-11.md").write_text(_block("bbbbbbbbbbb2", "2026-10-05T09:00:00+00:00"))
+        Path(history_path).write_text("---\nrepo: r\n---\n" + _block("ccccccccccc3", "2026-12-07T00:00:00+00:00"))
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        embedder = FakeEmbedder(["anything"])
+        counts = {}
+        store.search("anything", limit=5, since="2026-10-15", counts=counts,
+                     embed_query=embedder.embed_query, embed_texts=embedder.embed_texts)
+        assert counts == {"range_excluded": 0, "unsearched_before": "2026-12-07T00:00:00"}
+
+    def test_a_rotation_inside_this_month_does_not_announce_the_days_after_it(self, tmp_path, history_path):
+        """Review of #1050: a rotation on 3 December names its archive 2026-12, and a search of
+        the days after it is covered by the index, so it says nothing of archives."""
+        (tmp_path / "history").mkdir()
+        (tmp_path / "history" / "2026-12.md").write_text(_block("aaaaaaaaaaa1", "2026-12-03T09:00:00+00:00"))
+        Path(history_path).write_text("---\nrepo: r\n---\n" + "".join((
+            _block("bbbbbbbbbbb2", "2026-12-10T09:00:00+00:00"),
+            _block("ccccccccccc3", "2026-12-20T09:00:00+00:00"))))
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        embedder = FakeEmbedder(["anything"])
+        counts = {}
+        store.search("anything", limit=5, since="2026-12-15", counts=counts,
+                     embed_query=embedder.embed_query, embed_texts=embedder.embed_texts)
+        assert counts == {"range_excluded": 1}
+        counts = {}
+        store.search("anything", limit=5, since="2026-12-03", counts=counts,
+                     embed_query=embedder.embed_query, embed_texts=embedder.embed_texts)
+        assert counts == {"range_excluded": 0, "unsearched_before": "2026-12-10T09:00:00"}
+
+    def test_an_archive_that_cannot_be_read_is_announced(self, rotated, monkeypatch):
+        """A range inside the newest archive's month needs that archive's newest entry; when it
+        cannot be read, the reach is unknown and the search says so."""
+        import src.memory.history as history
+
+        assert rotated(since="2026-11-25") == (["ccccccccccc3", "ddddddddddd4"], {"range_excluded": 0})
+
+        def refused(path, **options):
+            raise PermissionError(path)
+
+        monkeypatch.setattr(history, "parsed_file", refused)
+        assert rotated(since="2026-11-25") == (["ccccccccccc3", "ddddddddddd4"],
+                                               {"range_excluded": 0, "unsearched_before": "2026-12-07T00:00:00"})
+
+    def test_a_merged_history_searches_its_archives_and_says_nothing(self, rotated, history_path):
+        class Sync:
+            def machines(self, path):
+                return MachineHistory("this-mac", ())
+
+            def appended(self, path, entry_id):
+                pass
+
+        previous = set_sync(Sync())
+        try:
+            # With library sync the index holds the archives too: November is found, not announced.
+            assert rotated(until="2026-11-30") == (["aaaaaaaaaaa1", "bbbbbbbbbbb2"], {"range_excluded": 2})
+        finally:
+            set_sync(previous)
+
+    def test_an_archive_directory_that_cannot_be_listed_does_not_fail_a_search(self, rotated, tmp_path, monkeypatch):
+        """CodeRabbit on #1050: its reach is unknown, and a recency read reports it as an error, so
+        the search answers and says that it covers history.md alone, even for a range inside it."""
+        import src.memory.history as history
+
+        def refused(directory, **options):
+            raise PermissionError("journal archive directory must not be a link")
+
+        monkeypatch.setattr(history, "_archive_names", refused)
+        assert rotated(until="2026-12-08") == (["ccccccccccc3"],
+                                               {"range_excluded": 1, "unsearched_before": "2026-12-07T00:00:00"})
+        assert rotated(since="2026-12-07") == (["ccccccccccc3", "ddddddddddd4"],
+                                               {"range_excluded": 0, "unsearched_before": "2026-12-07T00:00:00"})
+
+    def test_an_empty_index_excludes_nothing(self, tmp_path, history_path):
+        Path(history_path).write_text("---\nrepo: r\n---\n")
+        counts = {}
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        assert store.search("anything", since="2026-12-07", counts=counts, embed_query=pytest.fail,
+                            embed_texts=pytest.fail) == []
+        assert counts == {"range_excluded": 0}
 
     def test_index_rebuilds_on_file_change(self, tmp_path, writer):
         writer.append_entry("seed", "a", "b")

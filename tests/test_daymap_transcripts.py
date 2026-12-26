@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import copy
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 import hashlib
 import hmac
 import json
 import logging
 import os
 from pathlib import Path
+import stat
 
 import pytest
 
@@ -23,6 +24,9 @@ SID = "11111111-1111-4111-8111-111111111111"
 DAY = date(2026, 12, 8)
 KEY = b"k" * 32
 UTC = Settings(timezone="UTC")
+#: The modification time of every fixture file the reader lists: noon of the day under test, inside its
+#: bounds, so whether a file is listed never depends on the clock of the machine that runs the tests.
+WRITTEN = datetime.combine(DAY, time(12), tzinfo=timezone.utc).timestamp()
 
 
 def sid(n: int) -> str:
@@ -41,13 +45,19 @@ def rows(session_id: str, *, at: str = "2026-12-08T09", uuid_prefix: str | None 
     return moved
 
 
+def dated(path: Path) -> Path:
+    """``path`` with ``WRITTEN`` as its modification time; a test of an older file sets its own after."""
+    os.utime(path, (WRITTEN, WRITTEN))
+    return path
+
+
 def write(config: Path, project: str, session_id: str, lines, *, name: str | None = None) -> Path:
     path = config / "projects" / project / (name or session_id + ".jsonl")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("ab") as stream:
         for line in lines:
             stream.write(line if isinstance(line, bytes) else (json.dumps(line) + "\n").encode())
-    return path
+    return dated(path)
 
 
 def read(config: Path, settings: Settings = UTC, day: date = DAY, git=lambda folder: None):
@@ -136,6 +146,7 @@ def test_fixture_cases(tmp_path):
     sub.parent.mkdir(parents=True)
     sub.write_text("".join(json.dumps({**_assistant(repeated, sid(115 + i), t, "m-sub", n), "isSidechain": True}) + "\n"
                            for i, n in enumerate((10, 30))))
+    dated(sub)
     result = read(tmp_path)
     threads = by_thread(result)
     assert threads["claude:" + queued]["prompts"] == 1
@@ -195,7 +206,9 @@ def test_privacy_no_planted_text_leaves_the_reader(tmp_path, monkeypatch, capsys
                       "url": PLANT, "path": PLANT})
     config = tmp_path / "config"
     write(config, f"-work-{PLANT}", s, lines)
-    (config / "projects" / f"-work-{PLANT}" / (sid(31) + ".jsonl")).mkdir()  # unreadable
+    unreadable = config / "projects" / f"-work-{PLANT}" / (sid(31) + ".jsonl")
+    unreadable.mkdir()
+    dated(unreadable)
     write(config, f"-work-{PLANT}", sid(32), [PLANT.encode() + b"\xff\xfe{[\n", b"[" * 100000 + b"\n"])
     state = tmp_path / "state"
     monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs", lambda directory=None: [config])
@@ -246,6 +259,13 @@ def test_a_file_older_than_the_day_is_not_opened(tmp_path):
     old = datetime(2026, 12, 7, tzinfo=timezone.utc).timestamp()
     os.utime(path, (old, old))
     assert read(tmp_path).threads == []
+
+
+def test_fixture_files_are_dated_inside_the_day_under_test(tmp_path):
+    """The reader lists a file by its modification time, so a fixture's comes from the day under test,
+    never from the clock of the machine that runs the tests (#1008)."""
+    start, end = UTC.bounds(DAY)
+    assert start.timestamp() <= os.lstat(write(tmp_path, "p", SID, ROWS)).st_mtime < end.timestamp()
 
 
 def test_odd_rows_leave_fields_empty_and_keep_the_thread(tmp_path):
@@ -302,6 +322,99 @@ def test_settings_commands_and_a_linked_directory(tmp_path, monkeypatch, capsys)
     assert list((tmp_path / "elsewhere").iterdir()) == []
 
 
+def test_open_repo_names_a_clone_url_with_its_port_as_the_reader_does(tmp_path, capsys):
+    """A clone URL's explicit port is kept, as ``origin_identity`` keeps it, so adding the repository on
+    another port, or removing it by that name, never changes the entry of the one on the default port (#1008)."""
+    state = tmp_path / "state"
+    for repo in ("host.example/owner/name", "host.example:2222/owner/name", "https://host.example:8443/Owner/Name.git"):
+        assert cli.main(["--state", str(state), "open-repo", "add", repo]) == 0
+    assert settings_module.load(state).open_repositories == (
+        "host.example/owner/name", "host.example:2222/owner/name", "host.example:8443/owner/name")
+    assert cli.main(["--state", str(state), "open-repo", "remove", "host.example:8443/owner/name"]) == 0
+    assert "removed host.example:8443/owner/name" in capsys.readouterr().out
+    assert settings_module.load(state).open_repositories == ("host.example/owner/name", "host.example:2222/owner/name")
+
+
+@pytest.mark.parametrize("given, saved, removed", [
+    # An earlier add saved the clone URL without its port, and this version's name is not on the list.
+    ("https://host.example:8443/owner/name.git", ("host.example/owner/name",), ["host.example/owner/name"]),
+    # One add before the port was kept and one after it: both names are on the list.
+    ("ssh://git@host.example:8443/owner/name.git", ("host.example/owner/name", "host.example:8443/owner/name"),
+     ["host.example:8443/owner/name", "host.example/owner/name"]),
+    # A port that names no repository now: the earlier add's name is the only one left to take off.
+    ("https://host.example:99999/owner/name.git", ("host.example/owner/name",), ["host.example/owner/name"]),
+])
+def test_open_repo_remove_takes_off_every_name_a_clone_url_was_saved_under(tmp_path, capsys, given, saved, removed):
+    """An earlier ``open-repo add`` saved a clone URL without its port, a name the reader still shows,
+    so removing the URL takes that name off with this version's, and another port's name stays (#1008)."""
+    state, other = tmp_path / "state", "host.example:2222/owner/name"
+    settings_module.update(state, lambda s: Settings(open_repositories=(*saved, other)))
+    assert cli.main(["--state", str(state), "open-repo", "remove", given]) == 0
+    shown = capsys.readouterr()
+    assert shown.out.splitlines() == ["removed " + name for name in removed]
+    assert "state directory:" in shown.err  # it writes, so it names the state directory
+    assert settings_module.load(state).open_repositories == (other,)
+
+
+@pytest.mark.parametrize("given", ["github.com/owner/other", "https://host.example:8443/owner/name.git"])
+def test_open_repo_remove_of_names_not_on_the_list_fails_and_writes_nothing(tmp_path, capsys, given):
+    """Removing a repository none of whose names is on the list is an error, not a report of a removal,
+    and it neither replaces the file nor creates the directory, nor names the state directory as the
+    commands that write do (#1008)."""
+    state = tmp_path / "state"
+    assert cli.main(["--state", str(state), "open-repo", "remove", given]) == 2
+    error = capsys.readouterr().err
+    assert "not on the open list" in error and "state directory" not in error
+    assert not (state / "daymap").exists()
+    settings_module.update(state, lambda s: Settings(open_repositories=("host.example:2222/owner/name",)))
+    path = state / "daymap" / "settings.json"
+    saved = (path.read_bytes(), path.stat().st_ino)
+    assert cli.main(["--state", str(state), "open-repo", "remove", given]) == 2
+    error = capsys.readouterr().err
+    assert "nothing was removed" in error and "state directory" not in error
+    assert (path.read_bytes(), path.stat().st_ino) == saved
+
+
+@pytest.mark.parametrize("repo", ["https://host.example:99999/owner/name.git", "host.example:99999/owner/name",
+                                  "host.example:65536/owner/name", "host.example:08443/owner/name"])
+def test_open_repo_refuses_a_port_the_reader_never_names(tmp_path, capsys, repo):
+    """A port above 65535 names no repository, as in the reader; one written with a leading zero is
+    never how the reader writes it, so it could only list a name no thread ever has (#1008)."""
+    state = tmp_path / "state"
+    assert cli.main(["--state", str(state), "open-repo", "add", repo]) == 2
+    assert "give the repository as host/owner/name" in capsys.readouterr().err
+    assert settings_module.load(state) == Settings()
+
+
+@pytest.mark.parametrize("port, identity", [
+    ("8443", "host.example:8443/owner/name"),
+    ("08443", "host.example:8443/owner/name"),
+    ("0", "host.example:0/owner/name"),
+    ("65535", "host.example:65535/owner/name"),
+    ("65536", None),
+    ("99999", None),
+    ("٨٤٤٣", None),  # Arabic-Indic digits, which normalize_origin drops as a port
+    ("0" * 4300 + "1", None),  # more digits than int() converts
+])
+def test_a_remote_and_a_pull_request_url_agree_on_a_port(tmp_path, port, identity):
+    """An ``origin`` remote and a pull request's URL with the same port name the same repository, or
+    both name none: such a folder keeps its private digest and such a pull request is left out (#1008)."""
+    from src.daymap.transcripts import origin_identity
+    s, t = sid(91), "2026-12-08T10:00:00Z"
+    remote = f"https://host.example:{port}/owner/name.git"
+    write(tmp_path, "p", s, [_user(s, sid(911), t, turnOrigin="human", cwd="/work/ported"),
+                             {"type": "pr-link", "sessionId": s, "timestamp": t, "prNumber": 1,
+                              "prRepository": "owner/name", "prUrl": f"https://host.example:{port}/owner/name/pull/1"}])
+    assert origin_identity(remote) == identity
+    listed = Settings(timezone="UTC", open_repositories=(identity,) if identity else ())
+    record = read(tmp_path, listed, git=lambda folder: origin_identity(remote)).threads[0]
+    if identity is None:
+        assert (record["workspace"], record["prs"]) == ({"class": "private", "digest": digest("/work/ported")}, [])
+    else:
+        assert record["workspace"] == {"class": "open", "repo": identity}
+        assert record["prs"] == [{"class": "open", "repo": identity, "number": 1}]
+
+
 def test_the_guide_states_what_is_read_kept_and_never_kept():
     guide = (Path(__file__).parents[1] / "docs" / "day-map.md").read_text(encoding="utf-8")
     for heading in ("## What is read", "## What is kept", "## What is never kept"):
@@ -349,6 +462,55 @@ def test_sidechain_rows_and_rows_after_the_day_do_not_count(tmp_path):
     assert result.counted["scheduled"] == {"threads": 1, "out_tokens": 4}
 
 
+@pytest.mark.parametrize("outside_first", [True, False])
+def test_a_copy_of_a_row_not_in_the_day_does_not_hide_one_in_the_day(tmp_path, outside_first):
+    """A row without a timestamp takes the time of an earlier row in its own file, so two copies of it in
+    two project directories can differ. A copy with no time at all, or with a time before the day, no
+    longer keeps one whose time is in the day from counting, whichever directory is read first, and the
+    row still counts once (#1008)."""
+    s, t = sid(95), "2026-12-08T10:00:00Z"
+    prompt = _user(s, sid(951), t, turnOrigin="human")
+    del prompt["timestamp"]
+    undated, dated_copy, again = ("a", "m", "z") if outside_first else ("z", "a", "m")
+    write(tmp_path, undated, s, [prompt])  # the first row of its file: no time at all
+    write(tmp_path, dated_copy, s, [_assistant(s, sid(952), t, "m-1", 5), prompt])  # takes 10:00
+    write(tmp_path, again, s, [_assistant(s, sid(953), t, "m-2", 7), prompt])
+    record = read(tmp_path).threads[0]
+    assert (record["prompted"], record["prompts"], record["responses"]) == (True, 1, 2)
+    # A copy that takes a time before the day, which starts at 04:00 UTC, does not hide one in the day either.
+    config = tmp_path / "before-the-day"
+    early, late = ("a", "m") if outside_first else ("m", "a")
+    write(config, early, s, [_assistant(s, sid(954), "2026-12-08T01:00:00Z", "m-0", 3), prompt])  # takes 01:00
+    write(config, late, s, [_assistant(s, sid(952), t, "m-1", 5), prompt])  # takes 10:00
+    record = read(config).threads[0]
+    assert (record["prompted"], record["prompts"], record["responses"]) == (True, 1, 1)
+
+
+def test_the_workspace_and_entry_come_from_the_copy_that_counts_in_either_order(tmp_path):
+    """Copies of a row without a timestamp take the times of the rows before them, here one before the
+    day and one in it. The copy in the day counts, and its time is also the time of the row's folder and
+    entry point, so another row timed between the two copies is the thread's first one with a folder,
+    whichever project directory is read first (#1008)."""
+    s, t = sid(98), "2026-12-08T10:00:00Z"
+    prompt = _user(s, sid(981), t, entry="cli", turnOrigin="human", cwd="/work/copied")
+    del prompt["timestamp"]
+
+    def mark(at):  # a row that gives the next one its time and is no activity of its own
+        return {"type": "mystery", "sessionId": s, "timestamp": at}
+
+    between = {**mark("2026-12-08T03:00:00Z"), "uuid": sid(982), "entrypoint": "claude-desktop", "cwd": "/work/between"}
+    for before_first in (True, False):
+        config = tmp_path / str(before_first)
+        early, late = ("a", "z") if before_first else ("z", "a")
+        write(config, early, s, [mark("2026-12-08T01:00:00Z"), prompt])  # this copy takes 01:00, before the day
+        write(config, "m", s, [between])
+        write(config, late, s, [mark(t), prompt])  # this one takes 10:00, in the day
+        record = read(config).threads[0]
+        assert (record["prompts"], record["first"], record["last"]) == (1, t, t), before_first
+        assert record["workspace"] == {"class": "private", "digest": digest("/work/between")}, before_first
+        assert record["entry"] == "desktop", before_first
+
+
 def test_the_workspace_comes_from_the_folder_origin(tmp_path):
     write(tmp_path, "p", SID, ROWS)
     listed = Settings(timezone="UTC", open_repositories=("github.com/owner/name",))
@@ -386,6 +548,7 @@ def test_a_subagent_file_in_two_project_directories_counts_once(tmp_path):
         sub.parent.mkdir(parents=True)
         sub.write_text(json.dumps({**_assistant(SID, sid(801), "2026-12-08T09:30:00Z", "m-sub", 100),
                                    "isSidechain": True}) + "\n")
+        dated(sub)
     assert read(tmp_path).threads[0]["out_tokens"] == 120 + 100
 
 
@@ -402,20 +565,50 @@ def test_validate_and_settings_refuse_odd_values(tmp_path):
         settings_module.load(tmp_path / "state")
 
 
-def test_a_project_that_cannot_be_listed_counts_as_skipped(tmp_path, monkeypatch):
+def _list_by(monkeypatch, by_handle: bool) -> None:
+    """The reader lists a directory through a descriptor, as on POSIX, or by path, as on Windows."""
+    from src.daymap import transcripts
+    if by_handle and not transcripts._LIST_BY_HANDLE:
+        pytest.skip("this platform lists a directory by path")
+    monkeypatch.setattr(transcripts, "_LIST_BY_HANDLE", by_handle)
+
+
+@pytest.mark.parametrize("by_handle", [True, False], ids=["by-descriptor", "by-path"])
+def test_a_project_that_cannot_be_listed_counts_as_skipped(tmp_path, monkeypatch, by_handle):
+    _list_by(monkeypatch, by_handle)
     write(tmp_path, "-work-ok", SID, ROWS)
     write(tmp_path, f"-work-{PLANT}", sid(61), rows(sid(61)))
-    real_scandir = os.scandir
+    real_scandir, real_open = os.scandir, os.open
+
+    def refuse(path):  # the project directory itself, as with EACCES on it; a descriptor passes
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path).endswith(PLANT):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
 
     def scandir(path):
-        if os.fspath(path).endswith(PLANT):
-            raise PermissionError(13, "Permission denied", os.fspath(path))
+        refuse(path)
         return real_scandir(path)
 
+    def opening(path, flags, *args, **kwargs):  # a listing through a descriptor opens the directory first
+        refuse(path)
+        return real_open(path, flags, *args, **kwargs)
+
     monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
+    monkeypatch.setattr("src.daymap.transcripts.os.open", opening)
     result = read(tmp_path)
     assert [r["thread"] for r in result.threads] == ["claude:" + SID]
     assert result.skipped_files == 1
+
+
+def test_each_read_counts_only_the_files_it_skipped(tmp_path):
+    """One reader read again reports that read's skipped files, not a total since it was made (#1008)."""
+    write(tmp_path, "p", SID, ROWS)
+    unreadable = tmp_path / "projects" / "p" / (sid(31) + ".jsonl")
+    unreadable.mkdir()
+    dated(unreadable)
+    reader = Reader(UTC, [tmp_path], KEY, git=lambda folder: None)
+    assert [reader.read(DAY).skipped_files for _ in range(2)] == [1, 1]
+    unreadable.rmdir()
+    assert reader.read(DAY).skipped_files == 0
 
 
 def test_git_runs_in_the_folder_without_naming_it(tmp_path, monkeypatch):
@@ -458,6 +651,57 @@ def test_reads_take_a_shared_lock_and_threads_refuses_a_missing_state(tmp_path, 
     assert seen == [True, True]
 
 
+@pytest.mark.parametrize("zone, day", [("UTC", "9999-12-31"), ("Asia/Tokyo", "0001-01-01")])
+def test_threads_refuses_a_day_whose_bounds_cannot_be_represented(tmp_path, monkeypatch, capsys, zone, day):
+    """The day after 9999-12-31 does not exist, and 0001-01-01 04:00 in Tokyo is a time before the first
+    UTC date; such a day is refused like a malformed one, not raised past the command's errors (#1008)."""
+    monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs", lambda directory=None: [])
+    state = tmp_path / "state"
+    assert cli.main(["--state", str(state), "enable", "--timezone", zone]) == 0
+    capsys.readouterr()
+    assert cli.main(["--state", str(state), "threads", "--day", day]) == 2
+    assert "error: --day" in capsys.readouterr().err
+    assert cli.main(["--state", str(state), "threads", "--day", "9999-12-30"]) == 0
+
+
+@pytest.mark.parametrize("saved, noted", [(None, True), (b"", True), (b"ab" * 32 + b"\n", False)])
+def test_threads_notes_the_state_directory_whenever_it_writes_the_key(tmp_path, monkeypatch, capsys, saved, noted):
+    """A missing or empty key file gets a new key, and then ``threads`` names the state directory as the
+    commands that write do; reading a valid key stays quiet (#1008)."""
+    monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs", lambda directory=None: [])
+    state = tmp_path / "state"
+    settings_module.update(state, lambda s: s)  # the day-map directory, with no key yet
+    if saved is not None:
+        (state / "daymap" / settings_module.KEY_FILE).write_bytes(saved)
+    assert cli.main(["--state", str(state), "threads", "--day", "2026-12-08"]) == 0
+    assert ("state directory:" in capsys.readouterr().err) is noted
+    assert len(settings_module.digest_key(state)) == 32
+
+
+@pytest.mark.parametrize("command", [["threads", "--day", "2026-12-08"], ["status"], ["enable", "--timezone", "UTC"]],
+                         ids=["threads", "status", "enable"])
+@pytest.mark.parametrize("as_on_3_13", [False, True], ids=["this-python", "as-on-3.13"])
+def test_a_state_directory_in_a_symlink_loop_is_an_error_without_its_path(tmp_path, monkeypatch, capsys,
+                                                                          as_on_3_13, command):
+    """Resolving a state directory through a symlink loop raises RuntimeError naming the path on Python
+    3.11 and 3.12, and returns the path unresolved on 3.13 and later, which the second case makes this
+    Python do too. Either way every command reports the same error, without the path (#1008)."""
+    loop = tmp_path / f"loop-{PLANT}"
+    try:
+        loop.symlink_to(loop)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    if as_on_3_13:  # resolve as realpath alone, which leaves a loop unresolved instead of raising
+        monkeypatch.setattr(Path, "resolve",
+                            lambda self, strict=False: type(self)(os.path.realpath(self, strict=strict)))
+    assert cli.main(["--state", str(loop / "state"), *command]) == 2
+    monkeypatch.setenv("AGENTS_SERVICE_DIR", str(loop / "state"))
+    assert cli.main(command) == 2
+    shown = capsys.readouterr()
+    assert shown.err.count("error: the state directory cannot be resolved") == 2
+    assert PLANT not in shown.out + shown.err
+
+
 def test_day_of_agrees_with_bounds_when_a_clock_change_skips_the_start_hour():
     troll = Settings(timezone="Antarctica/Troll", day_start_hour=2)
     jump = datetime(2026, 3, 29, 1, 30, tzinfo=timezone.utc)  # local 03:30: the clock went from 01:00 to 03:00
@@ -482,6 +726,7 @@ def test_a_subagent_beside_an_old_transcript_counts_when_another_is_from_the_day
     sub = tmp_path / "projects" / "one" / SID / "subagents" / "agent-a1.jsonl"
     sub.parent.mkdir(parents=True)
     sub.write_text(json.dumps(_assistant(SID, sid(801), "2026-12-08T09:30:00Z", "m-sub", 100)) + "\n")
+    dated(sub)
     assert read(tmp_path).threads[0]["out_tokens"] == 120 + 100
     os.utime(tmp_path / "projects" / "two" / (SID + ".jsonl"), (stamp, stamp))
     assert read(tmp_path).threads == []
@@ -494,16 +739,39 @@ def test_a_subagent_directory_that_cannot_be_listed_counts_as_skipped(tmp_path, 
     nested.mkdir(parents=True)
     (nested / "agent-a1.jsonl").write_text(
         json.dumps(_assistant(SID, sid(801), "2026-12-08T09:30:00Z", "m-sub", 100)) + "\n")
+    dated(nested / "agent-a1.jsonl")
     real_scandir = os.scandir
 
-    def scandir(path):
-        if Path(os.fspath(path)) == nested:
+    def scandir(path):  # a project listed through a descriptor passes
+        if isinstance(path, (str, os.PathLike)) and Path(os.fspath(path)) == nested:
             raise error(13 if error is PermissionError else 2, "cannot list", os.fspath(path))
         return real_scandir(path)
 
     monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
     result = read(tmp_path)
     assert result.skipped_files == skipped and result.threads[0]["out_tokens"] == 120
+
+
+def test_an_implausible_output_count_counts_as_missing(tmp_path):
+    """A count of thousands of digits is malformed: it adds nothing, in the session's rows and a
+    subagent's alike, and the response still counts. Summed, such counts would pass 4300 digits, which
+    ``str`` and ``json.dumps`` refuse, and abort the export (#1008)."""
+    huge, t = int("9" * 4300), "2026-12-08T10:00:00Z"  # the most digits json.loads converts
+    s, quiet = sid(96), sid(97)
+    write(tmp_path, "p", s, [_user(s, sid(961), t, turnOrigin="human"), _assistant(s, sid(962), t, "m-1", huge),
+                             _assistant(s, sid(963), t, "m-2", huge), _assistant(s, sid(964), t, "m-3", 11)])
+    sub = tmp_path / "projects" / "p" / s / "subagents" / "agent-a1.jsonl"
+    sub.parent.mkdir(parents=True)
+    sub.write_text("".join(json.dumps(_assistant(s, sid(965 + i), t, f"m-sub-{i}", n)) + "\n"
+                           for i, n in enumerate((huge, 13))))
+    dated(sub)
+    write(tmp_path, "p", quiet, [_assistant(quiet, sid(971), t, "m-q1", huge),
+                                 _assistant(quiet, sid(972), t, "m-q2", 5)])
+    result = read(tmp_path)
+    record = result.threads[0]
+    assert (record["responses"], record["out_tokens"]) == (3, 11 + 13)
+    assert result.counted["scheduled"] == {"threads": 1, "out_tokens": 5}
+    assert json.loads(json.dumps(result.to_json()))["threads"][0]["out_tokens"] == 24
 
 
 def test_a_response_whose_content_is_not_a_list_still_counts(tmp_path):
@@ -535,6 +803,7 @@ def test_a_message_id_in_the_session_and_a_subagent_counts_once_with_its_largest
     sub.write_text("".join(json.dumps(row) + "\n" for row in (
         _assistant(SID, sid(801), "2026-12-08T09:30:00Z", "msg_1", in_subagent),
         _assistant(SID, sid(802), "2026-12-08T09:31:00Z", "m-sub", 7))))
+    dated(sub)
     record = read(tmp_path).threads[0]
     assert (record["responses"], record["out_tokens"]) == (1, largest + 7)
 
@@ -641,8 +910,46 @@ def _symlinks_or_skip(tmp_path):
         pytest.skip("symlinks are not available")
 
 
-def test_a_project_swapped_for_a_link_after_its_check_is_not_read(tmp_path):
+#: What Windows' ``lstat`` answers for a directory junction besides its own identity: a directory that is a
+#: reparse point with a mount point's tag, never ``S_IFLNK``.
+JUNCTION = {"st_file_attributes": getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0x10)
+            | getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400),
+            "st_reparse_tag": getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)}
+
+
+class _Seen:
+    """An ``lstat`` result with some of its fields answered otherwise."""
+
+    def __init__(self, real, **fields):
+        self._real = real
+        vars(self).update(fields)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def _lstat_as_on_windows(monkeypatch, *, file_ids: bool = True) -> None:
+    """``os.lstat`` answers as on Windows, where a test's symbolic link stands for a directory junction;
+    without ``file_ids`` every file ID is 0, as on a file system that reports none."""
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        info = real(path, *args, **kwargs)
+        fields = {} if file_ids else {"st_ino": 0}
+        if stat.S_ISLNK(info.st_mode):
+            fields.update(JUNCTION, st_mode=stat.S_IFDIR | stat.S_IMODE(info.st_mode))
+        return _Seen(info, **fields) if fields else info
+
+    monkeypatch.setattr("os.lstat", lstat)
+
+
+@pytest.mark.parametrize("by_handle", [True, False], ids=["by-descriptor", "by-path"])
+def test_a_project_swapped_for_a_link_after_its_check_is_not_read(tmp_path, monkeypatch, by_handle):
+    """Listed through a descriptor or by path, the swapped project is refused as it is listed, so nothing
+    in the link's target is listed or read. A directory swapped only after its listing is refused as its
+    file is opened (``test_a_subagent_file_read_through_a_directory_swapped_after_listing_is_refused``)."""
     from src.environments import is_link
+    _list_by(monkeypatch, by_handle)
     _symlinks_or_skip(tmp_path)
     outside = tmp_path / "outside"
     write(outside, "real", sid(70), rows(sid(70)))
@@ -653,6 +960,129 @@ def test_a_project_swapped_for_a_link_after_its_check_is_not_read(tmp_path):
     check = _swap_when_asked(is_link, project, outside / "projects" / "real", about=project, nth=2)
     result = Reader(UTC, [config], KEY, link_check=check).read(DAY)
     assert (result.threads, result.skipped_files) == ([], 1)
+
+
+@pytest.mark.parametrize("swapped", ["the project", "the projects directory above it"])
+def test_a_directory_swapped_for_a_link_after_its_check_is_not_listed(tmp_path, swapped):
+    """A project, or the directory above it, swapped for a link between the project's check and its
+    listing is not listed through the link: the listing opens each directory from the configuration
+    directory down without following a link, so no name in the link's target is seen, and the project
+    counts as skipped. A platform that cannot open a directory that way lists it by path (#1008)."""
+    from src.environments import is_link
+    if not (os.open in os.supports_dir_fd and os.scandir in os.supports_fd
+            and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW")):
+        pytest.skip("this platform lists a directory by path")
+    _symlinks_or_skip(tmp_path)
+    outside = tmp_path / "outside"
+    write(outside, "p", sid(72), rows(sid(72)))
+    config = tmp_path / "config"
+    project = config / "projects" / "p"
+    project.mkdir(parents=True)
+    target, link = (project, outside / "projects" / "p") if swapped == "the project" else (
+        config / "projects", outside / "projects")
+    reader = Reader(UTC, [config], KEY, link_check=_swap_when_asked(is_link, target, link, about=project))
+    assert (reader._children(project), reader.skipped) == ([], 1)
+
+
+@pytest.mark.parametrize("change", ["a link", "another directory", "a junction, with no file IDs"])
+def test_a_directory_listed_by_path_that_changes_while_it_is_listed_is_refused(tmp_path, monkeypatch, change):
+    """Where a directory cannot be listed through a descriptor (Windows), it is listed by path, and its
+    identity is read before and after: a project that became a link or another directory while it was
+    listed is not listed through it and counts as skipped (#1008, item 7). A junction, which Windows'
+    ``lstat`` reports as a directory, is refused as one even where no file ID tells the two apart."""
+    from src.daymap import transcripts
+    if change != "another directory":
+        _symlinks_or_skip(tmp_path)
+    monkeypatch.setattr(transcripts, "_LIST_BY_HANDLE", False)
+    outside = tmp_path / "outside"
+    write(outside, "p", sid(73), rows(sid(73)))
+    config = tmp_path / "config"
+    project = config / "projects" / "p"
+    project.mkdir(parents=True)
+    if change == "a junction, with no file IDs":
+        _lstat_as_on_windows(monkeypatch, file_ids=False)
+    real_scandir = os.scandir
+
+    def scandir(path):  # the swap lands between the identity read before the listing and the listing
+        if Path(path) == project:
+            project.rename(project.with_name("p-moved"))
+            if change != "another directory":
+                project.symlink_to(outside / "projects" / "p", target_is_directory=True)
+            else:
+                project.mkdir()
+                (project / f"{sid(74)}.jsonl").write_text("")
+        return real_scandir(path)
+
+    monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
+    reader = Reader(UTC, [config], KEY)
+    assert (reader._children(project), reader.skipped) == ([], 1)
+
+
+def test_a_directory_listed_by_path_that_holds_still_is_listed(tmp_path, monkeypatch):
+    from src.daymap import transcripts
+    monkeypatch.setattr(transcripts, "_LIST_BY_HANDLE", False)
+    project = tmp_path / "config" / "projects" / "p"
+    project.mkdir(parents=True)
+    (project / f"{sid(75)}.jsonl").write_text("")
+    reader = Reader(UTC, [tmp_path / "config"], KEY)
+    assert (reader._children(project), reader.skipped) == ([project / f"{sid(75)}.jsonl"], 0)
+
+
+def test_a_project_swapped_for_a_junction_after_its_check_is_not_listed_by_path(tmp_path, monkeypatch):
+    """Windows' ``lstat`` reports a directory junction as a directory carrying ``FILE_ATTRIBUTE_REPARSE_POINT``,
+    with the junction's own identity before and after the listing. Listed by path, a project swapped for one
+    after its check is refused before anything is listed through it, and counts as skipped (#1008)."""
+    from src.daymap import transcripts
+    from src.environments import is_link
+    _symlinks_or_skip(tmp_path)
+    monkeypatch.setattr(transcripts, "_LIST_BY_HANDLE", False)
+    outside = tmp_path / "outside"
+    write(outside, "p", sid(76), rows(sid(76)))
+    config = tmp_path / "config"
+    project = config / "projects" / "p"
+    project.mkdir(parents=True)
+    _lstat_as_on_windows(monkeypatch)
+    real_scandir, listed = os.scandir, []
+
+    def scandir(path):
+        listed.append(Path(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
+    check = _swap_when_asked(is_link, project, outside / "projects" / "p", about=project)
+    reader = Reader(UTC, [config], KEY, link_check=check)
+    assert (reader._children(project), reader.skipped, listed) == ([], 1, [])
+
+
+@pytest.mark.parametrize("kind", ["a symbolic link", "a junction"])
+@pytest.mark.parametrize("swapped", ["projects", "the configuration directory"])
+def test_a_project_below_a_directory_swapped_for_a_link_is_not_listed_by_path(tmp_path, monkeypatch, swapped, kind):
+    """Listed by path, each directory from the configuration directory down to the project is read before
+    and after the listing, as the listing through a descriptor opens each one: a project below ``projects``
+    or a configuration directory swapped for a link or a junction after the project's check is refused
+    before anything is listed through it, and counts as skipped (#1008)."""
+    from src.daymap import transcripts
+    from src.environments import is_link
+    _symlinks_or_skip(tmp_path)
+    monkeypatch.setattr(transcripts, "_LIST_BY_HANDLE", False)
+    outside = tmp_path / "outside"
+    write(outside, "p", sid(77), rows(sid(77)))
+    config = tmp_path / "config"
+    project = config / "projects" / "p"
+    project.mkdir(parents=True)
+    if kind == "a junction":
+        _lstat_as_on_windows(monkeypatch)
+    real_scandir, listed = os.scandir, []
+
+    def scandir(path):
+        listed.append(Path(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
+    target, destination = (config / "projects", outside / "projects") if swapped == "projects" else (config, outside)
+    check = _swap_when_asked(is_link, target, destination, about=project)
+    reader = Reader(UTC, [config], KEY, link_check=check)
+    assert (reader._children(project), reader.skipped, listed) == ([], 1, [])
 
 
 def test_a_subagent_file_read_through_a_directory_swapped_after_listing_is_refused(tmp_path):
@@ -667,6 +1097,8 @@ def test_a_subagent_file_read_through_a_directory_swapped_after_listing_is_refus
     outside.mkdir()
     (outside / listed.name).write_text(
         json.dumps(_assistant(SID, sid(802), "2026-12-08T09:30:00Z", "m-out", 999)) + "\n")
+    dated(listed)
+    dated(outside / listed.name)
     check = _swap_when_asked(is_link, nested, outside, about=listed)
     result = Reader(UTC, [tmp_path], KEY, link_check=check).read(DAY)
     # 120 are the session's own; neither the listed file's 100 nor the outside file's 999 count.

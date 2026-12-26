@@ -200,6 +200,46 @@ def fields(meta: dict) -> dict:
             "modified": field_text(metadata.get("modified", meta.get("modified")))}
 
 
+# What a note may say under ``metadata`` about how current it is (#876).
+ACTUALITY_MOMENTS = ("observed_at", "valid_until", "review_by")
+MAX_SUPERSEDES = 16  # names a note may list in ``metadata.supersedes``
+MOMENT_CHARS = 64  # a moment's text; a time parses with any number of fraction digits, and a listing shows it whole
+
+
+def actuality(meta: dict) -> dict:
+    """``observed_at``, ``valid_until``, ``review_by`` and ``supersedes`` of a frontmatter mapping's
+    ``metadata``, each only when present and well formed.
+
+    A moment is a date or a time (``timestamp_of``) of at most ``MOMENT_CHARS`` characters, returned
+    as its text without the white space around it. ``supersedes`` names the notes this one replaces
+    by file name, as ``MEMORY.md`` links them: one name or a list, of which the first
+    ``MAX_SUPERSEDES`` distinct plain names are kept and the rest is not read."""
+    metadata = metadata_of(meta)
+    out = {}
+    for name in ACTUALITY_MOMENTS:
+        value = metadata.get(name)
+        if isinstance(value, str):
+            value = value.strip()
+            if len(value) > MOMENT_CHARS:
+                continue
+        # The type is tested before the value becomes text: ``timestamp_of`` takes only a date, a
+        # time or a string, and the text of another value can fail, as that of an integer of more
+        # than 4,300 digits does (``ValueError``), which would make the whole note unreadable.
+        if timestamp_of(value) is not None:
+            out[name] = field_text(value)
+    named = metadata.get("supersedes")
+    names = []
+    for item in [named] if isinstance(named, str) else named if isinstance(named, list) else []:
+        if len(names) == MAX_SUPERSEDES:
+            break  # a note can list a megabyte of names: the scan stops with the limit
+        if (isinstance(item, str) and 0 < len(item) <= 255 and item not in (".", "..")
+                and not _UNSAFE_NAME.intersection(item) and item not in names):
+            names.append(item)
+    if names:
+        out["supersedes"] = names
+    return out
+
+
 def open_regular(path: Path, link_check: Callable[[Path], bool] = is_link):
     """``path`` opened for reading without following a symlink, also one that replaced the file since
     it was listed; a symlink, a junction and anything that is not a regular file are refused.

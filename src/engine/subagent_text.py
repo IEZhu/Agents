@@ -108,7 +108,9 @@ def render_assignment(contract: dict) -> str:
     revision = contract["contract_revision"]  # whole, so the worker can submit against it
     lines = ["## Assignment",
              f"task: {contract['task_id']} · attempt: {contract['attempt_id']} · contract: {revision}"
-             f" · role: {contract['agent']} · result: {contract['result_type']}"]
+             f" · role: {contract['agent']} · result: {contract['result_type']}",
+             # The only date a worker is given: the server's, on the day of preparation (#869).
+             f"prepared: {contract['prepared_at']}"]
     execution = contract.get("execution")
     if execution:
         lines.append(f"tier: {execution['tier']} ({execution['complexity']} complexity)")
