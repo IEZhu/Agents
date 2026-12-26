@@ -40,7 +40,7 @@ SITE_FILES = ("index.html", "map.css", "map.js", "favicon.svg")
 # it listed only those ready to merge. A page draws only the schema it was written for, so a page still open
 # from before the change never takes every listed pull request as ready, nor a newer page the older list as
 # none ready.
-SCHEMA = 2
+SCHEMA = 3
 
 API = "https://api.github.com"
 # One run stays far below the 1,000 requests per hour per repository that GITHUB_TOKEN gets.
@@ -72,7 +72,7 @@ MERGE_NAMES = 3  # The failed checks a card names; the rest are counted.
 MERGE_QUERY = """query($ids: [ID!]!) {
   nodes(ids: $ids) {
     ... on PullRequest {
-      number state mergeable headRefOid baseRefName
+      number state mergeable reviewDecision headRefOid baseRefName
       reviewThreads(first: 100) { totalCount nodes { isResolved } }
       statusCheckRollup { contexts(first: 100) { totalCount nodes {
         __typename
@@ -121,6 +121,8 @@ DECISION = re.compile(r"(?:(?:the\s+)?owner(?:['’]s|s['’]?)?\s+)?(?:approved
                       r"|(?:the\s+)?owner(?:['’]s|s['’]?)?\s+(?:decisions?|decided)\b"
                       r"|decisions?\s*:|decided\s*:", re.IGNORECASE)
 MENTION = re.compile(r"(?<![\w.])@[\w-]+(?:\[bot\])?")
+# Characters that steer how text is drawn and none of which a check name needs: controls and bidirectional marks.
+STEERING = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 # The Review rounds level. The two review bots by their numeric account ids, which never change: GitHub names
 # Copilot's account one way on a review and another on an inline comment, so the id is what is matched.
 # src/schedules/gate.py allowlists the same two accounts.
@@ -472,8 +474,9 @@ class GitHub:
 
 def merge_known(answer) -> bool:
     """Whether asking GitHub again would add nothing: it said whether the pull request merges, or failed on that
-    field, or the pull request is no longer open, and of such a one GitHub says UNKNOWN for good."""
-    return isinstance(answer, dict) and (answer.get("mergeable") in ("MERGEABLE", "CONFLICTING")
+    field or on the whole pull request, or the pull request is no longer open, and of such a one GitHub says
+    UNKNOWN for good."""
+    return isinstance(answer, dict) and (answer.get("refused") or answer.get("mergeable") in ("MERGEABLE", "CONFLICTING")
                                          or "mergeable" in answer.get("unread", ()) or answer.get("state") != "OPEN")
 
 
@@ -502,10 +505,14 @@ def read_merge_states(github: GitHub, pulls: list[dict], timer=None) -> tuple[di
             nodes = data.get("nodes") if isinstance(data.get("nodes"), list) else []
             paths = [error["path"] for error in errors if isinstance(error.get("path"), list)]
             for index, (number, node) in enumerate(zip(ids.values(), nodes)):
-                # A field GitHub refused or failed on is null in its answer, which must not read as none.
-                unread = sorted({str(path[2]) for path in paths if path[:2] == ["nodes", index] and len(path) > 2})
+                # A field GitHub refused or failed on is null in its answer, which must not read as none. The
+                # workflow run of a check only tells its re-runs apart (head_checks), so its loss is one of its own.
+                unread = sorted({"workflowRun" if path[-1] == "workflowRun" else str(path[2])
+                                 for path in paths if path[:2] == ["nodes", index] and len(path) > 2})
                 if isinstance(node, dict) and node.get("number") == number:
                     answers[str(number)] = dict(node, unread=unread) if unread else node
+                elif ["nodes", index] in paths:
+                    answers[str(number)] = {"number": number, "refused": True}
         if all(merge_known(answers.get(str(number))) for number in ids.values()):
             return answers, [], problem
         if pause is None or timer.monotonic() + pause > deadline:
@@ -981,7 +988,8 @@ def derive_stage(issue: dict, links: list[dict]) -> tuple[str, dict]:
     open_links = [link for link in links if link["state"] == "open"]
     # Each pull request the rule picks with what stops its merge, where a link that does not say is not known to
     # merge. One that nothing stops decides before the others.
-    picked = [(link.get("merge_reasons", [MERGE_UNKNOWN]), link) for link in open_links if link.get("owner_review")]
+    picked = [((["it is a draft"] if link.get("draft") else []) + link.get("merge_reasons", [MERGE_UNKNOWN]), link)
+              for link in open_links if link.get("owner_review")]
     if picked:
         reasons, link = min(picked, key=lambda found: bool(found[0]))
         stage, decided = rule(4, f"pull request #{link['number']} is open and {link['owner_review']}"
@@ -1219,7 +1227,8 @@ def head_checks(answer) -> dict:
     that failed, how many still run, and complete, whether the answer held every one.
 
     A workflow that ran again on the same head leaves the checks of both runs, of which only the newer counts: of
-    the checks of one name, app, workflow and event, the one started last, or not started yet."""
+    the checks of one name, app, workflow and event, the one started last, or not started yet. Without the
+    workflow, which GitHub can refuse, a check of one name may be another workflow's, so every check counts."""
     rollup = answer.get("statusCheckRollup") if isinstance(answer, dict) else None
     contexts = rollup.get("contexts") if isinstance(rollup, dict) else None
     nodes = contexts.get("nodes") if isinstance(contexts, dict) else None
@@ -1228,8 +1237,9 @@ def head_checks(answer) -> dict:
         # Null is GitHub's answer for a head on which nothing ran, unless it failed on the field.
         complete = complete and "statusCheckRollup" in answer and rollup is None
         return {"total": 0, "failed": [], "running": 0, "complete": complete}
+    every = "workflowRun" in answer.get("unread", ())
     newest: dict[tuple, tuple[str, str, bool, bool]] = {}
-    for node in nodes:
+    for index, node in enumerate(nodes):
         if not isinstance(node, dict):
             complete = False
             continue
@@ -1243,9 +1253,10 @@ def head_checks(answer) -> dict:
             key = (name, (suite.get("app") or {}).get("slug"), (run.get("workflow") or {}).get("name"), run.get("event"))
             running = node.get("status") != "COMPLETED"
             passed = str(node.get("conclusion")).lower() in CHECK_HARMLESS
+        key = (*key, index) if every else key
         started = node.get("startedAt") or ("9" if running else "")
         if key not in newest or started >= newest[key][0]:
-            newest[key] = (started, _text(name, 80), running, passed)
+            newest[key] = (started, _text(MENTION.sub("", STEERING.sub("", str(name))), 80), running, passed)
     total = contexts.get("totalCount")
     failed = [name for _, name, running, passed in newest.values() if not running and not passed]
     return {"total": len(newest), "failed": list(dict.fromkeys(failed)),
@@ -1256,11 +1267,13 @@ def head_checks(answer) -> dict:
 def merge_view(answer, head, base, stacked_on: int | None = None) -> dict:
     """What stops the merge of an open pull request, in words, from GitHub's answer to MERGE_QUERY.
 
-    head and base are the ones the map read it with. state is clean only when GitHub said that it merges into that
-    base, every thread is resolved and every check on that head ended well. It is blocked when something stops it,
+    head and base are the ones the map read it with. state is clean only when GitHub found no conflict with that
+    base, every thread is resolved, no review asks for changes and every check on that head ended well. An approval
+    that the base branch's rules ask for is no reason: it is the owner's to give or to pass over. It is blocked when something stops it,
     and unknown when nothing known does but GitHub had not said whether it merges, or answered for a pull request
     that had changed since the map read it. reasons names each."""
     changed = (MERGE_UNKNOWN if not isinstance(answer, dict)
+               else "GitHub gave no answer for it" if answer.get("refused")
                else "closed or merged while the map read it" if answer.get("state") != "OPEN"
                else "pushed to while the map read it" if not head or answer.get("headRefOid") != head
                else "retargeted while the map read it" if answer.get("baseRefName") != base else "")
@@ -1277,6 +1290,8 @@ def merge_view(answer, head, base, stacked_on: int | None = None) -> dict:
                        + (f" and {more} more" if more > 0 else ""))
     if checks["running"]:
         reasons.append("checks running")
+    if answer.get("reviewDecision") == "CHANGES_REQUESTED":
+        reasons.append("a review asks for changes")
     if checks["complete"] and not checks["total"] and not conflict:
         # GitHub starts no pull request workflow for a head that conflicts, so there the conflict says it all.
         reasons.append("no check ran")
@@ -1322,7 +1337,7 @@ def merge_ready(head: str, check_runs, reviews, merge: dict) -> tuple[bool, str]
     if merge["state"] != "clean":
         return False, "; ".join(merge["reasons"])
     return True, (f"every check passed or was skipped, both review bots finished on head {head[:7]}, every review "
-                  "thread is resolved, and GitHub says it merges")
+                  "thread is resolved, and GitHub finds no conflict")
 
 
 def stack_order(numbers, below: dict) -> list[tuple[int, int]]:
@@ -1850,6 +1865,12 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         notes.append(f"GitHub had not worked out whether these pull requests merge when the build stopped asking: "
                      f"{pending}{' and more' if len(source['merge_pending']) > 12 else ''}. None of them reads as "
                      "ready, and the next build asks again.")
+    refused = [answer for answer in source["merge_states"].values() if isinstance(answer, dict)
+               and (answer.get("refused") or answer.get("unread"))]
+    if refused:
+        fields = sorted({name for answer in refused for name in answer.get("unread") or ["the pull request itself"]})
+        notes.append(f"GitHub left out a part of its answer for {len(refused)} open pull request"
+                     f"{'' if len(refused) == 1 else 's'}: {', '.join(fields)}.")
     issues_of: dict[int, list[int]] = {}
     for issue_number, found in sorted(links.items()):
         for link in found:

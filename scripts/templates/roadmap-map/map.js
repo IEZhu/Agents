@@ -1061,7 +1061,7 @@
       el("small", row, `${pull.why}.`, "rm-why");
     }
     el("p", merge, "Ready means every check run concluded success or skipped, CodeRabbit and Copilot reviewed the " +
-      "current head, every review thread is resolved, and GitHub says that it merges into dev. GitHub works that " +
+      "current head, every review thread is resolved, and GitHub finds no conflict with dev. GitHub works that " +
       "out only once it is asked: until it has, a pull request reads as merge state not known yet, never as ready.",
     "meta");
 
@@ -1589,11 +1589,12 @@
 
   // --- loading ------------------------------------------------------------------------------------
 
-  // Schema 2: owner_pulls lists every pull request of the owner's with its ready flag, where schema 1 listed only
-  // the ready ones. Each page draws only its own schema, so neither takes the other's list for its own.
+  // Schema 3: a blocked issue may be blocked by what stops its pull request's merge (rule 4), where schema 2 knew
+  // only the label. Schema 2: owner_pulls lists every pull request of the owner's with its ready flag, where schema 1
+  // listed only the ready ones. Each page draws only its own schema, so neither takes the other's list for its own.
   function usable(data) {
     const autodev = data && data.autodev;
-    return Boolean(data && data.schema === 2 && Array.isArray(data.waves) && data.issues && typeof data.issues === "object"
+    return Boolean(data && data.schema === 3 && Array.isArray(data.waves) && data.issues && typeof data.issues === "object"
       && Array.isArray(data.unplaced) && data.counts && stageCounts(data.counts.mapped) && stageCounts(data.counts.unplaced)
       && data.roadmap
       && autodev && Array.isArray(autodev.selections) && Array.isArray(autodev.close_reports)
@@ -1620,7 +1621,7 @@
       const response = await fetch("data.json", { cache: "no-store" });
       if (!response.ok) throw new Error(`data.json answered HTTP ${response.status}`);
       const data = await response.json();
-      if (!usable(data)) throw new Error("data.json does not have the shape this page reads (schema 2)");
+      if (!usable(data)) throw new Error("data.json does not have the shape this page reads (schema 3)");
       if (app.data && !newer(data, app.data)) return;
       const previous = app.data, filter = app.filter;
       app.data = data;

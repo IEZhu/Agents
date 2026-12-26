@@ -122,11 +122,19 @@ say why; the Blocked slot of the summary begins with these issues and names ever
 - `checks running`: a check has not ended yet, or still waits for a machine;
 - `no check ran`: nothing ran on the head. GitHub starts no pull request workflow for a head that
   conflicts, so there only the conflict is named;
+- `a review asks for changes`: GitHub's decision over the reviews is changes requested;
+- `it is a draft`: the pipeline is done with it, and nobody has marked it ready for review;
 - `merge state not known yet`: GitHub had not said whether it merges when the build stopped asking.
 
+The ruleset of `dev` also asks for one approving review. The map does not name it: the owner is the
+one to give it or to pass over it, so it is part of what a pull request waits for.
+
 What the map could not read never passes for good. `not every thread was read` and `not every check
-was read` stand for what lies past a page of 100 or what GitHub refused, and a pull request pushed
-to, retargeted, closed or merged between the reads says so. Of several pull requests that rule 4
+was read` stand for what lies past a page of 100 or what GitHub refused, `GitHub gave no answer for
+it` for a pull request it refused whole, and a pull request pushed
+to, retargeted, closed or merged between the reads says so. A note on the Map names what GitHub left
+out of its answer. When that is the workflow of a check, re-runs cannot be told apart, so every check
+on the head counts, a failed one that a later run passed included. Of several pull requests that rule 4
 picks for an issue, one that can be merged decides.
 
 A pull request that the pipeline holds for the owner's decision is no exception: while something
@@ -139,7 +147,7 @@ asks again after 4, 8, 15 and 30 seconds, at most 5 requests, each for all pull 
 starts no pause that would end more than 90 seconds after the first request. On 2026-12-26 a push to
 `dev` left 22 open pull requests unknown, and the next question, five seconds later, found all of
 them known. One still unknown at the end is blocked with those words, no list calls it ready to
-merge, a note on the Map names it, and the same run builds once more
+merge, a note on the Map names it, and from the next promotion on the same run builds once more
 ([deployment](#deployment)). A failed request is made again after the same pauses. A refused one is
 not, since asking again changes nothing, and the note gives its reason.
 
@@ -441,13 +449,15 @@ within it and counts as a request.
 
 ## What data.json holds
 
-The page reads `data.json` and nothing else. Its `schema` is 2: in schema 1, `owner_pulls` held
+The page reads `data.json` and nothing else. Its `schema` is 3: in schema 2, a blocked issue was one
+with the label `autodev:blocked`, while now what stops the merge of its pull request blocks it too,
+which a page of schema 2 would explain by the label. In schema 1, `owner_pulls` held
 only the owner's pull requests that were ready to merge, and a page of schema 1 lists each of them
-as ready, while schema 2 lists every one with its `ready`. A page draws only the schema it was
+as ready, while schema 2 and later list every one with its `ready`. A page draws only the schema it was
 written for: given another, a page already open keeps its last view and its sync chip says the
 refresh failed, and a page opened afresh says that `data.json` does not have the shape it reads.
 A page of schema 1 still open after a deployment therefore never takes every listed pull request
-as ready, nor a page of schema 2 the list of an older build as none ready.
+as ready, nor a later page the list of an older build as none ready.
 
 Besides the roadmap, its waves and issues with their stages, the unplaced issues and the autodev
 view the levels above describe, `data.json` holds:
@@ -522,7 +532,7 @@ a revert on `dev`. A manual run on another branch builds that branch and deploys
 
 The schedule is only a fallback, and far slower than its 20 minutes: GitHub starts a scheduled run
 hours late or drops it. In the two days to 2026-12-26, 22:00 UTC, it started 8 of the 144 slots, four
-to eight hours apart. The other 174 of the 182 builds came from events, and from one build to the
+to eight hours apart. The other 175 of the 183 builds came from events, and from one build to the
 next it took 8 minutes in the median and 138 at the longest. After a push to `dev` it took 4 minutes
 in the median, and 39 at the longest, until the page was built again.
 
@@ -542,9 +552,9 @@ ref, from which the deploy job publishes nothing; and a resolved thread starts n
 
 Content checks, Release version and Vulnerability scan check a pull request too and start no build.
 On all 34 heads of those two days whose Full suite finished, it ended after every one of them, and
-most had ended before Documentation. A replay of the two days in which no build waits for a machine
-has 15 builds in the busiest hour as it is and 23 with these three, which at 62 requests each is more
-than the token has.
+most had ended before Documentation. The busiest hour of those days had 10 builds, about 620 of the
+1,000 requests the token has in an hour, and a second build of a run costs as much as the first, so
+there is no room for events that change nothing on the page.
 
 A build that still has a merge state [unknown](#what-stops-a-merge) when it stops asking publishes
 the page as it is, and its run then builds and publishes once more, a few minutes after the first

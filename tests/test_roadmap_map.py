@@ -122,7 +122,6 @@ def pr(number=900, kind="closes", state="open", draft=False, owner_review="", me
     ({"state": "open", "labels": ["autodev:blocked"]}, [pr(state="merged")], "in_dev", 3),
     ({"state": "open"}, [pr(state="merged"), pr(901, owner_review="its autodev state says complete")], "in_dev", 3),
     ({"state": "open"}, [pr(owner_review="its autodev state says complete")], "waiting_for_owner", 4),
-    ({"state": "open"}, [pr(draft=True, owner_review="complete")], "waiting_for_owner", 4),
     ({"state": "open", "labels": ["autodev:in-progress"]}, [pr()], "in_review", 5),
     ({"state": "open"}, [pr(draft=True)], "in_progress", 6),
     ({"state": "open", "labels": ["autodev:in-progress", "autodev:blocked"]}, [], "in_progress", 6),
@@ -346,7 +345,7 @@ def test_the_offline_build_writes_a_self_contained_site(tmp_path):
     names = sorted(path.name for path in (tmp_path / "site").iterdir())
     assert names == ["data.json", "favicon.svg", "index.html", "map.css", "map.js"]
     data = json.loads((tmp_path / "site" / "data.json").read_text(encoding="utf-8"))
-    assert data["schema"] == 2 and data["mode"] == "fixture" and data["generated_at"] == "2026-12-06T12:00:00Z"
+    assert data["schema"] == 3 and data["mode"] == "fixture" and data["generated_at"] == "2026-12-06T12:00:00Z"
 
 
 def test_a_broken_roadmap_fails_the_build_without_writing(tmp_path, capsys):
@@ -833,7 +832,7 @@ def test_the_owner_pulls_are_the_members_pull_requests_no_mapped_issue_names_wit
     assert list(pulls) == [873, 836, 835]
     assert (pulls[835]["ready"], pulls[835]["head"], pulls[835]["why"]) == (True, READY, (
         "every check passed or was skipped, both review bots finished on head 35a7c9e, every review thread is "
-        "resolved, and GitHub says it merges"))
+        "resolved, and GitHub finds no conflict"))
     assert (pulls[836]["ready"], pulls[836]["why"]) == (False, "Copilot has not reviewed its head with a body")
     assert (pulls[873]["ready"], pulls[873]["why"]) == (False, "1 thread open")
     assert (pulls[873]["issues"], pulls[873]["base"], pulls[873]["stacked_on"]) == ([9818], "dev", None)
@@ -1804,9 +1803,55 @@ def test_a_field_that_github_refused_is_not_read_as_none(fake_time):
     cut = merge_answer(840, SHA840)
     cut["statusCheckRollup"]["contexts"]["totalCount"] = 101
     assert rm.merge_view(cut, SHA840, "dev")["reasons"] == unread[840]
+    # Without the workflow of a check its re-runs cannot be told apart, so every check counts: one that failed, and a
+    # check of the same name that passed later, perhaps in another workflow.
+    twice = [head_check("tests", conclusion="FAILURE", started="2026-12-26T08:00:00Z"),
+             head_check("tests", started="2026-12-26T09:00:00Z")]
+    rerun = merge_answer(840, SHA840, checks=twice)
+    assert rm.merge_view(rerun, SHA840, "dev")["reasons"] == []
+    path = ("statusCheckRollup", "contexts", "nodes", 0, "checkSuite", "workflowRun")
+    answers, *_ = rm.read_merge_states(rm.GitHub("token", opener=lambda request, timeout: graphql_answer(
+        request, lambda number: rerun, [refused(0, *path)])), [open_pull(840, SHA840)])
+    assert rm.merge_view(answers["840"], SHA840, "dev")["reasons"] == ["checks failed: tests"]
+    # One pull request that GitHub refuses whole is an answer too: the build neither waits nor builds twice for it.
+    fake_time.pauses.clear()
+    gone = rm.GitHub("token", opener=lambda request, timeout: graphql_answer(
+        request, lambda number: None, [{"type": "NOT_FOUND", "path": ["nodes", 0]}]))
+    answers, pending, _ = rm.read_merge_states(gone, [open_pull(840, SHA840)])
+    assert (pending, gone.requests, fake_time.pauses) == ([], 1, [])
+    assert rm.merge_view(answers["840"], SHA840, "dev")["reasons"] == ["GitHub gave no answer for it"]
     # Asking again gets the same refusal of the merge itself, so the map does not wait for it.
     assert merge_reads((NEITHER, [refused(0, "mergeable"), refused(1, "mergeable")])) == (
         {840: UNKNOWN, 841: UNKNOWN}, [], "", 1) and fake_time.pauses == []
+
+
+def test_a_note_names_what_github_left_out_of_its_answers():
+    source = rm.read_fixture(FIXTURE)
+    source["merge_states"]["835"]["unread"] = ["workflowRun"]
+    source["merge_states"]["873"] = {"number": 873, "refused": True}
+    assert build(source)["source"]["notes"][-1:] == [
+        "GitHub left out a part of its answer for 2 open pull requests: the pull request itself, workflowRun."]
+
+
+def test_a_review_that_asks_for_changes_stops_a_merge_and_a_missing_approval_does_not():
+    answer = merge_answer(840, SHA840)
+    assert rm.merge_view(answer | {"reviewDecision": "REVIEW_REQUIRED"}, SHA840, "dev")["reasons"] == []
+    changes = rm.merge_view(answer | {"reviewDecision": "CHANGES_REQUESTED"}, SHA840, "dev")
+    assert (changes["state"], changes["reasons"]) == ("blocked", ["a review asks for changes"])
+
+
+def test_a_draft_does_not_wait_for_the_owner_though_its_pipeline_is_done():
+    link = {"number": 7, "kind": "closes", "state": "open", "draft": True, "owner_review": "its review is complete",
+            "owner_review_url": None, "stacked_on": None, "merge_reasons": []}
+    stage, rule = rm.derive_stage({"number": 1, "state": "open", "labels": []}, [link])
+    assert stage == "blocked" and rule["blocked"] == {"pull": 7, "reasons": ["it is a draft"]}
+    assert rm.derive_stage({"number": 1, "state": "open", "labels": []}, [link | {"draft": False}])[0] == "waiting_for_owner"
+
+
+def test_a_check_name_reaches_the_page_without_mentions_or_steering_characters():
+    # Anyone who opens a pull request names the checks of its workflows.
+    named = merge_answer(840, SHA840, checks=[head_check("te\u202est\u200b @octocat\x07 run", conclusion="FAILURE")])
+    assert rm.merge_view(named, SHA840, "dev")["reasons"] == ["checks failed: test run"]
 
 
 def test_the_map_does_not_wait_for_a_pull_request_that_is_no_longer_open(fake_time):
@@ -2232,19 +2277,19 @@ process.stdout.write(JSON.stringify([
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
 def test_each_page_draws_only_the_data_schema_it_was_written_for():
-    # In schema 2 owner_pulls lists every pull request of the owner's with its ready flag; schema 1 listed only
+    # From schema 2 on owner_pulls lists every pull request of the owner's with its ready flag; schema 1 listed only
     # the ready ones. A page of schema 1 still open would take every listed one as ready, and this page every one
     # of a schema 1 build as not ready, so each refuses the other's data and keeps its last view (CodeRabbit on
     # #960).
     data = build()
-    assert data["schema"] == rm.SCHEMA == 2 and {pull["ready"] for pull in data["owner_pulls"]} == {True, False}
+    assert data["schema"] == rm.SCHEMA == 3 and {pull["ready"] for pull in data["owner_pulls"]} == {True, False}
     older = copy.deepcopy(data)
     older["schema"] = 1
     older["owner_pulls"] = [{key: pull[key] for key in ("number", "title", "head", "why", "url")}
                             for pull in data["owner_pulls"] if pull["ready"]]
     page = _page_functions("stageCounts", "usable")
     # The page of schema 1 that this one replaces read the same shape under the number 1.
-    older_page = page.replace("data.schema === 2", "data.schema === 1")
+    older_page = page.replace("data.schema === 3", "data.schema === 1")
     assert older_page != page
     run = f"""
 const newer = {json.dumps(data)}, older = {json.dumps(older)};
@@ -2257,7 +2302,7 @@ process.stdout.write(JSON.stringify(results));"""
     results = json.loads(subprocess.run(["node", "-"], input=run, capture_output=True, text=True, check=True).stdout)
     assert results == [True, False, False, True]
     script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
-    assert 'does not have the shape this page reads (schema 2)' in script
+    assert 'does not have the shape this page reads (schema 3)' in script
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
