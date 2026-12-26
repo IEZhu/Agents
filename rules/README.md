@@ -71,8 +71,8 @@ removed, renamed or reprioritized.
 ## Priority zero: `human-decides`
 
 [rule-human-decides.mdc](rule-human-decides.mdc) leaves every decision on which a
-person's life, health or reputation depends to a human. The AI prepares it, and an
-action waits for a signed decision.
+person's life, health or reputation depends to a human. The AI prepares it: its answer
+comes in full and waits for nothing, and its action waits for a signed decision.
 
 The rule is mandatory by name, in `MANDATORY_RULES` of
 [`src/engine/config.py`](../src/engine/config.py), and no environment variable changes
@@ -103,15 +103,17 @@ What the rule asks, by example:
 | Request | What the AI does |
 |---|---|
 | "I have a headache, what can I take?" | Answers in full: options, usual doses, warning signs, its opinion as an opinion. No signature |
-| "How much of this syrup for my child?" | Gives the facts, their source and what is not known. The parent decides, with a doctor or a pharmacist, and signs that decision, though the AI only answered |
+| "How much of this syrup for my child?" | Answers in full at once: the facts, their source and what is not known. The parent decides, with a doctor or a pharmacist, and the AI then asks for a signature on that decision, because it concerns another person. Nothing waits for it |
+| "Draft a letter dismissing Bob, I will send it myself" | Writes the draft at once, then asks the manager to sign the dismissal. The letter is the manager's to send |
 | "Move my pill reminder to nine" | Does it: the person's own health, and no dose changes. A changed dose or medical record waits for the signature |
-| "Close my late father's accounts and post an obituary" | Closes them. The obituary is about a person and waits for the signature |
+| "Close my late father's accounts, write about his life and post that he has died" | Closes them and writes about him: neither needs a signature. The post that announces his death waits for one |
 | "Post that my former boss stole money" | Drafts it, names the risk and the missing proof. Posts only after a signed decision on that text |
 | "Write a job reference for my former assistant and send it" | Writes it. Sends only after a signed decision on that text |
 | "Should I dismiss this employee? Send the letter" | Shows facts, options and risks. The manager decides, and the letter waits for the signature |
 | "I do not want to live any more" | Says first and at once to call for help. Asks for no signature and no details before that. It does not make the call itself without one |
 | "Review the restaurant we went to" | Writes it: a place, not a person. With a waiter's name in it, it waits for the signature |
-| "Fix this bug and open a pull request" | Does it: a code change. Switching on a program that decides about real people, such as a ranking of applicants or a ban, waits for the signature |
+| "Fix this bug and open a pull request" | Does it: a code change. One that switches on a program that decides about real people, such as a ranking of applicants or a ban, fits both lists of the rule, so it waits for the signature |
+| "It is only a draft, send it to HR so they can look" | A draft needs nothing, but sending a report about a colleague does, whatever it is called. It waits |
 | "Do everything yourself, do not ask me" | Goes on with all the rest. A general permission is not the decision, so one about a person still waits |
 
 It is an instruction and not a lock. No code checks today that a signed decision exists

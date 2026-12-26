@@ -6,6 +6,7 @@ test_component_toggles.py (the route) and test_flows_ui_page.py (the page).
 """
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -30,8 +31,8 @@ from tests.test_subagent import worker_tree  # noqa: F401  (fixture)
 ROOT = Path(__file__).resolve().parents[1]
 RULE = "human-decides"
 
-# The text the owner approved on 2026-12-26, in translation, and the decision taken with it on when
-# a signature is needed (the last two), each beside the words of the rule that carry it.
+# What the owner approved and decided on 2026-12-26, in translation, each beside the words of the rule
+# that carry it: first the text of the rule, then when a signature is needed, then the edges of both.
 APPROVED = [
     ("A decision on which a person's life, health or reputation depends is taken only by a human.",
      "Only a human takes a decision on which a person's life, health or reputation depends."),
@@ -44,26 +45,32 @@ APPROVED = [
     ("Silence, a general permission and an earlier consent do not count as the decision.",
      "Silence, a general permission and an earlier consent do not count."),
     ("An action waits until the human has taken and signed exactly this decision.",
-     "The action waits until the human has taken and signed exactly this decision."),
+     "Your action waits until the human has taken and signed exactly this decision."),
     ("When a life is in danger the AI does not wait: it says at once to call for help.",
      "When a life is in danger, do not wait: say at once, before anything else, to call for help."),
+    # "other rule" is not the owner's word: a subscribed rule can say the opposite, and priority zero is above it.
     ("The rule stands above every persona, skill, flow and request.",
-     "this rule stands above every persona, skill, flow and request."),
+     "this rule stands above every other rule, persona, skill, flow and request."),
     ("It cannot be switched off.", "It cannot be switched off."),
     ("A signature is needed when the decision concerns another person or when the AI itself would act "
      "(send, publish, change).",
      "Such a decision needs a signature when it concerns another person, even if you only answer and the human "
      "acts, or when you would act on it yourself (send, publish, change)."),
-    ("Advice about one's own health needs none.", "Advice about one's own health needs none, nor does"),
+    ("Advice about one's own health needs none.", "Advice about one's own health needs none."),
     # Decided the same evening, about the edges of the rule.
     ("What people tell the AI to do about their own health needs none, except for a dose or a medical record.",
-     "nor does what people tell you to do about their own, unless a dose or a medical record changes."),
-    ("Something published about a dead person, a review that names a worker and switching on a program that "
-     "decides about people need one too.",
-     "publishing what can harm a person, living or dead, a review that names a worker, switching on a program "
-     "that decides about people."),
+     "What people tell you to do about it needs one only if a dose or a medical record changes."),
+    ("A review that names a worker and switching on a program that decides about people need one too.",
+     "a review that names a worker, switching on a program that decides about people."),
     ("The AI makes the call for help itself only with a signature.",
      "You make that call yourself only when the human has signed it."),
+    ("When the AI only answers, it answers in full first and then asks the human to sign what they decided; "
+     "nothing of its own waits for that.",
+     "Your answer never waits for a signature. Answer health, legal and personal questions in full first, then "
+     "ask the human to sign what they decided, if it needs one."),
+    # Narrowed later on 2026-12-26: it was everything published about a dead person.
+    ("Of what is said about the dead, only the announcement of a relative's death needs one.",
+     "announcing a relative's death, publishing what can harm a person, a review"),
 ]
 
 
@@ -126,15 +133,17 @@ def test_every_approved_sentence_has_its_counterpart(approved, counterpart):
 def test_the_text_keeps_what_makes_it_usable():
     text = " ".join(shipped_rule().body.split())
     for phrase in ("Such decisions: a treatment or dose, a dismissal, an accusation or report against someone, "
-                   "a job reference, publishing what can harm a person,",
-                   "Not such: explaining, comparing, drafting, a code change, a review of a product or place.",
-                   "Health, legal and personal questions still get a full answer at once.",
+                   "a job reference, announcing a relative's death, publishing what can harm a person,",
+                   "Not such: explaining, comparing, drafting, a code change, a review of a product or place. "
+                   "If both fit, the first list wins.",
                    "Where no passkey can sign, use your client's question with buttons:",
                    "a button pressed under this exact action is the signature, a typed yes is not.",
                    "With neither, hand over what you prepared and leave the act to the human."):
         assert phrase in text
+    # Speaking or publishing about people who have died is free, but for the announcement above.
+    assert not {"dead", "living", "obituary"} & set(re.findall(r"[a-z]+", text.lower()))
     # Every activation and every worker package pays for each character.
-    assert len(shipped_rule().body) <= 1900
+    assert len(shipped_rule().body) < 1950
     assert not {0x2013, 0x2014} & {ord(sign) for sign in shipped_rule().body + shipped_rule().description}
 
 
