@@ -90,5 +90,5 @@ time.sleep(60)
             ids = json.loads(child_ids.read_text(encoding="utf-8"))
             try:
                 os.killpg(ids["group"], signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            except (ProcessLookupError, PermissionError):
+                pass  # gone, or only the killed orphan's zombie is left: macOS answers EPERM for that

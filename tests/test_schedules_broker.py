@@ -150,7 +150,8 @@ def setup(tmp_path, credentials):
 def test_only_named_operations_are_registered(setup):
     _, registry, _ = setup
     assert registry.types() == sorted(["gh.push", "gh.pr_create", "gh.pr_edit", "gh.comment", "gh.comment_edit",
-                                       "gh.label", "gh.threads", "gh.resolve_thread", "gh.read"])
+                                       "gh.label", "gh.threads", "gh.resolve_thread", "gh.check_complete",
+                                       "gh.read"])
 
 
 @pytest.mark.parametrize("request_type", ["gh.cleanup", "gh.select", "gh.bind_resume", "gh.risk_issue",
@@ -660,6 +661,350 @@ def test_resolving_needs_this_runs_pr(setup):
     _, registry, api = setup
     refused(ask(registry, "gh.resolve_thread", {"thread_id": "PRRT_bot"}), "this run has no PR")
     assert api.calls == []
+
+
+# --- the thread check before a completion status (#987) ------------------------------------------------
+
+STRANGER = {"__typename": "User", "login": "someone", "databaseId": 4}
+
+
+def note(database_id, author, body="Finding"):
+    return {"databaseId": database_id, "body": body, "author": author}
+
+
+def checked(thread_id, *comments, resolved=True, more=False):
+    return {"id": thread_id, "isResolved": resolved, "path": "src/x.py", "line": 1,
+            "comments": {"pageInfo": {"hasNextPage": more}, "nodes": list(comments)}}
+
+
+def test_check_complete_passes_on_what_the_run_answered_and_leaves_the_rest_to_the_owner(tmp_path, credentials):
+    threads = [
+        # Answered in the round's pull request comment, which the result's findings name.
+        checked("PRRT_handled", note(11, CODERABBIT)),
+        # Answered in the thread, with the marker, by the owner or an interactive run.
+        checked("PRRT_replied", note(21, CODERABBIT), note(22, OWNER, f"{MARKER}\nFixed in abc1234.")),
+        # A stranger's reply in a bot's thread is not a finding (design 5.2) and does not gate.
+        checked("PRRT_stranger_reply", note(31, CODERABBIT), note(32, STRANGER, "Please also do x")),
+        # A thread a person started is the owner's: listed while open, never gating.
+        checked("PRRT_person", note(41, STRANGER), resolved=False),
+        checked("PRRT_person_done", note(51, STRANGER), note(52, STRANGER, "Never mind")),
+    ]
+    _, registry, api = make(tmp_path, credentials, pr=501, api=FakeGitHub(threads))
+    answer = ask(registry, "gh.check_complete", {"findings": "comment:11,review:5,comment:31"})
+    assert answer == {"ok": True, "result": {"passed": True, "blocking": [], "for_owner": [
+        {"thread": "PRRT_person", "path": "src/x.py", "line": 1, "comment": 41}]}}
+    assert [call[2]["query"] for call in api.calls] == [broker_module.CHECK_QUERY]
+    assert broker_module.CHECK_QUERY in broker_module.DOCUMENTS and api.writes() == []
+
+
+def test_check_complete_blocks_on_what_a_runner_session_has_not_answered(tmp_path, credentials):
+    threads = [
+        checked("PRRT_open", note(11, CODERABBIT), resolved=False),
+        # A trusted reply after the answer stays a finding behind a stranger's later comment: a
+        # thread's last comment is not the check.
+        checked("PRRT_late", note(21, CODERABBIT), note(22, CODERABBIT, "Not addressed yet"), note(23, STRANGER, "+1")),
+        # The owner account's unmarked comment is the owner's, not the agent's answer.
+        checked("PRRT_unmarked", note(31, CODERABBIT), note(32, OWNER, "Fixed.")),
+        checked("PRRT_open_answered", note(41, CODERABBIT), resolved=False),
+    ]
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=FakeGitHub(threads))
+    result = ask(registry, "gh.check_complete", {"findings": "comment:21,comment:41"})["result"]
+    assert result["passed"] is False and result["for_owner"] == []
+    assert {item["thread"]: item["reason"] for item in result["blocking"]} == {
+        "PRRT_open": "unresolved, and c11 by coderabbitai waits for an answer",
+        "PRRT_late": "resolved, but c22 by coderabbitai waits for an answer",
+        "PRRT_unmarked": "resolved, but c31 by coderabbitai waits for an answer",
+        "PRRT_open_answered": "unresolved, answered"}
+    assert result["blocking"][0] == {"thread": "PRRT_open", "path": "src/x.py", "line": 1, "comment": 11,
+                                     "reason": "unresolved, and c11 by coderabbitai waits for an answer"}
+
+
+@pytest.mark.parametrize("resolved, state", [(False, "unresolved, and"), (True, "resolved, but")])
+def test_check_complete_gates_a_trusted_reply_in_a_thread_the_owner_started(tmp_path, credentials, resolved, state):
+    """Item 3 counts a trusted bot's reply to the owner as a finding, so the check reads the threads the
+    owner account started too, open or resolved. Resolving one stays the owner's (item 6), so it gates
+    only while such a reply waits for an answer, as a resolved thread would, and is left for the owner
+    once answered; both lists name it by its first comment."""
+    threads = [
+        checked("PRRT_owner", note(1, OWNER, "Should x be renamed?"), note(2, CODERABBIT, "Yes, and y has a bug."),
+                note(3, STRANGER, "+1"), resolved=resolved),
+        # The agent's marked reply answers the bot's reply before it, not the one after it.
+        checked("PRRT_owner_late", note(11, OWNER, "Why x?"), note(12, CODERABBIT, "Because of y."),
+                note(13, OWNER, f"{MARKER}\nChanged in abc1234."), note(14, CODERABBIT, "Not addressed yet"),
+                resolved=resolved),
+        checked("PRRT_owner_answered", note(21, OWNER, "Why x?"), note(22, CODERABBIT, "Because of y."),
+                note(23, OWNER, f"{MARKER}\nChanged in abc1234."), resolved=resolved),
+        # Without a trusted reply the owner's thread holds no finding: it never gates.
+        checked("PRRT_owner_alone", note(31, OWNER, "A note to self"), note(32, STRANGER, "Me too"),
+                resolved=resolved),
+    ]
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=FakeGitHub(threads))
+
+    def owners(*names):
+        return [] if resolved else [{"thread": name, "path": "src/x.py", "line": 1, "comment": first}
+                                    for name, first in names]
+    assert ask(registry, "gh.check_complete")["result"] == {"passed": False, "blocking": [
+        {"thread": "PRRT_owner", "path": "src/x.py", "line": 1, "comment": 1,
+         "reason": f"{state} c2 by coderabbitai waits for an answer"},
+        {"thread": "PRRT_owner_late", "path": "src/x.py", "line": 1, "comment": 11,
+         "reason": f"{state} c14 by coderabbitai waits for an answer"}],
+        "for_owner": owners(("PRRT_owner_answered", 21), ("PRRT_owner_alone", 31))}
+    # Answered in the round's pull request comment: no longer gating, and left for the owner while open.
+    assert ask(registry, "gh.check_complete", {"findings": "comment:2,comment:14"})["result"] == {
+        "passed": True, "blocking": [], "for_owner": owners(("PRRT_owner", 1), ("PRRT_owner_late", 11),
+                                                            ("PRRT_owner_answered", 21), ("PRRT_owner_alone", 31))}
+
+
+def test_check_complete_decides_with_the_shared_rule(tmp_path, credentials, monkeypatch):
+    """The broker's check is `thread_check.decide`, the rule of `scripts/dev/pr_threads.py --check-complete`,
+    with the agent's marked comments as its own and the result's comment findings as answered."""
+    from src.schedules import thread_check
+
+    calls = []
+
+    def spy(threads, ours, **kwargs):
+        calls.append((threads, ours, kwargs))
+        return thread_check.Decision((), ())
+
+    monkeypatch.setattr(broker_module.thread_check, "decide", spy)
+    threads = [checked("PRRT_bot", note(11, CODERABBIT), note(12, STRANGER)), checked("PRRT_person", note(21, STRANGER))]
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=FakeGitHub(threads))
+    assert ask(registry, "gh.check_complete", {"findings": "comment:11,review:2"})["result"]["passed"] is True
+    [(seen, ours, kwargs)] = calls
+    assert broker_module.thread_check is thread_check
+    assert ours is broker_module._agents and kwargs == {"handled": {11}}
+    assert [(item["id"], [comment["databaseId"] for comment in item["comments"]]) for item in seen] == [
+        ("PRRT_bot", [11])]
+
+
+@pytest.mark.parametrize("body, expected", [
+    (MARKER, True), (f"{MARKER}\nFixed.", True), (f"{MARKER}\r\nFixed.", True), (f" {MARKER}\nFixed.", False),
+    (f"{MARKER}Fixed.", False), ("Fixed.", False), (None, False)])
+def test_the_agents_comment_is_marked_by_the_helpers_rule(tmp_path, credentials, body, expected):
+    """#987: the broker reads the marker by `thread_check.marked`, the rule `scripts/dev/pr_threads.py`
+    reads it by, so a line ending of the web editor (CRLF) or a marker alone counts in both. The owner
+    account is a User node with OWNER_ID: the owner's login on another account and a Bot with that ID
+    answer nothing, marked or not, so a bot's finding they reply to still blocks (#987 review)."""
+    from src.schedules import thread_check
+
+    assert thread_check.marked(body) is expected
+    assert broker_module._agents(note(1, OWNER, body)) is expected
+    assert broker_module._agents(note(1, STRANGER, body)) is False
+    assert broker_module.MARKER == thread_check.MARKER
+    impostors = {"PRRT_login": {**OWNER, "databaseId": OWNER_ID + 1}, "PRRT_bot_id": {**OWNER, "__typename": "Bot"}}
+    for author in impostors.values():
+        assert broker_module._agents(note(1, author, body)) is False
+    threads = [checked(thread_id, note(10 * n + 1, CODERABBIT), note(10 * n + 2, author, body))
+               for n, (thread_id, author) in enumerate({"PRRT_owner": OWNER, **impostors}.items(), 1)]
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=FakeGitHub(threads))
+    blocking = ask(registry, "gh.check_complete")["result"]["blocking"]
+    assert [(item["thread"], item["reason"]) for item in blocking] == [
+        *([] if expected else [("PRRT_owner", "resolved, but c11 by coderabbitai waits for an answer")]),
+        ("PRRT_login", "resolved, but c21 by coderabbitai waits for an answer"),
+        ("PRRT_bot_id", "resolved, but c31 by coderabbitai waits for an answer")]
+
+
+def test_a_marked_answer_with_crlf_line_endings_answers_and_names_the_agents_thread(tmp_path, credentials):
+    threads = [checked("PRRT_bot", note(11, CODERABBIT), note(12, OWNER, f"{MARKER}\r\nFixed in abc1234.")),
+               checked("PRRT_agent", note(21, OWNER, f"{MARKER}\r\nWhy x?"), note(22, OWNER, f"{MARKER}\r\nDone."))]
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=FakeGitHub(threads))
+    assert ask(registry, "gh.check_complete")["result"] == {"passed": True, "blocking": [], "for_owner": []}
+    assert {item["id"]: item["resolvable"] for item in ask(registry, "gh.threads")["result"]["threads"]} == {
+        "PRRT_bot": True, "PRRT_agent": True}
+
+
+class EndlessPages(FakeGitHub):
+    def __call__(self, method, url, headers, body):
+        status, answer_headers, answer = super().__call__(method, url, headers, body)
+        if url.endswith("/graphql"):
+            data = json.loads(answer)
+            data["data"]["repository"]["pullRequest"]["reviewThreads"]["pageInfo"] = {"hasNextPage": True,
+                                                                                    "endCursor": "next"}
+            answer = json.dumps(data).encode()
+        return status, answer_headers, answer
+
+
+@pytest.mark.parametrize("api, error", [
+    (EndlessPages([checked("PRRT_bot", note(11, CODERABBIT))]), "check_complete: more than 5 pages"),
+    (FakeGitHub([checked("PRRT_long", note(11, CODERABBIT), more=True)]), "has more than 100 comments"),
+    (FakeGitHub(statuses={("POST", "/graphql"): 502}), "HTTP 502"),
+])
+def test_check_complete_refuses_a_listing_it_cannot_read_whole(tmp_path, credentials, api, error):
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=api)
+    refused(ask(registry, "gh.check_complete", {"findings": "comment:11"}), error)
+    assert api.writes() == []
+
+
+class Rewritten(FakeGitHub):
+    """A GitHub that answers the thread query without errors but with ``change`` applied to its data."""
+
+    def __init__(self, threads, change):
+        super().__init__(threads)
+        self.change = change
+
+    def __call__(self, method, url, headers, body):
+        status, answer_headers, answer = super().__call__(method, url, headers, body)
+        if url.endswith("/graphql"):
+            data = json.loads(answer)
+            self.change(data["data"])
+            answer = json.dumps(data).encode()
+        return status, answer_headers, answer
+
+
+def _connection(data):
+    return data["repository"]["pullRequest"]["reviewThreads"]
+
+
+@pytest.mark.parametrize("change, error", [
+    (lambda data: data["repository"].update(pullRequest=None), "holds no review threads of PR #501"),
+    (lambda data: data["repository"]["pullRequest"].pop("reviewThreads"), "holds no review threads of PR #501"),
+    (lambda data: _connection(data).pop("pageInfo"), "holds no review threads of PR #501"),
+    (lambda data: _connection(data)["nodes"][0].pop("id"), "a review thread of PR #501 came back without its ID"),
+    (lambda data: _connection(data).update(pageInfo={"hasNextPage": True, "endCursor": None}),
+     "a next page of review threads without its cursor"),
+    (lambda data: _connection(data)["nodes"][0].pop("comments"), "a review thread came back without its comments"),
+    (lambda data: _connection(data)["nodes"][0]["comments"]["nodes"].append(None),
+     "a review thread came back with a comment left out"),
+    # A thread with no comment names no starter, so whether it gates cannot be told: a resolved one was
+    # left out and an open one only listed for the owner, long or not, so the check passed (#1021 review).
+    (lambda data: _connection(data)["nodes"][0]["comments"].update(nodes=[]),
+     "a review thread came back without its comments"),
+    (lambda data: _connection(data)["nodes"][0].update(isResolved=False, comments={
+        "pageInfo": {"hasNextPage": False}, "nodes": []}), "a review thread came back without its comments"),
+    (lambda data: _connection(data)["nodes"][0].update(comments={"pageInfo": {"hasNextPage": True}, "nodes": []}),
+     "a review thread came back without its comments"),
+    # A page that does not say whether another follows was read as the last one (#1021 review): the
+    # listing stopped early, and a long thread was checked on its first comments.
+    (lambda data: _connection(data)["pageInfo"].pop("hasNextPage"),
+     "a page of review threads without saying whether another follows"),
+    (lambda data: _connection(data)["pageInfo"].update(hasNextPage=None),
+     "a page of review threads without saying whether another follows"),
+    (lambda data: _connection(data)["nodes"][0]["comments"]["pageInfo"].pop("hasNextPage"),
+     "a review thread came back without saying whether more comments follow"),
+    (lambda data: _connection(data)["nodes"][0]["comments"]["pageInfo"].update(hasNextPage=None),
+     "a review thread came back without saying whether more comments follow"),
+    # GitHub's ID is a string; the broker keeps the IDs it lists apart, so it reads no other shape.
+    (lambda data: _connection(data)["nodes"][0].update(id=["PRRT_bot"]),
+     "a review thread of PR #501 came back without its ID"),
+])
+def test_check_complete_refuses_an_answer_that_leaves_the_threads_out(tmp_path, credentials, change, error):
+    """#1021 review: GitHub declares ``Repository.pullRequest`` nullable, so an answer without errors
+    can still hold no PR, no thread connection, a thread without its ID or a page without its cursor.
+    That is a listing the broker did not read, and a completion check on it would pass on threads it
+    never saw; it refuses instead, as ``scripts/dev/pr_threads.py`` refuses a null PR."""
+    api = Rewritten([checked("PRRT_bot", note(11, CODERABBIT))], change)
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=api)
+    refused(ask(registry, "gh.check_complete", {"findings": "comment:11"}), error)
+    assert api.writes() == []
+
+
+class Paged(FakeGitHub):
+    """A GitHub that answers the thread query page by page: ``pages`` maps the cursor a request names
+    (None for the first page) to the threads of that page and the cursor of the next one, if any."""
+
+    def __init__(self, pages):
+        super().__init__()
+        self.pages = pages
+
+    def __call__(self, method, url, headers, body):
+        status, answer_headers, answer = super().__call__(method, url, headers, body)
+        payload = json.loads(body) if body else {}
+        if url.endswith("/graphql") and "resolveReviewThread" not in payload["query"]:
+            nodes, cursor = self.pages[payload["variables"]["after"]]
+            data = json.loads(answer)
+            data["data"]["repository"]["pullRequest"]["reviewThreads"] = {
+                "pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor}, "nodes": nodes}
+            answer = json.dumps(data).encode()
+        return status, answer_headers, answer
+
+
+def test_check_complete_reads_each_page_by_its_cursor(tmp_path, credentials):
+    api = Paged({None: ([checked("PRRT_bot", note(11, CODERABBIT))], "c1"),
+                 "c1": ([checked("PRRT_open", note(21, CODERABBIT), resolved=False)], None)})
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=api)
+    result = ask(registry, "gh.check_complete", {"findings": "comment:11"})["result"]
+    assert [(item["thread"], item["comment"]) for item in result["blocking"]] == [("PRRT_open", 21)]
+    assert [call[2]["variables"]["after"] for call in api.calls] == [None, "c1"]
+
+
+def test_check_complete_refuses_a_thread_listed_twice(tmp_path, credentials):
+    """#1021 review: a thread GitHub lists on two pages means the pages are not one listing, and the
+    check named a blocking thread by the first comment of whichever copy came last; it refuses instead."""
+    bot = checked("PRRT_bot", note(11, CODERABBIT))
+    api = Paged({None: ([bot], "c1"), "c1": ([bot], None)})
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=api)
+    refused(ask(registry, "gh.check_complete", {"findings": "comment:11"}), "listed a review thread of PR #501 twice")
+    refused(ask(registry, "gh.threads"), "listed a review thread of PR #501 twice")
+
+
+def test_check_complete_lists_a_long_thread_that_cannot_gate_for_the_owner(tmp_path, credentials):
+    """#1021 review: a thread longer than one page refuses the check only when it could gate, that is
+    when the agent may resolve it or the owner started it; one a stranger started is listed for the
+    owner and the check still decides on the rest."""
+    threads = [checked("PRRT_long", note(11, STRANGER), resolved=False, more=True),
+               checked("PRRT_bot", note(21, CODERABBIT), note(22, OWNER, f"{MARKER}\nFixed."))]
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=FakeGitHub(threads))
+    result = ask(registry, "gh.check_complete")["result"]
+    assert result["passed"] is True and result["blocking"] == []
+    assert [(item["thread"], item["comment"]) for item in result["for_owner"]] == [("PRRT_long", 11)]
+
+
+def test_check_complete_refuses_a_long_thread_the_owner_started(tmp_path, credentials):
+    api = FakeGitHub([checked("PRRT_owner_long", note(11, OWNER), more=True)])
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=api)
+    refused(ask(registry, "gh.check_complete"), "has more than 100 comments")
+
+
+def test_check_complete_passes_on_a_pull_request_with_no_threads(tmp_path, credentials):
+    """A connection GitHub returns whole with no threads in it is read, so the check passes."""
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=FakeGitHub([]))
+    assert ask(registry, "gh.check_complete")["result"] == {"passed": True, "blocking": [], "for_owner": []}
+
+
+def test_check_complete_needs_this_runs_pr(setup):
+    _, registry, api = setup
+    refused(ask(registry, "gh.check_complete"), "check_complete: this run has no PR")
+    assert api.calls == []
+
+
+def test_check_complete_refuses_an_api_call_that_could_outlast_the_deadline(tmp_path, credentials):
+    broker, _, api = make(tmp_path, credentials, pr=501, api=FakeGitHub(THREADS))
+    with pytest.raises(BrokerRefused, match="check_complete: too little time left"):
+        broker.check_complete({}, _context(seconds=10))
+    assert api.calls == []
+
+
+@pytest.mark.parametrize("args, error", [
+    ({"findings": "comment:1;comment:2"}, "contains characters"),
+    ({"findings": "thread:1"}, "contains characters"),
+    ({"findings": "comment:1,"}, "contains characters"),
+    ({"findings": ","}, "contains characters"),
+    ({"findings": ",".join(["comment:1"] * 201)}, "contains characters"),
+    ({"findings": ["comment:1"]}, "must be str"),
+    ({"query": "mutation { x }"}, "unknown argument: 'query'"),
+])
+def test_check_complete_takes_only_finding_ids(setup, args, error):
+    _, registry, api = setup
+    refused(ask(registry, "gh.check_complete", args), error)
+    assert api.calls == []
+
+
+def test_check_complete_takes_an_empty_or_absent_findings_list(tmp_path, credentials):
+    """A result that names no finding sends an empty `findings`, or none: the check still runs, on the
+    threads alone, rather than refusing the argument and leaving the run blocked."""
+    api = FakeGitHub([checked("PRRT_bot", note(11, CODERABBIT))])
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=api)
+    empty, absent = ask(registry, "gh.check_complete", {"findings": ""}), ask(registry, "gh.check_complete")
+    assert empty == absent == {"ok": True, "result": {"passed": False, "blocking": [
+        {"thread": "PRRT_bot", "path": "src/x.py", "line": 1, "comment": 11,
+         "reason": "resolved, but c11 by coderabbitai waits for an answer"}], "for_owner": []}}
+
+
+def test_check_complete_is_a_read_in_dry_run_too(tmp_path, credentials):
+    api = FakeGitHub([checked("PRRT_bot", note(11, CODERABBIT))])
+    _, registry, _ = make(tmp_path, credentials, mode="dry-run", pr=501, api=api)
+    assert ask(registry, "gh.check_complete", {"findings": "comment:11"})["result"]["passed"] is True
+    assert api.writes() == []
 
 
 # --- reads, REST and GraphQL ---------------------------------------------------------------------------

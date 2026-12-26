@@ -35,7 +35,7 @@ from typing import Callable, Iterable
 import unicodedata
 import uuid
 
-from src import safe_store
+from src import actuality, safe_store
 from src.claims import model
 from src.safe_store import StoreError
 
@@ -364,6 +364,9 @@ def view(claim: Claim, assessment: model.Assessment) -> dict:
 
     A replaced claim is usable for nothing, whatever its own verdicts say: the reader is
     sent to ``superseded_by`` instead of reusing a statement that another one replaced.
+
+    Its dates (``src/actuality.py``) are stated against the moment the assessment was carried
+    to: ``as_of`` is the newest verdict, which is what the claim's age and ``freshness`` count from.
     """
     return {
         "key": claim.key,
@@ -387,6 +390,8 @@ def view(claim: Claim, assessment: model.Assessment) -> dict:
         "valid_until": None if assessment.valid_until is None else _iso(assessment.valid_until),
         "expired": assessment.expired,
         "superseded_by": _pointer(claim.replaced_by),
+        **actuality.dates(assessment.last_at, actuality.LAST_VERDICT, assessment.as_of),
+        "freshness": round(model.freshness(assessment.last_at, assessment.revalidate_at, assessment.as_of), 4),
     }
 
 

@@ -374,10 +374,9 @@ the current prompt's own, two watchers of one prompt waking once, the session
 lock, corrupt session records, the history and stop caps, a first-turn transcript
 that appears late or never, version and entrypoint gating, and exit code 0 for
 every failure path.
-The `Thread status` workflow runs these adapter, hook and installer tests on
-Linux, macOS and Windows, and the `Uninstall` workflow runs
-`tests/test_uninstall_thread_status.py` there, including removal of the
-watcher's handlers and runtime while another `Stop` hook stays. They do not
+The Full suite workflow runs these adapter, hook and installer tests on Linux,
+macOS and Windows, and `tests/test_uninstall_thread_status.py`, including removal
+of the watcher's handlers and runtime while another `Stop` hook stays. They do not
 establish live client rendering, client trust or a real PowerShell/client
 integration.
 
