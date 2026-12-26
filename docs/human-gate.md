@@ -208,8 +208,10 @@ home directory of its own, because the documentation does not say it:
   `ask` stands in the prompt, so the note about the missing mark goes there.
 - An answer the model writes into `AskUserQuestion` is dropped and never reported. A pressed
   button is reported as its label, a typed answer as the typed words.
-- The whole way, installed by its installer: an ordinary send was asked about, a changed text
-  was refused, and the approved letter reached the server once, without a second prompt.
+- The whole way, installed by its installer, once on a signature (of a software passkey) and
+  once on a pressed button: an ordinary send was asked about, a changed text and the same text
+  through an unlisted tool were refused, and the approved letter reached the server once,
+  without a second prompt.
 
 ## Other clients
 
