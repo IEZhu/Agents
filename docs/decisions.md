@@ -307,14 +307,15 @@ question says no more about the person than the decision needs.
 **When the agent would act itself**, it asks about the exact call:
 `{op: ask, key, context, action: {tool, input}}`, one per update. `action` names the tool and
 its whole input. The server writes the `title`, the `question` and the two `options` from it,
-so the question shows the addressee, the text and every other field, and a file the input
-names with its SHA-256. The ask takes none of these itself. `context` is required: the facts,
+so the question shows the addressee, the text and every other field, a file the input names
+with its path and SHA-256, and which fields only point to something it does not hold. The ask
+takes none of these itself. `context` is required: the facts,
 the risks and what is not known. `recommendation` holds the agent's opinion, and no option is
 marked as recommended, so **Accept recommendations** never signs such a decision with others.
 An action that does not fit the 4,000 characters of a question is refused with
 `action_too_long`. The answer of `decision_update` carries `action {key, sign, held, next,
 ask_user_question?}`: whether a passkey or a button approves it here, whether the gate's hook
-sees the tool, and what to do next.
+saw this ask and so holds the call, and what to do next.
 
 **When the agent only answers and the human acts**, such as the dose a parent gives a child,
 it asks with a `question` of its own and no `action`, in the group `About a person`. It gives
@@ -337,15 +338,16 @@ Where no passkey can sign, because there is no web UI, no enrolled passkey or no
 reader, a button takes its place: the agent passes `ask_user_question` to `AskUserQuestion` in
 Claude Code unchanged, and records the answer with `answer_from_chat`. The client shows the
 question and returns the answer, so the model cannot press the button, while a typed yes could
-answer anything. The button counts for this one action and on this machine only: where a
-passkey is enrolled, the passkey signs. A client with neither leaves the act to the user, and
-the agent hands over what it prepared.
+answer anything. The button counts for this one action, for the question it was pressed under
+and on this machine only: where a passkey is enrolled, the passkey signs, and where the gate
+saw one that is gone, no button takes its place. A client with neither leaves the act to the
+user, and the agent hands over what it prepared.
 
 In Claude Code the [gate for decisions about people](human-gate.md) holds the action back
 until then: a hook reads the conditions above before the call, writes the question again from
-the call itself and lets exactly this action through once. It cannot see everything, a shell
-command first of all, and other clients have no such hook. There the rule is an instruction
-to the model, and it is the model that has to look.
+the call itself and lets exactly this action through once. It is no lock against an agent that
+has a shell and sets out to get around it, it cannot see everything, and other clients have no
+such hook. There the rule is an instruction to the model, and it is the model that has to look.
 
 ## Outcomes and reviews
 
@@ -1028,7 +1030,8 @@ their origins, `heads.py` the daemon's memory of the heads it saw, `__main__.py`
 line), [src/server.py](../src/server.py)
 (`decision_update`, `decision_view`), [src/daemon/decisions_ui.py](../src/daemon/decisions_ui.py)
 (the routes), [src/daemon/flows_ui.html](../src/daemon/flows_ui.html) (the tab), the
-[gate](human-gate.md#sources) (`action.py` the question about one action, `gate.py`), the
+[gate](human-gate.md#sources) (`gate.py`, `action.py` the question about one action, `tools.py`,
+`allowed.py` and `guarded.py`), the
 [specification](decisions-spec/0000-core.md), and the tests `tests/test_decisions_store.py`,
 `tests/test_decisions_chain.py`, `tests/test_decisions_signing.py`,
 `tests/test_decisions_quality.py`, `tests/test_decisions_tools.py`,

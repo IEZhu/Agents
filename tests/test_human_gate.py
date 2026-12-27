@@ -1563,6 +1563,16 @@ def test_the_guide_shows_the_same_table(desk):
         assert said.startswith(words[gate.STATES[name].answer]), name
 
 
+def test_the_guide_says_first_what_the_gate_is_not_and_names_tests_that_exist():
+    text = (ROOT / "docs" / "human-gate.md").read_text(encoding="utf-8")
+    assert "It cannot hold an agent that has a shell and sets out to get around it" in " ".join(
+        text[:text.index("## Two levels")].split())
+    here = "".join((ROOT / "tests" / name).read_text(encoding="utf-8")
+                   for name in ("test_human_gate.py", "test_human_gate_installer.py"))
+    named = set(re.findall(r"`(test_\w+)`", text))
+    assert len(named) > 15 and [name for name in sorted(named) if f"def {name}(" not in here] == []
+
+
 def test_what_the_gate_keeps_is_private_and_holds_no_text_of_the_action(signing):
     signing.ask()
     signing.approve()

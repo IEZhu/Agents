@@ -127,8 +127,9 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1 --dry-run   # Win
   `.venv`. Their copied runtimes are removed only when unchanged and no remaining handler
   references them. Modified entries, files and adapters from another installation are listed
   as kept so you can remove them manually. Thread-status turn records are retained and reported.
-  The [gate's](human-gate.md#install-and-remove) entries that run this installation's script are
-  removed whatever else was changed in them, since the client would refuse every send without it.
+  The [gate's](human-gate.md#install-and-remove) entries that run this installation's script, by
+  whatever path, are removed whatever else was changed in them, since the client would refuse
+  every send without it, and with them the copy of the settings the gate's installer kept.
 - **Instructions**: only the section between the routing-protocol markers in
   `~/.claude/CLAUDE.md` and Codex's `AGENTS.md`, and the generated routing reminder in Claude's
   memory. A file left empty is deleted.

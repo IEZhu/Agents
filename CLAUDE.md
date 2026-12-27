@@ -395,10 +395,13 @@ none and states its state in prose.
   submits its result there and hands back one line
   ([docs/workmap-plan.md](docs/workmap-plan.md), [flows/orchestrate.md](flows/orchestrate.md)).
 - `src/decisions/gate.py` decides in one place whether an agent in Claude Code may
-  send something or act on a decision about a person. Its table `STATES` and the
-  one in [docs/human-gate.md](docs/human-gate.md) are held together by a test; the
-  hook `scripts/human_gate.py` runs from the installation and is installed by
-  `scripts/install_human_gate.py`.
+  send something, act on a decision about a person or write a file the gate stands
+  on (`guarded.py`). Its table `STATES` and the one in
+  [docs/human-gate.md](docs/human-gate.md) are held together by a test, and one
+  expression in `tools.py` says both which tools send and which ones a broken gate
+  stops. The hook `scripts/human_gate.py` runs from the installation and is
+  installed by `scripts/install_human_gate.py`. A new module it loads goes into
+  `CODE` in `guarded.py`; a test holds the list.
 - Preserve unrelated Repository Memory sections and user instructions when
   updating managed routing sections. See [docs/routing_flow.md](docs/routing_flow.md)
   for the current contracts, compatibility behavior and migration procedure.
