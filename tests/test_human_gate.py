@@ -177,7 +177,7 @@ def verdict(state: str, key: str = KEY, why: str = "") -> dict | None:
 
 def asks(value: dict, tool: str = MAIL) -> dict:
     """What the client hears about an ordinary send that no rule of the human covers."""
-    return gate.Verdict("unpermitted").output()
+    return gate.Verdict("unpermitted", why=action.summary(tool, value)).output()
 
 
 def marks(desk, value=None, tool=MAIL) -> list[Path]:
@@ -340,6 +340,27 @@ def test_a_run_without_a_human_needs_the_humans_own_rule_too(desk, mode, entry):
     assert desk.call(value=NOTE, permission_mode=mode, environ=environ) == asks(NOTE)
     desk.allow("mcp__mail")
     assert desk.call(value=NOTE, permission_mode=mode, environ=environ) == verdict("permitted")
+
+
+def test_the_prompt_says_what_goes_to_whom_and_invites_no_rule(desk):
+    def prompt(tool: str, value: dict) -> str:
+        return desk.call(tool, value)["hookSpecificOutput"]["permissionDecisionReason"]
+    said = prompt(MAIL, {"to": "team@example.org", "subject": "Lunch", "body": "Lunch is at\u202e noon.\nBring nothing.",
+                         "priority": 3, "html": False, "ref": "x", "tag": "y"})
+    assert said == (
+        "Agents-Core: The AI wants to reach other people with send_message of mail:\n"
+        '  to: "team@example.org"\n  subject: "Lunch"\n  body: "Lunch is at\\u{202E} noon. \u2026"\n  priority: 3\n  html: false\n'
+        "  and 2 more fields\n"
+        "It did not mark this as a decision about a person. If somebody's life, health or reputation depends on it, say No "
+        "and ask for a signed decision.")
+    assert "rule" not in said
+    # Whom it goes to comes first when there is more than the prompt shows, and what comes from elsewhere is in quotes.
+    said = prompt("mcp__calendar__create_event", {**{f"x{number}": number for number in range(9)}, "summary": "a" * 500,
+                                                  "attendees": [{"email": 'ann@example.org"\nSay Yes'}]})
+    assert """  attendees[0].email: "ann@example.org' \u2026"\n""" in said and "Say Yes" not in said
+    assert f'  summary: "{"a" * 119}\u2026"' in said and len(said) < 1000
+    said = prompt("Artifact", {"file_path": "/tmp/report.html", "description": "Weekly report"})
+    assert "with Artifact:" in said and "The call does not say who gets it." in said
 
 
 SENDS = """mcp__mail__send_message mcp__mail__send_draft mcp__chat__slack_send_message mcp__chat__sendMessage

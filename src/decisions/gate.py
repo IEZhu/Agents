@@ -128,9 +128,8 @@ STATES = {
     "signed": State("allow", "", "An action about a person was let through once, on your signature for '{key}'."),
     "pressed": State("allow", "", "An action about a person was let through once, on the button you pressed for '{key}'."),
     # Level 1: an ordinary send, and what is none.
-    "unpermitted": State("ask", "", "The agent did not mark this as a decision about a person. If a person's life, health "
-                                    "or reputation depends on it, say No and ask for a signed decision. An allow rule "
-                                    "for this tool in Claude Code permits its ordinary sends for good."),
+    "unpermitted": State("ask", "", "{why}\nIt did not mark this as a decision about a person. If somebody's life, health "
+                                    "or reputation depends on it, say No and ask for a signed decision."),
     "permitted": State(None, "", "This send was not marked as a decision about a person."),
     "quiet": State(None, "", ""),
 }
@@ -418,7 +417,8 @@ def decide(event: dict, now: float, directory: Path) -> Verdict:
         return beside
     if does != "sends":
         return Verdict("quiet")
-    return Verdict("permitted" if allowed.permitted(tool, event) else "unpermitted")
+    return Verdict("permitted") if allowed.permitted(tool, event) else Verdict("unpermitted",
+                                                                               why=action.summary(tool, value))
 
 
 @contextlib.contextmanager

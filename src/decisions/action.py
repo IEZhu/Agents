@@ -5,7 +5,8 @@ them, and ``digest`` is the SHA-256 of both. ``question`` writes it out for the 
 question: every field with its value, short ones first, a character nobody would see as an escape, each local file the
 input names with its size and SHA-256, since the text a page is published from is in the file and not in the call, and
 what the input only points to. What the human reads is this module's text and never the asking agent's, and the gate
-(``gate.py``) writes it again from the call that follows and compares the two (docs/human-gate.md).
+(``gate.py``) writes it again from the call that follows and compares the two (docs/human-gate.md). ``summary`` says the
+same of an ordinary send in a few lines.
 """
 from __future__ import annotations
 
@@ -57,6 +58,8 @@ FILES = frozenset("file files filename filepath path paths attachment attachment
 POINTERS = frozenset("id ids uuid ts url uri link href".split())
 _LOCAL_PATH = re.compile(r"(?:file:|~?[/\\]|\.\.?[/\\]|[A-Za-z]:[/\\])", re.IGNORECASE)
 _WEB = re.compile(r"(?!file:)[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+# How much of an ordinary send its prompt shows.
+SUMMARY_FIELDS, SUMMARY_CHARS = 5, 120
 
 
 class Unreadable(ValueError):
@@ -221,6 +224,25 @@ def _too_long() -> v.DecisionError:
 
 def cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "\u2026"
+
+
+def summary(tool: str, value: dict) -> str:
+    """What an ordinary send is about to do, for the client's prompt: the tool, whom it goes to and how its text begins.
+    The values stand in quotes, which none of them can close, because they are the agent's words or somebody else's."""
+    server, _, name = tool.removeprefix("mcp__").partition("__")
+    lines = [f"The AI wants to reach other people with {f'{name} of {server}' if name else tool}:"]
+    shown = [(path, role(names), leaf) for path, names, leaf in leaves(value) if leaf not in (None, "", {}, [])]
+    ranks = {"to": 0, "text": 1}
+    rows = sorted(shown, key=lambda item: ranks.get(item[1], 2))[:SUMMARY_FIELDS]
+    for path, _, leaf in sorted(rows, key=shown.index):
+        first, more, _ = str(leaf).strip().partition("\n") if isinstance(leaf, str) else (json.dumps(leaf), "", "")
+        text = cut(printable(first[:SUMMARY_CHARS + 1]), SUMMARY_CHARS).replace('"', "'") + (" \u2026" if more else "")
+        lines.append(f'  {cut(printable(path), INLINE_MAX)}: ' + (f'"{text}"' if isinstance(leaf, str) else text))
+    if len(shown) > len(rows):
+        lines.append(f"  and {len(shown) - len(rows)} more field{'s' if len(shown) - len(rows) != 1 else ''}")
+    if not any(kind == "to" for _, kind, _ in shown):
+        lines.append("  The call does not say who gets it.")
+    return "\n".join(lines)
 
 
 def asked(op: dict, bases: Iterable[Path | str]) -> dict:
