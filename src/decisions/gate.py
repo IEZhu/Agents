@@ -1,8 +1,9 @@
 """The gate for decisions about people: whether an agent may do to others what it is about to do.
 
-Claude Code runs ``scripts/human_gate.py`` before a tool call that may reach other people and after its own question to
-the human. ``decide`` answers the first in one place, and ``STATES`` is the one table of what it can answer; ``heard``
-keeps the button the client reports as pressed. docs/human-gate.md holds the design, the threats and the limits.
+Claude Code runs ``scripts/human_gate.py`` before a tool call that may reach other people, and after its own question to
+the human. ``decide`` answers the first in one place, and ``STATES`` is the one table of what it can
+answer; ``heard`` keeps the button the client reports as pressed. docs/human-gate.md holds the design, the threats and
+the limits, and says first what the gate is not: a lock against an agent that has a shell and sets out to get around it.
 
 - Level 1, an ordinary send: the human's allow rule for the tool, or the client's own prompt, is the permission.
 - Level 2, an action the agent marked as one about a person by asking about it (``update``, behind decision_update):
@@ -10,11 +11,13 @@ keeps the button the client reports as pressed. docs/human-gate.md holds the des
   passkey is enrolled. An approval lets one call through and is taken by making a file only one process can make.
 
 The queue holds the questions and the signed answers. The gate's own state, in the service's private directory, holds
-only pointers: ``asked/`` names for each action the queue and the key of its question, ``pressed/`` the reported buttons
-and ``used/`` the approvals taken. A pointer proves nothing by itself: what it points to is read and checked again.
+only pointers: ``asked/`` names for each question about an action the queue and its key, one file for each, so that no
+later question takes the place of an earlier one; ``pressed/`` holds the button reported for a question, ``used/`` the
+approvals taken, and ``passkey`` says that one was ever enrolled. A pointer proves nothing by itself: what it points to is
+read and checked again.
 
-A failure after a mark is found is a refusal (``broken``). Any other failure leaves this module as an exception, and the
-hook then fails: the registration has the client block a tool that sends and report the failure for the others.
+Whatever fails once a mark is found is a refusal. Any other failure leaves this module as an exception, and the hook then
+fails: the registration has the client block a tool that sends and report the failure for the others.
 """
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import time
 
 from src.daemon.state import StateFileError, atomic_private, private_dir, read_state_json, state_dir
@@ -47,6 +51,8 @@ TEXT_FROM = 40
 TRANSCRIPT_SECONDS = 2.0
 # How often the daemon's memory of heads is asked for, whose lock another reader may hold for a moment.
 HEAD_TRIES = 4
+# A mark's file: the action's digest and which question about the action it is.
+_MARK = re.compile(r"[0-9a-f]{64}\.[0-9a-f]{16}\.json")
 
 # --- the table ------------------------------------------------------------------------------------------------------
 
@@ -172,6 +178,27 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def _marks(directory: Path) -> list[str]:
+    """The name of every mark that is kept: the action's digest and, after a point, which question about it."""
+    try:
+        with os.scandir(directory / FOLDER / "asked") as entries:
+            return [entry.name[:-5] for entry in entries if _MARK.fullmatch(entry.name)]
+    except FileNotFoundError:
+        return []
+
+
+def _mark(directory: Path, name: str) -> dict | None:
+    """One mark, None when it is gone; StateFileError or OSError when it cannot be read as the gate wrote it."""
+    mark = _read(directory, "asked", name)
+    if mark is None:
+        return None
+    if not (all(isinstance(mark.get(field), str) for field in ("key", "root", "tool", "question"))
+            and all(isinstance(mark.get(field), (int, float)) for field in ("at", "last"))
+            and isinstance(mark.get("fields"), dict)):
+        raise StateFileError(f"{name}.json is not one the gate wrote")
+    return {**mark, "name": name}
+
+
 def _taken(directory: Path, approval: str) -> bool:
     return os.path.lexists(directory / FOLDER / "used" / _hash(approval))
 
@@ -189,9 +216,22 @@ def _tidy(directory: Path, now: float) -> None:
     """Drop what the gate no longer needs, so that a call never reads through years of questions."""
     for drawer in ("asked", "pressed", "used"):
         for entry in list(os.scandir(_drawer(directory, drawer))):
-            with contextlib.suppress(FileNotFoundError):  # another session tidies too
+            with contextlib.suppress(OSError):  # another session tidies too, and what is no file the gate made stays
                 if now - entry.stat(follow_symlinks=False).st_mtime > KEEP_SECONDS:
                     os.unlink(entry.path)
+
+
+def _passkey(directory: Path) -> str:
+    """Whether a passkey signs here: ``enrolled``; ``gone``, when one did and its file is not there any more; ``none``.
+    The gate notes a passkey it saw, so that no button takes the place of one whose file is gone."""
+    from src.decisions.signers import SignerBook
+    note = directory / FOLDER / "passkey"
+    if not SignerBook(directory).enrolled():
+        return "gone" if os.path.lexists(note) else "none"
+    if not os.path.lexists(note):
+        _drawer(directory, "asked")
+        atomic_private(note, "A passkey was enrolled here. While this file stays, no button takes its place.\n")
+    return "enrolled"
 
 
 def _fields(value: dict) -> dict[str, list]:
@@ -222,20 +262,26 @@ def update(store, ops: object, *, memory=None, now: float | None = None) -> dict
     if not named:
         return store.apply(ops, origin="agent", memory=memory)
     from src.decisions import validation as v
-    from src.decisions.signers import SignerBook
     if len(named) > 1:
         raise v.refuse("invalid_request", "ask about one action at a time: each is a decision of its own")
     op, now = ops[named[0]], time.time() if now is None else now
     plain = action.asked(op, [store.root])
     key, tool, value = v.key("key", op.get("key")), op["action"]["tool"], op["action"]["input"]
-    directory = state_directory()
+    directory, digest = state_directory(), action.digest(tool, value)
     _tidy(directory, now)
-    _write(directory, "asked", action.digest(tool, value),
-           {"key": key, "root": str(store.root), "tool": tool, "at": now, "question": _hash(plain["question"]),
-            "fields": _fields(value)})
+    # A file of its own for each question, so no ask frees what an earlier one about the same action holds.
+    name = f"{digest}.{_hash(f'{store.root}{chr(0)}{key}')[:16]}"
+    try:
+        first = _mark(directory, name)
+    except (OSError, ValueError):
+        first = None
+    _write(directory, "asked", name, {
+        "key": key, "root": str(store.root), "tool": tool, "at": first["at"] if first else now, "last": now,
+        "question": _hash(plain["question"]), "fields": _fields(value)})
     result = store.apply([plain if index == named[0] else item for index, item in enumerate(ops)], origin="agent",
                          memory=memory)
-    told = {"key": key, "sign": "passkey" if SignerBook(directory).enrolled() else "button", "held": tools.seen(tool)}
+    told = {"key": key, "sign": "button" if _passkey(directory) == "none" else "passkey",
+            "held": tools.seen(tool)}
     told["next"] = " ".join((
         WAITING_PASSKEY if told["sign"] == "passkey" else f"Pass ask_user_question to {action.QUESTION_TOOL} unchanged: only "
         "a pressed button counts. Record the answer with answer_from_chat.",
@@ -248,29 +294,30 @@ def update(store, ops: object, *, memory=None, now: float | None = None) -> dict
     return {**result, "action": told}
 
 
-def heard(event: dict, now: float | None = None) -> dict | None:
-    """The client reports how its own question was answered. A button pressed under a question of the gate is kept, for
-    the session and the call the client names; an ordinary question is none of the gate's business. Returns what the
-    agent should know when an answer does not count."""
+def heard(event: dict, now: float, directory: Path) -> dict | None:
+    """The client reports how its own question was answered. A button pressed under a question of the gate is kept for the
+    decision that was asked last about this action, and for no later one, with the session and the call the client names;
+    an ordinary question is none of the gate's business. Returns what the agent should know when an answer does not
+    count."""
     report = event.get("tool_response")
     questions = report.get("questions") if isinstance(report, dict) else None
     texts = [item.get("question") for item in questions if isinstance(item, dict)] if isinstance(questions, list) else []
     found = next(filter(None, (action.MARK.search(text) for text in texts if isinstance(text, str))), None)
     if found is None:
         return None
-    from src.decisions.signers import SignerBook
-    text, name, directory = found.string, found[1], state_directory()
-    mark, answer = _read(directory, "asked", name), action.pressed(report, text)
-    session, call = event.get("session_id"), event.get("tool_use_id")
-    if mark is None or mark["question"] != _hash(text):
+    text = found.string
+    marks = [_mark(directory, name) for name in _marks(directory) if name.startswith(found[1])]
+    marks = [mark for mark in marks if mark is not None and mark["question"] == _hash(text)]
+    answer, session, call = action.pressed(report, text), event.get("session_id"), event.get("tool_use_id")
+    if not marks:
         why = "the question is not the one decision_update returned"
-    elif SignerBook(directory).enrolled():
+    elif _passkey(directory) != "none":
         why = "a passkey is enrolled here, so only the signature in the Decisions tab counts"
     elif answer is None or not isinstance(session, str) or not isinstance(call, str):
         why = "only one of the two buttons counts, pressed with no words added"
     else:
-        _write(directory, "pressed", name, {"answer": answer, "session": session, "call": call,
-                                            "at": time.time() if now is None else now})
+        _write(directory, "pressed", max(marks, key=lambda mark: mark["last"])["name"],
+               {"answer": answer, "session": session, "call": call, "at": now})
         return None
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
                                    f"Gate for decisions about people: this answer approves nothing, because {why}."}}
@@ -279,21 +326,25 @@ def heard(event: dict, now: float | None = None) -> dict | None:
 # --- the one place that decides --------------------------------------------------------------------------------------
 
 
-def decide(event: dict, now: float | None = None) -> Verdict:
+def decide(event: dict, now: float, directory: Path) -> Verdict:
     """What the gate says about the call the client is about to make. ``event`` is the client's PreToolUse input."""
     tool, value = event.get("tool_name"), event.get("tool_input")
     if not isinstance(tool, str) or not isinstance(value, dict):
         raise ValueError("the event names no tool call")
     if not tools.seen(tool):
         return Verdict("quiet")
-    now, directory = time.time() if now is None else now, state_directory()
-    mark = _asked(directory, tool, value)
-    if mark is not None:
-        return _about_a_person(mark, tool, value, event, directory, now)
+    try:
+        digest = action.digest(tool, value)
+    except ValueError:  # JSON cannot carry it, so nobody could ask about it
+        digest = None
+    names = _marks(directory)
+    mine = [name for name in names if digest and name.startswith(digest)]
+    if mine:
+        return _about_a_person(mine, tool, value, event, directory, now)
     if tools.own(event):
         return Verdict("quiet")
     does = tools.kind(tool, value)
-    beside = _beside(directory, tool, _fields(value), now) if does != "reads" else None
+    beside = _beside(names, directory, tool, _fields(value), does, now) if does != "reads" else None
     if beside is not None:
         return beside
     if does != "sends":
@@ -301,32 +352,26 @@ def decide(event: dict, now: float | None = None) -> Verdict:
     return Verdict("permitted" if allowed.permitted(tool, event) else "unpermitted")
 
 
-def _asked(directory: Path, tool: str, value: dict) -> dict | None:
-    """The mark of exactly this action. One that is there and cannot be read still marks it."""
-    try:
-        name = action.digest(tool, value)
-    except ValueError:  # JSON cannot carry it, so nobody could ask about it
-        return None
-    try:
-        return _read(directory, "asked", name)
-    except (OSError, ValueError) as error:
-        return {"key": name[:12], "unreadable": f"the gate's own state cannot be read ({type(error).__name__})"}
-
-
-def _beside(directory: Path, tool: str, mine: dict, now: float) -> Verdict | None:
+def _beside(names: list[str], directory: Path, tool: str, mine: dict, does: str, now: float) -> Verdict | None:
     """What the marked actions that are still to be held make of an unmarked call that is like one of them: it is refused
     beside one, and asked about when it only shares a value with one. None when there is no such action."""
-    try:
-        names = [entry.name.removesuffix(".json") for entry in os.scandir(directory / FOLDER / "asked")
-                 if entry.name.endswith(".json")]  # a file still being written has another ending
-    except FileNotFoundError:
-        return None
-    marks = [mark for mark in (_read(directory, "asked", name) for name in names) if mark is not None]
-    alike = [(mark, *found) for mark in marks if (found := _likeness(mark, tool, mine)) is not None]
+    actions: dict[str, list[dict]] = {}
+    for name in names:
+        try:
+            mark = _mark(directory, name)
+        except (OSError, ValueError) as error:
+            if does == "sends":  # nobody can tell whether it is like the action that mark names
+                return Verdict("broken", name[:12], f"the gate's own state cannot be read ({type(error).__name__})")
+            continue
+        if mark is not None:
+            actions.setdefault(name[:64], []).append(mark)
+    alike = [(sorted(marks, key=_asked), *found) for marks in actions.values()
+             if (found := _likeness(marks[0], tool, mine)) is not None]
     logs: dict = {}  # each queue's log is read once, however many old questions name the same person
-    for mark, state, why in sorted(alike, key=lambda item: (item[1] != "other", -item[0]["at"])):
-        if _live(mark, directory, now, logs):
-            return Verdict(state, mark["key"], why)
+    for marks, state, why in sorted(alike, key=lambda item: (item[1] != "other", -item[0][-1]["at"])):
+        key = _held(marks, directory, now, logs)
+        if key is not None:
+            return Verdict(state, key, why)
     return None
 
 
@@ -347,60 +392,101 @@ def _likeness(mark: dict, tool: str, mine: dict) -> tuple[str, str] | None:
     return ("similar", ", ".join(shared)[:200]) if shared else None
 
 
-def _live(mark: dict, directory: Path, now: float, logs: dict) -> bool:
-    """Whether the action a mark names is still to be held, and so one like it; when that cannot be told, it is."""
+def _held(marks: list[dict], directory: Path, now: float, logs: dict) -> str | None:
+    """The key of the decision for which an action is still to be held, and so one like it, or None: a question that is
+    open, or the last answer within a signature's life. When that cannot be told, it is held."""
     try:
-        if mark["root"] not in logs:
-            logs[mark["root"]] = _log(mark["root"], directory)
-        return _standing(mark, logs[mark["root"]], None, directory, now).live
+        found = [(mark, _standing(mark, _log(mark["root"], directory, logs), None, directory, now)) for mark in marks]
+        answered = [item for item in found if item[1].at is not None]
+        counts = [item for item in reversed(found) if item[1].at is None] + ([max(answered, key=_when)] if answered else [])
     except Exception:  # noqa: BLE001 - a queue that cannot be read frees nothing
-        return True
+        return marks[-1]["key"]
+    return next((mark["key"] for mark, standing in counts if not standing.old and standing.state not in OVER), None)
 
 
-def _about_a_person(mark: dict, tool: str, value: dict, event: dict, directory: Path, now: float) -> Verdict:
-    """Level 2: the decision the mark points to, held to the question written again from this call, and its approval
-    taken for this one call. Whatever fails here refuses."""
+def _about_a_person(names: list[str], tool: str, value: dict, event: dict, directory: Path, now: float) -> Verdict:
+    """Level 2: the decisions the marks of this action point to, held to the question written again from this call, and
+    the approval taken for this one call. Whatever fails here refuses."""
+    key = names[0][:12]
     try:
-        if "unreadable" in mark:
-            return Verdict("broken", mark["key"], mark["unreadable"])
-        found = _standing(mark, _log(mark["root"], directory), event, directory, now)
-        if found.fields is not None:
-            # Every file it names as it is now, looked for from where the question was asked and from where the call is made.
-            here = event.get("cwd")
-            wanted = action.asked({"action": {"tool": tool, "input": value}, "context": "-"},
-                                  dict.fromkeys([mark["root"], *([here] if isinstance(here, str) and here else [])]))
-            if any(found.fields[name] != wanted[name] for name in ("title", "question", "options", "recommended")):
-                return Verdict("changed", mark["key"])
-        if found.approval and not _take(directory, found.approval):  # another session was a moment earlier
+        logs, wanted, found = {}, {}, []
+        for mark in sorted(filter(None, (_mark(directory, name) for name in names)), key=_asked):
+            key, root = mark["key"], mark["root"]
+            standing = _standing(mark, _log(root, directory, logs), event, directory, now)
+            if standing.fields is not None:
+                if root not in wanted:  # the files the call names are read once for each workspace
+                    wanted[root] = _question(root, tool, value, event)
+                if any(standing.fields[name] != item for name, item in wanted[root].items()):
+                    standing = replace(standing, state="changed", why="", approval="")
+            found.append((mark, standing))
+        mark, standing = _word(found)
+        if standing.approval and not _take(directory, standing.approval):  # another session was a moment earlier
             return Verdict("used", mark["key"])
-        return Verdict(found.state, mark["key"], found.why)
+        return Verdict(standing.state, mark["key"], standing.why)
+    except (OSError, StateFileError) as error:
+        return Verdict("broken", key, f"the gate's own state cannot be read ({type(error).__name__})")
     except Exception as error:  # noqa: BLE001 - a marked action never passes because the gate failed
-        code = getattr(error, "code", None) or type(error).__name__
-        return Verdict("broken", str(mark.get("key", "")), f"the check failed ({code})")
+        return Verdict("broken", key, f"the check failed ({getattr(error, 'code', None) or type(error).__name__})")
+
+
+def _question(root: str, tool: str, value: dict, event: dict) -> dict:
+    """What a question about this call says now, with every file it names as it is now, looked for from where the question
+    was asked, the workspace's root, and from where the call is made."""
+    here = event.get("cwd")
+    asked = action.asked({"action": {"tool": tool, "input": value}, "context": "-"},
+                         dict.fromkeys([root, *([here] if isinstance(here, str) and here else [])]))
+    return {name: asked[name] for name in ("title", "question", "options", "recommended")}
 
 
 @dataclass(frozen=True)
 class Standing:
-    """Where a decision stands: its state, why, the approval to take when it is one, and the question as asked."""
+    """Where a decision stands: its state, why, the approval to take when it is one, the question as asked, when the human
+    answered, and whether that is longer ago than a signature lives."""
 
     state: str
     why: str = ""
     approval: str = ""
     fields: dict | None = None
-    old: bool = False  # answered longer ago than a signature lives
-
-    @property
-    def live(self) -> bool:
-        """Whether an action like this one is still to be held: it is open, or was decided within a signature's life."""
-        return self.state not in ("withdrawn", "expired", "used", "missing") and not self.old
+    at: float | None = None
+    old: bool = False
 
 
-def _log(root: str, directory: Path):
-    """One queue's log, read and checked as the queue's own readers do; a Standing when the workspace is gone or the log
-    does not verify, which is then where every decision in it stands."""
+# The states in which a decision is over.
+OVER = frozenset({"withdrawn", "missing", "used", "expired", "changed"})
+
+
+def _asked(mark: dict) -> float:
+    return mark["at"]
+
+
+def _when(item: tuple[dict, Standing]) -> tuple:
+    """When the human answered, to the second as the log has it; of two answers in one second a No is the last."""
+    return int(item[1].at), item[1].state in ("rejected", "corrected"), _asked(item[0])
+
+
+def _word(found: list[tuple[dict, Standing]]) -> tuple[dict, Standing]:
+    """Of the decisions about one action, in the order they were asked, the one that counts: one that cannot be checked,
+    else the human's last answer, else the question asked last that is still open, else the last that is over."""
+    broken = [item for item in found if item[1].state == "broken"]
+    answered = [item for item in found if item[1].at is not None]
+    last = max(answered, key=_when) if answered else None
+    opened = [item for item in found if item[1].at is None and item[1].state not in OVER]
+    if broken or not (last or opened):
+        return (broken or found)[-1]
+    return last if last and (last[1].state not in OVER or not opened) else opened[-1]
+
+
+def _log(root: str, directory: Path, logs: dict):
+    """One queue's log, read once and checked as the queue's own readers do; a Standing when the workspace is gone or the
+    log does not verify, which is then where every decision in it stands."""
+    if root not in logs:
+        logs[root] = _fold(root, directory)
+    return logs[root]
+
+
+def _fold(root: str, directory: Path):
     from src.decisions import fold, heads
     from src.decisions.installed import open_queue
-    from src.decisions.signers import SignerBook
     if not os.path.isdir(root):
         return Standing("missing")
     queue = open_queue(root, directory)
@@ -419,14 +505,17 @@ def _log(root: str, directory: Path):
     if warning is not None:
         return Standing("broken", "the log's end was rewritten or cut" if warning["reason"] == heads.LOST
                         else "the daemon's memory of the log cannot be used")
-    if state.signers and not SignerBook(directory).enrolled():  # so no button takes the place of a passkey that is gone
+    passkey = _passkey(directory)
+    if passkey == "none" and state.signers:  # so no button takes the place of a passkey that is gone
         return Standing("broken", "the log holds signatures of a passkey, and none is enrolled now")
+    if passkey == "gone":
+        return Standing("broken", "a passkey was enrolled here, and its file is gone")
     return state
 
 
 def _standing(mark: dict, state, event: dict | None, directory: Path, now: float) -> Standing:
     """Where the decision a mark points to stands in its queue's log (``_log``). Without ``event`` nothing is asked of the
-    client's record: only whether the decision is still live."""
+    client's record: only whether the decision is still to be held."""
     from src.decisions.signers import SignerBook
     if isinstance(state, Standing):
         return state
@@ -445,7 +534,8 @@ def _standing(mark: dict, state, event: dict | None, directory: Path, now: float
     if found is None and passkey:
         found = Standing("waiting", WAITING_PASSKEY)
     elif found is None:
-        found = _button(decision.fields["question"], event, directory, now)
+        found = _button(mark, decision.fields["question"], event, directory, now) or Standing(
+            "waiting", WAITING_BUTTON)
     return replace(found, fields=decision.fields)
 
 
@@ -455,45 +545,50 @@ def _answered(state, decision, passkey: bool, directory: Path, now: float) -> St
     answer = decision.answer
     place = max(entry["seq"] for entry in decision.history if entry["kind"] == "answer")
     after = [entry["kind"] for entry in decision.history if entry["seq"] > place]
-    old = not -CLOCK_SECONDS <= now - v.seconds(answer["at"]) <= SIGNED_SECONDS
+    at = v.seconds(answer["at"])
+    given = Standing("rejected", at=at, old=not -CLOCK_SECONDS <= now - at <= SIGNED_SECONDS)
     # Named after the challenge the passkey signed, which no rewriting of the log around it changes.
     approval = f"signature {next(event.challenge for event in state.events if event.seq == place)}"
     if answer["option"] == action.REJECT:
-        return Standing("rejected", old=old)
+        return given
     if "outcome" in after or _taken(directory, approval):
-        return Standing("used")
+        return replace(given, state="used")
     if passkey and (answer["by"] != "ui" or answer["signer_enrolled"] is not True):
-        return Standing("unsigned", "it was given in the chat" if answer["by"] != "ui" else
-                        "it carries no signature" if answer["signer"] is None else "another key signed it", old=old)
+        return replace(given, state="unsigned", why="it was given in the chat" if answer["by"] != "ui" else
+                       "it carries no signature" if answer["signer"] is None else "another key signed it")
     if (answer["option"], answer["text"]) != (action.APPROVE, ""):
-        return Standing("corrected", "they wrote words of their own", old=old)
+        return replace(given, state="corrected", why="they wrote words of their own")
     if set(after) - {"reveal", "publish"}:
-        return Standing("corrected", "they wrote a comment after it", old=old)
+        return replace(given, state="corrected", why="they wrote a comment after it")
     if not passkey:
         return None
-    return Standing("expired", "a signature counts for 24 hours") if old else Standing("signed", approval=approval)
+    if not -CLOCK_SECONDS <= now - at <= SIGNED_SECONDS:
+        return replace(given, state="expired", why="a signature counts for 24 hours")
+    return replace(given, state="signed", approval=approval)
 
 
-def _button(text: str, event: dict | None, directory: Path, now: float) -> Standing:
-    """Where the question ``text`` stands on a machine without an enrolled passkey: on the button the client reported."""
-    found = action.MARK.search(text)
-    press = _read(directory, "pressed", found[1]) if found else None
-    if press is None:
-        return Standing("waiting", WAITING_BUTTON)
-    at, approval = press["at"], f"button {press['session']} {press['call']}"
+def _button(mark: dict, text: str, event: dict | None, directory: Path, now: float) -> Standing | None:
+    """Where the decision a mark points to stands on a machine without an enrolled passkey: on the button the client
+    reported for this decision, None when it reported none."""
+    press = _read(directory, "pressed", mark["name"])
+    if press is None or action.MARK.search(text) is None:
+        return None
+    given = Standing("rejected", at=press["at"], old=now - press["at"] > SIGNED_SECONDS)
+    approval = f"button {press['session']} {press['call']}"
     if press["answer"] != action.APPROVE:
-        return Standing("rejected", old=now - at > SIGNED_SECONDS)
+        return given
     if _taken(directory, approval):
-        return Standing("used")
+        return replace(given, state="used")
     if event is not None:
         if press["session"] != event.get("session_id"):
-            return Standing("unproven", "it was pressed in another session")
+            return replace(given, state="unproven", why="it was pressed in another session")
         at = _on_record(event.get("transcript_path"), press, text)
         if at is None:
-            return Standing("unproven", "the client's own record of this session does not show it")
-    if not -CLOCK_SECONDS <= now - at <= PRESSED_SECONDS:
-        return Standing("expired", "a button counts for an hour")
-    return Standing("pressed", approval=approval)
+            return replace(given, state="unproven", why="the client's own record of this session does not show it")
+        given = replace(given, at=at)
+    if not -CLOCK_SECONDS <= now - given.at <= PRESSED_SECONDS:
+        return replace(given, state="expired", why="a button counts for an hour")
+    return replace(given, state="pressed", approval=approval)
 
 
 def _on_record(transcript: object, press: dict, text: str) -> float | None:
@@ -546,9 +641,9 @@ def _moment(stamp: object) -> float | None:
 
 def answer(event: dict, now: float | None = None) -> dict | None:
     """What the hook prints for one event of the client, or None for nothing."""
-    name = event.get("hook_event_name")
+    name, now = event.get("hook_event_name"), time.time() if now is None else now
     if name == "PreToolUse":
-        return decide(event, now).output()
+        return decide(event, now, state_directory()).output()
     if name == "PostToolUse" and event.get("tool_name") == action.QUESTION_TOOL:
-        return heard(event, now)
+        return heard(event, now, state_directory())
     return None

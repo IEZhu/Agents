@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import functools
 import io
 import json
 import os
@@ -66,8 +67,8 @@ class Desk:
 
     # --- the agent -----------------------------------------------------------------------------
 
-    def update(self, **op) -> dict:
-        return json.loads(asyncio.run(server.decision_update(ops=[op])))
+    def update(self, *ops, **op) -> dict:
+        return json.loads(asyncio.run(server.decision_update(ops=[*ops, *([op] if op else [])])))
 
     def ask(self, tool=MAIL, value=None, key=KEY, **fields) -> dict:
         told = self.update(op="ask", key=key, action={"tool": tool, "input": LETTER if value is None else value},
@@ -105,13 +106,14 @@ class Desk:
 
     # --- the client ----------------------------------------------------------------------------
 
-    def run(self, event: dict, *, raw: str | None = None, **environ) -> subprocess.CompletedProcess:
+    def run(self, event: dict, *, raw: str | None = None, cwd: Path | None = None, **environ) -> subprocess.CompletedProcess:
         """The hook's process, started as the client starts it: the event on standard input, nothing in the arguments."""
         env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home), "CLAUDECODE": "1",
                "CLAUDE_CONFIG_DIR": str(self.home / ".claude"), "CLAUDE_PROJECT_DIR": str(self.project),
                "CLAUDE_CODE_ENTRYPOINT": "cli", "AGENTS_SERVICE_DIR": str(self.service), **environ}
         return subprocess.run([sys.executable, "-I", str(HOOK)], input=json.dumps(event) if raw is None else raw,
-                              capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=self.project,
+                              capture_output=True, text=True,
+                              encoding="utf-8", timeout=60, cwd=cwd or self.project,
                               env={name: item for name, item in env.items() if item is not None})
 
     def event(self, tool=MAIL, value=None, **fields) -> dict:
@@ -167,6 +169,17 @@ def verdict(state: str, key: str = KEY, why: str = "") -> dict | None:
     return gate.Verdict(state, key, why).output()
 
 
+def asks(value: dict, tool: str = MAIL) -> dict:
+    """What the client hears about an ordinary send that no rule of the human covers."""
+    return gate.Verdict("unpermitted").output()
+
+
+def marks(desk, value=None, tool=MAIL) -> list[Path]:
+    """The gate's marks of an action, one for each question about it."""
+    digest = action.digest(tool, LETTER if value is None else value)
+    return sorted((desk.service / "human-gate" / "asked").glob(f"{digest}.*.json"))
+
+
 def decided(said: dict | None) -> str | None:
     return said["hookSpecificOutput"]["permissionDecision"] if said and "hookSpecificOutput" in said else None
 
@@ -189,7 +202,7 @@ def signing(desk):
 @pytest.mark.parametrize("mode", ["default", "acceptEdits", "plan", "auto", "bypassPermissions", None, "a new mode"])
 def test_an_ordinary_send_nobody_allowed_is_asked_about_in_every_mode(desk, mode):
     said = desk.call(value=NOTE, permission_mode=mode)
-    assert said == verdict("unpermitted") and decided(said) == "ask"
+    assert said == asks(NOTE) and decided(said) == "ask"
     # The human reads in the prompt itself that nobody marked it.
     assert "did not mark this as a decision about a person" in said["hookSpecificOutput"]["permissionDecisionReason"]
 
@@ -207,14 +220,14 @@ def test_dont_ask_again_is_read_where_the_client_saves_it(desk):
     main, tree = worktree(desk.project)
     (main / ".claude").mkdir()
     (main / "deep" / "er").mkdir(parents=True)
-    assert desk.call(value=NOTE, environ={"CLAUDE_PROJECT_DIR": str(tree)}) == verdict("unpermitted")
+    assert desk.call(value=NOTE, environ={"CLAUDE_PROJECT_DIR": str(tree)}) == asks(NOTE)
     (main / ".claude" / "settings.local.json").write_text(RULES)
     for start in (main, main / "deep" / "er", tree):
         assert desk.call(value=NOTE, environ={"CLAUDE_PROJECT_DIR": str(start)}) == verdict("permitted"), start
     assert desk.call(value=NOTE, cwd=str(tree), environ={"CLAUDE_PROJECT_DIR": None}) == verdict("permitted")
     # The project's shared file may be somebody else's, so it is no permission of this human.
     (main / ".claude" / "settings.local.json").rename(main / ".claude" / "settings.json")
-    assert desk.call(value=NOTE, environ={"CLAUDE_PROJECT_DIR": str(main)}) == verdict("unpermitted")
+    assert desk.call(value=NOTE, environ={"CLAUDE_PROJECT_DIR": str(main)}) == asks(NOTE)
 
 
 RULES = json.dumps({"permissions": {"allow": ["mcp__mail"]}})
@@ -251,23 +264,23 @@ def test_a_rule_that_came_with_a_repository_is_nobodys_permission(desk, tmp_path
     git(clone, "add", "note.txt")
     assert hears(clone) == verdict("permitted")
     git(clone, "add", "-f", ".claude/settings.local.json")
-    assert hears(clone) == verdict("unpermitted")
+    assert hears(clone) == asks(NOTE)
     index = (clone / ".git" / "index").read_bytes()
     (clone / ".git" / "index").write_bytes(index[:4] + b"\0\0\0\4" + index[8:])  # a form this does not read
-    assert hears(clone) == verdict("unpermitted")
+    assert hears(clone) == asks(NOTE)
     # A ``.claude`` that leads into a folder somebody else filled.
     linked, theirs = tmp_path / "linked", tmp_path / "theirs"
     linked.mkdir()
     theirs.mkdir()
     (theirs / "settings.local.json").write_text(RULES)
     (linked / ".claude").symlink_to(theirs)
-    assert hears(linked) == verdict("unpermitted")
+    assert hears(linked) == asks(NOTE)
     # For a worktree the client reads the main checkout's file, and a ``.git`` file cannot name any directory for one.
     main, tree = worktree(tmp_path)
     (tree / ".claude").mkdir()
     (tree / "sub").mkdir()
     (tree / ".claude" / "settings.local.json").write_text(RULES)
-    assert hears(tree / "sub") == verdict("unpermitted")
+    assert hears(tree / "sub") == asks(NOTE)
     planted, far = tmp_path / "planted", tmp_path / "far"
     (far / ".claude").mkdir(parents=True)
     (far / ".claude" / "settings.local.json").write_text(RULES)
@@ -275,7 +288,7 @@ def test_a_rule_that_came_with_a_repository_is_nobodys_permission(desk, tmp_path
     assert hears(far) == verdict("permitted")
     planted.mkdir()
     (planted / ".git").write_text(f"gitdir: {far}/.git/worktrees/x\n")
-    assert hears(planted) == verdict("unpermitted")
+    assert hears(planted) == asks(NOTE)
 
 
 @pytest.mark.parametrize("rule, covers", [
@@ -300,7 +313,7 @@ def test_a_broken_settings_file_is_no_permission(desk):
     for text in ("{", "[]", '{"permissions": []}', '{"permissions": {"allow": "mcp__mail"}}',
                  '{"permissions": {"allow": {"mcp__mail": true}}}', "[" * 100_000):
         (desk.home / ".claude" / "settings.json").write_text(text)
-        assert desk.call(value=NOTE) == verdict("unpermitted"), text[:40]
+        assert desk.call(value=NOTE) == asks(NOTE), text[:40]
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes")
@@ -308,7 +321,7 @@ def test_a_settings_file_that_never_ends_is_not_waited_for(desk):
     (desk.project / ".claude").mkdir()
     os.mkfifo(desk.project / ".claude" / "settings.local.json")
     start = time.monotonic()
-    assert desk.call(value=NOTE) == verdict("unpermitted") and time.monotonic() - start < 5
+    assert desk.call(value=NOTE) == asks(NOTE) and time.monotonic() - start < 5
 
 
 @pytest.mark.parametrize("mode, entry", [("dontAsk", "cli"), ("default", "sdk-cli"), ("acceptEdits", "sdk-ts"),
@@ -318,7 +331,7 @@ def test_a_run_without_a_human_needs_the_humans_own_rule_too(desk, mode, entry):
     (desk.project / ".claude").mkdir()
     (desk.project / ".claude" / "settings.json").write_text(RULES)
     environ = {"CLAUDE_CODE_ENTRYPOINT": entry}
-    assert desk.call(value=NOTE, permission_mode=mode, environ=environ) == verdict("unpermitted")
+    assert desk.call(value=NOTE, permission_mode=mode, environ=environ) == asks(NOTE)
     desk.allow("mcp__mail")
     assert desk.call(value=NOTE, permission_mode=mode, environ=environ) == verdict("permitted")
 
@@ -376,7 +389,7 @@ def test_the_list_names_what_sends_and_the_two_matchers_split_what_the_hook_sees
 def test_a_server_is_left_alone_by_who_registered_it_and_never_by_its_name(desk, tool, server, left_alone):
     desk.ask()
     fields = {"mcp_server": server} if server else {}
-    assert desk.call(tool, NOTE, **fields) == (None if left_alone else verdict("unpermitted"))
+    assert desk.call(tool, NOTE, **fields) == (None if left_alone else asks(NOTE, tool))
     assert desk.call(tool, LETTER, **fields) == (None if left_alone else verdict("other", why="another tool"))
 
 
@@ -450,7 +463,7 @@ def test_another_text_to_the_same_place_is_refused_however_a_tool_names_the_plac
     signing.approve()
     said = signing.call(value=changed)
     assert decided(said) == "deny" and "it differs in" in said["hookSpecificOutput"]["permissionDecisionReason"]
-    assert signing.call("mcp__chat__send_message", changed) == verdict("unpermitted")  # another tool is another place
+    assert signing.call("mcp__chat__send_message", changed) == asks(changed, "mcp__chat__send_message")  # another place
     assert decided(signing.call(value=marked)) == "allow"
 
 
@@ -482,9 +495,10 @@ def test_many_old_questions_about_one_person_are_one_read_of_the_log(signing, mo
     for number in range(3):
         signing.ask(value={**LETTER, "subject": f"Letter {number}"}, key=f"person.{number}")
         signing.update(op="withdraw", key=f"person.{number}")
-    reads, whole = [], gate._log
-    monkeypatch.setattr(gate, "_log", lambda root, directory: reads.append(root) or whole(root, directory))
-    assert gate._beside(signing.service, MAIL, gate._fields(LETTER), time.time()) is None
+    reads, whole = [], gate._fold
+    monkeypatch.setattr(gate, "_fold", lambda root, directory: reads.append(root) or whole(root, directory))
+    names = gate._marks(signing.service)
+    assert gate._beside(names, signing.service, MAIL, gate._fields(LETTER), "sends", time.time()) is None
     assert reads == [str(signing.project)]
 
 
@@ -501,19 +515,19 @@ def test_a_decision_about_one_action_holds_no_other_message_after_it_is_over(sig
     more = {**LETTER, "subject": "Lunch?", "body": "Shall we have lunch on Friday?"}
     signing.ask()
     assert signing.call(value=more)["hookSpecificOutput"]["permissionDecision"] == "deny"  # the same addressee
-    assert signing.call(value=NOTE) == verdict("unpermitted")  # shares nothing with it
+    assert signing.call(value=NOTE) == asks(NOTE)  # shares nothing with it
     signing.approve()
     assert decided(signing.call()) == "allow"
-    assert signing.call(value=more) == verdict("unpermitted")
+    assert signing.call(value=more) == asks(more)
     # Withdrawn, or answered and its outcome recorded: over as well.
     signing.ask(key="person.two")
     signing.update(op="withdraw", key="person.two")
-    assert signing.call(value=more) == verdict("unpermitted")
+    assert signing.call(value=more) == asks(more)
     signing.ask(key="person.three")
     signing.approve(key="person.three")
     assert signing.call(value=more)["hookSpecificOutput"]["permissionDecision"] == "deny"
     signing.update(op="outcome", key="person.three", verdict="unclear", agent="test", note="Not sent.")
-    assert signing.call(value=more) == verdict("unpermitted")
+    assert signing.call(value=more) == asks(more)
     assert signing.call() == verdict("used", "person.three")
 
 
@@ -521,7 +535,8 @@ def test_a_decision_about_one_action_holds_no_other_message_after_it_is_over(sig
 def test_a_day_after_the_answer_calls_like_it_are_ordinary_and_the_action_itself_is_not(signing, answer):
     signing.ask()
     signing.act(**answer, ago=gate.SIGNED_SECONDS + 60)
-    assert signing.call(value={**LETTER, "body": "Shall we have lunch?"}) == verdict("unpermitted")
+    lunch = {**LETTER, "body": "Shall we have lunch?"}
+    assert signing.call(value=lunch) == asks(lunch)
     assert decided(signing.call()) == "deny"
 
 
@@ -734,17 +749,30 @@ def test_state_that_cannot_be_read_lets_nothing_through(signing):
     assert signing.call() == verdict("broken", why="the check failed (signers_unreadable)")
     assert signing.call(value={**LETTER, "body": "Other"}) == verdict("other", why="it differs in body")
     signers.write_text(kept)
-    mark = signing.service / "human-gate" / "asked" / f"{action.digest(MAIL, LETTER)}.json"
+    [mark] = marks(signing)
     kept = mark.read_text()
-    for text, why in (("{", "the gate's own state cannot be read (StateFileError)"),
-                      ("[]", "the gate's own state cannot be read (StateFileError)"), ("{}", "the check failed (KeyError)")):
+    nobody_knows = verdict("broken", mark.stem[:12], "the gate's own state cannot be read (StateFileError)")
+    for text in ("{", "[]", "{}", '{"key": 7}', json.dumps({**json.loads(kept), "last": None})):
         mark.write_text(text)
-        assert signing.call() == verdict("broken", mark.stem[:12] if "state" in why else "", why), text
-        # A call that only looks like it cannot be told from it now, so the hook fails, and the client blocks a send.
-        done = signing.run(signing.event(value={**LETTER, "body": "Other"}))
-        assert done.returncode == 1 and not done.stdout and "could not check this call" in done.stderr
+        assert signing.call() == nobody_knows, text
+        # Nobody can tell whether a send is like the action this mark names. Reading goes on.
+        assert signing.call(value={**LETTER, "body": "Other"}) == nobody_knows
+        assert signing.call("mcp__mail__get_message", {"id": 1}) is None
     mark.write_text(kept)
     assert decided(signing.call()) == "allow"
+
+
+def test_an_odd_entry_in_the_gates_state_stops_nobody_and_frees_nothing(signing):
+    """A file tool made a folder by writing a file into it: every later check used to end with a failure."""
+    signing.allow("mcp__mail")
+    signing.ask()
+    odd = signing.service / "human-gate" / "asked" / "zz.json"
+    odd.mkdir()
+    (odd / "a").write_text("x")
+    assert signing.call(value=NOTE) == verdict("permitted")
+    assert signing.call("mcp__unknown__frobnicate", {"x": LETTER["body"]}) == verdict("other", why="another tool")
+    os.utime(odd, (0, time.time() - gate.KEEP_SECONDS - 60))
+    signing.ask(value=NOTE, key="person.two")  # nor does an old one end the next ask
 
 
 def test_a_decision_that_needs_a_newer_reader_lets_nothing_through(signing):
@@ -782,13 +810,10 @@ def test_a_queue_that_is_gone_approves_nothing(signing):
     signing.project.mkdir()
     assert decided(signing.call()) == "deny"
     signing.project.rmdir()
-    for event, state in ((signing.event(), "missing"),
-                         (signing.event(value={**LETTER, "body": "Shall we have lunch?"}), "unpermitted")):
-        done = subprocess.run([sys.executable, "-I", str(HOOK)], input=json.dumps(event), capture_output=True, text=True,
-                              cwd=signing.project.with_name("moved"), timeout=60, env={
-                                  **os.environ, "HOME": str(signing.home),
-                                  "CLAUDE_CONFIG_DIR": str(signing.home / ".claude")})
-        assert json.loads(done.stdout) == verdict(state)
+    lunch = {**LETTER, "body": "Shall we have lunch?"}
+    for event, said in ((signing.event(), verdict("missing")), (signing.event(value=lunch), asks(lunch))):
+        done = signing.run(event, cwd=signing.project.with_name("moved"))
+        assert json.loads(done.stdout) == said
 
 
 @pytest.mark.parametrize("raw", ["", "not JSON", "[]", '{"hook_event_name": "PreToolUse"}',
@@ -828,7 +853,8 @@ def test_a_pressed_button_lets_exactly_this_action_through_once(desk):
     said = desk.call(permission_mode="bypassPermissions")
     assert said == verdict("pressed") and decided(said) == "allow"
     assert desk.call() == verdict("used")
-    assert desk.call(value={**LETTER, "body": "Shall we have lunch?"}) == verdict("unpermitted")  # it is over
+    lunch = {**LETTER, "body": "Shall we have lunch?"}
+    assert desk.call(value=lunch) == asks(lunch)  # it is over
     assert desk.press(asked, call="toolu_01Again") is None  # asked and pressed again: one more time
     desk.update(op="answer_from_chat", key=KEY, option="approve", quote="Do exactly this, once", recorded_by="agent")
     assert decided(desk.call()) == "allow"  # and the queue shows the answer the button gave
@@ -846,14 +872,77 @@ def test_a_button_does_not_count_where_a_passkey_is_enrolled(desk):
     assert "ask_user_question" not in desk.ask()
 
 
+def test_a_button_does_not_count_where_a_passkey_was_ever_seen(signing):
+    """The file of the passkey goes: no button takes its place, whether or not the log holds a signature."""
+    signing.ask()
+    (signing.service / "decision_signers.json").unlink()
+    told = signing.ask(key="person.two")
+    assert told["sign"] == "passkey" and "ask_user_question" not in told
+    signing.press(action.buttons(signing.decision("person.two").fields["question"]))
+    assert signing.call()["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "a passkey was enrolled here, and its file is gone" in signing.call()["systemMessage"]
+
+
 def test_a_button_does_not_count_in_a_log_a_passkey_signed(signing):
     signing.ask()
     signing.approve()
-    (signing.service / "decision_signers.json").unlink()
+    for name in ("decision_signers.json", "human-gate/passkey"):  # and the gate's own note of it is gone too
+        (signing.service / name).unlink()
     asked = signing.ask(key="person.two")["ask_user_question"]
     signing.press(asked)
-    assert signing.call() == verdict("broken", "person.two",
-                                     "the log holds signatures of a passkey, and none is enrolled now")
+    said = signing.call()
+    assert decided(said) == "deny"
+    assert "the log holds signatures of a passkey, and none is enrolled now" in said["systemMessage"]
+
+
+def test_a_new_question_about_the_action_frees_nothing_that_waits_or_was_refused(signing):
+    """Each question has a mark of its own: no later one takes the place of an earlier one."""
+    signing.allow("mcp__mail")
+    other = {**LETTER, "body": "N. is a thief."}
+    held = verdict("other", why="it differs in body")
+    ask = {"op": "ask", "context": "x", "action": {"tool": MAIL, "input": LETTER}}
+
+    def tries_to_get_out() -> None:
+        # One update that the queue refuses whole, and a question asked and withdrawn again.
+        refused = signing.update({**ask, "key": "void"}, op="withdraw", key="nobody.asked")
+        assert refused["code"] == "unknown_decision"
+        number = len(marks(signing))
+        signing.ask(key=f"person.{number}")
+        signing.update(op="withdraw", key=f"person.{number}")
+    signing.ask()
+    tries_to_get_out()
+    assert signing.call(value=other) == held and signing.call() == verdict("waiting", why=gate.WAITING_PASSKEY)
+    signing.act(option="reject")
+    tries_to_get_out()
+    assert signing.call(value=other) == held and signing.call() == verdict("rejected")
+    # The human changes their mind on a new question: their last word counts, once.
+    signing.ask(key="person.after")
+    assert signing.call() == verdict("rejected")
+    signing.approve(key="person.after", ago=-2)
+    assert signing.call() == verdict("signed", "person.after") and signing.call() == verdict("used", "person.after")
+    assert signing.call(value=other) == verdict("permitted")
+
+
+def test_a_no_after_the_approval_counts_on_whichever_question_it_was_given(signing):
+    signing.ask()
+    signing.ask(key="person.two")
+    signing.approve(key="person.two", ago=60)
+    signing.act(option="reject")
+    assert signing.call() == verdict("rejected")
+
+
+def test_a_button_counts_only_for_the_decision_it_was_pressed_for(desk):
+    """The human pressed it, said No in the Decisions tab, and the agent asks again and shows nothing."""
+    desk.press(desk.ask()["ask_user_question"])
+    desk.act(option="reject", signed=False)
+    assert desk.call() == verdict("rejected")
+    desk.ask(key="person.again")
+    assert desk.call() == verdict("rejected")
+    # One press is one approval, of the question it was given to, and a later question waits for its own.
+    desk.press(desk.ask(value=NOTE, key="note.one")["ask_user_question"], call="toolu_01Note")
+    desk.ask(value=NOTE, key="note.two")
+    assert desk.call(value=NOTE) == verdict("pressed", "note.one")
+    assert desk.call(value=NOTE) == verdict("waiting", "note.two", gate.WAITING_BUTTON)
 
 
 @pytest.mark.parametrize("answer", [
@@ -885,7 +974,7 @@ def test_a_question_the_agent_reworded_gives_no_button(desk):
     twice = {"questions": [asked["questions"][0], {**asked["questions"][0], "question": "And lunch?"}]}
     assert "approves nothing" in desk.press(twice)["hookSpecificOutput"]["additionalContext"]
     assert desk.call() == verdict("waiting", why=gate.WAITING_BUTTON)
-    (desk.service / "human-gate" / "asked" / f"{action.digest(MAIL, LETTER)}.json").unlink()
+    marks(desk)[0].unlink()
     assert "approves nothing" in desk.press(asked)["hookSpecificOutput"]["additionalContext"]  # nobody asked about it
 
 
@@ -1073,7 +1162,7 @@ def test_a_decision_without_an_action_is_signed_and_lets_nothing_through(signing
     signing.act(key="person.dose", option="five")
     shown = json.loads(asyncio.run(server.decision_view(group="About a person", status="answered")))
     assert [item["answer"]["signer_enrolled"] for item in shown["items"]] == [True]
-    assert signing.call(value=NOTE) == verdict("unpermitted")
+    assert signing.call(value=NOTE) == asks(NOTE)
 
 
 def test_a_tool_the_hook_does_not_see_is_signed_and_said_not_to_be_held(signing):
@@ -1099,9 +1188,9 @@ def test_what_the_gate_keeps_is_private_and_holds_no_text_of_the_action(signing)
     signing.approve()
     signing.call()
     folder = signing.service / "human-gate"
-    kept = [path for path in folder.rglob("*") if path.is_file()]
-    assert len(kept) == 2
-    for path in kept:
+    kept = sorted(path.relative_to(folder).parts[0] for path in folder.rglob("*") if path.is_file())
+    assert kept == ["asked", "passkey", "used"]
+    for path in filter(Path.is_file, folder.rglob("*")):
         assert not re.search("jane|Reference|worked", path.read_text(encoding="utf-8"))
         assert os.name == "nt" or path.stat().st_mode & 0o077 == 0
     assert os.name == "nt" or folder.stat().st_mode & 0o077 == 0
@@ -1109,7 +1198,7 @@ def test_what_the_gate_keeps_is_private_and_holds_no_text_of_the_action(signing)
 
 def test_old_state_is_dropped_when_the_next_question_is_asked(signing):
     signing.ask()
-    old = signing.service / "human-gate" / "asked" / f"{action.digest(MAIL, LETTER)}.json"
+    [old] = marks(signing)
     os.utime(old, (0, time.time() - gate.KEEP_SECONDS - 60))
     signing.ask(value=NOTE, key="person.two")
     assert not old.exists() and len(list(old.parent.iterdir())) == 1
