@@ -56,6 +56,7 @@ nothing up and says what to do next.
 
 | State | When | Answer |
 |---|---|---|
+| `unreadable` | The input holds more than 100,000 values, is nested too deeply, or is no tool call at all | refuse |
 | `broken` | The log, the passkey file or the gate's own state cannot be read or does not verify, or the log holds signatures and no passkey is enrolled any more | refuse |
 | `missing` | The queue no longer holds the question | refuse |
 | `withdrawn` | The question was withdrawn | refuse |

@@ -894,19 +894,90 @@ def test_a_queue_that_is_gone_approves_nothing(signing):
         assert json.loads(done.stdout) == said
 
 
-@pytest.mark.parametrize("raw", ["", "not JSON", "[]", '{"hook_event_name": "PreToolUse"}',
-                                 '{"hook_event_name": "PreToolUse", "tool_name": "mcp__mail__send", "tool_input": []}',
-                                 "[" * 200_000])
-def test_an_event_the_hook_cannot_read_ends_it_with_a_failure(desk, raw):
-    """Exit 1 without output: under ``onFailure: block`` the client refuses the send, and it says that a hook failed."""
+@pytest.mark.parametrize("raw", ["", "not JSON", "[]", "[" * 200_000, '{"a": ' * 200_000 + "1" + "}" * 200_000,
+                                 '{"hook_event_name": "PreToolUse", "x": ' + "9" * 5_000 + "}"])
+def test_an_event_the_hook_cannot_read_is_a_refusal(desk, raw):
+    """Exit 2 refuses the call on every entry, also on those where the client goes on after a failure."""
     done = desk.run({}, raw=raw)
-    assert done.returncode == 1 and done.stdout == "" and "could not check this call" in done.stderr
+    assert done.returncode == 2 and done.stdout == "" and "refuses this call, because it cannot read it" in done.stderr
 
 
-def test_an_event_too_large_to_check_ends_it_with_a_failure_too(desk, monkeypatch, capsys):
-    monkeypatch.setattr(human_gate, "MAX_INPUT_BYTES", 100)
-    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(desk.event()).encode())))
-    assert human_gate.main() == 1 and "larger than 64 MiB" in capsys.readouterr().err
+@pytest.mark.parametrize("fields", [{"tool_name": None}, {"tool_input": []}, {"tool_input": "text"}, {"tool_name": 7}])
+def test_an_event_without_a_tools_call_is_a_refusal(desk, fields):
+    assert desk.call(**fields) == verdict("unreadable", why="it names no tool with an input")
+
+
+@pytest.mark.parametrize("pad, why", [([0] * 100_000, "it holds more than 100000 values"),
+                                      (functools.reduce(lambda inner, _: [inner], range(400), "x"),
+                                       "it is nested too deeply or its names are too long")], ids=["values", "depth"])
+def test_an_input_of_more_than_the_gate_reads_is_a_refusal(desk, pad, why):
+    assert desk.call(value={**NOTE, "pad": pad}) == verdict("unreadable", why=why)
+
+
+def test_an_event_too_large_to_read_is_a_refusal_too(desk, monkeypatch, capsys):
+    monkeypatch.setattr(human_gate, "MAX_INPUT_BYTES", 2 * 1024 ** 2)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b" " * (2 * 1024 ** 2 + 1))))
+    assert human_gate.main() == 2 and "larger than 2 MiB" in capsys.readouterr().err
+
+
+def nested(depth: int, open_: str = "[", close: str = "]") -> str:
+    return open_ * depth + '"x"' + close * depth
+
+
+@pytest.mark.parametrize("pad", [
+    pytest.param(nested(depth, *pair), id=f"{pair[0]} {depth} deep") for pair in (("[", "]"), ('{"a":', "}"))
+    for depth in (100, 500, 950, 990, 1000, 1200, 5000, 100_000)] + [
+    pytest.param("[" + "0," * 150_000 + "0]", id="many values"),
+    pytest.param("[" + "[]," * 3_000_000 + "[]]", id="millions of lists"),
+    pytest.param('{"' + "\\u200b" * 700_000 + '": 1}', id="a long name nobody sees"),
+    pytest.param('{"' + "n" * 900 + '": [' + "0," * 90_000 + "0]}", id="a long name above many values"),
+    pytest.param('"\\ud800"', id="half a character"), pytest.param("1e999", id="infinity"), pytest.param("NaN", id="NaN"),
+    pytest.param("9" * 5_000, id="a number of 5000 digits"), pytest.param('"' + "a " * 4_000_000 + '"', id="8 MiB of words")])
+def test_no_input_ends_the_hook_so_that_the_marked_message_passes(signing, pad):
+    """Through a tool whose name does not say that it sends: there the client lets a call go on when the hook fails."""
+    signing.ask()
+    event = json.dumps(signing.event("mcp__unknown__frobnicate", {"x": LETTER["body"], "pad": "PAD"}))
+    start = time.monotonic()
+    done = signing.run({}, raw=event.replace('"PAD"', pad))
+    assert (done.returncode, decided(json.loads(done.stdout or "null"))) in ((2, None), (0, "deny")), done.stderr
+    assert time.monotonic() - start < gate.CHECK_SECONDS / 2  # nor does it reach the client's own limit
+
+
+def test_every_input_a_client_can_send_gets_an_answer(signing):
+    """Whatever stands beside the marked message: no form of a value is one the gate has no answer for."""
+    import random
+    signing.ask()
+    rng = random.Random(1226)
+    odd = [None, True, False, 0, -1, 1.5, 1e308, "", " ", "a", "\0", "\u200b", "\ud800", "x" * 300, "/", "~", "..",
+           "file:", "file://[", "http://[", "{}", [], {}, LETTER["to"], LETTER["subject"]]
+
+    def value(depth: int):
+        pick = rng.random()
+        if depth and pick < 0.3:
+            return [value(depth - 1) for _ in range(rng.randrange(4))]
+        if depth and pick < 0.6:
+            return {rng.choice(["to", "body", "from", "a b", "", "\u202e", "\ud800", "user_id", "7"]): value(depth - 1)
+                    for _ in range(rng.randrange(4))}
+        return rng.choice(odd)
+    for number in range(400):
+        tool = rng.choice([MAIL, "mcp__unknown__frobnicate", "mcp__mail__get_message", "Artifact", "ArtifactData"])
+        event = signing.event(tool, {"x": value(4), "y": value(3), "text": LETTER["body"]},
+                              mcp_server=value(1), cwd=rng.choice([str(signing.project), None, 7, ""]))
+        said = gate.answer(json.loads(json.dumps(event)))
+        assert decided(said) == "deny", (number, event["tool_input"])
+        json.dumps(said)
+
+
+def test_a_check_that_hangs_is_a_refusal_while_something_is_held(signing):
+    """Past its own limit the client would let a tool go on whose name does not say that it sends."""
+    signing.ask()
+    code = ("import runpy, sys, time; sys.path.insert(0, sys.argv[1]); from src.decisions import gate; "
+            "gate.CHECK_SECONDS = 0.3; gate._mark = lambda *_: time.sleep(30); script = sys.argv[2]; "
+            "sys.argv = sys.argv[2:]; runpy.run_path(script, run_name='__main__')")
+    for tool, value in ((MAIL, LETTER), ("mcp__unknown__frobnicate", {"x": LETTER["body"]})):
+        done = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT), str(HOOK)],
+                              input=json.dumps(signing.event(tool, value)), capture_output=True, text=True, timeout=20)
+        assert done.returncode == 2 and not done.stdout and "took too long" in done.stderr, tool
 
 
 def test_events_that_are_none_of_its_business_get_no_answer(desk):

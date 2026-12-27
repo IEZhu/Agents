@@ -16,8 +16,9 @@ later question takes the place of an earlier one; ``pressed/`` holds the button 
 approvals taken, and ``passkey`` says that one was ever enrolled. A pointer proves nothing by itself: what it points to is
 read and checked again.
 
-Whatever fails once a mark is found is a refusal. Any other failure leaves this module as an exception, and the hook then
-fails: the registration has the client block a tool that sends and report the failure for the others.
+What the caller's input makes impossible to check is refused, and so is whatever fails once a mark is found. Any other
+failure leaves this module as an exception, and the hook then fails: the registration has the client block a tool that
+sends and report the failure for the others.
 """
 from __future__ import annotations
 
@@ -25,10 +26,13 @@ import contextlib
 from dataclasses import dataclass, replace
 from datetime import datetime
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
+import sys
+import threading
 import time
 
 from src.daemon.state import StateFileError, atomic_private, private_dir, read_state_json, state_dir
@@ -52,6 +56,9 @@ LABEL_CHARS = 40
 TRANSCRIPT_SECONDS = 2.0
 # How often the daemon's memory of heads is asked for, whose lock another reader may hold for a moment.
 HEAD_TRIES = 4
+# While something is held, a check that takes longer is a refusal: past its own limit of 15 seconds the client would let a
+# tool go on whose name does not say that it sends.
+CHECK_SECONDS = 10.0
 # A mark's file: the action's digest and which question about the action it is.
 _MARK = re.compile(r"[0-9a-f]{64}\.[0-9a-f]{16}\.json")
 
@@ -68,6 +75,8 @@ class State:
 
 
 STATES = {
+    "unreadable": State("deny", "This call cannot be checked, so it is refused: {why}.",
+                        "A call was refused, because it cannot be checked: {why}."),
     # Level 2: an action somebody asked the human about, or one that is like it.
     "waiting": State("deny", "The human has not decided on '{key}' yet. {why} Then make exactly this call again, once. Do "
                              "not do it another way.",
@@ -339,26 +348,48 @@ def decide(event: dict, now: float, directory: Path) -> Verdict:
     """What the gate says about the call the client is about to make. ``event`` is the client's PreToolUse input."""
     tool, value = event.get("tool_name"), event.get("tool_input")
     if not isinstance(tool, str) or not isinstance(value, dict):
-        raise ValueError("the event names no tool call")
+        return Verdict("unreadable", why="it names no tool with an input")
     if not tools.seen(tool):
         return Verdict("quiet")
     try:
+        fields = _fields(value)
         digest = action.digest(tool, value)
+    except action.Unreadable as error:
+        return Verdict("unreadable", why=str(error))
+    except RecursionError:
+        return Verdict("unreadable", why="it is nested too deeply")
     except ValueError:  # JSON cannot carry it, so nobody could ask about it
         digest = None
     names = _marks(directory)
-    mine = [name for name in names if digest and name.startswith(digest)]
-    if mine:
-        return _about_a_person(mine, tool, value, event, directory, now)
-    if tools.own(event):
-        return Verdict("quiet")
-    does = tools.kind(tool, value)
-    beside = _beside(names, directory, tool, _fields(value), does, now)
+    with _in_time() if names else contextlib.nullcontext():
+        mine = [name for name in names if digest and name.startswith(digest)]
+        if mine:
+            return _about_a_person(mine, tool, value, event, directory, now)
+        if tools.own(event):
+            return Verdict("quiet")
+        does = tools.kind(tool, value)
+        beside = _beside(names, directory, tool, fields, does, now)
     if beside is not None:
         return beside
     if does != "sends":
         return Verdict("quiet")
     return Verdict("permitted" if allowed.permitted(tool, event) else "unpermitted")
+
+
+@contextlib.contextmanager
+def _in_time():
+    """While something is held, a check that hangs or takes too long ends the process with a refusal."""
+    def refuse():
+        print("The gate for decisions about people refuses this call, because checking it took too long.", file=sys.stderr,
+              flush=True)
+        os._exit(2)
+    timer = threading.Timer(CHECK_SECONDS, refuse)
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        timer.join()  # a thread that still runs while the interpreter ends can crash it
 
 
 def _beside(names: list[str], directory: Path, tool: str, mine: dict, does: str, now: float) -> Verdict | None:
@@ -645,7 +676,7 @@ def _rows(transcript: str, call: str) -> list[dict]:
     """The rows of a transcript that name the tool call and hold a message of blocks; none while one is half written."""
     found = []
     try:
-        with open(transcript, encoding="utf-8", errors="replace") as lines:
+        with io.TextIOWrapper(allowed.open_plain(transcript), encoding="utf-8", errors="replace") as lines:
             for line in lines:
                 row = json.loads(line) if call in line else None
                 message = row.get("message") if isinstance(row, dict) else None
