@@ -110,6 +110,8 @@ def main(argv=None) -> int:
                 result = installer(client)
                 state = 'configured' if result['changed'] else 'already current'
                 print(f'{label}: {client} {state}: {result["config"]}')
+                for warning in result.get('warnings', ()):
+                    print(f'WARNING: {label}: {warning}.', file=sys.stderr)
                 codex_changed |= client == 'codex' and result['changed']
                 if installer is readiness.install:
                     readiness_clients.add(client)

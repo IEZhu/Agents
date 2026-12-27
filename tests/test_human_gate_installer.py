@@ -138,8 +138,42 @@ def test_other_hooks_stay_and_a_second_run_changes_nothing(profile):
     installed = settings(profile).read_bytes()
     assert not installer.install()["changed"] and settings(profile).read_bytes() == installed
     assert installer.main(["--remove"]) == 0
-    assert json.loads(settings(profile).read_text()) == OWN
+    assert settings(profile).read_bytes() == original
     assert not installer.install(remove=True)["changed"]
+
+
+# A user's own hand: four spaces, an escaped letter, compact arrays, a number JSON readers would change, no last newline.
+HAND = [('{\n    "theme": "caf\\u00e9",\n    "ratio": 1.0,\n    "big": 12345678901234567890,\n    "limit": 1E400,\n'
+         '    "permissions": {"allow": ["mcp__mail"], "deny": []},\n'
+         '    "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "other"}]}]}\n}').encode(),
+        b'{"model": "a", "model": "b"}', b"{}", b"{}\n", b'{ "a" : 1 , "b" : [1,\n 2] }\n',
+        b'\xef\xbb\xbf{\r\n\t"a": 1,\r\n\t"hooks": {\r\n\t\t"PreToolUse": [\r\n\t\t\t{"hooks": []}\r\n\t\t]\r\n\t}\r\n}\r\n',
+        b'{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "x"}]}], "Stop": []}, "last": null}']
+
+
+@pytest.mark.parametrize("original", HAND)
+def test_installing_and_removing_gives_every_byte_back(profile, original):
+    settings(profile).write_bytes(original)
+    os.chmod(settings(profile), 0o640)
+    assert installer.install()["changed"]
+    installed = settings(profile).read_bytes()
+    assert len(gates(json.loads(installed.decode("utf-8-sig")))) == 4 and not installer.install()["changed"]
+    rest = iter(installed)
+    assert all(byte in rest for byte in original)  # everything that was there still is, in its order
+    assert b"Infinity" not in installed and (os.name == "nt" or settings(profile).stat().st_mode & 0o777 == 0o640)
+    assert installer.install(remove=True)["changed"] and settings(profile).read_bytes() == original
+
+
+def test_one_copy_of_the_settings_is_kept_however_often_they_change(profile, monkeypatch):
+    original = write(settings(profile), OWN)
+    for remove in (False, True, False, True):
+        assert installer.install(remove=remove)["changed"]
+    before = settings(profile).read_bytes()
+    monkeypatch.setattr(installer.helpers, "require_unchanged", lambda *_: (_ for _ in ()).throw(OSError(28, "disk full")))
+    assert installer.main([]) == 1 and settings(profile).read_bytes() == before == original
+    [copy] = [path for path in settings(profile).parent.iterdir() if path != settings(profile)]
+    assert copy.name == "settings.json.backup.human-gate" and copy.read_bytes() == original
+    assert os.name == "nt" or copy.stat().st_mode & 0o777 == 0o600
 
 
 def test_an_older_or_foreign_gate_is_replaced_and_a_shared_group_keeps_the_users_hook(profile):
@@ -147,7 +181,8 @@ def test_an_older_or_foreign_gate_is_replaced_and_a_shared_group_keeps_the_users
     left = {**installer.handler(), "args": ["-I", "/gone/installation/scripts/human_gate.py"]}
     write(settings(profile), {"hooks": {"PreToolUse": [{"matcher": "mcp__.*", "hooks": [OTHER, left]},
                                                        {"matcher": "old", "hooks": [left]}],
-                                        "PostToolUse": [{"matcher": "AskUserQuestion", "hooks": [left]}]}})
+                                        "PostToolUse": [{"matcher": "AskUserQuestion", "hooks": [left]}],
+                                        "Stop": [{"hooks": [left]}]}})
     installer.install()
     document = json.loads(settings(profile).read_text())
     assert document["hooks"] == {"PreToolUse": [{"matcher": "mcp__.*", "hooks": [OTHER]}, *installer.entries()["PreToolUse"]],
@@ -167,7 +202,8 @@ def test_a_handler_the_user_changed_is_still_the_gates_and_gets_no_second_one_be
 
 
 @pytest.mark.parametrize("content", [b'{"token": "never-print-this", broken', b"[]", b'{"hooks": []}',
-                                     b'{"hooks": {"PreToolUse": [{"command": "x"}]}}'])
+                                     b'{"hooks": {"PreToolUse": [{"hooks": "x"}]}}', b'{"hooks": {"PreToolUse": ["x"]}}',
+                                     b'{"hooks": {}, "hooks": {"PreToolUse": []}}'])
 def test_settings_it_cannot_read_stay_as_they_are(profile, capsys, content):
     settings(profile).write_bytes(content)
     assert installer.main([]) == 1
@@ -177,17 +213,52 @@ def test_settings_it_cannot_read_stay_as_they_are(profile, capsys, content):
 
 
 def test_what_the_client_writes_during_setup_is_not_overwritten(profile, monkeypatch):
+    """The last look is right before the replacement, after everything that takes time."""
     write(settings(profile), OWN)
-    backup, edited = installer.backup_file, b'{"theme": "the client just wrote this"}'
+    look, edited = installer.helpers.require_unchanged, b'{"theme": "the client just wrote this"}'
 
-    def edit_meanwhile(path):
-        saved = backup(path)
+    def edit_meanwhile(path, expected):
+        assert [name for name in os.listdir(path.parent) if name.startswith("settings.json.") and "backup" not in name]
         settings(profile).write_bytes(edited)
-        return saved
-    monkeypatch.setattr(installer, "backup_file", edit_meanwhile)
+        return look(path, expected)
+    monkeypatch.setattr(installer.helpers, "require_unchanged", edit_meanwhile)
     with pytest.raises(ValueError, match="changed during setup"):
         installer.install()
     assert settings(profile).read_bytes() == edited
+    assert not [name for name in os.listdir(profile / ".claude") if "backup" not in name and name != "settings.json"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in for the client is a shell script")
+@pytest.mark.parametrize("version, warned", [("2.1.294 (Claude Code)", True), ("2.1.295 (Claude Code)", False),
+                                             ("3.0.0", False), ("no version", False)])
+def test_setup_says_when_the_client_is_too_old_to_stop_a_send_by_a_broken_gate(profile, monkeypatch, capsys, version, warned):
+    client = profile / "claude"
+    client.write_text(f"#!/bin/sh\necho '{version}'\n")
+    client.chmod(0o755)
+    monkeypatch.setattr(installer.shutil, "which", lambda command: str(client) if command == "claude" else None)
+    assert setup.main(["--yes"]) == 0
+    assert ("is older than 2.1.295" in capsys.readouterr().err) is warned
+
+
+def test_setup_says_when_hooks_are_off_and_when_the_server_runs_from_another_installation(profile):
+    write(settings(profile), {"disableAllHooks": True})
+    [warning] = installer.install()["warnings"]
+    assert "disableAllHooks is on" in warning
+    write(settings(profile), {})
+    state = gate.state_directory()
+    (state / "service.json").write_text(json.dumps({"port": 8123}))
+    for server, warned in (({"command": "python", "args": [str(ROOT / "src" / "server.py")]}, False),
+                           ({"command": "node", "args": ["/x/stdio.mjs", str(state / "bridges" / "a.json")]}, False),
+                           ({"type": "http", "url": "http://127.0.0.1:8123/mcp"}, False),
+                           ({"type": "http", "url": "http://127.0.0.1:8124/mcp"}, True),
+                           ({"command": "python", "args": ["/another/src/server.py"]}, True),
+                           ({"command": 7, "args": 7}, True)):
+        scope = {"mcpServers": {"Agents-Core": server}}
+        for document in (scope, {"projects": {"/p": scope}}):
+            (profile / ".claude.json").write_text(json.dumps(document))
+            assert bool(installer.install(dry_run=True)["warnings"]) is warned, document
+    (profile / ".claude.json").write_text("{ broken")
+    assert installer.install()["warnings"] == [] and installer.install(remove=True)["warnings"] == []
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need rights on Windows")
@@ -245,7 +316,7 @@ def test_uninstalling_takes_the_gate_out_and_leaves_the_rest_byte_for_byte(profi
     installed = settings(profile).read_bytes()
     assert uninstall.main(["--dry-run"], ctx=ctx, interactive=False) == 0 and settings(profile).read_bytes() == installed
     assert uninstall.main(["--yes"], ctx=ctx, interactive=False) == 0
-    assert json.loads(settings(profile).read_bytes()) == json.loads(original) and not root.exists()
+    assert settings(profile).read_bytes() == original and not root.exists()
     saved = json.loads((ctx.backup_root / "manifest.json").read_bytes())
     assert any(Path(entry["backup"]).read_bytes() == installed for entry in saved)
 

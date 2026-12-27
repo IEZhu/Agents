@@ -193,3 +193,79 @@ def remove_json_members(content: bytes, removals: Sequence[tuple[Sequence, Calla
     if delete_when is not None and expected in delete_when:
         return None
     return (b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8")
+
+
+def remove_handlers(content: bytes, owned: Callable[[dict], bool], *, delete_when=None) -> bytes | None:
+    """Take the hook handlers ``owned`` names out of a client's settings, with the groups, the events and the ``hooks``
+    member they leave empty. ``delete_when`` is ``remove_json_members``'s."""
+    document = json.loads(content.decode("utf-8-sig"))
+    hooks = document.get("hooks") if isinstance(document, dict) else None
+    removals, empty = [], []
+    for event, groups in hooks.items() if isinstance(hooks, dict) else ():
+        for index in reversed(range(len(groups) if isinstance(groups, list) else 0)):
+            handlers = groups[index].get("hooks") if isinstance(groups[index], dict) else None
+            ours = [place for place, handler in enumerate(handlers if isinstance(handlers, list) else [])
+                    if isinstance(handler, dict) and owned(handler)]
+            if ours and len(ours) == len(handlers):
+                removals.append((("hooks", event, index), None))
+            else:
+                removals += [(("hooks", event, index, "hooks", place), None) for place in reversed(ours)]
+            if ours and ("hooks", event) not in empty:
+                empty.append(("hooks", event))
+    if not removals:
+        return content
+    _once(content, [("hooks",), *empty])
+    return remove_json_members(content, removals, drop_if_empty=[*empty, ("hooks",)], delete_when=delete_when)
+
+
+def append_json(content: bytes, path: Sequence[str], items: Sequence) -> bytes:
+    """Put ``items`` at the end of the array at ``path``, a path of object keys, and the objects and the array that are
+    missing at the end of what holds them. Every byte that was there stays, and what is added is written in the file's own
+    style, so ``remove_json_members`` takes out exactly what this put in."""
+    bom = content.startswith(b"\xef\xbb\xbf")
+    text = content[3:].decode("utf-8") if bom else content.decode("utf-8")
+    json.loads(text)  # the parser below takes only what is JSON
+    _once(content, [path[:end + 1] for end in range(len(path))])
+    node, missing, depth = _Parser(text).value(0), list(path), 0
+    while missing and node.kind == "object":
+        inner = [child for key, _, child in node.members if key == missing[0]]
+        if not inner:
+            break
+        node, missing, depth = inner[0], missing[1:], depth + 1
+    if node.kind != ("object" if missing else "array"):
+        raise ValueError(f"expected an {'object' if missing else 'array'} on the way to {'.'.join(path)}")
+    value = list(items)
+    for key in reversed(missing[1:]):
+        value = {key: value}
+    # The space before the last member shows the style of the file here, which an only member on the same line and an empty
+    # object or array do not.
+    starts, ends = _starts(node), _ends(node)
+    line = "\r\n" if "\r\n" in text else "\n"
+    unit = re.match(r"\{\s*\n([ \t]+)", text)
+    unit = unit[1] if unit else "  "
+    if starts:
+        space = text[ends[-2]:starts[-1]].partition(",")[2] if len(ends) > 1 else text[node.start + 1:starts[-1]] or " "
+        after = ""
+    else:
+        space, after = (line + unit * (depth + 1), line + unit * depth) if "\n" in text else ("", "")
+    margin = space.rpartition("\n")[2] if "\n" in space else None
+
+    def written(item) -> str:
+        if margin is None:
+            return json.dumps(item, ensure_ascii=False)
+        return json.dumps(item, ensure_ascii=False, indent=unit).replace("\n", line + margin)
+    added = ([f"{json.dumps(missing[0], ensure_ascii=False)}: {written(value)}"] if missing else
+             [written(item) for item in value])
+    place = ends[-1] if ends else node.start + 1
+    new = "".join(("," if number or ends else "") + space + item for number, item in enumerate(added)) + after
+    text = text[:place] + new + text[place:]
+    return (b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8")
+
+
+def _once(content: bytes, paths: Sequence[Sequence[str]]) -> None:
+    """Refuse a file that names a member on one of the paths twice: readers take the last one and drop the other, so an
+    edit of either would change what nobody sees."""
+    root = _Parser(content.decode("utf-8-sig")).value(0)
+    for path in paths:
+        if len(_find_all(root, path)) > 1:
+            raise ValueError(f"the file names {'.'.join(path)} twice; edit it yourself")
