@@ -3020,7 +3020,7 @@ async def claim_record(
 
     Date older evidence with ``observed_at`` or ``source_date``: it then counts for less.
     A date before the UTC day of the claim's newest evidence is refused: check again and
-    record the new reading, or record the verdict without the date. A state read right
+    record the new reading. Only a refutation may go in without its date. A state read right
     after changing it is a reading, not a rule: record it with its time and
     ``volatility: volatile``, or read again before generalising.
 

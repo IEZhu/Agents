@@ -701,12 +701,14 @@ def test_pr_review_autodev_requests_coderabbit_after_each_push():
                    "On a head without the setting, read its check runs and its commit status for this no sooner "
                    "than a few minutes after its arrival: until then the push's own pass may not show yet, a request "
                    "beside it would be redundant, and the head waits for that pass (item 9).",
-                   # The trigger is the head, not this run's push; past `success`, so a skipped run added to
-                   # the list fails the pin. A push's pass stopped by the rate limit leaves no request to hold
-                   # the next one back, so the pause is in the trigger itself.
+                   # The trigger is the head, not this run's push, and only a review of it stops the request: a
+                   # skipped or rate-limited run can end as `success` too (CodeRabbit on #1143). A push's pass
+                   # stopped by the rate limit leaves no request to hold the next one back, so the pause is in
+                   # the trigger itself.
                    "Ask on the head, not only after your own push: whenever the current head has no CodeRabbit "
-                   "run queued, in progress or concluded `success`, no CodeRabbit pause is ahead and no earlier "
-                   "request counts for it, ask CodeRabbit for that head once, with the exact comment "
+                   "run queued or in progress and no review output of CodeRabbit's that covers it, no CodeRabbit "
+                   "pause is ahead and no earlier request counts for it, ask CodeRabbit for that head once, "
+                   "with the exact comment "
                    "`@coderabbitai review` (`{gh_cmd} comment`, without the marker), never "
                    "`@coderabbitai full review`.",
                    "That covers a head this run pushed, one an earlier run pushed without asking, and one "

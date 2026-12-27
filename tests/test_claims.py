@@ -1361,7 +1361,7 @@ async def test_the_claim_tool_descriptions_fit_claude_codes_limit_and_state_the_
     assert "A state read right after changing it is a reading, not a rule" in flat
     assert "``volatility: volatile``, or read again before generalising" in flat
     assert ("A date before the UTC day of the claim's newest evidence is refused: check again and record the new "
-            "reading, or record the verdict without the date.") in flat
+            "reading. Only a refutation may go in without its date.") in flat
     evidence = " ".join(record_tool.inputSchema["properties"]["evidence"]["description"].split())
     assert ('<source> | as_of=<date or unknown> (<kind>, <from>) | fetched=<UTC> via <route> | rev=<revision> | '
             '"<quote>"') in evidence

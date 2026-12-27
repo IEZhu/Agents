@@ -1222,9 +1222,10 @@ covered (item 1). Merging, closing and deleting stay with the owner
    like a check run concluded `success`, is CodeRabbit's review only as
    [Verify completion evidence](#verify-completion-evidence) reads it, with its
    review output covering that head. Ask on the head, not only after your own
-   push: whenever the current head has no CodeRabbit run queued, in progress
-   or concluded `success`, no CodeRabbit pause is ahead and no earlier request
-   counts for it, ask CodeRabbit for that head once, with the exact comment
+   push: whenever the current head has no CodeRabbit run queued or in progress
+   and no review output of CodeRabbit's that covers it, no CodeRabbit pause is
+   ahead and no earlier request counts for it, ask CodeRabbit for that head
+   once, with the exact comment
    `@coderabbitai review` (`{gh_cmd} comment`, without the marker), never
    `@coderabbitai full review`. An earlier `@coderabbitai review` comment
    among the pull request's comments

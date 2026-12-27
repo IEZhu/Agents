@@ -533,7 +533,8 @@ The text before the call narrates a step, so it is not judged as the result and 
 answer carries no `escalation`; validate again when the worker has finished. A Codex
 rollout, and a Claude Code transcript whose records state no stop reason, are read by
 the final assistant message alone. These are files the parent
-could read itself; the server only parses them and never echoes their content. Of a
+could read itself; the server only parses them. A diagnostic about a line of the result
+quotes that line, as with any result, and no other record is ever echoed. Of a
 Claude Code transcript it also counts the
 [usage counters](subagent-model-tiers.md#usage-counters-and-rejection-codes), which
 the usage ledger and, through `workmap_submit`, a work-map node keep as numbers and a

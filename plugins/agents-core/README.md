@@ -142,7 +142,9 @@ Versions of Agents-Core up to 26.12.06 left the telemetry of ONNX Runtime on, wh
 1.29 of August 2026 have it on macOS and Linux too. It kept a device identifier and an event store,
 which stay until you delete them, since other programs with the same library use them as well: the
 folder `Microsoft/DeveloperTools/.onnxruntime` in `~/Library/Application Support` on macOS, in
-`~/.cache` on Linux and in `%LOCALAPPDATA%` on Windows.
+`$XDG_CACHE_HOME` or else `~/.cache` on Linux and in `%LOCALAPPDATA%` on Windows. On Windows the
+identifier is not in that folder but in the registry, as the value `deviceid` of
+`HKCU\SOFTWARE\Microsoft\DeveloperTools\.onnxruntime`.
 
 **Contact.** Questions and requests: open an issue at
 <https://github.com/IEZhu/Agents/issues>.
