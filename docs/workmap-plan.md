@@ -272,7 +272,10 @@ open or closed, and never writes it.
   open nodes, and the server cannot tell whether a worker of a `prepared` node still runs:
   its result is recorded in the map it was prepared in, or refused for good once that map
   is closed, and never reaches the copy. So first wait for the attempts still running
-  there, or decide what to do with them; accept there what only waits for acceptance;
+  there, or decide what to do with them; accept there what only waits for acceptance; do
+  there the spot checks (step 6 of the [orchestrate flow](../flows/orchestrate.md)) still
+  owed for the settled nodes that open ones depend on, since a copy has neither those
+  nodes nor the edges to them, so nothing in this map asks for the check;
   then carry, read `was` and `replan` before launching anything, and, when `closed` says
   the other map is still open, close it with `close` and `expected_revision` set to the
   answer's `carried.revision`, so that no reader takes it for the day's live work. That

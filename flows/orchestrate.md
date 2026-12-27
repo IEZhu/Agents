@@ -52,7 +52,10 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    `accepted` node takes no verdict, so its way to a new attempt is `status="planned"`
    (step 4), never a verifier. The map keeps no trace of a spot check, so when you
    resume a task, or no longer hold a node's spot-check report, check it again before you
-   launch: the same result gives the same sample.
+   launch: the same result gives the same sample. A node that a `carry` copied from
+   another map (`carried from <task_id>` in its record) no longer names the settled nodes
+   it came after there: before you launch it, read its record in that map,
+   `workmap_view(task_id="<that map>", node=<id>)`, and do the same for each of them.
 3. **Read the node, not the result.** A bound worker submits its result with
    `workmap_submit` and hands back one line: `submitted <task>/<node> <sha> <status>`, or
    `not recorded <task>/<node> <code>` when the map refused a valid result for good

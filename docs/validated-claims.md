@@ -293,7 +293,9 @@ statement, the verdict, level, importance, volatility, up to ten evidence
 references and the optional worker attestation, and the keys `observed_at`,
 `source_date`, `valid_until` and `supersedes` only when they were given: the format
 version stays 1, and a reader that predates those keys reads such a line as a plain
-verdict. A line in which one of them is present but not what the writer writes is
+verdict. On an older server that takes a workspace over, a claim that was replaced or has
+expired can therefore read as usable: check it again there before you use it. A line in
+which one of them is present but not what the writer writes is
 skipped like any other damaged line. The store refuses new verdicts past
 20 MiB. It never follows a symbolic link: a linked `data`, `data/claims` or
 `claims.jsonl` (a cloned repository can carry one) answers `unsafe_store` instead of
