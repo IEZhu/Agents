@@ -28,7 +28,7 @@ from scripts import human_gate
 import src.server as server
 from src.daemon.decisions_ui import DecisionsUI, shown_directory
 from src.daemon.workspaces import WorkspaceRegistry, directory_mark
-from src.decisions import action, allowed, fold, gate, tools
+from src.decisions import action, allowed, fold, gate, guarded, tools
 from src.decisions import statement as statements
 from src.decisions.store import DecisionStore
 from src.engine import config as engine_config
@@ -361,16 +361,17 @@ mcp__docker__compose_up mcp__zapier__run_action""".split()
 NAMED_LIKE_OURS = """mcp__Agents-Core__cooperation_send mcp__Agents_Core_Desktop__log_interaction
 mcp__plugin_agents-core_Agents-Core__decision_update mcp__ccd_session_mgmt__send_message
 mcp__Agents_Readiness__post""".split()
-OUTSIDE = ["Bash", "Read", "Write", "Edit", "NotebookEdit", "WebFetch", "SendMessage", "PushNotification", "SendUserFile", "AskUserQuestion"]
+OUTSIDE = ["Bash", "Read", "WebFetch", "SendMessage", "PushNotification", "SendUserFile", "AskUserQuestion"]
 
 
-def test_the_list_names_what_sends_and_the_two_matchers_split_what_the_hook_sees():
+def test_the_list_names_what_sends_and_three_matchers_split_what_the_hook_sees():
     """What a broken gate stops is what a working one takes for a send, and nothing that only reads or edits files."""
-    matchers = (tools.SENDING_MATCHER, tools.OTHER_MATCHER)
+    matchers = (tools.SENDING_MATCHER, tools.OTHER_MATCHER, f"^(?:{tools.FILE_MATCHER})$")
     for names, does, entry in ((SENDS, "sends", 0), (READS, "reads", 1), (NEITHER, "neither", 1),
-                               (NAMED_LIKE_OURS, None, 1), (OUTSIDE, None, None)):
+                               (NAMED_LIKE_OURS, None, 1), (["Write", "Edit", "NotebookEdit"], None, 2),
+                               (OUTSIDE, None, None)):
         for name in names:
-            assert [bool(re.search(matcher, name)) for matcher in matchers] == [entry == place for place in range(2)], name
+            assert [bool(re.search(matcher, name)) for matcher in matchers] == [entry == place for place in range(3)], name
             assert does is None or tools.kind(name, {}) == does, name
             assert tools.seen(name) == (entry in (0, 1)), name
     for name, value, does in (("Artifact", {"file_path": "/p"}, "sends"), ("Artifact", {"action": "delete"}, "sends"),
@@ -415,7 +416,8 @@ def test_work_that_sends_nothing_hears_nothing(desk):
                         ("mcp__mail__create_draft", {**LETTER, "body": "Shall we have lunch?"}),
                         ("mcp__health__sleep", {"days": 7}),
                         ("mcp__github__push_files", {"message": "fix: a typo in the guide"}),
-                        ("Artifact", {"action": "read", "url": "https://claude.ai/artifact/1"}), ("Bash", {"command": "ls"})):
+                        ("Artifact", {"action": "read", "url": "https://claude.ai/artifact/1"}), ("Bash", {"command": "ls"}),
+                        ("Write", {"file_path": str(desk.project / "letter.txt"), "content": LETTER["body"]})):
         assert desk.call(tool, value) is None, tool
     assert desk.call("mcp__Agents-Core__decision_update", {"ops": [{"text": LETTER["body"]}]}, mcp_server=OURS) is None
 
@@ -1204,6 +1206,175 @@ def test_words_recorded_from_the_chat_take_no_buttons_place_but_a_no_counts(desk
     desk.update(op="answer_from_chat", key="person.two", option="reject", quote="No", recorded_by="agent")
     desk.press(asked, call="toolu_01Two")
     assert desk.call() == verdict("rejected", "person.two")
+
+
+# --- the files the gate stands on ---------------------------------------------------------------------------------------
+
+
+FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "NotebookEdit": "notebook_path"}
+
+
+def write_to(desk, path: Path | str, tool: str = "Write", **fields) -> str | None:
+    """What the client is told before a file tool writes a path: deny, ask, or None for nothing."""
+    done = desk.run(desk.event(tool, {FILE_TOOLS[tool]: str(path), "content": "x"}, **fields))
+    assert done.returncode == 0, done.stderr
+    return decided(json.loads(done.stdout) if done.stdout else None)
+
+
+@pytest.mark.parametrize("mode, does", [("default", "ask"), ("acceptEdits", "ask"), ("auto", "ask"), ("dontAsk", "ask"),
+                                        ("bypassPermissions", "deny"), ("plan", "deny"), (None, "deny"),
+                                        ("a new mode", "deny")])
+def test_a_written_rule_is_no_way_around_the_humans_yes(desk, mode, does):
+    """One written file used to end level 1. The client was seen to write its protected files in bypassPermissions without
+    a question, whatever a hook says, so there the write is refused."""
+    local = desk.project / ".claude" / "settings.local.json"
+    said = desk.call("Write", {"file_path": str(local), "content": RULES}, permission_mode=mode)
+    reason = said["hookSpecificOutput"]["permissionDecisionReason"]
+    assert decided(said) == does and str(local.parent.parent.resolve()) in reason
+    assert ("Say Yes only if you asked for this change." if does == "ask" else "Claude Code can write a settings file of "
+            "Claude Code") in reason and ("without asking anybody" in reason) is (does == "deny")
+    # The gate's code is none of the client's protected files, so there the question is asked in every mode.
+    assert decided(desk.call("Edit", {"file_path": str(HOOK)}, permission_mode=mode)) == "ask"
+
+
+@pytest.mark.parametrize("tool", FILE_TOOLS)
+def test_a_write_to_a_settings_file_asks_the_human(desk, tool, tmp_path):
+    main, tree = worktree(tmp_path)
+    environ = {"CLAUDE_PROJECT_DIR": str(tree)}
+    for path in (desk.home / ".claude" / "settings.json", desk.home / ".claude" / "settings.local.json",
+                 desk.project / ".claude" / "settings.json", desk.project / ".claude" / "settings.local.json",
+                 main / ".claude" / "settings.local.json", tmp_path / "anywhere" / ".claude" / "settings.json",
+                 desk.home / ".claude.json", "/Library/Application Support/ClaudeCode/managed-settings.json",
+                 "/etc/claude-code/managed-settings.d/10-gate.json", "/etc/claude-code/managed-mcp.json",
+                 # The older file the client takes in place of .claude.json, and its copy of what a server sent.
+                 desk.home / ".claude" / ".config.json", desk.home / ".claude" / "remote-settings.json"):
+        done = desk.run(desk.event(tool, {FILE_TOOLS[tool]: str(path)}), **environ)
+        assert "a settings file of Claude Code" in done.stdout and decided(json.loads(done.stdout)) == "ask", path
+
+
+def test_a_write_to_the_gates_code_or_to_gits_list_of_files_asks_the_human(desk, tmp_path):
+    """Its own modules, a folder that would be loaded in place of one, their compiled form, and Python's own library."""
+    for path in (HOOK, ROOT / "src" / "decisions" / "gate.py", ROOT / "src" / "daemon" / "state.py",
+                 ROOT / "src" / "client_paths" / "__init__.py", ROOT / "src" / "__pycache__" / "client_paths.cpython-314.pyc",
+                 ROOT / "sitecustomize.py",
+                 os.__file__, json.__file__, sys.executable, os.path.realpath(sys.executable),
+                 *([Path(sys.prefix) / "pyvenv.cfg"] if sys.prefix != sys.base_prefix else [])):
+        said = desk.call("Write", {"file_path": str(path), "content": "x"}, permission_mode="bypassPermissions")
+        assert decided(said) == "ask" and "code the gate itself runs" in json.dumps(said), path
+    # What allowed.py reads to tell whether a settings file came with the repository.
+    main, tree = worktree(tmp_path)
+    kept = tmp_path / "kept elsewhere"
+    kept.mkdir()
+    (desk.project / ".git").write_text(f"gitdir: {kept}")
+    for path in (main / ".git" / "index", tree / ".git", main / ".git" / "worktrees" / "x" / "gitdir", kept / "index",
+                 desk.project / ".git"):
+        said = desk.call("Write", {"file_path": str(path), "content": "x"})
+        assert decided(said) == "ask" and "git's list of the files of a repository" in json.dumps(said), path
+        assert write_to(desk, path, permission_mode="bypassPermissions") == "deny", path
+
+
+@pytest.mark.parametrize("tool", FILE_TOOLS)
+def test_no_file_tool_writes_what_a_decision_is_read_from(desk, tool):
+    """Two written files used to be a button nobody pressed."""
+    desk.ask()
+    state, sessions = desk.service / "human-gate", desk.home / ".claude" / "projects"
+    for path in (state / "pressed" / marks(desk)[0].name, state / "asked" / "zz.json" / "a", state / "used" / "x",
+                 state / "passkey", desk.service / "decision_signers.json", desk.service / "decision_heads.json",
+                 desk.service / "workspaces.json",
+                 desk.project / "data" / "decisions" / "decisions.jsonl", desk.transcript,
+                 sessions / "-p" / "0.jsonl", sessions / "-p" / "0" / "subagents" / "agent-1.jsonl",
+                 ROOT / "data" / ".shared-service.json"):
+        assert write_to(desk, path, tool) == "deny", path
+
+
+def test_ordinary_files_are_none_of_its_business(desk):
+    for path in (desk.project / "note.txt", desk.project / "settings.json", desk.project / ".claude" / "agents" / "x.md",
+                 desk.home / ".claude" / "projects" / "-p" / "memory" / "MEMORY.md", desk.project / "data" / "decisions.jsonl",
+                 desk.project / "log.jsonl", ROOT / "README.md", ROOT / "src" / "server.py", desk.project / ".config.json",
+                 desk.home / ".claude" / "keybindings.json", desk.project / ".git" / "COMMIT_EDITMSG",
+                 desk.project / "index", desk.service / "schedules" / "c.json"):
+        assert write_to(desk, path) is None, path
+    for value in ({"content": "x"}, {"file_path": 7}, {"file_path": "a\0b"}, {"file_path": "/\ud800"}, {"file_path": ""}):
+        assert desk.call("Write", value) is None, value
+    for path in ("x/" * 2_100, "x/" * 20_000, "x/../" * 7_000):
+        assert desk.call("Write", {"file_path": path}) == verdict("unreadable", why="its path is longer than the gate follows")
+    assert write_to(desk, "x/../" * 6_000 + ".claude/settings.json") == "ask"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need rights on Windows")
+def test_a_guarded_file_is_known_by_every_way_that_leads_to_it(desk, tmp_path):
+    """Links, relative paths, a second name, another case and another Unicode form."""
+    desk.ask()
+    settings, state = desk.home / ".claude" / "settings.json", desk.service / "human-gate"
+    settings.write_text("{}")
+    (tmp_path / "file.txt").symlink_to(settings)
+    (tmp_path / "folder").symlink_to(desk.home / ".claude")
+    (tmp_path / "state").symlink_to(desk.service)
+    os.link(settings, tmp_path / "second name.txt")
+    assert write_to(desk, tmp_path / "file.txt") == write_to(desk, tmp_path / "folder" / "settings.json") == "ask"
+    assert write_to(desk, tmp_path / "second name.txt") == "ask"
+    assert write_to(desk, tmp_path / "state" / "human-gate" / "pressed" / "x.json") == "deny"
+    # A link to a file that is not there yet, and ".." after a link, which leads up from its target or from the link.
+    (tmp_path / "new.txt").symlink_to(desk.home / ".claude" / "settings.local.json")
+    (tmp_path / "links").mkdir()
+    (tmp_path / "links" / "state").symlink_to(desk.service)
+    assert write_to(desk, tmp_path / "new.txt") == "ask"
+    assert write_to(desk, f"{tmp_path}/links/state/../{desk.service.name}/human-gate/asked/x") == "deny"
+    assert write_to(desk, f"{tmp_path}/links/state/../../new.txt") == "ask"
+    # Relative to the session's directory and to the home directory.
+    assert write_to(desk, "settings.json", cwd=str(desk.home / ".claude")) == "ask"
+    assert write_to(desk, "sub/../.claude/settings.local.json") == "ask" and write_to(desk, "~/.claude/settings.json") == "ask"
+    # Claude Code hands on the path it will open. A client that hands on what the caller wrote may read it in several ways.
+    up = os.path.relpath(state, desk.project)
+    for spelled in (f" {state}/x", f"\ufeff{state}/x\n", f"half \ud800/../{up}/x", f"~nobody/../{up}/x", f"~\ud800/../{up}/x"):
+        assert write_to(desk, spelled) == "deny", ascii(spelled)
+    assert write_to(desk, "half \ud800/.claude/settings.json") == "ask"
+    # In another case and Unicode form: the same file on most Macs and on Windows, and held on every system.
+    for name in ("SETTINGS.json", "Settings.Local.JSON", "\uff53ettings.json", "settin\u200bgs.json", "\u017fettings.json"):
+        assert write_to(desk, desk.home / ".Claude" / name) == "ask", name
+    assert write_to(desk, desk.service / "HUMAN-GATE" / "asked" / "x") == "deny"
+    assert write_to(desk, desk.service / "Decision_Signers.json") == "deny"
+    # A folder with an accent, named in the other of its two Unicode forms: the same one on a Mac, and held elsewhere as
+    # long as nobody made the other.
+    for one, two in (("caf\u00e9", "cafe\u0301"), ("cafe\u0301", "caf\u00e9")):
+        kept, other = tmp_path / one / "service", tmp_path / two / "service"
+        kept.mkdir(parents=True, exist_ok=True)
+        event = desk.event("Write", {"file_path": str(other / "human-gate" / "asked" / "x.json")})
+        apart = other.exists() and not other.samefile(kept)
+        assert decided(gate.answer(event, directory=str(kept))) == (None if apart else "deny")
+    # A project whose ``.claude`` is itself a link, and a settings file that is one: the write goes to what they lead to.
+    config = desk.project / "config"
+    config.mkdir()
+    (desk.project / ".claude").symlink_to(config)
+    assert write_to(desk, config / "settings.local.json") == "ask"
+    settings.unlink()
+    settings.symlink_to(tmp_path / "dotfiles.json")
+    assert write_to(desk, tmp_path / "dotfiles.json") == "ask"
+
+
+def test_the_code_the_gate_guards_is_the_code_it_runs(signing):
+    """The list of files is held to what the hook's process loads for a call about a person and for an ordinary one. And
+    Python looks for no module in the installation's folder: a file written there under the name of one used to run."""
+    signing.ask()
+    signing.approve()
+    code = ("import json, os, runpy, sys; script = sys.argv[1]; sys.argv = sys.argv[1:]\n"
+            "sys.path.append(os.path.dirname(os.path.dirname(script)))\n"  # as an editable installation leaves it
+            "try: runpy.run_path(script, run_name='__main__')\n"
+            "except SystemExit: pass\n"
+            "from src.decisions import guarded\n"
+            "files = {getattr(module, '__file__', None) for module in list(sys.modules.values())} - {None}\n"
+            "print(json.dumps([sys.path, {path: guarded._code(path) for path in files}]), file=sys.stderr)")
+    loaded = {str(HOOK): "run and not loaded"}
+    for event in (signing.event(), signing.event(value=NOTE)):
+        done = subprocess.run([sys.executable, "-I", "-c", code, str(HOOK), "--state", str(signing.service)],
+                              input=json.dumps(event), capture_output=True, text=True, timeout=60)
+        assert done.stdout
+        places, files = json.loads(done.stderr)
+        assert str(ROOT) not in places
+        loaded |= files
+    assert len([path for path in loaded if path.startswith(str(ROOT))]) > 15 and None not in loaded.values(), loaded
+    for name in set(guarded.CODE) - {"src/__pycache__", "sitecustomize.py"}:
+        assert any(path == str(ROOT / name) or path.startswith(f"{ROOT / name}{os.sep}") for path in loaded), name
 
 
 # --- where the state is ------------------------------------------------------------------------------------------------

@@ -50,13 +50,14 @@ def gates(document: dict) -> list[dict]:
             if installer.owns(handler)]
 
 
-def test_a_fresh_installation_writes_three_entries_and_only_the_first_blocks_when_it_fails(profile):
+def test_a_fresh_installation_writes_four_entries_and_only_the_first_blocks_when_it_fails(profile):
     result = installer.install()
     assert result["changed"] and result["backup"] is None and result["config"] == str(settings(profile))
     hooks = json.loads(settings(profile).read_text())["hooks"]
-    assert [group["matcher"] for group in hooks["PreToolUse"]] == [tools.SENDING_MATCHER, tools.OTHER_MATCHER]
+    assert [group["matcher"] for group in hooks["PreToolUse"]] == [tools.SENDING_MATCHER, tools.OTHER_MATCHER,
+                                                                   tools.FILE_MATCHER]
     assert hooks["PostToolUse"][0]["matcher"] == action.QUESTION_TOOL
-    assert [handler.get("onFailure") for handler in gates({"hooks": hooks})] == ["block", None, None]
+    assert [handler.get("onFailure") for handler in gates({"hooks": hooks})] == ["block", None, None, None]
     for handler in gates({"hooks": hooks}):
         assert handler["command"] == sys.executable and handler["args"][-3:] == [
             "--state", str(gate.state_directory()), str(ROOT / "scripts" / "human_gate.py")]
@@ -87,12 +88,14 @@ def starts(profile: Path, name: str, value: dict, change=lambda handler: handler
 
 
 CALLS = [("mcp__mail__send_message", {"to": "jane@example.org"}), ("mcp__mail__get_message", {"id": 1}),
-         ("mcp__chrome__navigate_page", {"url": "https://example.org"}), ("mcp__filesystem__edit_file", {"path": "x"})]
+         ("mcp__chrome__navigate_page", {"url": "https://example.org"}), ("mcp__filesystem__edit_file", {"path": "x"}),
+         ("Write", {"file_path": "/tmp/note.txt", "content": "x"}), ("Edit", {"file_path": "/tmp/note.txt"}),
+         ("NotebookEdit", {"notebook_path": "/tmp/note.ipynb"})]
 
 
 def test_what_the_installer_wrote_runs_as_the_client_runs_it(profile):
     installer.install()
-    assert [starts(profile, *call)[0] for call in CALLS] == ["asked about"] + ["goes on"] * 3
+    assert [starts(profile, *call)[0] for call in CALLS] == ["asked about"] + ["goes on"] * 6
 
 
 @pytest.mark.parametrize("broken, says", [
@@ -112,7 +115,7 @@ def test_a_broken_gate_stops_what_sends_and_no_reading_or_editing(profile, broke
         handler = broken(handler)
         return {**handler, "args": [str(alone) if part == "SCRIPT_ALONE" else part for part in handler["args"]]}
     said = [starts(profile, *call, change) for call in CALLS]
-    assert [does for does, _ in said] == ["refused"] + ["goes on, with a notice"] * 3
+    assert [does for does, _ in said] == ["refused"] + ["goes on, with a notice"] * 6
     assert all(says in why for _, why in said), said
 
 
@@ -121,7 +124,7 @@ def test_a_gate_whose_own_state_cannot_be_read_stops_no_reading_or_editing(profi
     (profile / "state").write_text("no folder")
     monkeypatch.setenv("AGENTS_SERVICE_DIR", str(profile / "state"))
     installer.install()
-    assert [starts(profile, *call)[0] for call in CALLS] == ["refused"] + ["goes on, with a notice"] * 3
+    assert [starts(profile, *call)[0] for call in CALLS] == ["refused"] + ["goes on, with a notice"] * 3 + ["goes on"] * 3
 
 
 def test_other_hooks_stay_and_a_second_run_changes_nothing(profile):
@@ -131,7 +134,7 @@ def test_other_hooks_stay_and_a_second_run_changes_nothing(profile):
     assert Path(result["backup"]).read_bytes() == original
     document = json.loads(settings(profile).read_text())
     assert document["theme"] == "keep" and document["hooks"]["Stop"] == OWN["hooks"]["Stop"]
-    assert document["hooks"]["PreToolUse"][0] == OWN["hooks"]["PreToolUse"][0] and len(gates(document)) == 3
+    assert document["hooks"]["PreToolUse"][0] == OWN["hooks"]["PreToolUse"][0] and len(gates(document)) == 4
     installed = settings(profile).read_bytes()
     assert not installer.install()["changed"] and settings(profile).read_bytes() == installed
     assert installer.main(["--remove"]) == 0

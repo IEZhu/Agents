@@ -1,7 +1,7 @@
 """The gate for decisions about people: whether an agent may do to others what it is about to do.
 
-Claude Code runs ``scripts/human_gate.py`` before a tool call that may reach other people, and after its own question to
-the human. ``decide`` answers the first in one place, and ``STATES`` is the one table of what it can
+Claude Code runs ``scripts/human_gate.py`` before a tool call that may reach other people or write a file, and after its
+own question to the human. ``decide`` answers the first in one place, and ``STATES`` is the one table of what it can
 answer; ``heard`` keeps the button the client reports as pressed. docs/human-gate.md holds the design, the threats and
 the limits, and says first what the gate is not: a lock against an agent that has a shell and sets out to get around it.
 
@@ -9,6 +9,7 @@ the limits, and says first what the gate is not: a lock against an agent that ha
 - Level 2, an action the agent marked as one about a person by asking about it (``update``, behind decision_update):
   refused until the human approved exactly this action, by the enrolled passkey's signature, or by a button where no
   passkey is enrolled. An approval lets one call through and is taken by making a file only one process can make.
+- The files both levels stand on are kept from the agent's own file tools (``guarded.py``).
 
 The queue holds the questions and the signed answers. The gate's own state, in the service's private directory, holds
 only pointers: ``asked/`` names for each question about an action the queue and its key, one file for each, so that no
@@ -36,7 +37,7 @@ import threading
 import time
 
 from src.daemon.state import StateFileError, atomic_private, private_dir, read_state_json, state_dir
-from src.decisions import action, allowed, tools
+from src.decisions import action, allowed, guarded, tools
 from src.runtime_paths import installation_root
 
 FOLDER = "human-gate"
@@ -79,6 +80,15 @@ class State:
 STATES = {
     "unreadable": State("deny", "This call cannot be checked, so it is refused: {why}.",
                         "A call was refused, because it cannot be checked: {why}."),
+    # The files the gate stands on.
+    "kept": State("deny", "No tool of yours writes this file: it is {why}, from which the gate reads what the human "
+                          "decided. If it has to change, tell the human, who does it by hand.",
+                  "The AI was kept from writing {why}."),
+    "unasked": State("deny", "In this permission mode Claude Code can write {why} without asking anybody, so the gate "
+                             "refuses it. Tell the human what should change: they do it by hand, or ask you again in "
+                             "another permission mode.",
+                     "The AI was kept from writing {why}: in this permission mode Claude Code might not have asked you."),
+    "guarded": State("ask", "", "The AI wants to write {why}. Say Yes only if you asked for this change."),
     # Level 2: an action somebody asked the human about, or one that is like it.
     "waiting": State("deny", "The human has not decided on '{key}' yet. {why} Then make exactly this call again, once. Do "
                              "not do it another way.",
@@ -379,6 +389,9 @@ def decide(event: dict, now: float, directory: Path) -> Verdict:
     tool, value = event.get("tool_name"), event.get("tool_input")
     if not isinstance(tool, str) or not isinstance(value, dict):
         return Verdict("unreadable", why="it names no tool with an input")
+    if tool in tools.FILE_TOOLS:
+        state, why = guarded.rule(tool, value, event, directory, FOLDER) or ("quiet", "")
+        return Verdict(state, why=why)
     if not tools.seen(tool):
         return Verdict("quiet")
     try:

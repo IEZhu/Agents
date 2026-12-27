@@ -2,9 +2,10 @@
 """Install, refresh or remove the gate for decisions about people in Claude Code's user settings (docs/human-gate.md).
 
 The hook runs from this installation, never from a copy, because the gate needs the decision queue's own code: run this
-from the installation that serves the client. Three entries carry it. The first holds the tools that send, and with
+from the installation that serves the client. Four entries carry it. The first holds the tools that send, and with
 ``onFailure: block`` the client refuses the call when the hook cannot run or takes too long. The second holds the other
-MCP tools, where a hook that cannot run is reported and holds nothing back. The third hears which button was pressed.
+MCP tools and the third the tools that write a file, where a hook that cannot run is reported and holds nothing back. The
+fourth hears which button was pressed.
 """
 from __future__ import annotations
 
@@ -42,7 +43,8 @@ def handler(**options) -> dict:
 
 def entries() -> dict[str, list[dict]]:
     return {"PreToolUse": [{"matcher": tools.SENDING_MATCHER, "hooks": [handler(onFailure="block")]},
-                           {"matcher": tools.OTHER_MATCHER, "hooks": [handler()]}],
+                           {"matcher": tools.OTHER_MATCHER, "hooks": [handler()]},
+                           {"matcher": tools.FILE_MATCHER, "hooks": [handler()]}],
             "PostToolUse": [{"matcher": action.QUESTION_TOOL, "hooks": [handler()]}]}
 
 

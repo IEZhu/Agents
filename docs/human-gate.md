@@ -56,7 +56,10 @@ nothing up and says what to do next.
 
 | State | When | Answer |
 |---|---|---|
-| `unreadable` | The input holds more than 100,000 values, is nested too deeply, or is no tool call at all | refuse |
+| `kept` | A file tool writes the gate's state, the log of the decisions, the passkeys, the registry of the workspaces or a transcript | refuse |
+| `unasked` | A file tool writes a settings file, or git's list of a repository's files, in `bypassPermissions`, in plan mode or in a mode the gate does not know, where the client may ask nobody | refuse |
+| `guarded` | A file tool writes one of these in any other mode, or the code the gate runs | the client asks |
+| `unreadable` | The input holds more than 100,000 values, is nested too deeply, names a file to write by a path of more than 4,096 characters, or is no tool call at all | refuse |
 | `broken` | The log, the passkey file or the gate's own state cannot be read or does not verify, or the log holds signatures and no passkey is enrolled any more | refuse |
 | `missing` | The queue no longer holds the question | refuse |
 | `withdrawn` | The question was withdrawn | refuse |

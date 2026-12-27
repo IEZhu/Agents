@@ -12,6 +12,8 @@ import re
 BUILT_IN = {"Artifact": (None, "publish", "delete"), "ArtifactComments": ("reply", "resolve"),
             "ArtifactData": ("set", "update", "str_replace", "delete", "batch"), "CodeHost": None,
             "ShareOnboardingGuide": None}
+# The client's tools that write a file, with the field that names it.
+FILE_TOOLS = {"Edit": "file_path", "NotebookEdit": "notebook_path", "Write": "file_path"}
 
 # The words of an MCP tool's name. A name reads when a word of READS stands before every word that changes something.
 READS = frozenset("get list search read find fetch query view show download export count describe lookup check status "
@@ -66,11 +68,13 @@ def _sending(but: str = "") -> str:
             f"{_UNREAD}{_any(CHANGES)}")
 
 
-# The two matchers of the hook's registration before a call, each tested by the client against a tool's name. The first
+# The three matchers of the hook's registration before a call, each tested by the client against a tool's name. The first
 # holds the tools that send; the second every other MCP tool, for the calls that carry a marked message elsewhere, and
-# the servers with this project's or the client's names, which the hook tells apart by where they come from.
+# the servers with this project's or the client's names, which the hook tells apart by where they come from; the third
+# the tools that write a file.
 SENDING_MATCHER = f"^(?:{'|'.join(BUILT_IN)})$|^(?:{_sending(OWN)})"
 OTHER_MATCHER = f"^(?!{_sending(OWN)})mcp__"
+FILE_MATCHER = "|".join(sorted(FILE_TOOLS))
 
 _SENDS = re.compile(_sending())
 _READS = re.compile(f"mcp__{_SERVER}(?:.*{_any(DRAFT)}|(?:(?!{_any(POSTS | CHANGES)}).)*{_any(READS)})")
