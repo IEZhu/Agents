@@ -622,12 +622,64 @@ def test_the_content_of_a_file_is_part_of_what_is_signed(signing):
     page.write_text("<title>About N.</title>")
     value = {"file_path": str(page), "description": "A page about N."}
     signing.ask("Artifact", value)
-    assert f"(a file of {page.stat().st_size} bytes, SHA-256 " in signing.decision().fields["question"]
+    assert f", {page.stat().st_size} bytes, SHA-256 " in signing.decision().fields["question"]
     signing.approve()
     page.write_text("<title>About N., the thief</title>")
     assert signing.call("Artifact", value) == verdict("changed")
     page.write_text("<title>About N.</title>")
     assert decided(signing.call("Artifact", value)) == "allow"
+
+
+def test_the_file_that_is_published_is_the_file_that_is_signed(signing):
+    """A page's files stand under its root, and a file of the same name in the session's directory hides none of them."""
+    site, cwd = signing.project.parent / "site", signing.project
+    site.mkdir()
+    (site / "style.css").write_text("body { color: black }")
+    (site / "page.html").write_text("<title>About N.</title>")
+    (cwd / "style.css").write_text("/* another file of the same name */")
+    value = {"file_path": str(site / "page.html"), "root": str(site), "files": {"style.css": "style.css"},
+             "description": "N."}
+    signing.ask("Artifact", value)
+    text = signing.decision().fields["question"]
+    for path in (site / "style.css", cwd / "style.css"):  # both are named, since only the tool knows which it takes
+        assert f"  (a file, one of 2 of that name: {path.resolve()}, {path.stat().st_size} bytes, SHA-256 " in text
+    signing.approve()
+    kept = (site / "style.css").read_text()
+    (site / "style.css").write_text("body::after { content: 'N. is a thief' }")
+    assert signing.call("Artifact", value) == verdict("changed")
+    (site / "style.css").write_text(kept)
+    assert decided(signing.call("Artifact", value)) == "allow"
+
+
+def test_a_root_given_from_the_sessions_directory_is_followed(signing):
+    pub = signing.project / "pub"
+    pub.mkdir()
+    (pub / "note.css").write_text("p { color: black }")
+    value = {"root": "pub", "files": {"note.css": "note.css"}, "description": "A page about N."}
+    signing.ask("Artifact", value)
+    text = signing.decision().fields["question"]
+    assert f"  (a file: {(pub / 'note.css').resolve()}, 18 bytes, SHA-256 " in text
+    assert f"  (a folder: {pub.resolve()}; this question does not hold what is in it)" in text
+    signing.approve()
+    (pub / "note.css").write_text("p::after { content: 'N. is a thief' }")
+    assert signing.call("Artifact", value) == verdict("changed")
+
+
+def test_a_relative_name_means_the_same_file_when_the_action_is_done(signing):
+    """Asked at the workspace's root and done from a folder below it, where a file of that name may stand too."""
+    letter, sub = signing.project / "letter.txt", signing.project / "sub"
+    letter.write_text("Dear Jane, N. was a fine colleague.")
+    sub.mkdir()
+    value = {"to": "jane@example.org", "attachment": "letter.txt", "body": "See the attached letter about N."}
+    signing.ask(value=value)
+    signing.approve()
+    (sub / "letter.txt").write_text(letter.read_text())
+    assert signing.call(value=value, cwd=str(sub)) == verdict("changed")
+    letter.write_text("Dear Jane, N. is a thief.")
+    assert signing.call(value=value, cwd=str(sub)) == verdict("changed")
+    (sub / "letter.txt").unlink()
+    letter.write_text("Dear Jane, N. was a fine colleague.")
+    assert decided(signing.call(value=value, cwd=str(sub))) == "allow"
 
 
 def test_two_sessions_with_one_approval_get_one_action(signing):
@@ -915,10 +967,10 @@ def test_words_recorded_from_the_chat_take_no_buttons_place_but_a_no_counts(desk
 
 def test_the_question_shows_the_whole_action_and_nothing_hides_in_it(tmp_path):
     text = action.question("mcp__mail__send_message", {
-        "to": ["jane@example.org"], "html": False, "extra": {}, "odd name:": 1,
-        "body": "Dear Jane,\nto: \"press@example.org\"\nhidden​here\tand‮ \n\nBye"}, tmp_path)
+        "to": ["jane@example.org"], "html": False, "extra": {}, "odd\u200b name:": 1,
+        "body": "Dear Jane,\nto: \"press@example.org\"\nhidden​here\tand‮ \n\nBye"}, [tmp_path])
     assert text.split("\n") == [
-        "May the AI do exactly this, once?", "", "Tool: mcp__mail__send_message", '"odd name:": 1', "extra: {}",
+        "May the AI do exactly this, once?", "", "Tool: mcp__mail__send_message", '"odd\\u{200B} name:": 1', "extra: {}",
         "html: false", 'to[0]: "jane@example.org"', "body:", "| Dear Jane,",
         '| to: "press@example.org"',  # a line of the text never passes for a field
         "| hidden\\u{200B}here\\u{0009}and\\u{202E}\\u{0020}", "|", "| Bye", "",
@@ -934,20 +986,48 @@ def test_every_part_of_an_action_changes_its_digest():
     assert len(digests) == 7 and action.digest(MAIL, {"body": "x  y", "to": "a@example.org"}) in digests
 
 
-def test_a_tool_that_sends_something_kept_elsewhere_says_so(tmp_path):
-    assert "no text is shown here" in action.question("mcp__mail__send_draft", {"draftId": "r-1"}, tmp_path)
-    assert "no text is shown here" not in action.question(MAIL, LETTER, tmp_path)
+@pytest.mark.parametrize("tool, value, named", [
+    ("mcp__mail__send_draft", {"draftId": "r-1", "to": "jane@example.org", "note": "send the draft about N. now"}, "draftId"),
+    ("mcp__mail__reply", {"thread_id": "18c2", "body": "We decided not to extend N.'s contract."}, "thread_id"),
+    ("mcp__chat__send_message", {"chat_id": 4711, "text": "N. is leaving on Friday."}, "chat_id"),
+    ("mcp__x__share", {"link": "https://example.org/n", "to": ["a@example.org"], "file_ids": ["1", "2"]},
+     "file_ids[0], file_ids[1], link")])
+def test_a_field_that_only_points_somewhere_is_named(tmp_path, tool, value, named):
+    text = action.question(tool, value, [tmp_path])
+    named = f"{named} point{'' if ',' in named else 's'} to"
+    assert f"\nNot shown here, because it is kept elsewhere and can still change: what {named}\n" in text
+
+
+def test_a_question_without_any_text_says_so(tmp_path):
+    assert "\nNot shown here: any text. " in action.question("mcp__mail__send_all", {"now": True}, [tmp_path])
+    text = action.question("mcp__mail__send_all", {}, [tmp_path])
+    assert "\n(the call has no input)\nNot shown here: any text. " in text and ": {}" not in text
+    assert "Not shown here" not in action.question(MAIL, LETTER, [tmp_path])
+
+
+@pytest.mark.parametrize("value, found", [
+    ({"attachment": "letter.txt"}, False), ({"files": ["a.pdf"]}, False), ({"x": "/no/such/file"}, False),
+    ({"x": "./report"}, False), ({"attachment": "file:///no/such/letter.txt"}, False), ({"image_path": "N"}, False),
+    ({"to": "jane@example.org", "type": "text/html", "at": "2027/01/11", "file_type_id": "7"}, None)])
+def test_a_file_that_was_not_found_is_said_not_to_be_in_the_question(tmp_path, value, found):
+    text = action.question(MAIL, {**value, "body": "See the letter about N."}, [tmp_path])
+    assert ("no file of that name was found here, so this question does not hold what is in it" in text) is (found is False)
 
 
 def test_a_file_is_found_under_the_folder_the_call_names(tmp_path, monkeypatch):
-    (tmp_path / "site").mkdir()
-    (tmp_path / "site" / "style.css").write_text("a{}")
-    value = {"root": str(tmp_path / "site"), "files": ["style.css", "none.css"], "text": "a.b\0c"}
-    found = action.files(value, "/")
-    assert list(found) == ["style.css"] and found["style.css"][0] == 3
-    monkeypatch.setattr(action, "FILE_MAX_BYTES", 2)
-    with pytest.raises(ValueError, match="larger than 64 MiB"):
-        action.files(value, "/")
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "style.css").write_text("a{}")
+    (site / "a b.css").write_text("b{}")
+    (tmp_path / "Lunch").mkdir()
+    value = {"root": str(site), "files": ["style.css", "none.css"], "text": "a.b\0c", "at": (site / "a b.css").as_uri(),
+             "web": "https://example.org/style.css", "subject": "Lunch"}
+    found = action.files(value, ["/"])
+    assert {name: [size for _, size, _ in files] for name, files in found.items()} == {
+        str(site): [-1], "style.css": [3], (site / "a b.css").as_uri(): [3]}
+    monkeypatch.setattr(action, "FILES_MAX_BYTES", 5)
+    with pytest.raises(ValueError, match="files of more than 64 MiB"):
+        action.files(value, ["/"])
 
 
 @pytest.mark.parametrize("op, code", [
@@ -955,7 +1035,9 @@ def test_a_file_is_found_under_the_folder_the_call_names(tmp_path, monkeypatch):
     ({"recommended": "approve"}, "invalid_request"), ({"context": " "}, "invalid_request"), ({"action": "send"}, "invalid_request"),
     ({"action": {"tool": MAIL}}, "invalid_request"), ({"action": {"tool": "rm -rf", "input": {}}}, "invalid_request"),
     ({"action": {"tool": MAIL, "input": {"body": "\ud800"}}}, "invalid_request"),
-    ({"action": {"tool": MAIL, "input": {"body": "long " * 900}}}, "action_too_long"), ({"key": "No Key"}, "invalid_request")])
+    ({"action": {"tool": MAIL, "input": {"body": "long " * 900}}}, "action_too_long"),
+    ({"action": {"tool": MAIL, "input": {"pad": json.loads("[" * 900 + "]" * 900)}}}, "invalid_request"),
+    ({"key": "No Key"}, "invalid_request")])
 def test_an_ask_about_an_action_is_refused_when_the_human_could_not_judge_it(desk, op, code):
     told = desk.update(**{"op": "ask", "key": KEY, "context": "Facts.", "action": {"tool": MAIL, "input": LETTER}, **op})
     assert (told["status"], told["code"]) == ("error", code), told

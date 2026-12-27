@@ -25,7 +25,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import time
 
 from src.daemon.state import StateFileError, atomic_private, private_dir, read_state_json, state_dir
@@ -83,7 +82,8 @@ STATES = {
     "used": State("deny", "The approval of '{key}' is used up: it let one action through, or its outcome is recorded. "
                           + AGAIN, "An action about a person waits: your approval of '{key}' was used up."),
     "changed": State("deny", "The question '{key}' is not this action any more: the question was revised, or a file it "
-                             "names changed. Ask about the action as it is now, under a new key.",
+                             "names changed or stands somewhere else from here. Name files by their whole path, and ask "
+                             "about the action as it is now, under a new key.",
                      "An action about a person waits: it changed after '{key}' was asked."),
     "other": State("deny", "This is not the action the human was asked about in '{key}': {why}. If it is about that person "
                            "too, ask about exactly this call with decision_update. If it is about something else, it "
@@ -194,20 +194,16 @@ def _tidy(directory: Path, now: float) -> None:
                     os.unlink(entry.path)
 
 
-def _words(name: str) -> list[str]:
-    return [word.lower() for word in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+", name)]
-
-
 def _fields(value: dict) -> dict[str, list]:
     """What tells one action from another, by field and as digests, never as words: the value in its plain form, whatever
     its case and spacing; how much it tells, 1 from six characters on and 2 for prose, twelve or more with a space; and
     what the field holds: a ``text``, a ``flag``, or a ``place``, which is everything else, the addressee first."""
     found = {}
-    for path, leaf in action.leaves(value):
+    for path, _, leaf in action.leaves(value):
         if leaf in (None, "", {}, []):  # as good as left out
             continue
         plain = " ".join(str(leaf).casefold().split())
-        name = next((word for word in reversed(_words(path)) if not word.isdigit()), "")
+        name = next((word for word in reversed(action.words(path)) if not word.isdigit()), "")
         text = name.removesuffix("s") in TEXTS or (" " in plain and len(plain) > TEXT_FROM)
         found[path] = [_hash(plain), (len(plain) >= 6) + (" " in plain and len(plain) >= 12),
                        "flag" if isinstance(leaf, bool) else "text" if text else "place"]
@@ -230,7 +226,7 @@ def update(store, ops: object, *, memory=None, now: float | None = None) -> dict
     if len(named) > 1:
         raise v.refuse("invalid_request", "ask about one action at a time: each is a decision of its own")
     op, now = ops[named[0]], time.time() if now is None else now
-    plain = action.asked(op, store.root)
+    plain = action.asked(op, [store.root])
     key, tool, value = v.key("key", op.get("key")), op["action"]["tool"], op["action"]["input"]
     directory = state_directory()
     _tidy(directory, now)
@@ -369,7 +365,10 @@ def _about_a_person(mark: dict, tool: str, value: dict, event: dict, directory: 
             return Verdict("broken", mark["key"], mark["unreadable"])
         found = _standing(mark, _log(mark["root"], directory), event, directory, now)
         if found.fields is not None:
-            wanted = action.asked({"action": {"tool": tool, "input": value}, "context": "-"}, event.get("cwd") or "/")
+            # Every file it names as it is now, looked for from where the question was asked and from where the call is made.
+            here = event.get("cwd")
+            wanted = action.asked({"action": {"tool": tool, "input": value}, "context": "-"},
+                                  dict.fromkeys([mark["root"], *([here] if isinstance(here, str) and here else [])]))
             if any(found.fields[name] != wanted[name] for name in ("title", "question", "options", "recommended")):
                 return Verdict("changed", mark["key"])
         if found.approval and not _take(directory, found.approval):  # another session was a moment earlier

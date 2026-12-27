@@ -2,18 +2,20 @@
 
 An action is the tool's name and its whole input, so its addressee and its text are in it whatever the tool calls
 them, and ``digest`` is the SHA-256 of both. ``question`` writes it out for the decision queue and for the client's own
-question: every field with its value, short ones first, a character nobody would see as an escape, and each local file
-the input names with its size and SHA-256, since the text a page is published from is in the file and not in the call.
-What the human reads is this module's text and never the asking agent's, and the gate (``gate.py``) writes it again from
-the call that follows and compares the two (docs/human-gate.md).
+question: every field with its value, short ones first, a character nobody would see as an escape, each local file the
+input names with its size and SHA-256, since the text a page is published from is in the file and not in the call, and
+what the input only points to. What the human reads is this module's text and never the asking agent's, and the gate
+(``gate.py``) writes it again from the call that follows and compares the two (docs/human-gate.md).
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+from typing import Iterable
 
 from src.decisions import validation as v
 from src.decisions.printable import printable
@@ -31,9 +33,26 @@ TOOL = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}")
 # The question ends with the action's digest, by which the client's report of a pressed button finds its action.
 MARK = re.compile(r"\nAction: sha256:([0-9a-f]{64})\Z")
 INLINE_MAX = 100  # a longer value, or one of several lines, stands below its field's name
-FILE_MAX_BYTES = 64 * 1024 * 1024
+FILES_MAX_BYTES = 64 * 1024 * 1024  # of all the files one action names
 PATH_MAX = 1024
+# What a call may hold for the gate to read it: far more than any message, and little enough to be read at once.
+VALUES_MAX, PLACE_MAX = 100_000, 1_000
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9_-]+")
+
+# The words that say that a value names a local file or folder, and those of one that only points to something.
+FILES = frozenset("file files filename filepath path paths attachment attachments folder directory dir root image "
+                  "images".split())
+POINTERS = frozenset("id ids uuid ts url uri link href".split())
+_LOCAL_PATH = re.compile(r"(?:file:|~?[/\\]|\.\.?[/\\]|[A-Za-z]:[/\\])", re.IGNORECASE)
+_WEB = re.compile(r"(?!file:)[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+
+
+class Unreadable(ValueError):
+    """A call that holds more than the gate reads."""
+
+
+def words(name: str) -> list[str]:
+    return [word.lower() for word in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+", name)]
 
 
 def digest(tool: str, value: dict) -> str:
@@ -44,42 +63,79 @@ def digest(tool: str, value: dict) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def leaves(value: object, path: str = ""):
-    """Every value of the input that is no filled object or array, with the path that leads to it."""
-    if isinstance(value, dict) and value:
-        for name, item in value.items():
-            shown = name if _PLAIN_NAME.fullmatch(name) else json.dumps(printable(name), ensure_ascii=False)
-            yield from leaves(item, f"{path}.{shown}" if path else shown)
-    elif isinstance(value, list) and value:
-        for index, item in enumerate(value):
-            yield from leaves(item, f"{path}[{index}]")
-    else:
-        yield path, value
-
-
-def files(value: object, base: Path | str) -> dict[str, tuple[int, str]]:
-    """The local files the input names, by the text that names them: size and SHA-256. A relative path is looked for
-    under ``base`` and under every directory the input names, as a page's files under its root."""
-    texts = [leaf for _, leaf in leaves(value) if isinstance(leaf, str) and 0 < len(leaf) <= PATH_MAX
-             and "\n" not in leaf and ("/" in leaf or "." in leaf or os.sep in leaf)]
-    names = {text: os.path.expanduser(text) for text in texts}
-    folders = [str(base), *(name for name in names.values() if os.path.isabs(name) and os.path.isdir(name))]
-    found: dict[str, tuple[int, str]] = {}
-    for text, name in names.items():
-        path = next(filter(os.path.isfile, (os.path.join(folder, name) for folder in folders)), None)
-        if path is None:
+def leaves(value: object):
+    """Every value of the input that is no filled object or array: the path that leads to it, the names of the last three
+    members on the way and the value. ``Unreadable`` for an input of more values, or deeper, than the gate reads."""
+    waiting, seen = [("", (), value)], 0
+    while waiting:
+        path, names, item = waiting.pop()
+        if not item or not isinstance(item, (dict, list)):
+            yield path, names, item
             continue
-        with open(path, "rb") as handle:
-            content = handle.read(FILE_MAX_BYTES + 1)
-        if len(content) > FILE_MAX_BYTES:
-            raise v.refuse("invalid_request", "action.input names a file larger than 64 MiB, which no question can name "
-                                              "exactly")
-        found[text] = (len(content), hashlib.sha256(content).hexdigest())
+        seen += len(item)
+        if seen > VALUES_MAX:
+            raise Unreadable(f"it holds more than {VALUES_MAX} values")
+        inner = ([(name if _PLAIN_NAME.fullmatch(name) else json.dumps(name, ensure_ascii=False), name)
+                  for name in item] if isinstance(item, dict) else [(f"[{index}]", None) for index in range(len(item))])
+        if len(path) + max(len(shown) for shown, _ in inner) >= PLACE_MAX:
+            raise Unreadable("it is nested too deeply or its names are too long")
+        dot = "." if path and isinstance(item, dict) else ""
+        waiting += [(f"{path}{dot}{shown}", names if name is None else (*names[-2:], name), child) for (shown, name), child
+                    in zip(reversed(inner), reversed(list(item.values()) if isinstance(item, dict) else item))]
+
+
+def _local(text: str) -> str:
+    """The path a text names: a file's URL as its path, a home directory written out."""
+    if text[:5].lower() == "file:":
+        from urllib.parse import urlsplit  # here, because the hook starts for every call and hardly any holds one
+        from urllib.request import url2pathname
+        with contextlib.suppress(ValueError):  # no URL after all
+            return url2pathname(urlsplit(text).path)
+    return os.path.expanduser(text)
+
+
+def _names_a_file(names: tuple[str, ...], text: str) -> bool:
+    """Whether a value says that it names a local file, by its own form or by its field's name."""
+    if "\n" in text or len(text) > PATH_MAX or _WEB.match(text):
+        return False
+    found = [word for name in names for word in words(name)]
+    return _LOCAL_PATH.match(text) is not None or (bool(FILES.intersection(found)) and found[-1] not in POINTERS)
+
+
+def files(value: object, bases: Iterable[Path | str]) -> dict[str, list[tuple[str, int, str]]]:
+    """The local files the input names, by the text that names them: path, size and SHA-256 of each file it can mean. A
+    relative name is looked for under every folder the input names, as a page's files under its root, and under each of
+    ``bases``. Which of them the tool takes is the tool's to say, so all that are there count. A folder has size -1."""
+    texts = dict.fromkeys(leaf for _, names, leaf in leaves(value) if isinstance(leaf, str) and 0 < len(leaf) <= PATH_MAX
+                          and "\n" not in leaf and "\0" not in leaf and not _WEB.match(leaf)
+                          and ("/" in leaf or "." in leaf or os.sep in leaf or _names_a_file(names, leaf)))
+    bases = [os.path.abspath(base) for base in bases]
+    places = {text: [os.path.join(base, _local(text)) for base in bases] for text in texts}
+    folders = dict.fromkeys(os.path.realpath(path) for paths in places.values() for path in paths if os.path.isdir(path))
+    found, read, left = {}, {}, FILES_MAX_BYTES
+    for text, paths in places.items():
+        named = [os.path.join(folder, _local(text)) for folder in folders if not os.path.isabs(_local(text))]
+        for path in dict.fromkeys(os.path.realpath(path) for path in (*named, *paths)):
+            if os.path.isdir(path):
+                read[path] = (path, -1, "")
+            elif os.path.isfile(path) and path not in read:
+                with open(path, "rb") as handle:
+                    content = handle.read(left + 1)
+                left -= len(content)
+                if left < 0:
+                    raise v.refuse("invalid_request", "action.input names files of more than 64 MiB, which no question can "
+                                                      "name exactly")
+                read[path] = (path, len(content), hashlib.sha256(content).hexdigest())
+            if path in read:
+                found.setdefault(text, []).append(read[path])
+        if len(found) > v.QUESTION_MAX // INLINE_MAX:  # each takes a longer line than that
+            raise _too_long()
     return found
 
 
 def _field(path: str, leaf: object) -> list[str]:
     """One field of the input. Every line of a longer text starts with a bar, so no text can pass for a field."""
+    path = printable(path)
     if not isinstance(leaf, str):
         return [f"{path}: {json.dumps(leaf)}"]
     rows = [printable(row) for row in leaf.split("\n")]
@@ -88,19 +144,41 @@ def _field(path: str, leaf: object) -> list[str]:
     return [f"{path}:", *(f"| {row}" if row else "|" for row in rows)]
 
 
-def question(tool: str, value: dict, base: Path | str) -> str:
-    """The question about exactly this action, as the queue keeps it and the client shows it."""
-    found, shown = files(value, base), list(leaves(value))
-    if sum(len(leaf) for _, leaf in shown if isinstance(leaf, str)) > 2 * v.QUESTION_MAX:
+def _of_file(text: str, path: str, size: int, content: str, among: int) -> str:
+    """What the question says of a file its action names, or of each one that a relative name can mean."""
+    what = "folder" if size < 0 else "file" if among == 1 else f"file, one of {among} of that name"
+    named = f"a {what}" if path == text else f"a {what}: {printable(path)}"
+    if size < 0:
+        return f"  ({named}; this question does not hold what is in it)"
+    return f"  ({named}, {size} bytes, SHA-256 {content}; read it before you decide)"
+
+
+def question(tool: str, value: dict, bases: Iterable[Path | str]) -> str:
+    """The question about exactly this action, as the queue keeps it and the client shows it. ``bases`` are the
+    directories a relative file name may be meant from."""
+    shown = list(leaves(value))
+    if sum(len(path) + (len(leaf) if isinstance(leaf, str) else 0) for path, _, leaf in shown) > 2 * v.QUESTION_MAX:
         raise _too_long()
+    found, elsewhere = files(value, bases), []
     lines = ["May the AI do exactly this, once?", "", f"Tool: {tool}"]
-    for path, leaf in sorted(shown, key=lambda item: (len(_field(*item)) > 1, item[0])):
+    if not value:
+        shown = []
+        lines.append("(the call has no input)")
+    for path, names, leaf in sorted(shown, key=lambda item: (len(_field(item[0], item[2])) > 1, item[0])):
         lines += _field(path, leaf)
-        if isinstance(leaf, str) and leaf in found:
-            size, content = found[leaf]
-            lines.append(f"  (a file of {size} bytes, SHA-256 {content}; read it before you decide)")
-    if not found and not any(isinstance(leaf, str) and " " in leaf.strip() for _, leaf in shown):
-        lines.append("  (no text is shown here: what the tool sends is kept elsewhere and can still change)")
+        text = leaf if isinstance(leaf, str) else ""
+        if text in found:
+            lines += [_of_file(text, *item, len(found[text])) for item in found[text]]
+        elif text and _names_a_file(names, text):
+            lines.append("  (no file of that name was found here, so this question does not hold what is in it)")
+        elif _WEB.match(text) or (leaf not in (None, "") and not isinstance(leaf, (bool, dict, list)) and names
+                                  and POINTERS.intersection(words(names[-1])[-1:])):
+            elsewhere.append(printable(path))
+    if elsewhere:
+        lines.append(f"Not shown here, because it is kept elsewhere and can still change: what {', '.join(elsewhere)} "
+                     f"point{'s' if len(elsewhere) == 1 else ''} to")
+    elif not found and not any(isinstance(leaf, str) and " " in leaf.strip() for _, _, leaf in shown):
+        lines.append("Not shown here: any text. What the tool sends is kept elsewhere and can still change")
     lines += ["", f"Action: sha256:{digest(tool, value)}"]
     try:
         return v.text("action", "\n".join(lines), v.QUESTION_MAX, required=True)
@@ -114,7 +192,7 @@ def _too_long() -> v.DecisionError:
                                        "human and leave the act to them")
 
 
-def asked(op: dict, base: Path | str) -> dict:
+def asked(op: dict, bases: Iterable[Path | str]) -> dict:
     """An ask that names its ``action`` as the plain ask the queue keeps: the title, the question and the options are
     this module's, and it recommends no option, so no touch that accepts recommendations signs it with others."""
     given = op["action"]
@@ -130,7 +208,9 @@ def asked(op: dict, base: Path | str) -> dict:
         raise v.refuse("invalid_request", "an ask with an action needs context: the facts, the risks and what you do "
                                           "not know")
     try:
-        text = question(given["tool"], given["input"], base)
+        text = question(given["tool"], given["input"], bases)
+    except Unreadable as error:
+        raise v.refuse("invalid_request", f"action.input cannot be shown: {error}") from None
     except OSError:
         raise v.refuse("invalid_request", "action.input names a file that cannot be read") from None
     except (TypeError, UnicodeError):
