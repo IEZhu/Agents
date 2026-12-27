@@ -64,7 +64,7 @@ CLIENT_CONFIG_OVERRIDES = (
 # runner module or through another test module's fixtures, cannot even be collected. These are those files; test_ci_shard.py derives the set
 # from the imports, and every other runner test runs on Windows too.
 _POSIX_ONLY_IMPORTERS = frozenset({
-    "test_autodev_ui.py", "test_flow_execution.py",
+    "test_autodev_ui.py", "test_flow_execution.py", "test_human_decides.py",
     "test_schedules_automatic.py", "test_schedules_broker.py", "test_schedules_broker_sequence.py",
     "test_schedules_candidates.py", "test_schedules_codex.py", "test_schedules_heavy.py",
     "test_schedules_integrity.py", "test_schedules_repos_sequence.py",
