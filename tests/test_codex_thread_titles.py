@@ -134,10 +134,14 @@ def rename(timeout=ROOMY, **kwargs):
 
 @pytest.fixture
 def deadlines(monkeypatch):
-    """The deadlines an update gives its requests and its cleanup, in ``exchange`` and ``cleanup``, and when it
-    made its first request, in ``first``."""
-    seen = SimpleNamespace(exchange=[], cleanup=[], first=None)
-    real_request, real_stop = adapter._request, adapter._stop
+    """The deadlines an update gives its requests and its cleanup, in ``exchange`` and ``cleanup``, how long it
+    lets itself wait for the exchange, in ``waits``, and when it made its first request, in ``first``."""
+    seen = SimpleNamespace(exchange=[], cleanup=[], waits=[], first=None)
+    real_request, real_stop, real_get = adapter._request, adapter._stop, adapter.queue.Queue.get
+
+    def get(self, block=True, timeout=None):
+        seen.waits.append(timeout)
+        return real_get(self, block, timeout)
 
     def request(process, request_id, method, params, deadline):
         seen.first = seen.first or time.monotonic()
@@ -150,14 +154,17 @@ def deadlines(monkeypatch):
 
     monkeypatch.setattr(adapter, "_request", request)
     monkeypatch.setattr(adapter, "_stop", stop)
+    monkeypatch.setattr(adapter.queue.Queue, "get", get)
     return seen
 
 
 def assert_one_exchange_deadline(deadlines, *, started, timeout, requests):
     """Every request ended at the same deadline, the cleanup's reserve lay after it, and the reserve ended
-    ``timeout`` after the update began: some time after the test's ``started`` and before the first request."""
+    ``timeout`` after the update began: some time after the test's ``started`` and before the first request. The
+    update never let itself wait past the requests' deadline."""
     assert len(deadlines.exchange) >= requests and len(set(deadlines.exchange)) == 1
     assert started + timeout <= deadlines.cleanup[0] <= deadlines.first + timeout
+    assert deadlines.waits and all(wait is not None and wait <= deadlines.exchange[0] - started for wait in deadlines.waits)
     assert deadlines.cleanup[0] - deadlines.exchange[0] == pytest.approx(min(0.2, timeout / 3))
 
 
