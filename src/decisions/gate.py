@@ -39,14 +39,15 @@ FOLDER = "human-gate"
 # How long an approval can be used: a signature a day, a button, which no key protects, an hour.
 SIGNED_SECONDS = 24 * 3600
 PRESSED_SECONDS = 3600
+# How long an open question, or an answer, holds back other mail to the same place.
+HOLD_SECONDS = 24 * 3600
 # A clock that ran backwards by more than this makes an approval's age unknown, and so no approval.
 CLOCK_SECONDS = 300
 # How long the gate's own state is kept: far longer than any approval lives.
 KEEP_SECONDS = 90 * 24 * 3600
 STATE_MAX_BYTES, STATE_DEPTH = 256 * 1024, 4
-# The fields that hold what a message says, by the last word of their name; a longer value is a text in any field.
-TEXTS = frozenset("text body message content subject title comment description note caption html markdown summary".split())
-TEXT_FROM = 40
+# How much of the agent's own names stands in a sentence the human reads.
+LABEL_CHARS = 40
 # The client writes its transcript with a delay, so a missing row is looked for again for this long.
 TRANSCRIPT_SECONDS = 2.0
 # How often the daemon's memory of heads is asked for, whose lock another reader may hold for a moment.
@@ -92,13 +93,13 @@ STATES = {
                              "about the action as it is now, under a new key.",
                      "An action about a person waits: it changed after '{key}' was asked."),
     "other": State("deny", "This is not the action the human was asked about in '{key}': {why}. If it is about that person "
-                           "too, ask about exactly this call with decision_update. If it is about something else, it "
-                           "waits until '{key}' is over: decided and done, withdrawn when it is not wanted any more, or "
-                           "closed with an outcome when it was answered.",
+                           "too, ask about exactly this call with decision_update. If it is about something else, leave it "
+                           "until '{key}' is decided and done, at most a day after it was asked, and do not withdraw that "
+                           "question for it.",
                    "An action was refused: it is not the one you were asked about in '{key}' ({why})."),
-    "similar": State("ask", "", "This is not the action about a person that you were asked about in '{key}', but it has the "
-                                "same {why}, and the agent did not mark it. If a person's life, health or reputation "
-                                "depends on it, say No and ask for a signed decision."),
+    "similar": State("ask", "", "This is not the action about a person that you were asked about under the AI's name "
+                                "'{key}', but it goes to the same place ({why}), and the AI did not mark it. If somebody's "
+                                "life, health or reputation depends on it, say No and ask for a signed decision."),
     "missing": State("deny", "The queue no longer holds '{key}'. Ask the human again.",
                      "An action about a person waits: the queue no longer holds '{key}'."),
     "broken": State("deny", "The gate cannot check '{key}': {why}. Nothing passes until that is mended; tell the human.",
@@ -127,15 +128,16 @@ class Verdict:
 
     def output(self) -> dict | None:
         """The hook's answer in the client's own format; None leaves the call to the client without a word."""
-        state, words = STATES[self.state], {"key": self.key, "why": self.why}
+        state = STATES[self.state]
         if not state.human:
             return None
-        human = f"Agents-Core: {state.human.format(**words)}"
+        human = f"Agents-Core: {state.human.format(key=action.cut(self.key, LABEL_CHARS), why=self.why)}"
         if state.answer is None:
             return {"systemMessage": human}
-        reason = f"Gate for decisions about people: {state.agent.format(**words)}" if state.agent else human
+        agent = state.agent.format(key=self.key, why=self.why)
         said = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": state.answer,
-                                       "permissionDecisionReason": reason}}
+                                       "permissionDecisionReason": f"Gate for decisions about people: {agent}" if agent
+                                       else human}}
         # The client shows the reason of an ask in the prompt itself, and a message beside the call for the others.
         return said if state.answer == "ask" else {**said, "systemMessage": human}
 
@@ -236,17 +238,24 @@ def _passkey(directory: Path) -> str:
 
 def _fields(value: dict) -> dict[str, list]:
     """What tells one action from another, by field and as digests, never as words: the value in its plain form, whatever
-    its case and spacing; how much it tells, 1 from six characters on and 2 for prose, twelve or more with a space; and
-    what the field holds: a ``text``, a ``flag``, or a ``place``, which is everything else, the addressee first."""
-    found = {}
-    for path, _, leaf in action.leaves(value):
+    its case and spacing; how much it tells, 1 from six characters on, 2 for prose, twelve or more with a space, and 3 for
+    the longest prose of the call, its message; and what the field holds: a ``text``, a ``flag``, whom it goes ``to``, whom
+    it comes ``from``, or a ``place``, which is everything else."""
+    found, message = {}, ("", 0)
+    for path, names, leaf in action.leaves(value):
         if leaf in (None, "", {}, []):  # as good as left out
             continue
-        plain = " ".join(str(leaf).casefold().split())
-        name = next((word for word in reversed(action.words(path)) if not word.isdigit()), "")
-        text = name.removesuffix("s") in TEXTS or (" " in plain and len(plain) > TEXT_FROM)
-        found[path] = [_hash(plain), (len(plain) >= 6) + (" " in plain and len(plain) >= 12),
-                       "flag" if isinstance(leaf, bool) else "text" if text else "place"]
+        plain, holds = " ".join(str(leaf).casefold().split()), action.role(names)
+        prose = " " in plain and len(plain) >= 12
+        if isinstance(leaf, bool):
+            holds = "flag"
+        elif holds == "place" and prose and len(plain) > action.TEXT_FROM:
+            holds = "text"
+        found[path] = [_hash(plain), (len(plain) >= 6) + prose, holds]
+        if prose and holds in ("text", "place") and len(plain) > message[1]:
+            message = path, len(plain)
+    if message[1]:
+        found[message[0]][1] = 3
     return found
 
 
@@ -344,7 +353,7 @@ def decide(event: dict, now: float, directory: Path) -> Verdict:
     if tools.own(event):
         return Verdict("quiet")
     does = tools.kind(tool, value)
-    beside = _beside(names, directory, tool, _fields(value), does, now) if does != "reads" else None
+    beside = _beside(names, directory, tool, _fields(value), does, now)
     if beside is not None:
         return beside
     if does != "sends":
@@ -354,7 +363,7 @@ def decide(event: dict, now: float, directory: Path) -> Verdict:
 
 def _beside(names: list[str], directory: Path, tool: str, mine: dict, does: str, now: float) -> Verdict | None:
     """What the marked actions that are still to be held make of an unmarked call that is like one of them: it is refused
-    beside one, and asked about when it only shares a value with one. None when there is no such action."""
+    beside one, and asked about when it only goes to the same place. None when there is no such action."""
     actions: dict[str, list[dict]] = {}
     for name in names:
         try:
@@ -366,42 +375,57 @@ def _beside(names: list[str], directory: Path, tool: str, mine: dict, does: str,
         if mark is not None:
             actions.setdefault(name[:64], []).append(mark)
     alike = [(sorted(marks, key=_asked), *found) for marks in actions.values()
-             if (found := _likeness(marks[0], tool, mine)) is not None]
+             if (found := _likeness(marks[0], tool, mine, does)) is not None]
     logs: dict = {}  # each queue's log is read once, however many old questions name the same person
-    for marks, state, why in sorted(alike, key=lambda item: (item[1] != "other", -item[0][-1]["at"])):
-        key = _held(marks, directory, now, logs)
+    for marks, state, why, message in sorted(alike, key=lambda item: (item[1] != "other", -item[0][-1]["at"])):
+        key = _held(marks, message, directory, now, logs)
         if key is not None:
             return Verdict(state, key, why)
     return None
 
 
-def _likeness(mark: dict, tool: str, mine: dict) -> tuple[str, str] | None:
-    """How an unmarked call is like a marked action, as the state it puts the call in and why. ``other``: it carries the
-    action's text, in whatever call, or it is the same call but for its texts and flags. ``similar``: it only shares a
-    value, such as the addressee, or a constant of the tool; with another tool only prose counts."""
+def _likeness(mark: dict, tool: str, mine: dict, does: str) -> tuple[str, str, bool] | None:
+    """How an unmarked call is like a marked action: the state it puts the call in, why, and whether it carries the
+    action's message. ``other``: it carries the message or another text of the action, or it is the same call but for its
+    texts and flags. ``similar``: it only goes to the same place, a prose name of it with another tool. Of a call that
+    reads or prepares a draft only the message counts."""
     theirs, same, nothing = mark["fields"], mark["tool"] == tool, ["", 0, "flag"]
     pairs = {path: (mine.get(path, nothing), theirs.get(path, nothing)) for path in sorted({*mine, *theirs})}
     differs = {path: {one[2], two[2]} for path, (one, two) in pairs.items() if one[0] != two[0]}
     values = {field[0] for field in mine.values()}
-    shared = [path for path, field in sorted(theirs.items()) if field[1] and field[0] in values]
-    if (any(theirs[path][1:] == [2, "text"] for path in shared)
-            or (same and all("text" in holds or "place" not in holds for holds in differs.values()))):
-        return "other", ("another tool" if not same else f"it differs in {', '.join(differs)}" if differs
-                         else "it differs in case, spacing or an empty field")[:200]
-    shared = [path for path in shared if same or theirs[path][1] == 2]
-    return ("similar", ", ".join(shared)[:200]) if shared else None
+    shared = {path: field for path, field in sorted(theirs.items()) if field[1] and field[0] in values}
+    message = any(field[1] == 3 for field in shared.values())
+    if does == "reads" and not message:
+        return None
+    if message or any(field[1:] == [2, "text"] for field in shared.values()) or (
+            same and all("text" in holds or holds == {"flag"} for holds in differs.values())):
+        return "other", ("another tool" if not same else f"it differs in {_quoted(differs)}" if differs
+                         else "it differs in case, spacing or an empty field"), message
+    senders = {field[0] for field in (*mine.values(), *theirs.values()) if field[2] == "from"}
+    places = [path for path, field in shared.items() if field[2] == "to" and field[0] not in senders
+              and (same or field[1] == 2)]
+    return ("similar", _quoted(places), False) if places else None
 
 
-def _held(marks: list[dict], directory: Path, now: float, logs: dict) -> str | None:
-    """The key of the decision for which an action is still to be held, and so one like it, or None: a question that is
-    open, or the last answer within a signature's life. When that cannot be told, it is held."""
+def _quoted(paths) -> str:
+    """Field names, which may be the agent's own words, for a sentence of the gate's: in quotes, short and few."""
+    paths = list(paths)
+    shown = ", ".join(f"'{action.cut(action.printable(path), LABEL_CHARS)}'" for path in paths[:3])
+    return shown + (f" and {len(paths) - 3} more" if len(paths) > 3 else "")
+
+
+def _held(marks: list[dict], message: bool, directory: Path, now: float, logs: dict) -> str | None:
+    """The key of the decision for which an action still holds back a call like it, or None. An open question and the last
+    answer hold what goes to the same place for a day, and the ``message`` itself for as long as it has not gone out and
+    the question was not withdrawn. When that cannot be told, it is held."""
     try:
         found = [(mark, _standing(mark, _log(mark["root"], directory, logs), None, directory, now)) for mark in marks]
         answered = [item for item in found if item[1].at is not None]
         counts = [item for item in reversed(found) if item[1].at is None] + ([max(answered, key=_when)] if answered else [])
     except Exception:  # noqa: BLE001 - a queue that cannot be read frees nothing
         return marks[-1]["key"]
-    return next((mark["key"] for mark, standing in counts if not standing.old and standing.state not in OVER), None)
+    return next((mark["key"] for mark, standing in counts if standing.state not in FREE
+                 and (message or not (standing.old or standing.state in OVER))), None)
 
 
 def _about_a_person(names: list[str], tool: str, value: dict, event: dict, directory: Path, now: float) -> Verdict:
@@ -441,7 +465,7 @@ def _question(root: str, tool: str, value: dict, event: dict) -> dict:
 @dataclass(frozen=True)
 class Standing:
     """Where a decision stands: its state, why, the approval to take when it is one, the question as asked, when the human
-    answered, and whether that is longer ago than a signature lives."""
+    answered, and whether the question, or the answer, is older than what holds other mail back."""
 
     state: str
     why: str = ""
@@ -451,8 +475,9 @@ class Standing:
     old: bool = False
 
 
-# The states in which a decision is over.
-OVER = frozenset({"withdrawn", "missing", "used", "expired", "changed"})
+# The states that hold nothing back any more, and those in which a decision is over.
+FREE = frozenset({"withdrawn", "missing", "used"})
+OVER = FREE | {"expired", "changed"}
 
 
 def _asked(mark: dict) -> float:
@@ -515,7 +540,7 @@ def _fold(root: str, directory: Path):
 
 def _standing(mark: dict, state, event: dict | None, directory: Path, now: float) -> Standing:
     """Where the decision a mark points to stands in its queue's log (``_log``). Without ``event`` nothing is asked of the
-    client's record: only whether the decision is still to be held."""
+    client's record: only what the decision still holds back."""
     from src.decisions.signers import SignerBook
     if isinstance(state, Standing):
         return state
@@ -526,16 +551,16 @@ def _standing(mark: dict, state, event: dict | None, directory: Path, now: float
         return Standing("broken", "the decision needs a newer version of Agents-Core")
     if decision.status == "withdrawn":
         return Standing("withdrawn")
-    book = SignerBook(directory)
+    book, old = SignerBook(directory), not -CLOCK_SECONDS <= now - mark["at"] <= HOLD_SECONDS
     passkey = book.enrolled()
     if passkey:
         book.signers()  # raises for a file that cannot be read, which then counts for nothing
     found = _answered(state, decision, passkey, directory, now) if decision.status == "answered" else None
     if found is None and passkey:
-        found = Standing("waiting", WAITING_PASSKEY)
+        found = Standing("waiting", WAITING_PASSKEY, old=old)
     elif found is None:
         found = _button(mark, decision.fields["question"], event, directory, now) or Standing(
-            "waiting", WAITING_BUTTON)
+            "waiting", WAITING_BUTTON, old=old)
     return replace(found, fields=decision.fields)
 
 
@@ -546,7 +571,7 @@ def _answered(state, decision, passkey: bool, directory: Path, now: float) -> St
     place = max(entry["seq"] for entry in decision.history if entry["kind"] == "answer")
     after = [entry["kind"] for entry in decision.history if entry["seq"] > place]
     at = v.seconds(answer["at"])
-    given = Standing("rejected", at=at, old=not -CLOCK_SECONDS <= now - at <= SIGNED_SECONDS)
+    given = Standing("rejected", at=at, old=not -CLOCK_SECONDS <= now - at <= HOLD_SECONDS)
     # Named after the challenge the passkey signed, which no rewriting of the log around it changes.
     approval = f"signature {next(event.challenge for event in state.events if event.seq == place)}"
     if answer["option"] == action.REJECT:
@@ -573,7 +598,7 @@ def _button(mark: dict, text: str, event: dict | None, directory: Path, now: flo
     press = _read(directory, "pressed", mark["name"])
     if press is None or action.MARK.search(text) is None:
         return None
-    given = Standing("rejected", at=press["at"], old=now - press["at"] > SIGNED_SECONDS)
+    given = Standing("rejected", at=press["at"], old=now - press["at"] > HOLD_SECONDS)
     approval = f"button {press['session']} {press['call']}"
     if press["answer"] != action.APPROVE:
         return given

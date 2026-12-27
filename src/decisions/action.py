@@ -10,6 +10,7 @@ what the input only points to. What the human reads is this module's text and ne
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -39,6 +40,17 @@ PATH_MAX = 1024
 VALUES_MAX, PLACE_MAX = 100_000, 1_000
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9_-]+")
 
+# What a field holds, by the words of its name (``role``). A text, by the last word:
+TEXTS = frozenset("text body message content subject title comment description note caption html markdown summary msg "
+                  "snippet".split())
+TEXT_FROM = 40  # a longer value of several words is a text in any field
+# whom it is for, by the last word that is no mere form of a name,
+ADDRESSEES = frozenset("to cc bcc recipient address email mail phone number channel chat conversation thread room group "
+                       "user member person contact guest attendee participant invitee assignee reviewer customer patient "
+                       "audience destination target".split())
+FORMS = frozenset("id ids uuid key name ts handle number address slug".split())
+# and from whom, by any word: a value that stands in every call of one account.
+SENDERS = frozenset("from sender account author as my me own self".split())
 # The words that say that a value names a local file or folder, and those of one that only points to something.
 FILES = frozenset("file files filename filepath path paths attachment attachments folder directory dir root image "
                   "images".split())
@@ -82,6 +94,21 @@ def leaves(value: object):
         dot = "." if path and isinstance(item, dict) else ""
         waiting += [(f"{path}{dot}{shown}", names if name is None else (*names[-2:], name), child) for (shown, name), child
                     in zip(reversed(inner), reversed(list(item.values()) if isinstance(item, dict) else item))]
+
+
+@functools.lru_cache(maxsize=VALUES_MAX)
+def role(names: tuple[str, ...]) -> str:
+    """What a field holds, by its name and those of the members around it: a ``text``, whom it goes ``to``, whom it comes
+    ``from``, or any other ``place``, which may say where it goes in words nobody listed."""
+    found = [word for name in names for word in words(name) if not word.isdigit()]
+    last = found[-1] if found else ""
+    if last.removesuffix("s") in TEXTS:
+        return "text"
+    whose = found[found.index("user") + 1:] if "user" in found else []  # user_google_email is the account's own
+    if SENDERS.intersection(found) or found[-2:] == ["reply", "to"] or set(whose) - (FORMS - {"address"}):
+        return "from"
+    named = [word for word in found if word not in FORMS][-1:]
+    return "to" if any(word in ADDRESSEES or word.removesuffix("s") in ADDRESSEES for word in (last, *named)) else "place"
 
 
 def _local(text: str) -> str:
@@ -190,6 +217,10 @@ def _too_long() -> v.DecisionError:
     return v.refuse("action_too_long", f"the action does not fit the {v.QUESTION_MAX} characters a question shows, and "
                                        "the human signs only what they can read: shorten the text, or hand it to the "
                                        "human and leave the act to them")
+
+
+def cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "\u2026"
 
 
 def asked(op: dict, bases: Iterable[Path | str]) -> dict:

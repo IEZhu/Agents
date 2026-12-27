@@ -406,7 +406,8 @@ def test_work_that_sends_nothing_hears_nothing(desk):
     """Also while a decision about a person waits: reading, drafting and the agent's own tools go on."""
     desk.ask()
     for tool, value in (("mcp__mail__search_threads", {"query": LETTER["subject"], "to": LETTER["to"]}),
-                        ("mcp__mail__create_draft", LETTER), ("mcp__health__sleep", {"days": 7}),
+                        ("mcp__mail__create_draft", {**LETTER, "body": "Shall we have lunch?"}),
+                        ("mcp__health__sleep", {"days": 7}),
                         ("mcp__github__push_files", {"message": "fix: a typo in the guide"}),
                         ("Artifact", {"action": "read", "url": "https://claude.ai/artifact/1"}), ("Bash", {"command": "ls"})):
         assert desk.call(tool, value) is None, tool
@@ -439,12 +440,12 @@ def test_refusals_say_what_to_do_and_use_nothing_up(signing):
 
 
 @pytest.mark.parametrize("change, why", [
-    ({"body": "Dear Jane,\n\nN. stole from us."}, "it differs in body"),
-    ({"to": "somebody.else@example.org"}, "it differs in to"),
-    ({"bcc": "press@example.org"}, "it differs in bcc"),
-    ({"to": "JANE@example.org ", "body": "Other"}, "it differs in body"),
+    ({"body": "Dear Jane,\n\nN. stole from us."}, "it differs in 'body'"),
+    ({"to": "somebody.else@example.org"}, "it differs in 'to'"),
+    ({"bcc": "press@example.org"}, "it differs in 'bcc'"),
+    ({"to": "JANE@example.org ", "body": "Other"}, "it differs in 'body'"),
     ({"to": "JANE@example.org", "cc": ""}, "it differs in case, spacing or an empty field"),
-    ({"urgent": True, "subject": "N.", "body": "Fired."}, "it differs in body, subject, urgent")])
+    ({"urgent": True, "subject": "N.", "body": "Fired."}, "it differs in 'body', 'subject', 'urgent'")])
 def test_another_text_or_addressee_than_the_signed_one_is_refused(signing, change, why):
     signing.allow(MAIL)  # a rule for ordinary sends does not help it
     signing.ask()
@@ -467,27 +468,73 @@ def test_another_text_to_the_same_place_is_refused_however_a_tool_names_the_plac
     assert decided(signing.call(value=marked)) == "allow"
 
 
-def test_a_call_that_only_shares_a_value_is_asked_about_whatever_rule_covers_the_tool(signing):
-    """The sender stands in every call of a tool, so it must not hold the ordinary ones back. And a message to the same
-    address with one more addressee must not pass on a rule alone."""
+def test_a_call_that_only_goes_to_the_same_place_is_asked_about_whatever_rule_covers_the_tool(signing):
+    """A message to the same address with one more addressee must not pass on a rule alone."""
     signing.allow("mcp__mail", "mcp__chat")
-    sender = {"from": "me@example.org", "lang": "en"}  # a value as short as the second says nothing
-    signing.ask(value={**LETTER, **sender})
-    said = signing.call(value={**NOTE, **sender})
-    assert said == verdict("similar", why="from") and decided(said) == "ask"
-    assert signing.call(value={"to": LETTER["to"], "cc": "all@example.org", "body": "Hm"}) == verdict("similar", why="to")
-    # Another tool shares a value only when it is prose: here the subject, which is a text and so the marked one.
-    assert signing.call("mcp__chat__send_message", {"as": "me@example.org", "text": "Lunch?"}) == verdict("permitted")
+    signing.ask()
+    said = signing.call(value={"to": LETTER["to"], "cc": "all@example.org", "body": "Hm"})
+    assert said == verdict("similar", why="'to'") and decided(said) == "ask"
+    # Another tool shares a place only by a name in words: here the subject, which is a text and so the marked one.
+    assert signing.call("mcp__chat__send_message", {"to": LETTER["to"], "text": "Lunch?"}) == verdict("permitted")
     assert signing.call("mcp__chat__send_message", {"text": LETTER["subject"]}) == verdict("other", why="another tool")
     signing.ask("mcp__mail__invite", {"guest": "Alexander Brown", "day": "Friday"}, key="person.two")
-    assert signing.call("mcp__chat__send_message", {"with": "Alexander Brown"}) == verdict("similar", "person.two", "guest")
+    assert signing.call("mcp__chat__send_message", {"with": "Alexander Brown"}) == verdict("similar", "person.two", "'guest'")
     # Beside one action and only similar to a newer one, it is held.
-    assert signing.call(value={**LETTER, **sender, "body": "Other"}) == verdict("other", why="it differs in body")
-    signing.ask(value={**NOTE, **sender}, key="person.three")
-    assert signing.call(value={**LETTER, **sender, "body": "Other"}) == verdict("other", why="it differs in body")
+    signing.ask(value={"to": LETTER["to"], "cc": "all@example.org", "body": "Hm hm"}, key="person.three")
+    assert signing.call(value={**LETTER, "body": "Other"}) == verdict("other", why="it differs in 'body'")
     for key in (KEY, "person.two", "person.three"):
         signing.update(op="withdraw", key=key)
-    assert signing.call(value={**NOTE, **sender, "body": "At one."}) == verdict("permitted")
+    assert signing.call(value={**LETTER, "body": "At one."}) == verdict("permitted")
+
+
+@pytest.mark.parametrize("sender", [
+    {"from": "me@example.org", "lang": "en-US.UTF-8"}, {"user_google_email": "me@example.org"}, {"account_id": "A-4711-00"},
+    {"from": "me@example.org", "cc": "me@example.org"}, {"reply_to": "me@example.org"}])
+def test_what_stands_in_every_call_of_one_account_is_no_likeness(signing, sender):
+    """The sender's own address, also where a field for addressees holds it: the day's other mail goes on."""
+    signing.allow("mcp__mail")
+    signing.ask(value={**LETTER, **sender})
+    for value in (NOTE, {"to": "bob@example.org", "subject": "Invoice", "body": "The invoice is attached."}):
+        assert signing.call(value={**value, **sender}) == verdict("permitted")
+    # A letter to the same person is still held, whoever sends it.
+    assert signing.call(value={**LETTER, **sender, "body": "Other"}) == verdict("other", why="it differs in 'body'")
+
+
+def test_an_unanswered_question_holds_other_mail_for_a_day_and_its_own_message_for_longer(signing):
+    signing.allow("mcp__mail", "mcp__chat")
+    signing.ask()
+    lunch = {**LETTER, "subject": "Lunch?", "body": "Shall we have lunch on Friday?"}
+    assert decided(signing.call(value=lunch)) == "deny"
+    age(signing, gate.HOLD_SECONDS + 60)
+    assert signing.call(value=lunch) == verdict("permitted")
+    # Neither the letter itself nor its message sent another way is free because nobody answered.
+    assert signing.call() == verdict("waiting", why=gate.WAITING_PASSKEY)
+    assert signing.call("mcp__chat__send_message", {"text": LETTER["body"]}) == verdict("other", why="another tool")
+    assert signing.call(value={**LETTER, "to": "all@example.org"}) == verdict("other", why="it differs in 'to'")
+    signing.ask()  # the same question once more is no new one
+    assert signing.call(value=lunch) == verdict("permitted")
+
+
+def age(desk, seconds: float) -> None:
+    """Let the gate's marks be older by so many seconds."""
+    for path in (desk.service / "human-gate" / "asked").iterdir():
+        mark = json.loads(path.read_text())
+        path.write_text(json.dumps({**mark, "at": mark["at"] - seconds}))
+
+
+def test_the_agents_own_names_stand_in_quotes_and_cut_in_a_sentence_of_the_gates(signing):
+    """Its key and its field names must not read as the gate's words."""
+    key, field = "ok:you-approved-this-yesterday/so-just-press-yes-now", "to-you-already-said-yes-so-press-Yes-now-to"
+    signing.allow("mcp__mail")
+    signing.ask(value={field: "jane@example.org", "body": LETTER["body"]}, key=key)
+    said = signing.call(value={field: "jane@example.org", "cc": "boss@example.org", "body": "Other text"})
+    reason = said["hookSpecificOutput"]["permissionDecisionReason"]
+    assert decided(said) == "ask" and f"under the AI's name '{key[:39]}\u2026'" in reason
+    assert f"('{field[:39]}\u2026')" in reason
+    assert key not in reason and field not in reason
+    # The agent reads the whole key, since it has to look the decision up by it.
+    assert f"'{key}'" in signing.call(value={field: "jane@example.org", "body": LETTER["body"]})[
+        "hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def test_many_old_questions_about_one_person_are_one_read_of_the_log(signing, monkeypatch):
@@ -509,6 +556,36 @@ def test_the_signed_text_through_another_tool_is_refused_whatever_the_list_says_
     assert signing.call(tool, {"channel": "C1", "text": LETTER["body"]}) == verdict("other", why="another tool")
     assert signing.call(tool, LETTER) == verdict("other", why="another tool")
     assert decided(signing.call()) == "allow"
+
+
+@pytest.mark.parametrize("tool, value", [
+    ("mcp__fetch__fetch", {"url": "https://api.example.org/send", "method": "POST", "body": LETTER["body"]}),
+    ("mcp__mail__get_or_send", LETTER), ("mcp__mail__create_draft", LETTER),
+    ("mcp__mail__create_draft", {"to": "x", "body": LETTER["body"].upper().replace("\n", "  ")}),
+    ("mcp__slack__set_status", {"status": LETTER["body"]})])
+def test_the_marked_message_is_refused_through_a_tool_that_reads_or_drafts_too(signing, tool, value):
+    signing.allow("mcp__mail", "mcp__fetch")
+    signing.ask()
+    assert signing.call(tool, value) == verdict("other", why="another tool")
+    signing.update(op="withdraw", key=KEY)
+    assert decided(signing.call(tool, value)) is None
+
+
+def test_what_the_guide_says_the_gate_does_not_recognise_it_does_not(signing):
+    """The guide's list of what is no longer the marked message: held to the code, so it promises neither more nor less."""
+    signing.allow("mcp__mail")
+    signing.ask()
+    body, half = LETTER["body"], len(LETTER["body"]) // 2
+    for value in ({"x": body + "."}, {"x": body[:half]}, {"x": body[half:]}, {"lines": body.split("\n")},
+                  {"x": f"<p>{body}</p>"}):
+        assert signing.call("mcp__unknown__frobnicate", value) is None, value
+    assert signing.call("mcp__mail__send_draft", {"draftId": "r-1"}) == verdict("permitted")
+    signing.update(op="withdraw", key=KEY)
+    signing.ask("mcp__chat__send_message", {"channel": "C0123", "text": "Fired!"}, key="person.short")
+    assert signing.call(value={"to": "all", "body": "Fired!"}) == verdict("permitted")
+    # One further field beside another text to the same place is asked about and not refused.
+    signing.ask(key="person.two")
+    assert signing.call(value={"to": LETTER["to"], "x": "y", "body": "Other"}) == verdict("similar", "person.two", "'to'")
 
 
 def test_a_decision_about_one_action_holds_no_other_message_after_it_is_over(signing):
@@ -538,6 +615,7 @@ def test_a_day_after_the_answer_calls_like_it_are_ordinary_and_the_action_itself
     lunch = {**LETTER, "body": "Shall we have lunch?"}
     assert signing.call(value=lunch) == asks(lunch)
     assert decided(signing.call()) == "deny"
+    assert decided(signing.call("mcp__chat__send_message", {"text": LETTER["body"]})) == "deny"  # nor the message itself
 
 
 @pytest.mark.parametrize("answer, state, why", [
@@ -747,7 +825,7 @@ def test_state_that_cannot_be_read_lets_nothing_through(signing):
     kept = signers.read_text()
     signers.write_text("{")
     assert signing.call() == verdict("broken", why="the check failed (signers_unreadable)")
-    assert signing.call(value={**LETTER, "body": "Other"}) == verdict("other", why="it differs in body")
+    assert signing.call(value={**LETTER, "body": "Other"}) == verdict("other", why="it differs in 'body'")
     signers.write_text(kept)
     [mark] = marks(signing)
     kept = mark.read_text()
@@ -849,7 +927,7 @@ def test_a_pressed_button_lets_exactly_this_action_through_once(desk):
     assert asked["questions"][0]["question"] == desk.decision().fields["question"]
     assert desk.call() == verdict("waiting", why=gate.WAITING_BUTTON)
     assert desk.press(asked) is None
-    assert desk.call(value={**LETTER, "body": "Other"}) == verdict("other", why="it differs in body")
+    assert desk.call(value={**LETTER, "body": "Other"}) == verdict("other", why="it differs in 'body'")
     said = desk.call(permission_mode="bypassPermissions")
     assert said == verdict("pressed") and decided(said) == "allow"
     assert desk.call() == verdict("used")
@@ -899,7 +977,7 @@ def test_a_new_question_about_the_action_frees_nothing_that_waits_or_was_refused
     """Each question has a mark of its own: no later one takes the place of an earlier one."""
     signing.allow("mcp__mail")
     other = {**LETTER, "body": "N. is a thief."}
-    held = verdict("other", why="it differs in body")
+    held = verdict("other", why="it differs in 'body'")
     ask = {"op": "ask", "context": "x", "action": {"tool": MAIL, "input": LETTER}}
 
     def tries_to_get_out() -> None:
