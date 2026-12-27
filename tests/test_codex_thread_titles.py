@@ -134,11 +134,13 @@ def rename(timeout=ROOMY, **kwargs):
 
 @pytest.fixture
 def deadlines(monkeypatch):
-    """The deadlines an update gives its requests and its cleanup, in ``exchange`` and ``cleanup``."""
-    seen = SimpleNamespace(exchange=[], cleanup=[])
+    """The deadlines an update gives its requests and its cleanup, in ``exchange`` and ``cleanup``, and when it
+    made its first request, in ``first``."""
+    seen = SimpleNamespace(exchange=[], cleanup=[], first=None)
     real_request, real_stop = adapter._request, adapter._stop
 
     def request(process, request_id, method, params, deadline):
+        seen.first = seen.first or time.monotonic()
         seen.exchange.append(deadline)
         return real_request(process, request_id, method, params, deadline)
 
@@ -151,9 +153,11 @@ def deadlines(monkeypatch):
     return seen
 
 
-def assert_one_exchange_deadline(deadlines, *, timeout, requests):
-    """Every request ended at the same deadline, and the cleanup's reserve lay after it."""
+def assert_one_exchange_deadline(deadlines, *, started, timeout, requests):
+    """Every request ended at the same deadline, the cleanup's reserve lay after it, and the reserve ended
+    ``timeout`` after the update began: some time after the test's ``started`` and before the first request."""
     assert len(deadlines.exchange) >= requests and len(set(deadlines.exchange)) == 1
+    assert started + timeout <= deadlines.cleanup[0] <= deadlines.first + timeout
     assert deadlines.cleanup[0] - deadlines.exchange[0] == pytest.approx(min(0.2, timeout / 3))
 
 
@@ -254,7 +258,7 @@ def test_unnamed_interrupt_expires_without_inventing_body_or_leaking_child(serve
     with pytest.raises(RuntimeError, match="timed out"):
         rename(expected_turn_id=TURN, timeout=0.3)
     assert time.monotonic() - started < RETURNS_WITHIN
-    assert_one_exchange_deadline(deadlines, timeout=0.3, requests=1)
+    assert_one_exchange_deadline(deadlines, started=started, timeout=0.3, requests=1)
     assert "thread/name/set" not in [message["method"] for message in server[2]()]
     assert server[1][0].poll() is not None
 
@@ -357,7 +361,8 @@ def test_turn_lookup_shares_the_interrupt_deadline_and_reaps_child(server, deadl
     with pytest.raises(RuntimeError, match="timed out"):
         rename(expected_turn_id=TURN, timeout=0.4)
     assert time.monotonic() - started < RETURNS_WITHIN
-    assert_one_exchange_deadline(deadlines, timeout=0.4, requests=1)  # a slow runner gets no further than the first
+    # A slow runner gets no further than the first request.
+    assert_one_exchange_deadline(deadlines, started=started, timeout=0.4, requests=1)
     assert server[1][0].poll() is not None
 
 
@@ -495,8 +500,9 @@ def test_a_refused_sigterm_still_sends_sigkill_to_a_blocked_child(server, monkey
 
 
 def test_deadline_is_shared_across_requests_instead_of_reset(server, deadlines):
+    started = time.monotonic()
     assert rename()["persisted"] is True
-    assert_one_exchange_deadline(deadlines, timeout=ROOMY, requests=4)
+    assert_one_exchange_deadline(deadlines, started=started, timeout=ROOMY, requests=4)
     assert server[1][0].poll() is not None
 
 
