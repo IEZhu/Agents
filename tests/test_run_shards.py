@@ -144,6 +144,38 @@ def test_waits_for_its_own_progress():
     assert re.search(r"^\[\d+m \d\ds\] shard 0: 1 of 1$", before_the_log, re.M), before_the_log
 
 
+def test_a_shard_s_failed_tests_are_named_while_another_still_runs(tmp_path, monkeypatch):
+    # A launcher that is killed prints no log and no summary. The second shard's test ends only once the output
+    # names the first one's failed test.
+    output, named = tmp_path / "output", f"  failed: test_sample.py::{in_shard(0)}\n"
+    arguments = sample(tmp_path, f"""
+def {in_shard(0)}():
+    assert False
+
+def {in_shard(1)}():
+    deadline = time.monotonic() + {WAIT}
+    while {named!r} not in pathlib.Path({str(output)!r}).read_text(encoding="utf-8", errors="replace"):
+        assert time.monotonic() < deadline, "the failed test was not named"
+        time.sleep(0.05)
+""")
+    with open(output, "w", encoding="utf-8") as stream:
+        monkeypatch.setattr(sys, "stdout", stream)
+        assert run_shards.run(2, arguments) == 1
+    text = output.read_text(encoding="utf-8", errors="replace")
+    assert re.search(r"^shard 0/2: exit 1, 1 of 1 tests, 1 failed, .*\n  failed: ", text.partition("::group::")[0], re.M)
+    assert "shard 1/2: passed" in summary(text) and "\n1 failed:\n" in summary(text)
+
+
+def test_the_end_of_a_shard_names_a_bounded_number_of_failed_tests(tmp_path, capsys):
+    count = run_shards.NAMED_AT_ONCE + 3
+    arguments = sample(tmp_path, f"@pytest.mark.parametrize('n', range({count}))\ndef test_n(n):\n    assert False\n")
+    assert run_shards.run(1, arguments) == 1
+    output = capsys.readouterr().out
+    before = output.partition("::group::")[0]
+    assert before.count("  failed: ") == run_shards.NAMED_AT_ONCE and "\n  and 3 more\n" in before
+    assert f"\n{count} failed:\n" in summary(output)
+
+
 def test_each_log_is_a_group_whose_workflow_commands_stay_text(tmp_path, capsys):
     # A failed test's captured output may hold commands: `::endgroup::` would end the group early and
     # `::warning::` would add an annotation that says nothing about this run.

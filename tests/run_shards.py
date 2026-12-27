@@ -4,7 +4,8 @@
 with these arguments, one for each shard of the `tests.ci_shard` plugin, so that together they run
 what one process would. The Full suite workflow starts the suite this way on each of its runners.
 
-While the shards run it prints their progress. Once all have ended, each shard's log follows in a group
+While the shards run it prints their progress, and as soon as one ends how it ended and its failed tests, so
+that a launcher that is killed has named them. Once all have ended, each shard's log follows in a group
 of its own, and a closing summary names every failed test. The exit status is 0 only when every
 shard's pytest came to its own end with every selected test run to its end and nothing failed; a shard
 that a test ended with ``os._exit(0)`` or ``pytest.exit(returncode=0)`` did not.
@@ -44,6 +45,7 @@ POLL_SECONDS, PROGRESS_SECONDS, SCAN_SECONDS = 0.2, 60, 5
 # together and leave time for the logs. Windows only has to wait for its kernel.
 STOP_SECONDS = 30 if os.name == "nt" else 3
 LAST_LINES, LAST_BYTES = 15, 64 * 1024
+NAMED_AT_ONCE = 50  # failed tests that a shard's end names before the logs; the summary names every one
 STOP_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)]
 
 
@@ -217,6 +219,13 @@ def last_lines(log: Path) -> str:
     return "\n".join(["  its last lines:", *(f"    {line}" for line in lines)])
 
 
+def show_end(shard: Shard) -> None:
+    """How the shard ended and its failed tests, before any log: a few lines, which hold nothing else up."""
+    failed = list(shard.seen()["failed"])
+    more = [f"  and {len(failed) - NAMED_AT_ONCE} more"] if len(failed) > NAMED_AT_ONCE else []
+    print("\n".join([shard.outcome(), *(f"  failed: {nodeid}" for nodeid in failed[:NAMED_AT_ONCE]), *more]), flush=True)
+
+
 def show_log(shard: Shard) -> None:
     """The shard's whole log in a group, with the failures that pytest did not come to print. Workflow
     commands in it, such as a failed test's captured ``::warning::`` or ``::endgroup::``, stay text."""
@@ -306,6 +315,8 @@ def run(count: int, arguments: list[str], *, minutes: float | None = None, now=t
                     shard.seconds, shard.end = now() - started, time.time()
                 if received:
                     continue  # no second for anything but the other shards
+                for shard in ended:
+                    show_end(shard)
                 if running and os.name != "nt" and now() - scanned >= SCAN_SECONDS:
                     scanned, rows = now(), process_table()
                     for shard in running:

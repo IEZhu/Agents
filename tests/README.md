@@ -104,7 +104,8 @@ One process would take up to three and a half hours, so `run_shards.py` runs the
 as parallel pytest processes on the job's machine, one for each shard of the opt-in
 `tests.ci_shard` plugin, which assigns each node ID to exactly one shard; ordinary
 pytest runs stay unchanged. The launcher prints the shards' progress every minute and,
-once all have ended, each shard's log in a group of its own and a closing summary that names every
+as soon as a shard ends, how it ended and its failed tests, at most 50 of them. Once all
+have ended it prints each shard's log in a group of its own and a closing summary that names every
 failed test. A shard counts as passed only when its pytest came to its own end with
 every selected test run to its end, so a test that ends the process or the session with
 status 0 fails the run.
