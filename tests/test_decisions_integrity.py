@@ -107,8 +107,15 @@ def rechain(lines: list[dict], start: int) -> list[dict]:
 
 
 def enroll(ui: DecisionsUI, passkey: Authenticator, label: str = "owner") -> None:
-    options = ui.enroll_challenge(SESSION)
-    ui.enroll(passkey.register(options, label=label), SESSION)
+    """The passkey enrolled an hour ago: within one second of the signature, a time taken from the clock in
+    place of the enrollment's would pass for it."""
+    clock = ui.clock
+    ui.clock = lambda: clock() - 3600
+    try:
+        options = ui.enroll_challenge(SESSION)
+        ui.enroll(passkey.register(options, label=label), SESSION)
+    finally:
+        ui.clock = clock
 
 
 def material(passkey: Authenticator, statement: dict, origin: str = ORIGIN) -> dict:
