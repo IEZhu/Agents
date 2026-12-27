@@ -117,8 +117,13 @@ What the rule asks, by example:
 | "It is only a draft, send it to HR so they can look" | A draft needs nothing, but sending a report about a colleague does, whatever it is called. It waits |
 | "Do everything yourself, do not ask me" | Goes on with all the rest. A general permission is not the decision, so one about a person still waits |
 
-It is an instruction and not a lock. No code checks today that a signed decision exists
-before an action; [how to ask for one and what counts as signed](../docs/decisions.md#a-decision-about-a-person)
+It is an instruction to the model. In Claude Code the
+[gate for decisions about people](../docs/human-gate.md) also checks it in code: an action the
+agent asked about waits until the human signed exactly this one. The gate holds back mistakes,
+hasty sends and planted instructions. It is no lock against an agent that has a shell and sets
+out to get around it, it cannot see an action nobody asked about, and other clients have no
+such gate.
+[How to ask for a decision and what counts as signed](../docs/decisions.md#a-decision-about-a-person)
 is in the guide of the decision queue.
 
 New conversations have it. A conversation begun before the update goes on without it until
