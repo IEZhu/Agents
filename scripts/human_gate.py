@@ -32,7 +32,7 @@ def event_of(raw: bytes) -> dict:
     return event
 
 
-def main() -> int:
+def main(arguments: list[str]) -> int:
     try:
         event = event_of(sys.stdin.buffer.read(MAX_INPUT_BYTES + 1))
     except ValueError as error:
@@ -41,7 +41,7 @@ def main() -> int:
         return 2
     try:
         from src.decisions import gate
-        answer = gate.answer(event)
+        answer = gate.answer(event, directory=arguments[1] if arguments[:1] == ["--state"] else None)
     except Exception as error:  # noqa: BLE001 - whatever went wrong, the client hears that nothing was checked
         print(f"The gate for decisions about people could not check this call ({type(error).__name__}: {error}). See "
               "docs/human-gate.md.", file=sys.stderr)
@@ -52,4 +52,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

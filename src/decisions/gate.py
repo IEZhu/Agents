@@ -13,8 +13,8 @@ the limits, and says first what the gate is not: a lock against an agent that ha
 The queue holds the questions and the signed answers. The gate's own state, in the service's private directory, holds
 only pointers: ``asked/`` names for each question about an action the queue and its key, one file for each, so that no
 later question takes the place of an earlier one; ``pressed/`` holds the button reported for a question, ``used/`` the
-approvals taken, and ``passkey`` says that one was ever enrolled. A pointer proves nothing by itself: what it points to is
-read and checked again.
+approvals taken, ``saw/`` the asks the hook itself saw go by, and ``passkey`` that one was ever enrolled. A pointer
+proves nothing by itself: what it points to is read and checked again.
 
 What the caller's input makes impossible to check is refused, and so is whatever fails once a mark is found. Any other
 failure leaves this module as an exception, and the hook then fails: the registration has the client block a tool that
@@ -59,6 +59,8 @@ HEAD_TRIES = 4
 # While something is held, a check that takes longer is a refusal: past its own limit of 15 seconds the client would let a
 # tool go on whose name does not say that it sends.
 CHECK_SECONDS = 10.0
+# How long the hook's sight of an ask stands for a hook that is there.
+SAW_SECONDS = 3600
 # A mark's file: the action's digest and which question about the action it is.
 _MARK = re.compile(r"[0-9a-f]{64}\.[0-9a-f]{16}\.json")
 
@@ -157,12 +159,20 @@ class Verdict:
 def state_directory() -> Path:
     """The service's private state directory, which the daemon, the tools and the hook's process share: the one
     AGENTS_SERVICE_DIR names, as in the daemon, else the one the installed daemon recorded, else the default."""
-    if not os.environ.get("AGENTS_SERVICE_DIR"):
-        marker = read_state_json(installation_root() / "data" / ".shared-service.json", None, limit=STATE_MAX_BYTES,
-                                 depth=STATE_DEPTH)
-        if isinstance(marker, dict) and isinstance(marker.get("directory"), str):
-            return Path(marker["directory"])
-    return state_dir()
+    recorded = None if os.environ.get("AGENTS_SERVICE_DIR") else _recorded()
+    return recorded or state_dir()
+
+
+def _recorded() -> Path | None:
+    marker = read_state_json(installation_root() / "data" / ".shared-service.json", None, limit=STATE_MAX_BYTES,
+                             depth=STATE_DEPTH)
+    return Path(marker["directory"]) if isinstance(marker, dict) and isinstance(marker.get("directory"), str) else None
+
+
+def hook_directory(named: str | None) -> Path:
+    """Where the hook looks: the directory its registration names, else the one the installed daemon recorded. A project's
+    settings can set every variable the hook inherits, so AGENTS_SERVICE_DIR counts only where neither is there."""
+    return Path(named) if named else _recorded() or state_dir()
 
 
 def _read(directory: Path, drawer: str, name: str) -> dict | None:
@@ -225,7 +235,7 @@ def _take(directory: Path, approval: str) -> bool:
 
 def _tidy(directory: Path, now: float) -> None:
     """Drop what the gate no longer needs, so that a call never reads through years of questions."""
-    for drawer in ("asked", "pressed", "used"):
+    for drawer in ("asked", "pressed", "used", "saw"):
         for entry in list(os.scandir(_drawer(directory, drawer))):
             with contextlib.suppress(OSError):  # another session tidies too, and what is no file the gate made stays
                 if now - entry.stat(follow_symlinks=False).st_mtime > KEEP_SECONDS:
@@ -299,17 +309,37 @@ def update(store, ops: object, *, memory=None, now: float | None = None) -> dict
     result = store.apply([plain if index == named[0] else item for index, item in enumerate(ops)], origin="agent",
                          memory=memory)
     told = {"key": key, "sign": "button" if _passkey(directory) == "none" else "passkey",
-            "held": tools.seen(tool)}
+            "held": _saw(directory, digest, now)}
     told["next"] = " ".join((
         WAITING_PASSKEY if told["sign"] == "passkey" else f"Pass ask_user_question to {action.QUESTION_TOOL} unchanged: only "
         "a pressed button counts. Record the answer with answer_from_chat.",
         "Then make exactly this call, once.",
-        "The gate's hook in Claude Code holds it until then; without that hook, look at decision_view yourself before you make "
-        "it." if told["held"] else "No hook sees this tool, so nothing holds the call: look at decision_view yourself before "
+        "The gate's hook in Claude Code saw this ask and holds the call until then." if told["held"] else
+        "No hook of the gate saw this ask, so nothing holds the call: look at decision_view yourself before you make it."
+        if tools.seen(tool) else "No hook sees this tool, so nothing holds the call: look at decision_view yourself before "
         "you make it."))
     if told["sign"] == "button":
         told["ask_user_question"] = action.buttons(plain["question"])
     return {**result, "action": told}
+
+
+def _announce(directory: Path, value: dict, now: float) -> None:
+    """The hook saw decision_update being asked about these actions: the note by which the server's answer knows that a
+    hook runs for this call, and that both keep their state in one place."""
+    ops = value.get("ops")
+    for op in ops if isinstance(ops, list) else ():
+        asked = op.get("action") if isinstance(op, dict) else None
+        if not isinstance(asked, dict) or not isinstance(asked.get("tool"), str) or not tools.seen(asked["tool"]):
+            continue
+        with contextlib.suppress(ValueError):  # what JSON cannot carry is refused by the server
+            _write(directory, "saw", action.digest(asked["tool"], asked.get("input")), {"at": now})
+
+
+def _saw(directory: Path, digest: str, now: float) -> bool:
+    try:
+        return abs(now - _read(directory, "saw", digest)["at"]) <= SAW_SECONDS
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
 
 
 def heard(event: dict, now: float, directory: Path) -> dict | None:
@@ -366,6 +396,8 @@ def decide(event: dict, now: float, directory: Path) -> Verdict:
         if mine:
             return _about_a_person(mine, tool, value, event, directory, now)
         if tools.own(event):
+            if tool.endswith("__decision_update"):
+                _announce(directory, value, now)
             return Verdict("quiet")
         does = tools.kind(tool, value)
         beside = _beside(names, directory, tool, fields, does, now)
@@ -695,11 +727,12 @@ def _moment(stamp: object) -> float | None:
         return None
 
 
-def answer(event: dict, now: float | None = None) -> dict | None:
-    """What the hook prints for one event of the client, or None for nothing."""
+def answer(event: dict, now: float | None = None, directory: str | None = None) -> dict | None:
+    """What the hook prints for one event of the client, or None for nothing. ``directory`` is the service's state
+    directory as the hook's registration names it."""
     name, now = event.get("hook_event_name"), time.time() if now is None else now
     if name == "PreToolUse":
-        return decide(event, now, state_directory()).output()
+        return decide(event, now, hook_directory(directory)).output()
     if name == "PostToolUse" and event.get("tool_name") == action.QUESTION_TOOL:
-        return heard(event, now, state_directory())
+        return heard(event, now, hook_directory(directory))
     return None

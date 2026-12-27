@@ -3113,8 +3113,8 @@ async def decision_update(
     ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all. To act about a person (rule "
                                   "human-decides), ask {key, context, action: {tool, input}}: the exact call you want to "
                                   "make, with no title, question or options, one per update. The server writes the "
-                                  "question from it, the answer's action.next says how the human approves it, and in "
-                                  "Claude Code a hook holds the call until then.",
+                                  "question from it, and the answer's action says how the human approves it and "
+                                  "whether a hook holds the call until then.",
                          items={"type": "object"}),
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,

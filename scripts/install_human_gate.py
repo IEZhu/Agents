@@ -2,7 +2,7 @@
 """Install, refresh or remove the gate for decisions about people in Claude Code's user settings (docs/human-gate.md).
 
 The hook runs from this installation, never from a copy, because the gate needs the decision queue's own code: run this
-from the installation that serves the client. Three entries carry it. The first holds every tool that may send, and with
+from the installation that serves the client. Three entries carry it. The first holds the tools that send, and with
 ``onFailure: block`` the client refuses the call when the hook cannot run or takes too long. The second holds the other
 MCP tools, where a hook that cannot run is reported and holds nothing back. The third hears which button was pressed.
 """
@@ -19,18 +19,25 @@ from scripts import install_session_readiness as helpers  # noqa: E402
 from scripts._helpers.backup_file import backup_file  # noqa: E402
 from scripts.install_thread_status import refuse_symlinks  # noqa: E402
 from src.client_paths import client_home  # noqa: E402
-from src.decisions import action, tools  # noqa: E402
+from src.decisions import action, gate, tools  # noqa: E402
 
 CLIENTS = ("claude",)
 SCRIPT = "scripts/human_gate.py"
 # Far above the tenth of a second a check takes; past it the client counts the hook as failed.
 TIMEOUT = 15
+# Python ends with 2 for a script that is not there, which the client takes for a refusal: every call the hook sees would
+# stop, reading and editing files too. These lines end with 1 instead, a failure, and each entry says what that stops.
+LAUNCH = ("import os, runpy, sys; script = sys.argv[-1]; "
+          "os.path.isfile(script) or sys.exit('The gate for decisions about people is not there: ' + script); "
+          "runpy.run_path(script, run_name='__main__')")
 
 
 def handler(**options) -> dict:
-    """The interpreter and the script as an argument list, which the client starts without a shell on every system."""
-    return {"type": "command", "command": sys.executable, "args": ["-I", str(ROOT / SCRIPT)], "timeout": TIMEOUT,
-            **options}
+    """The interpreter and the script as an argument list, which the client starts without a shell on every system, with
+    the directory in which the service keeps its state now. The script stands last: by it the gate is known again."""
+    return {"type": "command", "command": sys.executable, "args": ["-I", "-c", LAUNCH, "--state",
+                                                                   str(gate.state_directory()), str(ROOT / SCRIPT)],
+            "timeout": TIMEOUT, **options}
 
 
 def entries() -> dict[str, list[dict]]:
@@ -40,12 +47,11 @@ def entries() -> dict[str, list[dict]]:
 
 
 def owns(item: dict) -> bool:
-    """A handler of the gate, of this installation or of another: one that a removed installation left behind would
-    block every send, and two would each ask about the same one."""
+    """A handler of the gate, whatever its other arguments, of this installation or of another: one that a removed
+    installation left behind would block every send, and two would each ask about the same one."""
     arguments = item.get("args")
-    return (item.get("type") == "command" and isinstance(arguments, list) and len(arguments) == 2
-            and arguments[0] == "-I" and isinstance(arguments[1], str)
-            and arguments[1].replace("\\", "/").endswith("/" + SCRIPT))
+    return (item.get("type") == "command" and isinstance(arguments, list) and bool(arguments)
+            and isinstance(arguments[-1], str) and arguments[-1].replace("\\", "/").endswith("/" + SCRIPT))
 
 
 def configure(document: dict, *, remove: bool = False) -> None:

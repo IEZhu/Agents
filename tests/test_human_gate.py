@@ -71,8 +71,12 @@ class Desk:
         return json.loads(asyncio.run(server.decision_update(ops=[*ops, *([op] if op else [])])))
 
     def ask(self, tool=MAIL, value=None, key=KEY, **fields) -> dict:
-        told = self.update(op="ask", key=key, action={"tool": tool, "input": LETTER if value is None else value},
-                           **{"context": "They asked for it. Not known: whether N. agreed.", **fields})
+        op = {"op": "ask", "key": key, "action": {"tool": tool, "input": LETTER if value is None else value},
+              "context": "They asked for it. Not known: whether N. agreed.", **fields}
+        # In this process, since every test asks: the client runs the hook before it hands the call to the server.
+        assert gate.answer(self.event("mcp__Agents-Core__decision_update", {"ops": [op]}, mcp_server=OURS),
+                           directory=str(self.service)) is None
+        told = self.update(op)
         assert told["status"] in ("applied", "unchanged"), told
         return told["action"]
 
@@ -106,13 +110,15 @@ class Desk:
 
     # --- the client ----------------------------------------------------------------------------
 
-    def run(self, event: dict, *, raw: str | None = None, cwd: Path | None = None, **environ) -> subprocess.CompletedProcess:
-        """The hook's process, started as the client starts it: the event on standard input, nothing in the arguments."""
+    def run(self, event: dict, *, raw: str | None = None, state: bool = True, cwd: Path | None = None,
+            **environ) -> subprocess.CompletedProcess:
+        """The hook's process, started as the client starts it: the event on standard input, and as arguments what the
+        registration names, the directory in which the service keeps its state."""
         env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home), "CLAUDECODE": "1",
                "CLAUDE_CONFIG_DIR": str(self.home / ".claude"), "CLAUDE_PROJECT_DIR": str(self.project),
                "CLAUDE_CODE_ENTRYPOINT": "cli", "AGENTS_SERVICE_DIR": str(self.service), **environ}
-        return subprocess.run([sys.executable, "-I", str(HOOK)], input=json.dumps(event) if raw is None else raw,
-                              capture_output=True, text=True,
+        return subprocess.run([sys.executable, "-I", str(HOOK), *(["--state", str(self.service)] if state else [])],
+                              input=json.dumps(event) if raw is None else raw, capture_output=True, text=True,
                               encoding="utf-8", timeout=60, cwd=cwd or self.project,
                               env={name: item for name, item in env.items() if item is not None})
 
@@ -850,7 +856,7 @@ def test_an_odd_entry_in_the_gates_state_stops_nobody_and_frees_nothing(signing)
     assert signing.call(value=NOTE) == verdict("permitted")
     assert signing.call("mcp__unknown__frobnicate", {"x": LETTER["body"]}) == verdict("other", why="another tool")
     os.utime(odd, (0, time.time() - gate.KEEP_SECONDS - 60))
-    signing.ask(value=NOTE, key="person.two")  # nor does an old one end the next ask
+    assert signing.ask(value=NOTE, key="person.two")["held"] is True  # nor does an old one end the next ask
 
 
 def test_a_decision_that_needs_a_newer_reader_lets_nothing_through(signing):
@@ -917,7 +923,7 @@ def test_an_input_of_more_than_the_gate_reads_is_a_refusal(desk, pad, why):
 def test_an_event_too_large_to_read_is_a_refusal_too(desk, monkeypatch, capsys):
     monkeypatch.setattr(human_gate, "MAX_INPUT_BYTES", 2 * 1024 ** 2)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b" " * (2 * 1024 ** 2 + 1))))
-    assert human_gate.main() == 2 and "larger than 2 MiB" in capsys.readouterr().err
+    assert human_gate.main([]) == 2 and "larger than 2 MiB" in capsys.readouterr().err
 
 
 def nested(depth: int, open_: str = "[", close: str = "]") -> str:
@@ -963,7 +969,7 @@ def test_every_input_a_client_can_send_gets_an_answer(signing):
         tool = rng.choice([MAIL, "mcp__unknown__frobnicate", "mcp__mail__get_message", "Artifact", "ArtifactData"])
         event = signing.event(tool, {"x": value(4), "y": value(3), "text": LETTER["body"]},
                               mcp_server=value(1), cwd=rng.choice([str(signing.project), None, 7, ""]))
-        said = gate.answer(json.loads(json.dumps(event)))
+        said = gate.answer(json.loads(json.dumps(event)), directory=str(signing.service))
         assert decided(said) == "deny", (number, event["tool_input"])
         json.dumps(said)
 
@@ -975,7 +981,7 @@ def test_a_check_that_hangs_is_a_refusal_while_something_is_held(signing):
             "gate.CHECK_SECONDS = 0.3; gate._mark = lambda *_: time.sleep(30); script = sys.argv[2]; "
             "sys.argv = sys.argv[2:]; runpy.run_path(script, run_name='__main__')")
     for tool, value in ((MAIL, LETTER), ("mcp__unknown__frobnicate", {"x": LETTER["body"]})):
-        done = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT), str(HOOK)],
+        done = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT), str(HOOK), "--state", str(signing.service)],
                               input=json.dumps(signing.event(tool, value)), capture_output=True, text=True, timeout=20)
         assert done.returncode == 2 and not done.stdout and "took too long" in done.stderr, tool
 
@@ -993,7 +999,7 @@ def test_events_that_are_none_of_its_business_get_no_answer(desk):
 
 def test_a_pressed_button_lets_exactly_this_action_through_once(desk):
     told = desk.ask()
-    assert told["sign"] == "button" and "AskUserQuestion" in told["next"] and "without that hook" in told["next"]
+    assert told["sign"] == "button" and "AskUserQuestion" in told["next"] and "holds the call until then" in told["next"]
     asked = told["ask_user_question"]
     assert asked["questions"][0]["question"] == desk.decision().fields["question"]
     assert desk.call() == verdict("waiting", why=gate.WAITING_BUTTON)
@@ -1200,6 +1206,39 @@ def test_words_recorded_from_the_chat_take_no_buttons_place_but_a_no_counts(desk
     assert desk.call() == verdict("rejected", "person.two")
 
 
+# --- where the state is ------------------------------------------------------------------------------------------------
+
+
+def test_a_variable_a_project_can_set_moves_the_hook_to_no_other_state(signing, tmp_path):
+    """A settings file's ``env`` block reaches the hook. The registration says where the state is, and it counts first."""
+    signing.allow(MAIL)
+    signing.ask()
+    for named in (str(tmp_path / "elsewhere"), "elsewhere", ""):
+        assert signing.call(environ={"AGENTS_SERVICE_DIR": named}) == verdict("waiting", why=gate.WAITING_PASSKEY)
+
+
+def test_decision_update_says_whether_a_hook_saw_the_ask(desk):
+    """The server cannot know the client's hooks. The hook notes the ask it sees go by, in the state both share."""
+    op = {"op": "ask", "key": KEY, "context": "Facts.", "action": {"tool": MAIL, "input": LETTER}}
+    ask = desk.event("mcp__Agents-Core__decision_update", {"ops": [op]}, mcp_server=OURS)
+    told = desk.update(op)["action"]  # no hook ran: another client, switched off, or not installed
+    assert told["held"] is False and "No hook of the gate saw this ask, so nothing holds the call" in told["next"]
+    assert desk.run(ask, state=False, AGENTS_SERVICE_DIR=str(desk.project.parent / "elsewhere")).returncode == 0
+    assert desk.update(op)["action"]["held"] is False  # one that keeps its state somewhere else
+    assert desk.run(ask).stdout == ""
+    told = desk.update(op)["action"]
+    assert told["held"] is True and "The gate's hook in Claude Code saw this ask and holds the call" in told["next"]
+    [note] = (desk.service / "human-gate" / "saw").iterdir()
+    note.write_text(json.dumps({"at": time.time() - gate.SAW_SECONDS - 60}))
+    assert desk.update(op)["action"]["held"] is False
+    # Asks that name nothing the hook can hold, and other operations, leave no note.
+    note.unlink()
+    for ops in ([{"op": "ask", "action": {"tool": "Bash", "input": {}}}], [{"op": "ask", "action": {"tool": MAIL}}, 7], "x",
+                None):
+        desk.run(desk.event("mcp__Agents-Core__decision_update", {"ops": ops}, mcp_server=OURS))
+    assert [path.name for path in (desk.service / "human-gate" / "saw").iterdir()] == [f"{action.digest(MAIL, None)}.json"]
+
+
 # --- the question ----------------------------------------------------------------------------------------------------
 
 
@@ -1338,7 +1377,7 @@ def test_what_the_gate_keeps_is_private_and_holds_no_text_of_the_action(signing)
     signing.call()
     folder = signing.service / "human-gate"
     kept = sorted(path.relative_to(folder).parts[0] for path in folder.rglob("*") if path.is_file())
-    assert kept == ["asked", "passkey", "used"]
+    assert kept == ["asked", "passkey", "saw", "used"]
     for path in filter(Path.is_file, folder.rglob("*")):
         assert not re.search("jane|Reference|worked", path.read_text(encoding="utf-8"))
         assert os.name == "nt" or path.stat().st_mode & 0o077 == 0
@@ -1353,13 +1392,18 @@ def test_old_state_is_dropped_when_the_next_question_is_asked(signing):
     assert not old.exists() and len(list(old.parent.iterdir())) == 1
 
 
-def test_the_hook_finds_the_directory_of_a_service_installed_elsewhere(tmp_path, monkeypatch):
-    """The daemon has AGENTS_SERVICE_DIR and the hook does not: the installation says where the service keeps its state."""
+def test_the_service_and_the_hook_find_the_directory_of_a_service_installed_elsewhere(tmp_path, monkeypatch):
+    """The installation says where the service keeps its state. In the service AGENTS_SERVICE_DIR comes before that, and
+    for the hook, whose variables a project can set, after it and after its own registration."""
     monkeypatch.delenv("AGENTS_SERVICE_DIR", raising=False)
     monkeypatch.setattr(gate, "installation_root", lambda: tmp_path)
-    assert gate.state_directory() == gate.state_dir()
+    assert gate.state_directory() == gate.hook_directory(None) == gate.state_dir()
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / ".shared-service.json").write_text(json.dumps({"directory": str(tmp_path / "elsewhere")}))
-    assert gate.state_directory() == tmp_path / "elsewhere"
+    assert gate.state_directory() == gate.hook_directory(None) == tmp_path / "elsewhere"
     monkeypatch.setenv("AGENTS_SERVICE_DIR", str(tmp_path / "named"))
     assert gate.state_directory() == (tmp_path / "named").resolve()
+    assert gate.hook_directory(None) == tmp_path / "elsewhere"
+    assert gate.hook_directory(str(tmp_path / "registered")) == tmp_path / "registered"
+    (tmp_path / "data" / ".shared-service.json").unlink()
+    assert gate.hook_directory(None) == (tmp_path / "named").resolve()
