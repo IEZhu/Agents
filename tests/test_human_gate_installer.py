@@ -14,7 +14,7 @@ import pytest
 from scripts import install_client_hooks as setup
 from scripts import install_human_gate as installer
 from src import uninstall
-from src.decisions import action, gate
+from src.decisions import action, tools
 
 ROOT = Path(__file__).resolve().parents[1]
 OTHER = {"type": "command", "command": "other", "timeout": 3}
@@ -55,7 +55,7 @@ def test_a_fresh_installation_writes_three_entries_and_the_client_blocks_a_send_
     assert result["changed"] and result["backup"] is None and result["config"] == str(settings(profile))
     hooks = json.loads(settings(profile).read_text())["hooks"]
     sending, rest = hooks["PreToolUse"]
-    assert (sending["matcher"], rest["matcher"]) == (gate.SENDING_MATCHER, gate.OTHER_MATCHER)
+    assert (sending["matcher"], rest["matcher"]) == (tools.SENDING_MATCHER, tools.OTHER_MATCHER)
     assert hooks["PostToolUse"][0]["matcher"] == action.QUESTION_TOOL
     assert sending["hooks"][0]["onFailure"] == "block" and "onFailure" not in rest["hooks"][0]
     for handler in gates({"hooks": hooks}):
@@ -205,7 +205,7 @@ def test_a_changed_entry_goes_too_and_a_foreign_one_is_kept_and_named(profile, i
     for item in uninstall.human_gate_items(ctx, uninstall.Backups(ctx), root):
         item.apply()
     left = json.loads(settings(profile).read_text())["hooks"]
-    assert left == {"PreToolUse": [{"matcher": gate.OTHER_MATCHER, "hooks": [OTHER]}, {"hooks": [foreign]}]}
+    assert left == {"PreToolUse": [{"matcher": tools.OTHER_MATCHER, "hooks": [OTHER]}, {"hooks": [foreign]}]}
     kept = uninstall.human_gate_items(ctx, uninstall.Backups(ctx), root)
     assert [(item.action, item.apply) for item in kept] == [("keep", None)] and "another installation" in kept[0].detail
     settings(profile).write_text("{ broken human_gate.py")

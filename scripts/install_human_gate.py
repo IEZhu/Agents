@@ -19,7 +19,7 @@ from scripts import install_session_readiness as helpers  # noqa: E402
 from scripts._helpers.backup_file import backup_file  # noqa: E402
 from scripts.install_thread_status import refuse_symlinks  # noqa: E402
 from src.client_paths import client_home  # noqa: E402
-from src.decisions import action, gate  # noqa: E402
+from src.decisions import action, tools  # noqa: E402
 
 CLIENTS = ("claude",)
 SCRIPT = "scripts/human_gate.py"
@@ -34,8 +34,8 @@ def handler(**options) -> dict:
 
 
 def entries() -> dict[str, list[dict]]:
-    return {"PreToolUse": [{"matcher": gate.SENDING_MATCHER, "hooks": [handler(onFailure="block")]},
-                           {"matcher": gate.OTHER_MATCHER, "hooks": [handler()]}],
+    return {"PreToolUse": [{"matcher": tools.SENDING_MATCHER, "hooks": [handler(onFailure="block")]},
+                           {"matcher": tools.OTHER_MATCHER, "hooks": [handler()]}],
             "PostToolUse": [{"matcher": action.QUESTION_TOOL, "hooks": [handler()]}]}
 
 

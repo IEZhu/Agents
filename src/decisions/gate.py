@@ -29,7 +29,7 @@ import re
 import time
 
 from src.daemon.state import StateFileError, atomic_private, private_dir, read_state_json, state_dir
-from src.decisions import action
+from src.decisions import action, tools
 from src.runtime_paths import installation_root
 
 FOLDER = "human-gate"
@@ -135,55 +135,8 @@ class Verdict:
         return said if state.answer == "ask" else {**said, "systemMessage": human}
 
 
-# --- which tools send -----------------------------------------------------------------------------------------------
-
-# The client's own tools that publish or write for others, with the values of ``action`` that do; None: every call does.
-BUILT_IN = {"Artifact": (None, "publish", "delete"), "ArtifactComments": ("reply", "resolve"),
-            "ArtifactData": ("set", "update", "str_replace", "delete", "batch"), "CodeHost": None,
-            "ShareOnboardingGuide": None}
-# An MCP tool goes by the words of its name, and the first of these words says what it does.
-READS = frozenset("get list search read find fetch query view show download export count describe lookup check status "
-                  "preview guide".split())
-SENDS = frozenset("send reply respond forward post publish share comment invite announce broadcast notify tweet "
-                  "submit".split())
-CHANGES = frozenset("create add insert append write update edit replace modify save upload import copy move rename "
-                    "delete remove trash batch schedule".split())
-# What others read when it is created or changed, and the servers on which everything is such a thing.
-THINGS = frozenset("message mail email comment page event issue ticket discussion review document doc canvas "
-                   "article".split())
-SHARED = re.compile(r"drive|docs|sheets|slides|notion|confluence|sharepoint|onedrive|dropbox|canva|figma|miro|airtable|"
-                    r"wordpress|webflow", re.IGNORECASE)
-# Servers whose tools reach no other person: this project's own, and the client's own for its sessions.
-OWN = r"(?:plugin_agents-core_)?Agents[-_](?:Core(?:[-_]Desktop)?|Readiness)__|ccd_"
-_OWN = re.compile(f"mcp__(?:{OWN})")
-_VERB = "|".join(f"(?:^|[^a-z]){word}(?![a-z])|{word.capitalize()}(?![a-z])" for word in sorted(SENDS | CHANGES))
-# The two matchers of the hook's registration, regular expressions the client tests against a tool's name. The first
-# holds every tool that may send; the second every other MCP tool, for the calls that carry a marked action elsewhere.
-SENDING_MATCHER = f"^(?:{'|'.join(BUILT_IN)})$|^mcp__(?!{OWN}).*(?:{_VERB})"
-OTHER_MATCHER = f"^mcp__(?!{OWN})(?!.*(?:{_VERB}))"
-
-
 def _words(name: str) -> list[str]:
     return [word.lower() for word in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+", name)]
-
-
-def kind(tool: str, value: dict) -> str:
-    """What a call the hook sees does, as far as the tool's name says: it ``sends``, publishes or changes something for
-    others, it only ``reads`` or prepares a draft, or its name says ``neither``."""
-    if tool in BUILT_IN:
-        return "sends" if BUILT_IN[tool] is None or value.get("action") in BUILT_IN[tool] else "reads"
-    server, _, name = tool.removeprefix("mcp__").rpartition("__")
-    words = _words(name)
-    first = next((word for word in words if word in READS | SENDS | CHANGES), None)
-    if first in READS or ("draft" in words and not SENDS.intersection(words)):
-        return "reads"
-    thing = any(word in THINGS or word.removesuffix("s") in THINGS for word in words)
-    return "sends" if first and (SENDS.intersection(words) or thing or SHARED.search(server)) else "neither"
-
-
-def seen(tool: str) -> bool:
-    """Whether the hook looks at the tool at all: every other tool, a shell command first, is outside the gate."""
-    return tool in BUILT_IN or (tool.startswith("mcp__") and not _OWN.match(tool))
 
 
 # --- level 1 --------------------------------------------------------------------------------------------------------
@@ -236,7 +189,7 @@ def _covers(rule: object, tool: str) -> bool:
     pattern after a server written out. A rule for some of a tool's calls, in parentheses, matches no MCP tool."""
     if not isinstance(rule, str):
         return False
-    if rule == tool or (tool in BUILT_IN and rule == f"{tool}(*)"):
+    if rule == tool or (tool in tools.BUILT_IN and rule == f"{tool}(*)"):
         return True
     server, separator, name = rule.removeprefix("mcp__").partition("__")
     if not rule.startswith("mcp__") or not server or "*" in server:
@@ -347,7 +300,7 @@ def update(store, ops: object, *, memory=None, now: float | None = None) -> dict
             "fields": _fields(value)})
     result = store.apply([plain if index == named[0] else item for index, item in enumerate(ops)], origin="agent",
                          memory=memory)
-    told = {"key": key, "sign": "passkey" if SignerBook(directory).enrolled() else "button", "held": seen(tool)}
+    told = {"key": key, "sign": "passkey" if SignerBook(directory).enrolled() else "button", "held": tools.seen(tool)}
     told["next"] = " ".join((
         WAITING_PASSKEY if told["sign"] == "passkey" else f"Pass ask_user_question to {action.QUESTION_TOOL} unchanged: only "
         "a pressed button counts. Record the answer with answer_from_chat.",
@@ -396,13 +349,15 @@ def decide(event: dict, now: float | None = None) -> Verdict:
     tool, value = event.get("tool_name"), event.get("tool_input")
     if not isinstance(tool, str) or not isinstance(value, dict):
         raise ValueError("the event names no tool call")
-    if not seen(tool):
+    if not tools.seen(tool):
         return Verdict("quiet")
     now, directory = time.time() if now is None else now, state_directory()
     mark = _asked(directory, tool, value)
     if mark is not None:
         return _about_a_person(mark, tool, value, event, directory, now)
-    does = kind(tool, value)
+    if tools.own(event):
+        return Verdict("quiet")
+    does = tools.kind(tool, value)
     beside = _beside(directory, tool, _fields(value), now) if does != "reads" else None
     if beside is not None:
         return beside

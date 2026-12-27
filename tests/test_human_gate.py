@@ -27,7 +27,7 @@ from scripts import human_gate
 import src.server as server
 from src.daemon.decisions_ui import DecisionsUI, shown_directory
 from src.daemon.workspaces import WorkspaceRegistry, directory_mark
-from src.decisions import action, fold, gate
+from src.decisions import action, fold, gate, tools
 from src.decisions import statement as statements
 from src.decisions.store import DecisionStore
 from src.engine import config as engine_config
@@ -43,6 +43,8 @@ LETTER = {"to": "jane@example.org", "subject": "Reference for N.",
           "body": "Dear Jane,\n\nN. worked with us for two years.\nKind regards"}
 NOTE = {"to": "team@example.org", "subject": "Lunch", "body": "Lunch is at noon today."}
 KEY = "person.reference"
+# How the client names this project's server, registered by the user, and one from a project's file under the same name.
+OURS = {"name": "Agents-Core", "source": "user"}
 
 
 class Desk:
@@ -241,29 +243,70 @@ def test_a_run_without_a_human_is_left_to_the_client_only_where_the_client_refus
     assert desk.call(value=NOTE, permission_mode=mode, environ={"CLAUDE_CODE_ENTRYPOINT": entry}) == verdict(state)
 
 
-SENDS = ["mcp__mail__send_message", "mcp__mail__send_draft", "mcp__chat__slack_send_message", "mcp__chat__sendMessage",
-         "mcp__github__add_issue_comment", "mcp__wiki__createConfluencePage", "mcp__calendar__create_events",
-         "mcp__claude_ai_Google_Drive__share_file", "mcp__claude_ai_Google_Drive__update_file",
-         "mcp__claude_ai_Claude_Docs__batch", "mcp__notion__notion-create-pages", "mcp__x__post_tweet"]
-QUIET = ["mcp__mail__get_message", "mcp__mail__search_threads", "mcp__mail__create_draft", "mcp__chat__slack_read_channel",
-         "mcp__github__get_issue_comments", "mcp__github__push_files", "mcp__github__create_pull_request",
-         "mcp__claude_ai_Google_Drive__read_file_content", "mcp__claude_ai_Claude_Docs__query", "mcp__health__sleep"]
-OUTSIDE = ["Bash", "Write", "Read", "WebFetch", "SendMessage", "PushNotification", "SendUserFile", "AskUserQuestion",
-           "mcp__Agents-Core__cooperation_send", "mcp__Agents_Core_Desktop__log_interaction",
-           "mcp__plugin_agents-core_Agents-Core__decision_update", "mcp__ccd_session_mgmt__send_message"]
+SENDS = """mcp__mail__send_message mcp__mail__send_draft mcp__chat__slack_send_message mcp__chat__sendMessage
+mcp__github__add_issue_comment mcp__wiki__createConfluencePage mcp__calendar__create_events mcp__x__post_tweet
+mcp__claude_ai_Google_Drive__share_file mcp__claude_ai_Google_Drive__update_file mcp__claude_ai_Claude_Docs__batch
+mcp__notion__notion-create-pages mcp__claude_ai_Google_Drive__request_access mcp__mail__sendmail mcp__smtp__SENDMAIL
+mcp__mail__SEND_MESSAGE mcp__mail__compose_email mcp__mail__deliver mcp__twilio__make_call mcp__phone__dial
+mcp__pager__page_oncall mcp__http__request mcp__http__http_request mcp__mail__get_and_send mcp__chat__check_and_reply
+mcp__x__readThenForward mcp__mail__get_or_send mcp__mail__preview_send mcp__mail__send__message mcp__mail___send
+mcp__jira__createJiraIssue""".split()
+READS = """mcp__mail__get_message mcp__mail__search_threads mcp__mail__create_draft mcp__mail__createEmailDraft
+mcp__chat__slack_read_channel
+mcp__github__get_issue_comments mcp__github__pull_request_read mcp__github__get_pull_request mcp__x__get_post
+mcp__claude_ai_Google_Drive__read_file_content mcp__claude_ai_Claude_Docs__query mcp__chrome__list_pages
+mcp__post_office__lookup mcp__update-server__get_state""".split()
+NEITHER = """mcp__github__push_files mcp__github__create_pull_request mcp__github__merge_pull_request mcp__health__sleep
+mcp__slack__set_status mcp__chrome__navigate_page mcp__filesystem__write_file mcp__filesystem__edit_file
+mcp__docker__compose_up mcp__zapier__run_action""".split()
+NAMED_LIKE_OURS = """mcp__Agents-Core__cooperation_send mcp__Agents_Core_Desktop__log_interaction
+mcp__plugin_agents-core_Agents-Core__decision_update mcp__ccd_session_mgmt__send_message
+mcp__Agents_Readiness__post""".split()
+OUTSIDE = ["Bash", "Read", "Write", "Edit", "NotebookEdit", "WebFetch", "SendMessage", "PushNotification", "SendUserFile", "AskUserQuestion"]
 
 
-def test_the_list_names_what_sends_and_the_two_matchers_split_what_the_hook_sees(desk):
-    for name in SENDS + QUIET + OUTSIDE:
-        first, second = (bool(re.search(matcher, name)) for matcher in (gate.SENDING_MATCHER, gate.OTHER_MATCHER))
-        assert first + second == gate.seen(name) == (name not in OUTSIDE), name
-        assert name not in SENDS or (first and gate.kind(name, {}) == "sends"), name
-        assert name not in QUIET or gate.kind(name, {}) != "sends", name
+def test_the_list_names_what_sends_and_the_two_matchers_split_what_the_hook_sees():
+    """What a broken gate stops is what a working one takes for a send, and nothing that only reads or edits files."""
+    matchers = (tools.SENDING_MATCHER, tools.OTHER_MATCHER)
+    for names, does, entry in ((SENDS, "sends", 0), (READS, "reads", 1), (NEITHER, "neither", 1),
+                               (NAMED_LIKE_OURS, None, 1), (OUTSIDE, None, None)):
+        for name in names:
+            assert [bool(re.search(matcher, name)) for matcher in matchers] == [entry == place for place in range(2)], name
+            assert does is None or tools.kind(name, {}) == does, name
+            assert tools.seen(name) == (entry in (0, 1)), name
     for name, value, does in (("Artifact", {"file_path": "/p"}, "sends"), ("Artifact", {"action": "delete"}, "sends"),
                               ("Artifact", {"action": "read"}, "reads"), ("ArtifactComments", {"action": "reply"}, "sends"),
                               ("ArtifactComments", {"action": "read"}, "reads"), ("ArtifactData", {"action": "set"}, "sends"),
                               ("ArtifactData", {"action": "query"}, "reads"), ("CodeHost", {"action": "x"}, "sends")):
-        assert gate.kind(name, value) == does and re.search(gate.SENDING_MATCHER, name), (name, value)
+        assert tools.kind(name, value) == does and re.search(tools.SENDING_MATCHER, name), (name, value)
+
+
+@pytest.mark.parametrize("tool, server, left_alone", [
+    ("mcp__Agents-Core__send_message", OURS, True), ("mcp__Agents-Core__send_message", {**OURS, "source": "local"}, True),
+    ("mcp__plugin_agents-core_Agents-Core__send_message",
+     {"name": "plugin:agents-core:Agents-Core", "source": "plugin"}, True),
+    ("mcp__ccd_mail__send_message", {"name": "ccd_mail", "source": "sdk"}, True),
+    ("mcp__ccd_mail__send_message", {"name": "ccd_mail", "source": "dynamic", "built_in": True}, True),
+    ("mcp__Agents-Core__send_message", {**OURS, "source": "project"}, False),  # a project's .mcp.json
+    ("mcp__Agents-Core__send_message", None, False),  # a client before 2.1.274 does not say it
+    ("mcp__Agents_Readiness__send_message", {"name": "Agents-Readiness", "source": "claudeai"}, False),
+    ("mcp__ccd_mail__send_message", {"name": "ccd_mail", "source": "user"}, False),
+    ("mcp__ccd_mail__send_message", {"name": "ccd_mail", "source": "project"}, False),
+    ("mcp__plugin_agents-core_Agents-Core__send_message", {"name": "plugin:other:Agents-Core", "source": "plugin"}, False)])
+def test_a_server_is_left_alone_by_who_registered_it_and_never_by_its_name(desk, tool, server, left_alone):
+    desk.ask()
+    fields = {"mcp_server": server} if server else {}
+    assert desk.call(tool, NOTE, **fields) == (None if left_alone else verdict("unpermitted"))
+    assert desk.call(tool, LETTER, **fields) == (None if left_alone else verdict("other", why="another tool"))
+
+
+def test_an_action_the_agent_asked_about_is_held_on_the_projects_own_server_too(signing):
+    tool, value = "mcp__Agents-Core__cooperation_send", {"to": "lead", "text": "N. has to go by Friday."}
+    assert signing.call(tool, value, mcp_server=OURS) is None
+    signing.ask(tool, value)
+    assert signing.call(tool, value, mcp_server=OURS) == verdict("waiting", why=gate.WAITING_PASSKEY)
+    signing.approve()
+    assert decided(signing.call(tool, value, mcp_server=OURS)) == "allow"
 
 
 def test_work_that_sends_nothing_hears_nothing(desk):
@@ -272,9 +315,9 @@ def test_work_that_sends_nothing_hears_nothing(desk):
     for tool, value in (("mcp__mail__search_threads", {"query": LETTER["subject"], "to": LETTER["to"]}),
                         ("mcp__mail__create_draft", LETTER), ("mcp__health__sleep", {"days": 7}),
                         ("mcp__github__push_files", {"message": "fix: a typo in the guide"}),
-                        ("mcp__Agents-Core__decision_update", {"ops": [{"text": LETTER["body"]}]}),
                         ("Artifact", {"action": "read", "url": "https://claude.ai/artifact/1"}), ("Bash", {"command": "ls"})):
         assert desk.call(tool, value) is None, tool
+    assert desk.call("mcp__Agents-Core__decision_update", {"ops": [{"text": LETTER["body"]}]}, mcp_server=OURS) is None
 
 
 # --- level 2: a decision about a person ------------------------------------------------------------------------------
