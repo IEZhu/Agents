@@ -357,6 +357,16 @@ def commit(cwd, name):
     return git(cwd, "rev-parse", "HEAD")
 
 
+@pytest.fixture(autouse=True)
+def patient_inspection():
+    """Room for a loaded runner: past its 3 and 5 seconds the inspection fails open and reports nothing, and one
+    git call on Windows has taken longer. A test about a limit sets its own."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(subagent_preflight, "GIT_TIMEOUT", 30)
+        patch.setattr(subagent_preflight, "DEADLINE", 60)
+        yield
+
+
 @pytest.fixture
 def trees(tmp_path):
     """A repository whose default branch is main, a branch ``feature`` one commit ahead of it,
@@ -839,11 +849,11 @@ def test_no_git_query_outlasts_the_deadline(worker_tree, trees, monkeypatch):
             timeouts.append(options["timeout"])
         return real(command, **options)
 
-    monkeypatch.setattr(subagent_preflight, "DEADLINE", 2)
+    monkeypatch.setattr(subagent_preflight, "DEADLINE", 20)  # below the time one query may take
     monkeypatch.setattr(subagent_preflight.subprocess, "run", run)
     assert codes(prepare_in(trees.main, request(scope=[named(trees.on_default, "cut from feature")]))) == {
         "worktree_base_mismatch"}
-    assert timeouts and max(timeouts) <= 2
+    assert timeouts and max(timeouts) <= 20
 
 
 def test_nothing_is_inspected_while_every_slot_is_held(worker_tree, trees, monkeypatch):
@@ -1233,7 +1243,9 @@ async def test_a_unc_or_device_mcp_root_never_reaches_the_resolution(worker_tree
     for name in ("AGENTS_CLIENT_REPO_ROOT", "CLAUDE_PROJECT_DIR", "AGENTS_TRANSPORT"):
         monkeypatch.delenv(name, raising=False)
     engine_config._reset_client_repo_root_cache()
-    remote = ("file:////server/share/repo", "file:////?/C:/repo", "file:////./C:/repo")
+    # Device paths without a drive: Windows reads file:////./C:/repo as the local C:\repo, a second root of the
+    # client's, and with several the preflight inspects nothing.
+    remote = ("file:////server/share/repo", "file:////%3F/UNC/server/share/repo", "file:////./UNC/server/share/repo")
 
     async def list_roots():
         return SimpleNamespace(roots=[*(SimpleNamespace(uri=uri) for uri in remote),
@@ -1248,6 +1260,7 @@ async def test_a_unc_or_device_mcp_root_never_reaches_the_resolution(worker_tree
         engine_config._reset_client_repo_root_cache()
     assert [path for path in touched if subagent_preflight.is_remote(path)] == []
     assert [error["code"] for error in answer["errors"]] == ["worktree_base_mismatch"]
+
 
 # --- the codes are documented ---------------------------------------------------------------------
 
