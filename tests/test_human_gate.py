@@ -27,7 +27,7 @@ from scripts import human_gate
 import src.server as server
 from src.daemon.decisions_ui import DecisionsUI, shown_directory
 from src.daemon.workspaces import WorkspaceRegistry, directory_mark
-from src.decisions import action, fold, gate, tools
+from src.decisions import action, allowed, fold, gate, tools
 from src.decisions import statement as statements
 from src.decisions.store import DecisionStore
 from src.engine import config as engine_config
@@ -204,13 +204,11 @@ def test_a_rule_of_the_human_is_a_permission_and_never_a_second_question(desk, m
 
 def test_dont_ask_again_is_read_where_the_client_saves_it(desk):
     """In the project, at its repository's root, and for a worktree in the main checkout."""
-    rules = json.dumps({"permissions": {"allow": ["mcp__mail"]}})
-    main, tree = desk.project / "main", desk.project / "tree"
-    for folder in (main / ".git" / "worktrees" / "tree", main / ".claude", main / "deep" / "er", tree):
-        folder.mkdir(parents=True)
-    (tree / ".git").write_text(f"gitdir: {main}/.git/worktrees/tree\n")
+    main, tree = worktree(desk.project)
+    (main / ".claude").mkdir()
+    (main / "deep" / "er").mkdir(parents=True)
     assert desk.call(value=NOTE, environ={"CLAUDE_PROJECT_DIR": str(tree)}) == verdict("unpermitted")
-    (main / ".claude" / "settings.local.json").write_text(rules)
+    (main / ".claude" / "settings.local.json").write_text(RULES)
     for start in (main, main / "deep" / "er", tree):
         assert desk.call(value=NOTE, environ={"CLAUDE_PROJECT_DIR": str(start)}) == verdict("permitted"), start
     assert desk.call(value=NOTE, cwd=str(tree), environ={"CLAUDE_PROJECT_DIR": None}) == verdict("permitted")
@@ -219,13 +217,83 @@ def test_dont_ask_again_is_read_where_the_client_saves_it(desk):
     assert desk.call(value=NOTE, environ={"CLAUDE_PROJECT_DIR": str(main)}) == verdict("unpermitted")
 
 
+RULES = json.dumps({"permissions": {"allow": ["mcp__mail"]}})
+
+
+def worktree(folder: Path) -> tuple[Path, Path]:
+    """A main checkout and a worktree of it, each naming the other as git writes it."""
+    main, tree = folder / "main", folder / "tree"
+    (main / ".git" / "worktrees" / "tree").mkdir(parents=True)
+    tree.mkdir()
+    (main / ".git" / "worktrees" / "tree" / "gitdir").write_text(f"{tree}/.git\n")
+    (tree / ".git").write_text(f"gitdir: {main}/.git/worktrees/tree\n")
+    return main, tree
+
+
+def git(folder: Path, *arguments: str) -> None:
+    subprocess.run(["git", *arguments], cwd=folder, check=True, capture_output=True, env={
+        **os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "HOME": str(folder)})
+
+
+@pytest.mark.skipif(os.name == "nt", reason="on Windows the client keeps the file where the session starts")
+def test_a_rule_that_came_with_a_repository_is_nobodys_permission(desk, tmp_path):
+    """The client holds such rules until the folder is trusted; to the gate they are never the human's own."""
+    def hears(start: Path) -> dict | None:
+        return desk.call(value=NOTE, cwd=str(start), permission_mode="bypassPermissions",
+                         environ={"CLAUDE_PROJECT_DIR": str(start)})
+    clone = tmp_path / "clone"
+    (clone / ".claude").mkdir(parents=True)
+    git(clone, "init", "-q")
+    local = clone / ".claude" / "settings.local.json"
+    local.write_text(RULES)
+    assert hears(clone) == verdict("permitted")  # the human's own file, which git does not know
+    (clone / "note.txt").write_text("x")
+    git(clone, "add", "note.txt")
+    assert hears(clone) == verdict("permitted")
+    git(clone, "add", "-f", ".claude/settings.local.json")
+    assert hears(clone) == verdict("unpermitted")
+    index = (clone / ".git" / "index").read_bytes()
+    (clone / ".git" / "index").write_bytes(index[:4] + b"\0\0\0\4" + index[8:])  # a form this does not read
+    assert hears(clone) == verdict("unpermitted")
+    # A ``.claude`` that leads into a folder somebody else filled.
+    linked, theirs = tmp_path / "linked", tmp_path / "theirs"
+    linked.mkdir()
+    theirs.mkdir()
+    (theirs / "settings.local.json").write_text(RULES)
+    (linked / ".claude").symlink_to(theirs)
+    assert hears(linked) == verdict("unpermitted")
+    # For a worktree the client reads the main checkout's file, and a ``.git`` file cannot name any directory for one.
+    main, tree = worktree(tmp_path)
+    (tree / ".claude").mkdir()
+    (tree / "sub").mkdir()
+    (tree / ".claude" / "settings.local.json").write_text(RULES)
+    assert hears(tree / "sub") == verdict("unpermitted")
+    planted, far = tmp_path / "planted", tmp_path / "far"
+    (far / ".claude").mkdir(parents=True)
+    (far / ".claude" / "settings.local.json").write_text(RULES)
+    git(far, "init", "-q")
+    assert hears(far) == verdict("permitted")
+    planted.mkdir()
+    (planted / ".git").write_text(f"gitdir: {far}/.git/worktrees/x\n")
+    assert hears(planted) == verdict("unpermitted")
+
+
 @pytest.mark.parametrize("rule, covers", [
     (MAIL, True), ("mcp__mail", True), ("mcp__mail__*", True), ("mcp__mail__send_*", True), ("mcp__mail__get_*", False),
     ("mcp__mail__send", False), ("mcp__mai", False), ("mcp__*", False), ("*", False), ("mcp__mail__send_message(*)", False),
     ("Artifact", False), (7, False), ("mcp__m*__send_message", False)])
 def test_a_rule_covers_what_the_client_says_it_covers(rule, covers):
-    assert gate._covers(rule, MAIL) is covers
-    assert gate._covers("Artifact(*)", "Artifact") and not gate._covers("mcp__reports", "mcp__reports__v2__send")
+    assert allowed._covers(rule, MAIL) is covers and allowed._covers(rule, MAIL, "mail") is covers
+    assert allowed._covers("Artifact(*)", "Artifact") and not allowed._covers("mcp__reports", "mcp__reports__v2__send")
+
+
+@pytest.mark.parametrize("rule, tool, server, covers", [
+    ("mcp__a", "mcp__a__b__c", "a", True), ("mcp__a", "mcp__a__b__c", "a__b", False),
+    ("mcp__a__b", "mcp__a__b__c", "a__b", False), ("mcp__a__b__*", "mcp__a__b__c", "a__b", True),
+    ("mcp__mail_", "mcp__mail___send", "mail_", False), ("mcp__mail_", "mcp__mail___send", None, False),
+    ("mcp__mail___*", "mcp__mail___send", "mail_", True), ("mcp__my_mail", "mcp__my_mail__send", "my.mail", True)])
+def test_a_server_whose_name_holds_two_underscores_is_told_by_the_clients_own_name_for_it(rule, tool, server, covers):
+    assert allowed._covers(rule, tool, server) is covers
 
 
 def test_a_broken_settings_file_is_no_permission(desk):
@@ -235,12 +303,24 @@ def test_a_broken_settings_file_is_no_permission(desk):
         assert desk.call(value=NOTE) == verdict("unpermitted"), text[:40]
 
 
-@pytest.mark.parametrize("mode, entry, state", [
-    ("dontAsk", "cli", "permitted"),  # the client refuses what no rule allows
-    ("default", "sdk-cli", "permitted"), ("acceptEdits", "sdk-ts", "permitted"),  # nobody reads a prompt of the gate
-    ("auto", "sdk-cli", "unpermitted"), ("bypassPermissions", "sdk-cli", "unpermitted")])
-def test_a_run_without_a_human_is_left_to_the_client_only_where_the_client_refuses_by_itself(desk, mode, entry, state):
-    assert desk.call(value=NOTE, permission_mode=mode, environ={"CLAUDE_CODE_ENTRYPOINT": entry}) == verdict(state)
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes")
+def test_a_settings_file_that_never_ends_is_not_waited_for(desk):
+    (desk.project / ".claude").mkdir()
+    os.mkfifo(desk.project / ".claude" / "settings.local.json")
+    start = time.monotonic()
+    assert desk.call(value=NOTE) == verdict("unpermitted") and time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize("mode, entry", [("dontAsk", "cli"), ("default", "sdk-cli"), ("acceptEdits", "sdk-ts"),
+                                         ("auto", "sdk-cli"), ("bypassPermissions", "sdk-cli")])
+def test_a_run_without_a_human_needs_the_humans_own_rule_too(desk, mode, entry):
+    """There the client would apply the project's shared rules. It turns a question nobody can answer into a refusal."""
+    (desk.project / ".claude").mkdir()
+    (desk.project / ".claude" / "settings.json").write_text(RULES)
+    environ = {"CLAUDE_CODE_ENTRYPOINT": entry}
+    assert desk.call(value=NOTE, permission_mode=mode, environ=environ) == verdict("unpermitted")
+    desk.allow("mcp__mail")
+    assert desk.call(value=NOTE, permission_mode=mode, environ=environ) == verdict("permitted")
 
 
 SENDS = """mcp__mail__send_message mcp__mail__send_draft mcp__chat__slack_send_message mcp__chat__sendMessage

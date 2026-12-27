@@ -1,0 +1,152 @@
+"""What the human allowed for good: the client's allow rules that are this human's own.
+
+They stand in the user's settings file and in the project's local settings file, where the client saves "don't ask again".
+Both are read as the client's documentation says that it reads them (docs/human-gate.md, What the client documents). A
+rule that came with a repository is nobody's permission here, whether or not the client applies it.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import stat
+
+from src.client_paths import client_home
+from src.decisions import tools
+
+SETTINGS_MAX_BYTES = 8 * 1024 * 1024
+INDEX_MAX_BYTES = 64 * 1024 * 1024
+LINE_MAX_BYTES = 64 * 1024
+LOCAL = (".claude", "settings.local.json")
+
+
+def open_plain(path: Path | str):
+    """A regular file, opened to be read as bytes, also through a link; OSError for anything else. A FIFO is refused at
+    once instead of waited for."""
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    handle = os.fdopen(descriptor, "rb")
+    if stat.S_ISREG(os.fstat(descriptor).st_mode):
+        return handle
+    handle.close()
+    raise OSError("not a regular file")
+
+
+def start_of(event: dict) -> Path | None:
+    """The directory the session's project settings belong to."""
+    start = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd")
+    return Path(start) if isinstance(start, str) and os.path.isabs(start) else None
+
+
+def repository(start: Path) -> tuple[Path, Path] | None:
+    """The root of the repository ``start`` is in and the directory git keeps for it; for a worktree those of the main
+    checkout, and only when that names the worktree too, so a ``.git`` file cannot name any directory it likes."""
+    for folder in (start, *start.parents):
+        marker = folder / ".git"
+        if os.path.isdir(marker):
+            return folder, marker
+        if os.path.isfile(marker):
+            try:
+                kept = folder / _line(marker).removeprefix("gitdir: ")
+                if kept.parent.name != "worktrees":  # a submodule, which is a repository of its own
+                    return folder, kept
+                main = kept.parent.parent
+                known = main.name == ".git" and os.path.samefile(kept / _line(kept / "gitdir"), marker)
+                return (main.parent, main) if known else None
+            except (OSError, ValueError):
+                return None
+    return None
+
+
+def _line(path: Path) -> str:
+    """The one line of a file git keeps to name a directory, a relative one from where the file stands."""
+    with open_plain(path) as handle:
+        return handle.read(LINE_MAX_BYTES).decode("utf-8").strip()
+
+
+def permitted(tool: str, event: dict) -> bool:
+    """Whether a rule of the human covers every call of the tool."""
+    server = event.get("mcp_server")
+    name = server.get("name") if isinstance(server, dict) else None
+    if any(_covers(rule, tool, name) for rule in _rules(client_home("claude") / "settings.json")):
+        return True
+    start = start_of(event)
+    if start is None:
+        return False
+    found = repository(start)
+    # Since 2.1.211 the client keeps the file at the root; it still reads one an earlier version left where it started.
+    places = [start, *([found[0]] if found and _at_root(*found) else [])]
+    return any(any(_covers(rule, tool, name) for rule in _rules(folder.joinpath(*LOCAL))) and _humans(folder, found)
+               for folder in dict.fromkeys(places))
+
+
+def _own(*paths: Path) -> bool:
+    return os.name == "nt" or all(os.stat(path).st_uid == os.getuid() for path in paths)
+
+
+def _at_root(root: Path, git: Path) -> bool:
+    """Whether the client keeps a repository's local settings at its root, and not where the session started."""
+    try:
+        return os.name != "nt" and not os.path.samefile(root, Path.home()) and _own(root, git, root / LOCAL[0])
+    except OSError:
+        return False
+
+
+def _humans(folder: Path, found: tuple[Path, Path] | None) -> bool:
+    """Whether a local settings file is this human's: in their own ``.claude`` directory, which is no link, and not
+    brought by the repository. For one that is tracked the client waits until the folder is trusted."""
+    path = folder.joinpath(*LOCAL)
+    if os.path.islink(path.parent):
+        return False
+    try:
+        if not _own(path):
+            return False
+        return found is None or not _tracked(found[1], path.relative_to(found[0]).as_posix())
+    except (OSError, ValueError):  # a file in a worktree itself, which the main checkout's index does not tell about
+        return False
+
+
+def _tracked(git: Path, name: str) -> bool:
+    """Whether the repository's index names the file. An index this does not read (its fourth version, which shortens the
+    names, or one split into two files) may name it."""
+    try:
+        with open_plain(git / "index") as handle:
+            raw = handle.read(INDEX_MAX_BYTES + 1)
+    except FileNotFoundError:  # nothing was ever added
+        return False
+    if raw[:4] != b"DIRC" or raw[4:8] not in (b"\0\0\0\2", b"\0\0\0\3") or len(raw) > INDEX_MAX_BYTES or any(
+            git.glob("sharedindex.*")):
+        return True
+    return name.lower().encode() + b"\0" in raw.lower()
+
+
+def _rules(path: Path) -> list:
+    """The allow rules of one settings file; none when it is not there or cannot be read, so the client asks."""
+    try:
+        with open_plain(path) as handle:
+            value = json.loads(handle.read(SETTINGS_MAX_BYTES).decode("utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return []
+    permissions = value.get("permissions") if isinstance(value, dict) else None
+    rules = permissions.get("allow") if isinstance(permissions, dict) else None
+    return rules if isinstance(rules, list) else []
+
+
+def _covers(rule: object, tool: str, server: object = None) -> bool:
+    """Whether an allow rule covers the whole tool, by the client's own syntax: the tool's name, its MCP server, or a
+    pattern after a server written out. A rule for some of a tool's calls, in parentheses, matches no MCP tool. The
+    client's name for the ``server`` tells where it ends in a tool's name that holds more than one ``__``."""
+    if not isinstance(rule, str):
+        return False
+    if rule == tool or (tool in tools.BUILT_IN and rule == f"{tool}(*)"):
+        return True
+    whole = "mcp__" + re.sub(r"[^A-Za-z0-9_-]", "_", server) if isinstance(server, str) else ""
+    if not whole or not tool.startswith(f"{whole}__"):  # a client that does not say it, or spells it another way
+        whole = tool.rpartition("__")[0]
+    if not whole.startswith("mcp__"):
+        return False
+    if rule == whole:  # the client takes this form for a server without "__" in its name or "_" at its end
+        return "__" not in whole.removeprefix("mcp__") and not whole.endswith("_")
+    head, star, _ = rule.partition("*")
+    return bool(star) and head.startswith(f"{whole}__") and re.fullmatch(
+        ".*".join(re.escape(part) for part in rule.split("*")), tool, re.DOTALL) is not None

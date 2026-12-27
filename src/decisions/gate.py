@@ -29,7 +29,7 @@ import re
 import time
 
 from src.daemon.state import StateFileError, atomic_private, private_dir, read_state_json, state_dir
-from src.decisions import action, tools
+from src.decisions import action, allowed, tools
 from src.runtime_paths import installation_root
 
 FOLDER = "human-gate"
@@ -44,7 +44,6 @@ STATE_MAX_BYTES, STATE_DEPTH = 256 * 1024, 4
 # The fields that hold what a message says, by the last word of their name; a longer value is a text in any field.
 TEXTS = frozenset("text body message content subject title comment description note caption html markdown summary".split())
 TEXT_FROM = 40
-SETTINGS_MAX_BYTES = 8 * 1024 * 1024
 # The client writes its transcript with a delay, so a missing row is looked for again for this long.
 TRANSCRIPT_SECONDS = 2.0
 # How often the daemon's memory of heads is asked for, whose lock another reader may hold for a moment.
@@ -135,70 +134,6 @@ class Verdict:
         return said if state.answer == "ask" else {**said, "systemMessage": human}
 
 
-def _words(name: str) -> list[str]:
-    return [word.lower() for word in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+", name)]
-
-
-# --- level 1 --------------------------------------------------------------------------------------------------------
-
-
-def _permitted(tool: str, event: dict) -> bool:
-    """Whether an ordinary send needs no question from the gate: a rule of the human covers the tool, or the client
-    refuses by itself what nobody allowed. Everywhere else the client is made to ask, whatever its permission mode, and
-    the prompt then carries the gate's words: a note beside a call is shown only after the human answered."""
-    mode, entry = event.get("permission_mode"), os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
-    if mode == "dontAsk" or (mode in ("default", "acceptEdits") and entry.startswith("sdk")):
-        return True
-    from src.client_paths import client_home
-    places = [client_home("claude") / "settings.json"]
-    start = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd")
-    if isinstance(start, str) and os.path.isabs(start):
-        places += [folder / ".claude" / "settings.local.json" for folder in _projects(Path(start))]
-    return any(_covers(rule, tool) for place in places for rule in _allow_rules(place))
-
-
-def _projects(start: Path) -> list[Path]:
-    """Where the client keeps "don't ask again" for a project: its directory, its repository's root, and for a worktree
-    the main checkout, where the client saves the approvals of every worktree."""
-    found = [start]
-    for folder in (start, *start.parents):
-        marker = folder / ".git"
-        if marker.is_dir():
-            return [*found, folder]
-        if marker.is_file():
-            main = re.match(r"gitdir: (.+)[/\\]\.git[/\\]worktrees[/\\]", marker.read_text(encoding="utf-8",
-                                                                                           errors="replace"))
-            return [*found, folder, *([Path(main[1])] if main else [])]
-    return found
-
-
-def _allow_rules(path: Path) -> list:
-    """The allow rules of one settings file; none when it is not there or cannot be read, so the client asks."""
-    try:
-        with open(path, "rb") as handle:
-            value = json.loads(handle.read(SETTINGS_MAX_BYTES).decode("utf-8-sig"))
-    except (OSError, ValueError, RecursionError):
-        return []
-    permissions = value.get("permissions") if isinstance(value, dict) else None
-    rules = permissions.get("allow") if isinstance(permissions, dict) else None
-    return rules if isinstance(rules, list) else []
-
-
-def _covers(rule: object, tool: str) -> bool:
-    """Whether an allow rule covers the whole tool, by the client's own syntax: the tool's name, its MCP server, or a
-    pattern after a server written out. A rule for some of a tool's calls, in parentheses, matches no MCP tool."""
-    if not isinstance(rule, str):
-        return False
-    if rule == tool or (tool in tools.BUILT_IN and rule == f"{tool}(*)"):
-        return True
-    server, separator, name = rule.removeprefix("mcp__").partition("__")
-    if not rule.startswith("mcp__") or not server or "*" in server:
-        return False
-    if not separator:
-        return tool.startswith(f"{rule}__") and "__" not in tool.removeprefix(f"{rule}__")
-    return re.fullmatch(".*".join(re.escape(part) for part in rule.split("*")), tool, re.DOTALL) is not None
-
-
 # --- the gate's own state --------------------------------------------------------------------------------------------
 
 
@@ -257,6 +192,10 @@ def _tidy(directory: Path, now: float) -> None:
             with contextlib.suppress(FileNotFoundError):  # another session tidies too
                 if now - entry.stat(follow_symlinks=False).st_mtime > KEEP_SECONDS:
                     os.unlink(entry.path)
+
+
+def _words(name: str) -> list[str]:
+    return [word.lower() for word in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+", name)]
 
 
 def _fields(value: dict) -> dict[str, list]:
@@ -363,7 +302,7 @@ def decide(event: dict, now: float | None = None) -> Verdict:
         return beside
     if does != "sends":
         return Verdict("quiet")
-    return Verdict("permitted" if _permitted(tool, event) else "unpermitted")
+    return Verdict("permitted" if allowed.permitted(tool, event) else "unpermitted")
 
 
 def _asked(directory: Path, tool: str, value: dict) -> dict | None:
