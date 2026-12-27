@@ -61,7 +61,7 @@ from typing import Callable, Iterable, Mapping, Sequence
 
 import tomllib
 
-from src.json_edit import remove_json_members
+from src.json_edit import remove_handlers, remove_json_members
 from src.update_channel import STANDARD_BRANCHES
 
 SERVER = "Agents-Core"
@@ -84,6 +84,7 @@ THREAD_STATUS_RUNTIMES = (
     (THREAD_STATUS_INTERRUPT, "scripts/thread_status_interrupt.py"),
 )
 HUMAN_GATE_SCRIPT = "scripts/human_gate.py"  # scripts/install_human_gate.py: run from the installation, never copied
+HUMAN_GATE_BACKUP = ".backup.human-gate"  # and its one copy of the settings
 # scripts/_helpers/inject_claude_md.py
 MARKERS = (
     (b"# >>> Agents-Core Routing Protocol (managed by init_repo) >>>",
@@ -414,16 +415,23 @@ class Backups:
         return target
 
 
-def write_atomic(path: Path, content: bytes) -> None:
+def write_atomic(path: Path, content: bytes, original: bytes) -> None:
+    """Replace the file, unless it is no longer ``original``: its client writes it too, so the last look is right before."""
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "wb") as output:
             output.write(content)
         shutil.copymode(path, temporary)
+        _unchanged(path, original)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def _unchanged(path: Path, original: bytes) -> None:
+    if _is_link(path) or path.read_bytes() != original:
+        raise Refused(f"{path} changed while it was edited; run the uninstaller again")
 
 
 def edit_file(ctx: Context, backups: Backups, path: Path, transform: Callable[[bytes], bytes | None]) -> str:
@@ -436,9 +444,10 @@ def edit_file(ctx: Context, backups: Backups, path: Path, transform: Callable[[b
         return "unchanged"
     backup = backups.save(path, original)
     if updated is None:
+        _unchanged(path, original)
         path.unlink()
         return f"removed (only Agents-Core content was left); backup {backup}"
-    write_atomic(path, updated)
+    write_atomic(path, updated, original)
     return f"edited; backup {backup}"
 
 
@@ -1387,53 +1396,51 @@ def thread_status_items(ctx: Context, backups: Backups, installation: Path) -> l
 
 # --- the gate for decisions about people --------------------------------------------------------
 
-def _human_gate_script(handler, installation: Path) -> bool:
-    """A handler that runs this installation's gate, whatever its other options: one left behind runs a script that is
-    gone, and the client then refuses every send."""
-    arguments = handler.get("args") if isinstance(handler, dict) else None
+def _human_gate_script(handler: dict, installation: Path) -> bool:
+    """A handler that runs this installation's gate, whatever its other options and arguments, and whichever way leads to
+    the installation: one left behind runs a script that is gone, and the client then refuses every send."""
+    arguments = handler.get("args")
     return (isinstance(arguments, list) and bool(arguments) and isinstance(arguments[-1], str)
-            and os.path.normcase(arguments[-1]) == os.path.normcase(str(installation / HUMAN_GATE_SCRIPT)))
+            and _real(Path(arguments[-1])) == _real(installation / HUMAN_GATE_SCRIPT))
 
 
 def remove_human_gate(content: bytes, installation: Path) -> bytes | None:
     """Take this installation's gate out of Claude Code's settings without touching anything else."""
-    document = json.loads(content.decode("utf-8-sig"))
-    hooks = document.get("hooks") if isinstance(document, dict) else None
-    removals, empty = [], []
-    for event, groups in hooks.items() if isinstance(hooks, dict) else ():
-        for index in reversed(range(len(groups) if isinstance(groups, list) else 0)):
-            handlers = groups[index].get("hooks") if isinstance(groups[index], dict) else None
-            owned = [place for place, handler in enumerate(handlers if isinstance(handlers, list) else [])
-                     if _human_gate_script(handler, installation)]
-            if owned and len(owned) == len(handlers):
-                removals.append((("hooks", event, index), None))
-            else:
-                removals += [(("hooks", event, index, "hooks", place), None) for place in reversed(owned)]
-            if owned and ("hooks", event) not in empty:
-                empty.append(("hooks", event))
-    return remove_json_members(content, removals, drop_if_empty=[*empty, ("hooks",)] if empty else [], delete_when=[{}])
+    return remove_handlers(content, lambda handler: _human_gate_script(handler, installation), delete_when=[{}])
 
 
 def human_gate_items(ctx: Context, backups: Backups, installation: Path) -> list[Item]:
     source = "scripts/install_human_gate.py"
     target = (ctx.env_path("CLAUDE_CONFIG_DIR") or ctx.home / ".claude") / "settings.json"
+    left = "take the gate's hook out of it yourself, or the client refuses every send once its installation is gone"
 
     def transform(content: bytes) -> bytes | None:
         return remove_human_gate(content, installation)
+    items = []
+    copy = target.with_name(target.name + HUMAN_GATE_BACKUP)
+    if os.path.lexists(copy):
+        items.append(Item("backups", str(copy), "remove", source, "the settings as they were before the gate's last change",
+                          lambda: remove_path(ctx, copy)))
     try:
         original = target.read_bytes()
-        updated = transform(original)
     except FileNotFoundError:
-        return []
-    except (OSError, ValueError):
-        original = updated = b""  # reported below only when it can be read and names the gate
+        return items
+    except OSError as error:
+        return [*items, Item("registration", str(target), "keep", source, f"it cannot be read ({type(error).__name__}): if "
+                                                                          f"it holds the gate's hook, {left}")]
+    named = HUMAN_GATE_SCRIPT.rpartition("/")[2].encode() in original
+    try:
+        updated = transform(original)
+    except (ValueError, IndexError, RecursionError):
+        return [*items, *([Item("registration", str(target), "keep", source, f"it cannot be edited as JSON: {left}")]
+                          if named else [])]
     if updated != original:
-        return [Item("registration", str(target), "edit", source, "this installation's gate for sends and for decisions "
-                     "about people; a backup first", lambda: edit_file(ctx, backups, target, transform))]
-    if HUMAN_GATE_SCRIPT.rpartition("/")[2].encode() in original:
-        return [Item("registration", str(target), "keep", source, "the gate's hook belongs to another installation; "
-                     "remove it yourself when that one is gone, or the client refuses every send")]
-    return []
+        items.append(Item("registration", str(target), "edit", source, "this installation's gate for sends and for "
+                          "decisions about people; a backup first", lambda: edit_file(ctx, backups, target, transform)))
+    elif named:
+        items.append(Item("registration", str(target), "keep", source, "the gate's hook belongs to another installation; "
+                          "remove it yourself when that one is gone, or the client refuses every send"))
+    return items
 
 
 def _is_decoy(path: Path, marker: str) -> bool:

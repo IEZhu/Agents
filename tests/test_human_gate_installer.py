@@ -317,6 +317,7 @@ def test_uninstalling_takes_the_gate_out_and_leaves_the_rest_byte_for_byte(profi
     assert uninstall.main(["--dry-run"], ctx=ctx, interactive=False) == 0 and settings(profile).read_bytes() == installed
     assert uninstall.main(["--yes"], ctx=ctx, interactive=False) == 0
     assert settings(profile).read_bytes() == original and not root.exists()
+    assert not settings(profile).with_name("settings.json.backup.human-gate").exists()
     saved = json.loads((ctx.backup_root / "manifest.json").read_bytes())
     assert any(Path(entry["backup"]).read_bytes() == installed for entry in saved)
 
@@ -342,3 +343,59 @@ def test_a_changed_entry_goes_too_and_a_foreign_one_is_kept_and_named(profile, i
     assert left == {"PreToolUse": [{"matcher": tools.OTHER_MATCHER, "hooks": [OTHER]}, {"hooks": [foreign]}]}
     kept = uninstall.human_gate_items(ctx, uninstall.Backups(ctx), root)
     assert [(item.action, item.apply) for item in kept] == [("keep", None)] and "another installation" in kept[0].detail
+
+
+def test_a_settings_file_it_cannot_edit_is_named_when_it_holds_the_gate(profile, installation):
+    """The installation would go and leave an entry behind that blocks every send."""
+    root, ctx = installation
+
+    def plan() -> list[tuple[str, bool, str]]:
+        return [(item.action, item.apply is None, item.detail) for item in
+                uninstall.human_gate_items(ctx, uninstall.Backups(ctx), root)]
+    settings(profile).write_text("{ broken")
+    assert plan() == []
+    settings(profile).write_text("{}")
+    installer.install()
+    settings(profile).with_name("settings.json.backup.human-gate").unlink()
+    text = settings(profile).read_text()
+    settings(profile).write_text(text.rstrip()[:-1] + ", // my note\n}")
+    [(does, nothing, detail)] = plan()
+    assert does == "keep" and nothing and "cannot be edited as JSON" in detail and "refuses every send" in detail
+    if os.name != "nt" and os.getuid():
+        os.chmod(settings(profile), 0)
+        [(does, nothing, detail)] = plan()
+        os.chmod(settings(profile), 0o600)
+        assert does == "keep" and nothing and "cannot be read" in detail and "refuses every send" in detail
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need rights on Windows")
+def test_the_gate_of_an_installation_behind_a_link_is_known(profile, installation, tmp_path_factory):
+    """The installer writes the resolved path of its script, the uninstaller names the installation as the home does."""
+    root, ctx = installation
+    volume = tmp_path_factory.mktemp("volume") / "agents-core"
+    root.rename(volume)
+    root.symlink_to(volume)
+    installer.ROOT = volume.resolve()  # the fixture's monkeypatch puts it back
+    original = write(settings(profile), OWN)
+    installer.install()
+    items = uninstall.human_gate_items(ctx, uninstall.Backups(ctx), root)
+    assert sorted(item.action for item in items) == ["edit", "remove"]
+    for item in items:
+        item.apply()
+    assert settings(profile).read_bytes() == original
+
+
+def test_what_the_client_writes_during_the_removal_is_not_overwritten(profile, installation, monkeypatch):
+    root, ctx = installation
+    write(settings(profile), OWN)
+    installer.install()
+    [edit] = [item for item in uninstall.human_gate_items(ctx, uninstall.Backups(ctx), root) if item.action == "edit"]
+    copymode = uninstall.shutil.copymode
+
+    def edit_meanwhile(source, target):
+        settings(profile).write_text('{"theme": "the client just wrote this"}')
+        return copymode(source, target)
+    monkeypatch.setattr(uninstall.shutil, "copymode", edit_meanwhile)
+    with pytest.raises(uninstall.Refused, match="changed while it was edited"):
+        edit.apply()
+    assert settings(profile).read_text() == '{"theme": "the client just wrote this"}'
