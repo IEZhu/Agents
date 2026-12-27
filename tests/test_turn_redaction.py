@@ -801,9 +801,9 @@ def test_a_value_in_a_sentence_is_masked_when_the_rule_cannot_tell(text, masked)
 def test_one_long_line_is_scanned_in_linear_time(make, size):
     """Final verification: one line of curl words took 70 s at 160,000 characters (now 0.3 s)."""
     text = make(size)
-    started = time.monotonic()
+    started = time.process_time()
     redaction.redact(text)
-    assert time.monotonic() - started < SLOW_SECONDS, len(text)
+    assert time.process_time() - started < SLOW_SECONDS, len(text)
 
 
 def json_one_line(size: int, field: str) -> str:
@@ -845,9 +845,9 @@ def test_the_final_verifications_slow_shapes_are_scanned_in_linear_time(make):
     reading to its line's end, lookaheads rescanning a run, a JWT pattern restarting inside a run,
     every exempt region scanned per match and the line sliced per word."""
     text = make()
-    started = time.monotonic()
+    started = time.process_time()
     masked, clean = redaction.redact(text)
-    assert time.monotonic() - started < SLOW_SECONDS, len(text)
+    assert time.process_time() - started < SLOW_SECONDS, len(text)
     assert clean
 
 
@@ -1130,11 +1130,11 @@ def test_many_lines_under_earlier_masks_are_read_in_linear_time():
             offset += len(pieces[-1])
         return "".join(pieces), masks
     small, large = masked_lines(20000), masked_lines(80000)
-    started = time.monotonic()
+    started = time.process_time()
     redaction.line_spans(*small)
-    middle = time.monotonic()
+    middle = time.process_time()
     assert redaction.line_spans(*large) == []
-    finished = time.monotonic()
+    finished = time.process_time()
     assert finished - middle < SLOW_SECONDS
     assert finished - middle < 8 * (middle - started) + 0.5, (middle - started, finished - middle)
 
@@ -1386,11 +1386,11 @@ def test_the_attempt_5_slow_shapes_are_linear_at_one_megabyte(make):
     into a login, whose time is mostly the scanner's, at half of it), and four times the text takes at
     most about four times as long."""
     small, large = make(256 * KB), make(1024 * KB)
-    started = time.monotonic()
+    started = time.process_time()
     redaction.redact(small)
-    middle = time.monotonic()
+    middle = time.process_time()
     masked, clean = redaction.redact(large)
-    finished = time.monotonic()
+    finished = time.process_time()
     assert finished - middle < SLOW_SECONDS, len(large)
     assert finished - middle < 8 * (middle - started) + 1.0, (middle - started, finished - middle)
 
@@ -1644,10 +1644,10 @@ def test_the_attempt_7_classes_are_linear_at_one_megabyte(make):
     """The classes attempt 7 adds read each line once and a bounded window of it: four times the text
     takes at most about four times as long, and seconds at 1 MB."""
     small, large = make(256 * KB), make(1024 * KB)
-    started = time.monotonic()
+    started = time.process_time()
     redaction.redact(small)
-    middle = time.monotonic()
+    middle = time.process_time()
     masked, clean = redaction.redact(large)
-    finished = time.monotonic()
+    finished = time.process_time()
     assert finished - middle < SLOW_SECONDS, len(large)
     assert finished - middle < 8 * (middle - started) + 1.0, (middle - started, finished - middle)

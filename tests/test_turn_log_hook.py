@@ -543,9 +543,9 @@ def test_reminders_are_stripped_only_before_the_prompt_and_in_linear_time():
         "<system-reminder>a</system-reminder>\n <system-reminder>b</system-reminder> prompt") == "prompt"
     assert hook._without_leading_reminders("<system-reminder>never closed prompt") == \
         "<system-reminder>never closed prompt"
-    started = time.monotonic()
+    started = time.process_time()
     hook._without_leading_reminders(" " * 200_000 + "<system-reminder>" * 20_000 + "x")
-    assert time.monotonic() - started < 1.0
+    assert time.process_time() - started < 1.0
 
 
 @pytest.mark.parametrize("secret,kept", [
@@ -1613,10 +1613,10 @@ def test_redaction_keeps_its_time_on_large_texts():
     words = ["the", "journal", "entry", "is", "written", "under", "a", "key", "made", "of", "session", "and",
              "prompt", "ids", "`history.md`", "rotation", "archive", "lock", "timeout", "hook", "Stop", "event"]
     text = "\n".join(" ".join(generator.choice(words) for _ in range(14)) for _ in range(4000))  # about 300 kB
-    started = time.monotonic()
+    started = time.process_time()
     masked, clean = redaction.redact(text)
     assert clean and masked == text
-    assert time.monotonic() - started < 10
+    assert time.process_time() - started < 10
 
 
 def test_redaction_stops_at_its_deadline():
