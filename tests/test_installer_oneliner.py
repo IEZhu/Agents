@@ -157,7 +157,7 @@ def binaries(tmp_path):
 
 def fake_df(directory, free_mb, mounts=("/",)):
     """df whose file system names contain a space; ``mounts``: every path below a mount is on it."""
-    cases = "".join(f'    {mount.rstrip("/")}/*) mount={mount} ;;\n' for mount in mounts)
+    cases = "".join(f'    "{str(mount).rstrip("/")}"/*) mount="{mount}" ;;\n' for mount in mounts)
     (directory / "df").write_text(
         '#!/bin/sh\nfor path; do :; done\ncase "$path/" in\n' + cases + 'esac\n'
         'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
@@ -206,7 +206,7 @@ def test_a_model_cache_on_another_disk_is_counted_there(tmp_path, upstream, bina
     """Each disk needs only its own part, and a model that is already cached needs none."""
     cache = tmp_path / "other disk"
     cache.mkdir()
-    fake_df(binaries, 1050, mounts=(f"{str(cache).replace(' ', '?')}", "/"))
+    fake_df(binaries, 1050, mounts=(cache, "/"))
     environment = {"FASTEMBED_CACHE_DIR": str(cache)}
     result = run_install(tmp_path, upstream, extra_env=environment, path=str(binaries))
     found = [line for line in result.stderr.splitlines() if "disk space" in line]
@@ -214,6 +214,18 @@ def test_a_model_cache_on_another_disk_is_counted_there(tmp_path, upstream, bina
     (cache / "local/microsoft--harrier-oss-v1-270m/0123").mkdir(parents=True)
     result = run_install(tmp_path, upstream, extra_env=environment, path=str(binaries))
     assert "disk space" not in result.stderr
+
+
+def test_disks_whose_names_differ_after_a_space_are_two_disks(tmp_path, upstream, binaries):
+    """Two external disks named "Work A" and "Work B" hold their own part each, not the sum."""
+    disks = [tmp_path / "Work A", tmp_path / "Work B"]
+    for disk in disks:
+        disk.mkdir()
+    fake_df(binaries, 1050, mounts=(*disks, "/"))
+    result = run_install(tmp_path, upstream, path=str(binaries),
+                         extra_env={"AGENTS_HOME": str(disks[0] / "core"), "FASTEMBED_CACHE_DIR": str(disks[1])})
+    found = [line for line in result.stderr.splitlines() if "disk space" in line]
+    assert len(found) == 1 and f"needs about 1100 MB, and {disks[1]} has 1050 MB free" in found[0], result.stderr
 
 
 def test_an_update_asks_for_no_free_disk_space(tmp_path, upstream, binaries):
@@ -239,6 +251,31 @@ def test_the_installer_says_which_python_it_will_use(tmp_path, upstream, binarie
             "(python3 is version 3.9, not 3.11 to 3.14)") in result.stdout
     assert "  Python     : python3\n" in run_install(tmp_path, upstream, path=os.path.dirname(sys.executable) + os.pathsep
                                                     + os.environ["PATH"]).stdout
+
+
+@pytest.mark.parametrize("kind", ["checkout", "unrelated"])
+def test_nothing_in_the_chosen_directory_runs_before_the_user_agrees(tmp_path, upstream, binaries, kind):
+    """AGENTS_HOME may name any directory. Its own Python is not even asked for its version."""
+    for command in ("git", "ls"):
+        (binaries / command).symlink_to(shutil.which(command))
+    target = tmp_path / "home/.agents-core"
+    if kind == "checkout":
+        assert run_install(tmp_path, upstream).returncode == 0
+    for python in (".venv/bin/python", ".tools/python/cpython-3.13.18-test/bin/python3"):
+        (target / python).parent.mkdir(parents=True)
+        (target / python).write_text(f'#!/bin/sh\necho "$0" >> "{tmp_path}/executed"\n')
+        (target / python).chmod(0o755)
+    env = hermetic_environment(HOME=str(tmp_path / "home"), AGENTS_REPO_URL=str(upstream), GIT_CONFIG_NOSYSTEM="1",
+                               PATH=str(binaries))
+    code, output = run_with_terminal([BASH, str(ROOT / "install.sh")], env, b"n\n", cwd=tmp_path)
+    if "is not supported" in output:
+        pytest.skip("no private Python for this platform")
+    if kind == "checkout":
+        assert code == 0 and "Aborted." in output, output
+        assert f"the one already in {target}, or a private copy" in output
+    else:
+        assert code == 1 and "is not an Agents-Core checkout" in output, output
+    assert not (tmp_path / "executed").exists()
 
 
 TRANSCRIPT = 6000  # the terminal's last characters that a failure message carries

@@ -129,10 +129,11 @@ LIBRARY_MARKER = ".agents-library.json"  # src/user_library.py MARKER
 # them (_ID, _LEGACY and a removal's TRASH name); tests/test_uninstall.py checks them against it.
 UPDATER_ENVIRONMENT_FILE = re.compile(
     rb"\A\.venvs/(?:py[0-9]+-[0-9a-f]{12}|legacy-[0-9]{8}T[0-9]{6}Z(?:-[0-9]+)?|\.trash-[^/]+)/")
-# A file of the private Python that setup downloads, or of a download that was interrupted
-# (scripts/_helpers/python_bootstrap.sh), by the names uv and mktemp give them.
+# A file of the private Python that setup downloads, or of a download that was killed
+# (scripts/_helpers/python_bootstrap.sh), by the names uv, its archive and mktemp give them.
 PRIVATE_PYTHON_FILE = re.compile(
-    rb"\A\.tools/(?:python/(?:cpython-[0-9.]+-[^/]+(?:/|\Z)|\.temp/|\.(?:lock|gitignore)\Z)|\.download\.[A-Za-z0-9]+/)")
+    rb"\A\.tools/(?:python/(?:cpython-[0-9.]+-[^/]+(?:/|\Z)|\.temp/|\.(?:lock|gitignore)\Z)|"
+    rb"\.download\.[A-Za-z0-9]{6}/(?:uv\.tar\.gz|uv-[a-z0-9_-]+/uvx?)\Z)")
 
 KINDS = (
     ("service", "Services and scheduled jobs"),

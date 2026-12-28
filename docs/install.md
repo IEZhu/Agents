@@ -212,7 +212,7 @@ adds it) and Fedora 45 with Python 3.15. The download:
   needs no administrator rights and changes neither the system's Python nor `PATH`.
 
 A rerun reuses the private Python. To replace it, for example after a Python security
-release, update the installation, delete `.tools` and `.venv` and run setup again. The
+release, update the installation, delete `.tools/python/` and `.venv` and run setup again. The
 versions and checksums are in
 [`scripts/_helpers/python_bootstrap.sh`](../scripts/_helpers/python_bootstrap.sh).
 
