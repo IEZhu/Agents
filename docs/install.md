@@ -223,10 +223,19 @@ and checksums are in
 ## After Cloning
 
 On macOS and Linux, setup chooses Python as [above](#python). On Windows,
-`init_repo.bat` tries `py -3`, `python` and `python3` and needs version 3.11 or newer;
-it downloads none.
-An existing `.venv` must also use a supported version. If it uses an older Python,
-choose to recreate it when the installer asks; setup stops if you decline.
+`init_repo.bat` takes the newest version from 3.14 down to 3.11 that the `py` launcher
+finds, otherwise `python` or `python3` when its version is in that range. An activated
+`.venv` of the installation does not count, since setup may have to replace it. Setup
+refuses a newer Python for the same reason as above, but it downloads none: without a
+usable one it names the reason and the command that installs Python 3.14, and a Python
+that is already there can stay. Only the
+[Python install manager](https://docs.python.org/3/using/windows.html), when it has no
+Python at all yet, installs 3.14 by itself as soon as setup asks for it.
+
+An existing `.venv` must also use version 3.11 to 3.14. If its Python is older or newer,
+choose to recreate it when the installer asks; setup stops if you decline. On Windows a
+working `.venv` can stay when no other usable Python is there, but recreating it needs one.
+
 On NixOS, enable `programs.nix-ld` first: setup adds its library directory to
 `LD_LIBRARY_PATH` for the indexing run and in each MCP registration's `env`.
 Without it, setup only warns, and NumPy can fail to load `libstdc++`. Commands you
