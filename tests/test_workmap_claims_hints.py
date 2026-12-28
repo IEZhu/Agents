@@ -70,6 +70,8 @@ async def test_unmarked_nodes_flags_planned_completion_summaries_and_skips_ineli
          "summary": "Completed and merged into dev"},
         {"op": "add_node", "id": "stage-normal", "title": "Pending work",
          "summary": "Implement the parser validation"},
+        {"op": "add_node", "id": "stage-negated", "title": "Not done yet",
+         "summary": "PR has not been merged and hasn't finished review"},
         {"op": "add_node", "id": "verifier", "title": "Verify parser",
          "summary": "Completed verification"},
         {"op": "add_edge", "from": "verifier", "to": "stage-done-text", "type": "verifies"},

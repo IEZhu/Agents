@@ -340,7 +340,10 @@ class ClaimStore:
                         return []
                     if os.fstat(handle.fileno()).st_size > HINT_MAX_STORE_BYTES:
                         return None
-                    return self._parse(handle.read(HINT_MAX_STORE_BYTES + 1))
+                    raw = handle.read(HINT_MAX_STORE_BYTES + 1)
+                    if len(raw) > HINT_MAX_STORE_BYTES:
+                        return None
+                    return self._parse(raw)
         except (StoreError, OSError):
             return None
 
@@ -360,10 +363,11 @@ class ClaimStore:
             if candidate.key == key:
                 continue
             same_subject = normalize(candidate.subject) == norm_subject
-            cand_tokens = _english_tokens(f"{candidate.subject} {candidate.text}")
+            cand_claim_tokens = _english_tokens(candidate.text)
+            cand_tokens = _english_tokens(candidate.subject) | cand_claim_tokens
             overlap = len(all_tokens & cand_tokens)
-            claim_overlap = len(claim_tokens & _english_tokens(candidate.text))
-            if not ((same_subject and (claim_overlap >= 1 or overlap >= 1)) or overlap >= 2):
+            claim_overlap = len(claim_tokens & cand_claim_tokens)
+            if not ((same_subject and overlap >= 1) or (claim_overlap >= 1 and overlap >= 2)):
                 continue
             score = (3 if same_subject else 0) + overlap
             assessment = candidate.assess(now)

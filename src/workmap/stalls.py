@@ -41,7 +41,8 @@ _COMPLETE_SUMMARY = re.compile(
     re.IGNORECASE,
 )
 _NEGATED_COMPLETE = re.compile(
-    r"\b(?:not(?:\s+yet)?|never)\s+(?:completed|merged|closed|shipped|finished|resolved|landed)\b",
+    r"\b(?:not(?:\s+yet)?|never|[a-z]+n['’]t)\s+(?:(?:been|be)\s+)?"
+    r"(?:completed|merged|closed|shipped|finished|resolved|landed)\b",
     re.IGNORECASE,
 )
 UNMARKED_LIMIT = 5
