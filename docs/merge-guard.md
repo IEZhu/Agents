@@ -32,18 +32,19 @@ The guard reads the command as shell text: quotes, heredocs, substitutions, vari
 assigned in the same command, `bash -c`, `eval`, and shell scripts that the command runs.
 A script is judged in every version: as it is before the command runs, and as the command
 writes it. So a command that first removes the flag from a script, or replaces the script, and
-then runs it is refused; edit and run in two steps. A command too long or too deeply nested to
-try everything is refused when it and the scripts it runs together name a bypass anywhere, even
-in a comment.
+then runs it is refused; edit and run in two steps.
+
+Some commands do not tell what they run: a program writes the script, a loop or a parameter
+holds the flag, or the text is too long or too deeply nested to try everything. Such a command
+is refused when it and the scripts it runs together name a bypass anywhere, even in a comment.
 
 It stops a habit, not an attacker. It does not see:
 
 - a gh alias, a make target, or a program in another language that starts gh or calls the API;
-- a program name, a flag or a script that a loop or another program computes;
 - a launcher that takes its command as one string, such as `parallel`, `tmux` or `su`, and
   a script sent to `ssh` on its stdin;
-- the positional parameters of a shell function or a script;
-- a script larger than 256 kB, or one past the 20 files or the 20 folders it looks at for a command;
+- a bypass that only a script names which the guard could not read: one that a program writes, one
+  larger than 256 kB, or one past the 20 files or the 20 folders it looks at for a command;
 - a click in a browser;
 - a client without hooks, or one where the hook is not installed or not trusted.
 

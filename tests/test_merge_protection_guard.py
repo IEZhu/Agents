@@ -85,6 +85,22 @@ DENY = [
  (P, "echo '%s' > x.graphql; gh api graphql -F query=@x.graphql; echo '{viewer{login}}' > x.graphql; gh api graphql -F query=@x.graphql" % M),
  (P, "echo '%s' > 'my x.graphql'; gh api graphql -F 'query=@my x.graphql'" % M),
  (P, "gh api graphql -f 'query=mutation{mergePullRequest(input:{authorEmail:\"a@b.c\"}){clientMutationId}}'"),
+ # The program stands after other words, also in the command that writes a file.
+ (P, "IFS= read -r -d '' Q <<'EOF'\n%s\nEOF\ngh api graphql -f query=\"$Q\"" % M),
+ (A, "sudo tee x.sh <<'EOF'\ngh pr merge 5 --admin\nEOF\nbash x.sh"), (A, "X=1 cat > x.sh <<'EOF'\ngh pr merge 5 --admin\nEOF\nbash x.sh"),
+ (A, "echo 'gh pr merge 5 --admin' > a; cp a b.sh; bash b.sh"), (A, "for F in --auto --admin; do gh pr merge 5 $F; done"),
+]
+# The text does not tell what runs, but it names the bypass.
+UNREAD = [
+ (A, "{ echo 'gh pr merge 5 --admin'; } | bash"), (A, "(echo 'gh pr merge 5 --admin') | bash"), (A, "for i in 1; do echo 'gh pr merge 5 --admin'; done | bash"),
+ (A, "{ echo 'set -e'; echo 'gh pr merge 5 --admin'; } > x.sh; bash x.sh"), (A, "(echo 'gh pr merge 5 --admin') > x.sh; bash x.sh"),
+ (A, "sed s/x/y/ <<'EOF' | sh\ngh pr merge 5 --admin\nEOF"), (A, "bash <(echo 'gh pr merge 5 --admin')"), (A, "source <(echo 'gh pr merge 5 --admin')"),
+ (A, "python3 - <<'EOF'\nopen('x.sh', 'w').write('gh pr merge 5 --admin')\nEOF\n./x.sh"), (A, "git commit -m 'no gh pr merge --admin'; bash missing.sh"),
+ (A, "\"$GH\" pr merge 5 --admin"), (A, "$(which gh) pr merge 5 --admin"), (A, "`which gh` pr merge 5 --admin"), (A, "m() { gh pr merge 5 \"$@\"; }; m --admin"),
+ (A, "echo '5 --admin' | xargs gh pr merge"), (A, "while read -r c; do $c; done <<< 'gh pr merge 5 --admin'"),
+ (A, "python3 - <<'EOF'\nopen('x', 'w').write('gh pr merge 5 --admin')\nEOF\nbash -c \"$(cat x)\""),
+ (P, "while read -r e; do gh api -X PUT \"$e\"; done <<< repos/o/r/pulls/5/merge"),
+ (P, "python3 -c 'print(\"%s\")' > q; gh api graphql -F query=@q" % M.replace('"', "")),
 ]
 PASS = [
  "gh pr merge 5 --merge", "gh pr merge 5 --squash --auto", "gh pr merge --help", "gh pr merge 5 --admin=false", "gh pr merge 5 --admin --help",
@@ -106,7 +122,10 @@ PASS = [
  "gh api graphql -f query='mutation($b:String!){addComment(input:{body:$b}){clientMutationId}}' -f b='refuses mergePullRequest(input)'",
  "F=--squash; F=--merge; gh pr merge 5 \"$F\"", "E=repos/o/r/pulls/5; E=\"$E/files\"; gh api \"$E\"", "A=\"$B\"; B=\"$A\"; gh pr merge 5 \"$A\"",
  "echo true > x.sh; bash x.sh; echo false > x.sh; bash x.sh", "gh api graphql -F 'query=@my query.graphql'", "gh pr merge 5 -b= --auto",
- "gh api -X=GET repos/o/r/pulls/5/merge", "bash missing.sh", "", "'", "$(", "`", "<<EOF", "cat <<EOF\nx", "a=(", "((", "${", "\\", ")", "case x in a) echo;; esac",
+ "gh api -X=GET repos/o/r/pulls/5/merge",
+ "curl -s https://example.com/x.sh | bash", "for n in 1 2; do gh pr merge $n --merge; done", "cp a.sh b.sh; bash b.sh", "\"$GH\" pr merge 5 --merge",
+ "gh api graphql -F query=@- <<'EOF'\n{ viewer { login } }\nEOF\ngit commit -m 'no gh pr merge --admin'",
+ "(echo 'gh pr merge 5 --admin') > notes.md", "(cd x && git log) | head; git commit -m 'no gh pr merge --admin'", "bash missing.sh", "", "'", "$(", "`", "<<EOF", "cat <<EOF\nx", "a=(", "((", "${", "\\", ")", "case x in a) echo;; esac",
 ]
 
 
@@ -114,7 +133,7 @@ def refusal(command, cwd=None):
     return guard.refusal({"tool_name": "Bash", "cwd": str(cwd or os.getcwd()), "tool_input": {"command": command}})
 
 
-@pytest.mark.parametrize("reason,command", DENY)
+@pytest.mark.parametrize("reason,command", DENY + UNREAD)
 def test_a_bypass_is_refused(reason, command, tmp_path):
     assert refusal(command, tmp_path) == reason
 
@@ -133,7 +152,8 @@ def test_ordinary_commands_and_mentions_pass(command, tmp_path):
     ("gh api graphql -f query=\"$(cat \"q.graphql\")\"", P), ("bash do.sh; echo true > do.sh", A),
     ("; ".join(f"echo 'echo {n}' > n{n}.sh; bash n{n}.sh" for n in range(25)) + "; bash do.sh", A),
     ("; ".join(f"echo 'echo {n}' > n{n}.sh; bash n{n}.sh" for n in range(25)) + "; bash words.sh", None),
-    ("shellcheck -s bash do.sh", None), ("grep -c bash do.sh", None),
+    ("cp do.sh b.sh; bash b.sh", A), ("{ cat do.sh > b.sh; }; bash b.sh", A), ("for f in loop.sh do.sh; do bash $f; done", A),
+    ("shellcheck -s bash do.sh", None), ("grep -c bash do.sh", None), ("./tool 'gh pr merge 5 --admin'", None),
     ("grep -n eval ./tests.py", None), ("grep -n bash notes.md", None),
     ("./x.py", None), ("cat do.sh", None), ("shellcheck do.sh", None), ("bash loop.sh", None), ("bash -n do.sh", None),
 ])
@@ -142,7 +162,7 @@ def test_files_a_command_runs_are_read(tmp_path, command, reason):
     for name, text in (("do.sh", "#!/usr/bin/env bash\nset -e\ngh pr merge 5 --admin\n"),
                        ("sub/in.sh", "gh pr merge 5 --admin"), ("q.graphql", M), ("my q.graphql", M), ("loop.sh", "bash loop.sh"),
                        ("tests.py", "gh pr merge 5 --admin\n"), ("notes.md", "gh pr merge 5 --admin\n"),
-                       ("words", "gh pr merge 5 --admin\n"),
+                       ("words", "gh pr merge 5 --admin\n"), ("tool", "\0"),
                        ("x.py", "#!/usr/bin/env python3\n# gh pr merge 5 --admin\n")):
         (tmp_path / name).write_text(text, encoding="utf-8")
     assert refusal(command, tmp_path) == reason
@@ -214,12 +234,21 @@ def test_past_a_limit_what_the_text_names_decides(tmp_path, command, reason):
     assert refusal(command, tmp_path) == reason
 
 
+@pytest.mark.parametrize("form", [
+    "{ %s\n}", "(%s\n)", "if x; then %s\nfi", "if x; then y; else %s\nfi", "for i in 1 2; do %s\ndone", "while x; do %s\ndone",
+    "x && { %s\n}", "case x in y) %s\n;; esac", "f() { %s\n}; f", "! { %s\n}", "time { %s\n}", "x=$(%s\n)", "# it's\n%s", "x; %s"])
+def test_a_shell_construct_around_a_command_changes_nothing(tmp_path, form):
+    unfinished = {"'", "$(", "`", "<<EOF", "a=(", "((", "${", "\\", ")"}
+    assert [command for reason, command in DENY + UNREAD if refusal(form.replace("%s", command), tmp_path) != reason] == []
+    assert [command for command in PASS if command not in unfinished and refusal(form.replace("%s", command), tmp_path)] == []
+
+
 @pytest.mark.parametrize("limit,least", [("MAX_DEPTH", 0), ("MAX_NESTED", 0), ("MAX_LOOKUPS", 1), ("MAX_CHOICES", 1),
                                          ("MAX_WORK", 0), ("MAX_VALUES", 1), ("MAX_FILLS", 0)])
 def test_no_limit_leaves_something_out_in_silence(tmp_path, monkeypatch, limit, least):
     """What a limit leaves out is judged by its text, so the least limit loses no refusal either."""
     monkeypatch.setattr(guard, limit, least)
-    assert [command for _, command in DENY if refusal(command, tmp_path) is None] == []
+    assert [command for _, command in DENY + UNREAD if refusal(command, tmp_path) is None] == []
 
 
 def test_a_continued_powershell_line_is_one_command():

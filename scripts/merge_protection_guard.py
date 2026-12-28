@@ -19,13 +19,14 @@ Refused:
 
 The command is read as shell text: quotes, heredocs, substitutions, variables assigned
 in the same command, `bash -c`, eval, and shell scripts it runs. So a commit message, a
-pull request body or a document that mentions these commands passes.
+pull request body or a document that mentions these commands passes. Where the text does
+not tell what runs (a script or a flag that a program computes, a limit of this file),
+the names of a bypass anywhere in it are enough to refuse.
 
 This stops a habit, not an attacker. Not seen: a gh alias, a make target, code of
-another language that starts gh, a program name or shell text that a loop or a program
-computes, a launcher that takes its command as one string (parallel, tmux, su), the
-stdin of ssh, positional parameters, a click in a browser. GitHub's own rules stay the
-boundary.
+another language that starts gh, a launcher that takes its command as one string
+(parallel, tmux, su), the stdin of ssh, a click in a browser. GitHub's own rules stay
+the boundary.
 
 Standard library only, Python 3.9 or later: scripts/install_merge_guard.py copies this
 one file into the client's hook folder.
@@ -69,6 +70,7 @@ API_VALUES = API_FIELDS | {"-X", "--method", "-H", "--header", "-q", "--jq", "-t
 GO_FALSE = {"0", "f", "F", "false", "FALSE", "False"}
 
 ASSIGNMENT = re.compile(r"(\w+)\+?=(.*)", re.DOTALL)
+SUBSHELL_OUTPUT = re.compile(r"\s*(?:\||&?\d*>)")
 REDIRECT = re.compile(r"<<<|<<-?|&>>?|>>|>\||[<>]&|<>|[<>]")
 ORDINARY = re.compile(r"[^\s\\'\"`$#<>&|;()]+")
 ANSI_QUOTED = re.compile(r"[^'\\]*(?:\\.[^'\\]*)*", re.DOTALL)  # the text of $'...'
@@ -78,7 +80,7 @@ ITEM = "\1"  # stands before each item in the value of an array
 VARIABLE = re.compile(r"([$\0])(?:\{(\w+)(\[[@*]\])?\}|(\w+))")
 CAT_HEREDOC = re.compile(r"[$\0]\(\s*cat\s*<<-?\s*(['\"]?)(\w+)\1\s*\n(.*?)\n\s*\2\s*\)", re.DOTALL)
 CAT_FILE = re.compile(r"[$\0]\((?:cat\s|<)\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s()<>|]+))\s*\)")
-AT_FILE = re.compile(r"[^@\s]*@(.+)")  # of one word: the name of the file may have spaces
+AT_FILE = re.compile(r"[\w=-]*@(?!-$)(.+)")  # query=@file, whose name may have spaces
 METHOD = re.compile(r"(?:-[a-zA-Z]*X=?|--(?:request|method)=)?(GET|HEAD|POST|PUT|PATCH|DELETE)", re.IGNORECASE)
 SENDS = re.compile(r"(-d|--data(?:-\w+)*|--json|-F|--form(?:-string)?|--(?:post|body)-(?:data|file))"
                    r"(=.*|(?<=-[dF]).+)?", re.DOTALL)
@@ -211,6 +213,8 @@ class Reader:
             elif char == "(":
                 end_command()
                 i = self.read(i + 1, ")")
+                if SUBSHELL_OUTPUT.match(text, i):
+                    word = ")"  # a command of its own, as `}` is: the pipe and the file belong to it
             elif char == "\n":
                 end_command()
                 i += 1
@@ -321,7 +325,9 @@ class Guard:
         self.values = {"PWD": [cwd], "HOME": [os.path.expanduser("~")]}
         self.chosen = {}  # NAME: the one of its values that the command is judged with
         self.work = self.fills = 0
-        self.partial = False  # a limit left something out: what all the texts name decides then
+        # Something is not known: a limit left it out, or a program computes it. Then what all the
+        # texts name decides.
+        self.partial = False
         self.texts = []  # the command, and the text of what it runs
         # path: its versions, each the commands of this text that write it; None is what was there before.
         # A command may run the file before a later one replaces it, so every version counts.
@@ -359,17 +365,22 @@ class Guard:
             if not match:
                 break
             self.assign(match.group(1), match.group(2))
-        words = self.expand(command.words[start:])
+        words = self.ran(command.words[start:])
         if words[:1] in (["cd"], ["pushd"]) and len(words) > 1:
             for folder in list(self.folders):
                 folder = os.path.join(folder, os.path.expanduser(shown(words[1])))
                 if folder not in self.folders and len(self.folders) < MAX_LOOKUPS:
                     self.folders.append(folder)
+        if words[:1] == ["for"] and words[2:3] == ["in"]:
+            for word in words[3:]:
+                self.assign(words[1], word)
         if words[:1] == ["read"] and command.stdin:  # read -r -d '' QUERY <<'EOF'
             self.assign(words[-1], command.stdin)
         targets = [(operator, path) for operator, word in command.writes for path in self.expand([word])]
         if words[:1] == ["tee"]:
             targets += [(">>" if "-a" in words else ">", path) for path in words[1:]]
+        if words[:1] in (["cp"], ["mv"]):
+            targets.append((">", words[-1]))
         for operator, path in targets:
             for folder in self.folders:
                 versions = self.written.setdefault(self.full(folder, path), [[None]])
@@ -475,7 +486,7 @@ class Guard:
         if self.fills > MAX_FILLS:
             self.partial = True
             return ""
-        words = self.expand(command.words)
+        words = self.ran(command.words)
         name = base(words[0]) if words else ""
         if name in ("echo", "printf"):
             return " ".join(words[1:]).replace("\\n", "\n") + "\n"
@@ -484,6 +495,9 @@ class Guard:
             return "".join(map(self.content, paths))
         if name in ("cat", "tee"):
             return self.stdin(command)
+        if name in ("cp", "mv"):
+            return "".join(map(self.content, paths[:-1]))
+        self.partial |= name not in ("", ":", "true")  # jq, sed, the end of a loop
         return " ".join(words[1:])  # jq -n '{query: "mutation..."}'
 
     def stdin(self, command):
@@ -497,7 +511,7 @@ class Guard:
 
     def content(self, path):
         texts = [text for _, text in self.contents(path)]
-        self.partial |= len(texts) > 1  # a quote in one of them can hide a command in the next
+        self.partial |= len(texts) != 1  # a quote in one of them can hide a command in the next
         return "\n".join(texts)
 
     def contents(self, path):
@@ -546,12 +560,13 @@ class Guard:
         name = base(words[start]) if start < len(words) else ""
         if not name or name in READERS:
             return None
+        self.partial |= unknown(words[start])
         if name in ("source", "."):
-            return self.script(words[start + 1:start + 2], depth)
+            return self.script(words[start + 1], depth) if start + 1 < len(words) else None
         if name in EVALUATORS:
             return self.look(shown(" ".join(map(self.fill, words[start + 1:]))), depth + 1)
         if "/" in words[start] or words[start].endswith(".sh"):
-            reason = self.script(words[start:start + 1], depth)
+            reason = self.script(words[start], depth, direct=True)
             if reason:
                 return reason
         # A runner such as xargs or find -exec puts the program further along the words.
@@ -560,6 +575,7 @@ class Guard:
         for index in programs[:MAX_LOOKUPS]:
             name, rest = base(words[index]), words[index + 1:]
             if name == "gh":
+                self.partial |= base(words[start]) == "xargs"
                 reason = self.gh(rest, command)
             elif name in HTTP_CLIENTS:
                 reason = self.http(name, rest, command)
@@ -568,6 +584,11 @@ class Guard:
             if reason:
                 return reason
         return None
+
+    def ran(self, words):
+        """The words from the program on: `then cat`, `sudo tee`, `IFS= read`."""
+        words = self.expand(words)
+        return words[self.program(words):]
 
     @staticmethod
     def program(words):
@@ -601,12 +622,16 @@ class Guard:
         if code:
             return self.look(shown(self.fill(rest[i])), depth + 1) if i < len(rest) else None
         if i < len(rest) and not stdin and rest[i] != "-":
-            return self.script(rest[i:i + 1], depth)
+            return self.script(rest[i], depth)
         return self.look(self.stdin(command), depth + 1)
 
-    def script(self, paths, depth):
+    def script(self, path, depth, direct=False):
         """Look inside the shell script a command runs."""
-        for full, text in (found for path in paths for found in self.contents(path)):
+        found = self.contents(path)
+        # A program that the command starts directly and that is on disk may be no text at all.
+        if not found and not (direct and any(os.path.exists(self.full(folder, path)) for folder in self.folders)):
+            self.partial = True
+        for full, text in found:
             if (full, text) in self.scripts:
                 continue
             self.scripts.add((full, text))
@@ -641,7 +666,9 @@ class Guard:
             return None
         admin = any(option == "--admin" and value not in GO_FALSE for option, value in found)
         # ${FORCE:+--admin} and $(test ... && echo --admin)
-        computed = any(not option and value[:1] in ("$", QUOTED) and "--admin" in value for option, value in found)
+        computed = [value for option, value in found if not option and unknown(value)]
+        self.partial |= bool(computed)
+        computed = any("--admin" in value for value in computed)
         return ADMIN_REASON if admin or computed else None
 
     def gh_api(self, rest, command):
@@ -688,6 +715,7 @@ class Guard:
             return self.graphql(bodies, command)
         if method.upper() in ("GET", "HEAD"):
             return None
+        self.partial |= unknown(address)
         if PULL_MERGE.search(address):
             return API_REASON
         return RULE_REASON if RULESET.search(address) or PROTECTION.search(address) else None
@@ -696,12 +724,17 @@ class Guard:
         texts = [self.stdin(command)]
         for body in bodies:
             texts.append(self.fill(body))
-            at_file = AT_FILE.fullmatch(body)  # or the text of a query with an @ in it
+            at_file = AT_FILE.fullmatch(body)
             if at_file:
                 texts.append(self.content(at_file.group(1)))
         query = "\n".join(texts)
         return (API_REASON if MERGE_MUTATION.search(query) else
                 RULE_REASON if RULE_MUTATION.search(query) else None)
+
+
+def unknown(word):
+    """Whether a word is a variable or a substitution whose value the text does not tell."""
+    return word[:1] in ("$", "`", QUOTED)
 
 
 def named(pattern, start, text):
