@@ -54,10 +54,10 @@ DECLARES = {"export", "local", "declare", "typeset", "readonly"}
 MAX_DEPTH = 5
 MAX_LOOKUPS = 20  # programs in one command, folders, files
 MAX_FILE = 256_000
-MAX_CHOICES = 32  # combinations of variable values tried for one command
-MAX_TRIES = 1000  # the same for the whole text
+MAX_CHOICES = 32  # combinations of variable values for one command; beyond them one variable at a time
+MAX_WORK = 300_000  # characters judged again for these combinations, in the whole text
 MAX_VALUES = 50  # of one variable, the newest
-MAX_FILLS = 50_000  # variables put into words
+MAX_FILLS = 20_000  # variables looked up in words
 
 # Options of `gh pr merge` and `gh api` that take a value.
 MERGE_VALUES = {"-A", "--author-email", "-b", "--body", "-F", "--body-file", "--match-head-commit",
@@ -306,6 +306,10 @@ def options(words, valued):
     return found
 
 
+class TooMuch(Exception):
+    """A text with more variables than the guard can look up in time; unread() judges it."""
+
+
 class Guard:
     """Looks for a bypass in shell text and in what that text runs."""
 
@@ -314,7 +318,7 @@ class Guard:
         # NAME: every value the text assigns to it
         self.values = {"PWD": [cwd], "HOME": [os.path.expanduser("~")]}
         self.chosen = {}  # NAME: the one of its values that the command is judged with
-        self.tries = self.fills = 0
+        self.work = self.fills = 0
         self.written = {}  # path: the commands of this text that write there, None for what was there before
         self.files = {}  # path: text on disk
         self.scripts = set()  # paths already looked at
@@ -323,14 +327,17 @@ class Guard:
         """The reason to refuse this shell text, or None."""
         if depth > MAX_DEPTH:
             return None
-        reader = Reader(text)
-        reader.read(0, "")
-        for command in reader.commands:
-            self.remember(command)
-        for command in reader.commands:
-            reason = self.judge(command, depth)
-            if reason:
-                return reason
+        try:
+            reader = Reader(text)
+            reader.read(0, "")
+            for command in reader.commands:
+                self.remember(command)
+            for command in reader.commands:
+                reason = self.judge(command, depth)
+                if reason:
+                    return reason
+        except (TooMuch, RecursionError):
+            return unread(text)
         return None
 
     def remember(self, command):
@@ -395,24 +402,30 @@ class Guard:
         def value(match):
             name = match.group(2) or match.group(4)
             values = self.assigned(name)
+            self.fills += 1  # also those left as they are: nested values reach millions of them
+            if self.fills > MAX_FILLS:
+                raise TooMuch
             if not values or name in active or len(active) > 3:
                 return match.group(0)
-            self.fills += 1
-            if self.fills > MAX_FILLS:
-                raise ValueError("too many variables")  # unread() judges the text instead
             return self.fill_in(values[-1].replace(ITEM, " "), (*active, name))
         return VARIABLE.sub(value, text)
 
     def choices(self, command):
         """The ways to choose a value for each variable of a command that has several.
 
-        The first way chooses none: `$NAME` then stands for all its values, "$NAME" for the last."""
+        The first way chooses none: `$NAME` then stands for all its values, "$NAME" for the last.
+        It is the only one once MAX_WORK is spent, and for a command that runs nothing."""
         yield {}
+        start = self.program(command.words)
+        if start == len(command.words) or base(command.words[start]) in READERS:
+            return
         texts, names = [*command.words, *command.reads, *(command.source.words if command.source else [])], []
+        size = 200 + sum(10 + len(text) for text in texts)  # a command and a word cost time of their own
         for text in texts:  # grows by the values of the variables found
             for match in VARIABLE.finditer(text):
                 name = match.group(2) or match.group(4)
-                if name in self.values and name not in names and len(names) < MAX_LOOKUPS:
+                if (name in self.values and name not in self.chosen and name not in names
+                        and len(names) < MAX_LOOKUPS):
                     names.append(name)
                     texts += self.values[name]
         several = {name: self.values[name][::-1] for name in names}
@@ -423,8 +436,11 @@ class Guard:
             ways = (dict(zip(several, values)) for values in itertools.product(*several.values()))
         else:  # too many together: one variable at a time
             ways = ({name: value} for name, values in several.items() for value in values)
-        for way in itertools.islice(ways, max(0, min(MAX_CHOICES, MAX_TRIES - self.tries))):
-            self.tries += 1
+        size += sum(max(map(len, values)) for values in several.values())
+        for way in ways:
+            self.work += size
+            if self.work > MAX_WORK:
+                return
             yield way
 
     def output(self, command):

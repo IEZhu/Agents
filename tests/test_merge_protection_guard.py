@@ -67,6 +67,7 @@ DENY = [
  # A variable with several values, or with another variable in its value.
  (A, "[ x ] && F=--admin || F=--auto; gh pr merge 5 --merge \"$F\""), (A, "F=--admin; gh pr merge 5 \"$F\"; F=--auto"),
  (A, "A=--admin; F=\"$A\"; gh pr merge 5 \"$F\""),
+ (A, "F=--admin; " + "".join(f"F=--x{n}; " for n in range(40)) + "gh pr merge 5 \"$F\""),
  (A, "; ".join(f"V{n}=a; V{n}=b" for n in range(9)) + "; F=--admin; F=; gh pr merge 5 \"$F\" " + " ".join(f'\"$V{n}\"' for n in range(9))),
  (P, "B=repos/o/r/pulls/5; E=\"$B/merge\"; gh api -X PUT \"$E\""),
  (P, "E=repos/o/r/pulls/5; gh api $E; E=$E/merge; E=repos/o/r/pulls/5/merge; gh api -X PUT $E"),
@@ -142,6 +143,19 @@ def test_the_same_file_name_in_two_folders(tmp_path, command, reason):
     assert refusal(command, tmp_path) == reason
 
 
+def test_a_script_with_too_many_variables_is_judged_by_what_it_names(tmp_path):
+    many = "".join(f"V{n}=\"{f'$V{n + 1}' * 50}\"; " for n in range(9)) + "V9=1; gh x \"$V0\"\n"
+    (tmp_path / "do.sh").write_text(many + "gh pr merge 5 --merge \"$V0\" --admin\n", encoding="utf-8")
+    (tmp_path / "ok.sh").write_text(many + "gh pr merge 5 --merge \"$V0\"\n", encoding="utf-8")
+    assert refusal("bash do.sh", tmp_path) == A
+    assert refusal("bash ok.sh", tmp_path) is None
+
+
+def test_a_long_text_leaves_time_for_the_command_that_merges(tmp_path):
+    many = "".join(f"F=v{n}; echo \"$F {'word ' * 300}\"; " for n in range(40))
+    assert refusal(f"F=--admin; {many} gh pr merge 5 --merge \"$F\"", tmp_path) == A
+
+
 def test_a_continued_powershell_line_is_one_command():
     payload = {"tool_name": "PowerShell", "tool_input": {"command": "gh pr merge 5 `\r\n  --admin"}}
     assert guard.refusal(payload) == A
@@ -164,7 +178,10 @@ def test_a_defect_in_the_reader_does_not_open_the_gate(monkeypatch):
                                      "x 'y' \"$(z)\" " * 20000, "$(" * 5000,
                                      "O=()\n" + "O=(\"${O[@]}\" --x)\n" * 40 + "./configure \"${O[@]}\"",
                                      "".join(f"V=a{n}; W=\"$V$V\"; gh x \"$V\" \"$W\" $W\n" for n in range(2000)),
-                                     "".join(f"V{n}=\"{f'$V{n + 1}' * 50}\"; " for n in range(9)) + "V9=1; gh x \"$V0\""])
+                                     "".join(f"V{n}=\"{f'$V{n + 1}' * 50}\"; " for n in range(9)) + "V9=1; gh x \"$V0\"",
+                                     # A long command, or many, with a variable of forty values.
+                                     "".join(f"V=a{n}; " for n in range(40)) + "gh x \"$V\" " + "gh x " * 20000,
+                                     "".join(f"V=a{n}; " for n in range(40)) + ("echo \"gh x $V " + "word " * 2000 + "\" | bash\n") * 50])
 def test_long_commands_stay_within_the_hook_timeout(command, tmp_path):
     result = run({"tool_name": "Bash", "cwd": str(tmp_path), "tool_input": {"command": command}}, timeout=5)
     assert (result.returncode, result.stdout) == (0, "")

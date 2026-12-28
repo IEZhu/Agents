@@ -40,6 +40,8 @@ It stops a habit, not an attacker. It does not see:
 - a launcher that takes its command as one string, such as `parallel`, `tmux` or `su`, and
   a script sent to `ssh` on its stdin;
 - the positional parameters of a shell function or a script;
+- an earlier value of a quoted variable, once a very long text has used up the time for
+  trying the values one by one;
 - a click in a browser;
 - a client without hooks, or one where the hook is not installed or not trusted.
 
