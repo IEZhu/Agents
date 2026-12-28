@@ -689,3 +689,49 @@ async def test_independent_mcp_clients_request_reply_ack_and_private_inboxes(che
             })
             assert denied.status_code == 401
             assert "PRIVATE_REQUEST_BODY" not in denied.text and second["capability"] not in denied.text
+
+
+@pytest.mark.asyncio
+async def test_invalid_cooperation_requests_return_actionable_diagnostics_without_leakage():
+    """#599: MCP invalid_request answers point to the schema mismatch while staying bounded and redacted."""
+    base = {
+        "protocol": PROTOCOL, "repository_id": "repo-1", "participant_id": "p1",
+        "capability": "SECRET_CAP_VALUE", "operation_id": "op-1",
+        "expected_revision": 0, "expected_generation": 1,
+    }
+    bad_enum = {
+        **base,
+        "action": {
+            "kind": "acquire",
+            "resources": [{"resource_type": "branch", "resource_key": "dev", "access": "write"}],
+            "work_unit_id": "u1",
+            "checkpoint": {"trigger": "done", "max_interval_seconds": 300},
+        },
+    }
+    content, structured = await server.mcp.call_tool("cooperation_apply", {"request": bad_enum})
+    assert structured["error"] == "invalid_request"
+    assert len(content[0].text) < 512
+    assert "action.resources[0].resource_type" in structured["message"]
+    assert "physical_file" in structured["message"]
+    assert "SECRET_CAP_VALUE" not in content[0].text and "branch" not in content[0].text
+
+    bare_claims = {**base, "action": {"kind": "release", "claims": ["claim-1"], "reason": "done"}}
+    content, structured = await server.mcp.call_tool("cooperation_apply", {"request": bare_claims})
+    assert structured["error"] == "invalid_request"
+    assert len(content[0].text) < 512
+    assert "action.claims[0]" in structured["message"]
+    assert "expected_revision" in structured["message"]
+    assert "claim-1" not in content[0].text and "SECRET_CAP_VALUE" not in content[0].text
+
+    secret_extra = {**base, "SECRET_EXTRA_KEY": "SECRET_EXTRA_VAL", "action": {"kind": "heartbeat"}}
+    content, structured = await server.mcp.call_tool("cooperation_apply", {"request": secret_extra})
+    assert structured["error"] == "invalid_request"
+    assert len(content[0].text) < 512
+    assert "unexpected field" in structured["message"]
+    for secret in ("SECRET_EXTRA_KEY", "SECRET_EXTRA_VAL", "SECRET_CAP_VALUE"):
+        assert secret not in content[0].text
+
+    content, structured = await server.mcp.call_tool("cooperation_read", {"request": {"repository_id": "repo-1"}})
+    assert structured["error"] == "unsupported_version"
+    assert PROTOCOL in structured["message"]
+

@@ -89,9 +89,13 @@ already-bound task/attempt cannot be registered again. If its one-time capabilit
 was lost, prepare/register a fresh attempt as described above.
 
 Cooperation success responses have top-level `protocol` and `status="ok"`;
-there is no `data` wrapper. Errors have `status="error"`, a string `error` code
-and `message`, with bounded revision/claim diagnostics where relevant. For
-`stale_revision` or `stale_generation`, read current state and reconcile before
+there is no `data` wrapper. An `acquire` success also carries an optional
+`guidance` reminder naming the acquired claim revision for `release`/`handoff`
+(attached at response time without mutating stored receipts). Errors have
+`status="error"`, a string `error` code and `message`, with bounded
+revision/claim diagnostics where relevant; `invalid_request` names the schema
+path and expected shape or enum values without echoing caller values or unknown
+key names. For `stale_revision` or `stale_generation`, read current state and reconcile before
 retrying. An `acquire`, `heartbeat`, `checkpoint` or
 `release` sent with the revision of the participant's own last call is not
 refused because unrelated sessions wrote since. `stale_revision` on one of

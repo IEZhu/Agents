@@ -280,19 +280,24 @@ class _WorkerInputMCP(ProxyToolsMixin, FastMCP):
                     "cooperation_request_status", "cooperation_request_update", "cooperation_wait"):
             # FastMCP otherwise drops unknown wrapper keys and may coerce JSON
             # before the strict cooperation parser sees the original request.
+            diagnostic = None
             try:
-                if type(arguments) is not dict or set(arguments) - {"request", "workspace"}:
-                    raise ValueError()
-                if "request" not in arguments:
-                    raise ValueError()
-                workspace = arguments.get("workspace")
-                if workspace is not None and (type(workspace) is not str or len(workspace) > 4000):
-                    raise ValueError()
-                encoded = json.dumps(arguments, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-                if len(encoded.encode("utf-8")) > 32768:
-                    raise ValueError()
+                if type(arguments) is not dict or "request" not in arguments or set(arguments) - {"request", "workspace"}:
+                    diagnostic = ("Invalid cooperation tool arguments: pass only 'request' "
+                                  "(object or JSON string) and optional 'workspace' (string).")
+                else:
+                    workspace = arguments.get("workspace")
+                    if workspace is not None and (type(workspace) is not str or len(workspace) > 4000):
+                        diagnostic = ("Invalid cooperation tool arguments: 'workspace' must be "
+                                      "a string up to 4000 characters.")
+                    else:
+                        encoded = json.dumps(arguments, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+                        if len(encoded.encode("utf-8")) > 32768:
+                            diagnostic = "Invalid cooperation tool arguments: request exceeds 32768 UTF-8 bytes."
             except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
-                response = _cooperation_error("invalid_request", "Invalid cooperation request.")
+                diagnostic = "Invalid cooperation tool arguments: request must be finite JSON within 32768 UTF-8 bytes."
+            if diagnostic is not None:
+                response = _cooperation_error("invalid_request", diagnostic)
                 return [TextContent(type="text", text=json.dumps(response))], response
             return await super().call_tool(name, arguments)
         if name not in ("get_subagent_context", "validate_subagent_result", "workmap_submit"):
@@ -766,11 +771,19 @@ async def _cooperation_call(operation, request, ctx, workspace):
     from src.cooperation.store import CooperationError
     try:
         if workspace is not None and (type(workspace) is not str or len(workspace) > 4000):
-            raise ValueError()
+            raise models.InvalidRequest("workspace must be a string up to 4000 characters")
         parsed = getattr(models, "parse_" + operation)(request)
-    except ValueError as error:
-        code = "unsupported_version" if getattr(error, "code", None) == "unsupported_version" else "invalid_request"
-        return _cooperation_error(code, "Invalid cooperation request.")
+    except models.InvalidRequest as error:
+        if error.code == "unsupported_version":
+            return _cooperation_error(
+                "unsupported_version",
+                f"Unsupported cooperation protocol; set protocol to '{models.PROTOCOL}'.",
+            )
+        return _cooperation_error("invalid_request", str(error))
+    except ValidationError as error:
+        return _cooperation_error("invalid_request", models.format_validation_error(error, operation=operation))
+    except ValueError:
+        return _cooperation_error("invalid_request", "Invalid cooperation request.")
     try:
         http_request = ctx.request_context.request if ctx is not None else None
     except (AttributeError, ValueError):

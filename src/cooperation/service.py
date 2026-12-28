@@ -58,6 +58,7 @@ STALE_REVISION_RETRY = (
 #: (docs/agent-cooperation/runtime.md, "Shared external allowances").
 REGISTER_GUIDANCE = (
     "Keep capability private. Read agents-core://cooperation/schema before constructing actions. "
+    "Read cooperation_read before acquire to inspect active claims and current revision. "
     "Claims reserve metadata only; check ownership before each bounded work unit. Never infer consent from expiry. "
     "For a claim on files or an integration target, hold it only for the write: compose, test and wait for "
     "workers, reviews or builds outside it. "
@@ -131,6 +132,21 @@ UNREGISTERED_REPOSITORY = (
     "journal was reset. An earlier registration's participant_id, capability, generation and revision are void "
     "here: register, then read. A child does not register itself: it reports this refusal to its parent, which "
     "registers again first when its own identifiers are void and then registers the child.")
+
+
+def _acquire_guidance(claims: list[dict[str, Any]], revision: int) -> str:
+    """Short post-acquire next-step guidance naming the exact claim revision for release/handoff."""
+    if any(claim.get("resource", {}).get("resource_type") == EXTERNAL_QUOTA for claim in claims):
+        return (
+            f"Acquired at revision {revision}. Keep this external_quota claim held until the "
+            "reviewer round settles or its pause is published, then release with "
+            f"claims=[{{claim_id, expected_revision: {revision}}}] (object form, not bare IDs)."
+        )
+    return (
+        f"Acquired at revision {revision}. Hold only for the bounded write; record a "
+        "release_ready checkpoint before checkpoint_due, then release with "
+        f"claims=[{{claim_id, expected_revision: {revision}}}] (object form, not bare IDs)."
+    )
 
 
 def digest(value):
@@ -958,7 +974,11 @@ class CooperationService:
                 if receipt:
                     if receipt[0] != request_digest:
                         raise CooperationError("idempotency_conflict")
-                    return json.loads(receipt[1])
+                    stored = json.loads(receipt[1])
+                    if (data["action"]["kind"] == "acquire" and stored.get("status") == "ok"
+                            and "guidance" not in stored):
+                        return {**stored, "guidance": _acquire_guidance(stored["claims"], stored["revision"])}
+                    return stored
                 action = data["action"]
                 kind = action["kind"]
                 # Terminal owners may close abandoned metadata, never resume execution or relay.
@@ -1041,6 +1061,9 @@ class CooperationService:
                 except ValueError as error:
                     raise CooperationError("store_unavailable", "Response projection failed; no mutation was committed") from error
                 db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?)", (repo, actor["participant_id"], data["operation_id"], request_digest, canonical(response), action.get("agreement_id"), now))
+                if kind == "acquire":
+                    response = {**response, "guidance": _acquire_guidance(response["claims"], response["revision"])}
+                    ApplyResponse.model_validate(response)
                 return response
         except CooperationError as error:
             return _error(error)
@@ -1058,14 +1081,24 @@ class CooperationService:
                 continue
             details = {"claim_ids": [claim["claim_id"]], "owner": claim["participant_id"]}
             if claim["resource"]["resource_type"] != EXTERNAL_QUOTA:
-                raise CooperationError("claim_conflict", "Resource held, including quarantined claims", **details)
+                raise CooperationError(
+                    "claim_conflict",
+                    f"Resource held by {claim['participant_id']} (including quarantined claims); "
+                    "wait for release or coordinate with the owner via cooperation_send/propose.",
+                    **details,
+                )
             details["resource_key"] = claim["resource"]["resource_key"]
             published = _published_next_free(holder, claim["resource"]["resource_key"])
             if published is not None:
                 details["next_free_at"] = published
-            raise CooperationError("claim_conflict",
-                                   "External allowance held by another session; wait for its published next free time",
-                                   **details)
+                wait_hint = f"wait until next_free_at ({published}) or release"
+            else:
+                wait_hint = "wait for its published next_free_at or release"
+            raise CooperationError(
+                "claim_conflict",
+                f"External allowance held by {claim['participant_id']}; {wait_hint} before retrying.",
+                **details,
+            )
 
     def _declare_intent(self, db, subject, actor, action, now, revision):
         repo = subject["repository_id"]
@@ -1363,7 +1396,11 @@ class CooperationService:
                     # would freeze that reviewer for every other session.
                     if _stale_assignment(holders.get(owned["owner"]), owned, other, now, windows):
                         continue
-                    raise CooperationError("claim_conflict", "Resource assigned by a committed agreement")
+                    raise CooperationError(
+                        "claim_conflict",
+                        "Resource assigned by a committed agreement",
+                        owner=owned["owner"],
+                    )
         self._claim_conflicts(db, repo, subject, resources, now)
         due = now + action["checkpoint"]["max_interval_seconds"]
         claims = []
