@@ -244,7 +244,13 @@ receipt of under 2,000 characters instead of the package: `protocol`, `status`,
 `context_chars`, `context_sha256`, `launch`, `descriptor`, with `complexity`,
 `execution`, and, when the context budget dropped components, `omitted`, their
 `<kind>/<id>` (the receipt carries no selection list, so nothing else would say
-a skill was traded for the budget). The parent starts the worker with `launch` as its prompt (the worker
+a skill was traded for the budget), plus optional `hints` (at most three concise
+advisory lines naming matching `builtin:` or matched-workspace `repo:` flows — never
+`user:` or attached libraries, without spawning `git` — and matching workspace claims
+read from `data/claims/claims.jsonl` while it fits 1 MiB; workspace hints are skipped
+whenever the workspace is missing or mismatches the session grant). `validate_subagent_result`
+may also include optional `hints` on a valid result when it touches matching stale or
+contested workspace claims (or related claims on a `research`/`review` result). The parent starts the worker with `launch` as its prompt (the worker
 reads the package file itself), keeps `contract_revision`, and never holds the
 package or the contract. If the files cannot be written, file delivery returns
 `exchange_unwritable`. An unbound package can then retry with `delivery="inline"`; a

@@ -104,7 +104,7 @@ from src.local_inference import tools as local_inference_tools
 from src.artifacts import tools as artifact_tools
 from src.artifacts.store import ArtifactError
 from src.engine import protocol_text, readiness
-from src.engine import model_tiers, subagent_exchange, subagent_ledger
+from src.engine import model_tiers, subagent_exchange, subagent_hints, subagent_ledger
 from src.engine.subagent import prepare_subagent
 from src.engine.subagent_validation import (ContractError, assess_result, bounded_object, diagnostics,
                                               wrapped_arguments)
@@ -1594,7 +1594,41 @@ async def get_subagent_context(
         except OSError:
             return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
                 "workmap_unavailable", "The work map could not be written; try again.", "$.workmap_node"))))
-    return PreparationResponse(receipt if delivery == "file" and receipt is not None else result)
+    hint_root = await _resolve_subagent_hint_root(ctx, workspace, workmap_root)
+    hints = await asyncio.to_thread(
+        subagent_hints.preparation_hints,
+        task=result.contract.task,
+        context=list(result.contract.context),
+        repo_root=hint_root,
+    )
+    chosen = receipt if delivery == "file" and receipt is not None else result
+    if hints:
+        chosen = chosen.model_copy(update={"hints": hints})
+    return PreparationResponse(chosen)
+
+
+async def _resolve_subagent_hint_root(
+    ctx: Context | None, workspace: Optional[str], workmap_root: Optional[str] = None,
+) -> Optional[Path]:
+    """Authorized workspace root for advisory subagent hints, or None on missing/mismatched root."""
+    if workmap_root is not None:
+        return Path(workmap_root)
+    try:
+        client = await resolve_client_context(ctx, workspace, allow_install_fallback=False)
+        client.require_workspace_match()
+        root = client.workspace_root()
+    except (WorkspaceError, OSError, RuntimeError):
+        return None
+    if root is None:
+        return None
+    if client.transport == "stdio" and isinstance(workspace, str) and workspace.strip():
+        try:
+            named = Path(workspace.strip()).expanduser().resolve()
+        except (OSError, RuntimeError):
+            return None
+        if not (named == root or named.is_relative_to(root)):
+            return None
+    return root
 
 
 @protocol_tool("validate_subagent_result")
@@ -1603,6 +1637,7 @@ async def validate_subagent_result(
     contract_revision: ta.unparsed_arg("string", "The receipt's contract_revision: the server validates against the contract it stored at preparation. Give this or contract.") = None,
     result: ta.unparsed_arg("string", "The worker's output, unchanged: its text result, or a JSON result as an object or string (at most 128000 characters). Give this or result_ref.") = None,
     result_ref: ta.unparsed_arg("string", "Absolute path the server reads the output from instead, read as given and never expanded, so a path starting with ~ is rejected: a result file, a Claude Code agent transcript (agent-<id>.jsonl in projects/<project>/<session>/subagents/ under the Claude Code configuration directory, CLAUDE_CONFIG_DIR when it is set and otherwise .claude in the home directory, for a background agent or in that directory's workflows/wf_<id>/ subdirectory for a Workflow agent, or the background agent's .output file only when it is not empty) or a Codex rollout-*.jsonl, whose final assistant message is the result. Give this or result.") = None,
+    ctx: Context | None = None,
 ) -> ValidationResponse:
     """Validate worker output structurally against the retained or server-stored contract.
 
@@ -1630,6 +1665,18 @@ async def validate_subagent_result(
         return ValidationResponse(valid=False, errors=diagnostics(error))
     response, outcome = assess_result(contract, result)
     await asyncio.to_thread(subagent_ledger.record_validation, outcome)
+    if response.valid:
+        bound_root = (contract.get("workmap") or {}).get("root") if isinstance(contract, dict) else None
+        hint_root = await _resolve_subagent_hint_root(ctx, None, bound_root)
+        hints = await asyncio.to_thread(
+            subagent_hints.validation_hints,
+            response=response,
+            contract=contract if isinstance(contract, dict) else {},
+            result=result,
+            repo_root=hint_root,
+        )
+        if hints:
+            response = response.model_copy(update={"hints": hints})
     return response
 
 
