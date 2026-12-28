@@ -252,7 +252,15 @@ never the raw event log.
 - Under the two lists of a map that has a node looping or stalled:
   `loops and stalls: <n> nodes`, then one line per node, `- <id>: <reason>; <reason>`, and
   `- and <n> more` for those the budget leaves out
-  ([Loops and stalls](#loops-and-stalls)).
+  ([Loops and stalls](#loops-and-stalls)). Urgent loop and failure signals (repeated
+  disputes, failed attempts, repeated invalid codes) precede pure prepared-age warnings so
+  tight map budgets keep active failures visible ahead of age notices.
+- Both `workmap_update` and `workmap_view(task_id)` (map mode) carry two parent-only
+  self-diagnostics: `all_nodes_settled` (`true` once every non-goal node of an open map is
+  settled or set aside, honoring `settled()` so a critical `done` node without V4 stays
+  `false`) and optional `unmarked_nodes` (present when `planned`, parent-authored nodes
+  eligible for `done` have summaries phrased as already completed). Neither field is added
+  to `workmap_submit` receipts.
 - With `node`: that node's record within 2,000 characters, opening with
   `node <id> (<kind>, risk <risk>, needs <V2 or V3>) [<status> <level>]`, then its title,
   summary, reason, `ref: <ref>` of a `done` node, relations, references (`contract_revision`, `attempt_id`, the pinned

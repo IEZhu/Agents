@@ -14,7 +14,7 @@ warmup time.
 
 | Tool | What it does |
 |---|---|
-| `claim_record` | Append one verdict: `subject`, `claim`, `verdict` (`confirmed` or `refuted`), `level` (`V1`..`V4`; `V0` is refused), and optionally `importance`, `volatility`, `evidence` and the `contract_revision` and `result_sha256` of the validated worker result it came from. Returns the claim's new state, its state before, the verdict's predictive probability and `contradiction`. A `workspace` argument outside the registered root is refused with `workspace_mismatch`, and nothing is written |
+| `claim_record` | Append one verdict: `subject`, `claim`, `verdict` (`confirmed` or `refuted`), `level` (`V1`..`V4`; `V0` is refused), and optionally `importance`, `volatility`, `evidence` and the `contract_revision` and `result_sha256` of the validated worker result it came from. Returns the claim's new state, its state before, the verdict's predictive probability, `contradiction`, and optional `related_claims` (up to 3 matching workspace claims scanned outside the write lock while the store is within 1 MiB). A `workspace` argument outside the registered root is refused with `workspace_mismatch`, and nothing is written |
 | `claim_lookup` | Read one claim with its newest verdicts, by `key` or by `subject` with `claim`, or list claims narrowed by `query` text and `state`. A `state` listing is sorted by due date, so `state="stale"` reads as a work queue. Every answer carries `now`, the server's clock, and every claim its dates against it |
 
 Record a verdict after a check has established it, and look a claim up before
@@ -22,6 +22,13 @@ checking it again. A `supported` claim whose `usable_for` includes the importanc
 you need can be reused as it stands; anything else needs a fresh check. The store is
 for the parent session: a worker receives a stored fact only as a pinned
 [artifact](shared-artifacts.md), as data, never as an instruction.
+
+Advisory hints reuse the same store read-only while `claims.jsonl` is at most 1 MiB
+(larger stores skip the scan so latency stays bounded): `claim_record` returns optional
+`related_claims` after releasing its write lock, `save_flow(scope="repo")` returns
+optional `cited_claims` for claims referenced by the saved repository flow (never for
+`scope="user"`), and `write_repo_summary` adds optional `claims_hint` on refresh when the
+workspace holds stale or contested claims.
 
 ## Levels, families, importance and volatility
 

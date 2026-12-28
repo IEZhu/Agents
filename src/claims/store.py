@@ -39,10 +39,45 @@ ID_MAX = 32
 # Above this size the store refuses new verdicts rather than growing without bound;
 # at a few hundred bytes a verdict that is tens of thousands of them.
 MAX_STORE_BYTES = 20 * 1024 * 1024
+# Advisory hint scans skip stores larger than 1 MiB so write and lookup latency stay bounded.
+HINT_MAX_STORE_BYTES = 1024 * 1024
 KEY = re.compile(r"[0-9a-f]{16}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 STORE_FILE = "claims.jsonl"
 STATES = ("supported", "stale", "contested", "uncertain", "refuted")
+_ASCII_TOKEN = re.compile(r"[a-z0-9][a-z0-9_./:-]{2,}")
+_TOKEN_PART = re.compile(r"[a-z0-9_]{3,}")
+_HINT_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "into", "are", "was", "were",
+    "has", "have", "had", "not", "but", "can", "will", "all", "any", "its", "only",
+    "when", "where", "which", "while", "after", "before", "under", "over", "each",
+    "both", "does", "did", "done", "use", "used", "using", "uses", "new", "one", "two",
+    "may", "must", "should", "without", "within", "still", "always", "never",
+})
+
+
+def _english_tokens(text: str) -> set[str]:
+    """Lowercase ASCII tokens for advisory claim matching (paths, identifiers, English words)."""
+    lowered = normalize(text)
+    tokens: set[str] = set()
+    for match in _ASCII_TOKEN.findall(lowered):
+        cleaned = match.strip(".:/-")
+        if len(cleaned) >= 3 and cleaned not in _HINT_STOPWORDS:
+            tokens.add(cleaned)
+        for part in _TOKEN_PART.findall(cleaned):
+            if len(part) >= 3 and part not in _HINT_STOPWORDS:
+                tokens.add(part)
+    return tokens
+
+
+def _hint_summary(claim: "Claim", assessment: model.Assessment) -> dict:
+    return {
+        "key": claim.key,
+        "subject": claim.subject,
+        "claim": claim.text,
+        "state": assessment.state,
+        "confidence": round(assessment.confidence, 4),
+    }
 
 
 # The shared store error: the claims tools catch it as ClaimError, and the safe-file
@@ -291,6 +326,95 @@ class ClaimStore:
         else:
             matches.sort(key=lambda pair: (pair[1].revalidate_at is None, pair[1].revalidate_at or 0.0))
         return matches
+
+    # --- advisory hints (read-only, size-capped, outside write locks) --------------
+
+    def _events_for_hints(self) -> list[dict] | None:
+        """Read events only when the store fits ``HINT_MAX_STORE_BYTES``; None skips hints."""
+        try:
+            with safe_store.store_directory(self.root, self.DIRECTORY, create=False, private=False) as directory:
+                if directory is None:
+                    return []
+                with safe_store.store_file(directory, STORE_FILE, os.O_RDONLY, "rb", private=False) as handle:
+                    if handle is None:
+                        return []
+                    if os.fstat(handle.fileno()).st_size > HINT_MAX_STORE_BYTES:
+                        return None
+                    raw = handle.read(HINT_MAX_STORE_BYTES + 1)
+                    if len(raw) > HINT_MAX_STORE_BYTES:
+                        return None
+                    return self._parse(raw)
+        except (StoreError, OSError):
+            return None
+
+    def related_claims(self, *, key: str, subject: str, claim_text: str,
+                       limit: int = 3, now: float | None = None) -> list[dict]:
+        """Other claims sharing the subject or English/path tokens with the newly recorded claim."""
+        events = self._events_for_hints()
+        if not events or limit <= 0:
+            return []
+        now = self.clock() if now is None else now
+        norm_subject = normalize(subject)
+        subject_tokens = _english_tokens(subject)
+        claim_tokens = _english_tokens(claim_text)
+        all_tokens = subject_tokens | claim_tokens
+        scored: list[tuple[int, float, dict]] = []
+        for candidate in self._group(events).values():
+            if candidate.key == key:
+                continue
+            same_subject = normalize(candidate.subject) == norm_subject
+            cand_claim_tokens = _english_tokens(candidate.text)
+            cand_tokens = _english_tokens(candidate.subject) | cand_claim_tokens
+            overlap = len(all_tokens & cand_tokens)
+            claim_overlap = len(claim_tokens & cand_claim_tokens)
+            if not ((same_subject and overlap >= 1) or (claim_overlap >= 1 and overlap >= 2)):
+                continue
+            score = (3 if same_subject else 0) + overlap
+            assessment = candidate.assess(now)
+            scored.append((score, assessment.last_at, _hint_summary(candidate, assessment)))
+        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [item[2] for item in scored[:limit]]
+
+    def cited_claims_for_text(self, text: str, *, limit: int = 5, now: float | None = None) -> list[dict]:
+        """Workspace claims referenced by subject, key or overlapping tokens in ``text``."""
+        events = self._events_for_hints()
+        if not events or limit <= 0 or not text:
+            return []
+        now = self.clock() if now is None else now
+        norm_text = normalize(text)
+        text_tokens = _english_tokens(text)
+        scored: list[tuple[int, float, dict]] = []
+        for candidate in self._group(events).values():
+            norm_subj = normalize(candidate.subject)
+            subj_match = len(norm_subj) >= 4 and norm_subj in norm_text
+            key_match = candidate.key in norm_text
+            cand_claim_tokens = _english_tokens(candidate.text)
+            cand_all_tokens = _english_tokens(candidate.subject) | cand_claim_tokens
+            claim_overlap = len(text_tokens & cand_claim_tokens)
+            all_overlap = len(text_tokens & cand_all_tokens)
+            if not (key_match or (subj_match and claim_overlap >= 1) or all_overlap >= 3):
+                continue
+            score = (5 if key_match else 0) + (3 if subj_match else 0) + all_overlap
+            assessment = candidate.assess(now)
+            scored.append((score, assessment.last_at, _hint_summary(candidate, assessment)))
+        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [item[2] for item in scored[:limit]]
+
+    def stale_or_contested_counts(self, *, now: float | None = None) -> tuple[int, int]:
+        """Count ``(stale, contested)`` claims in the workspace, or ``(0, 0)`` if skipped/empty."""
+        events = self._events_for_hints()
+        if not events:
+            return (0, 0)
+        now = self.clock() if now is None else now
+        stale = 0
+        contested = 0
+        for candidate in self._group(events).values():
+            state = candidate.assess(now).state
+            if state == "stale":
+                stale += 1
+            elif state == "contested":
+                contested += 1
+        return (stale, contested)
 
     # --- writing -------------------------------------------------------------------
 
