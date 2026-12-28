@@ -688,7 +688,7 @@ with open(env_path, 'w') as f:
     fi
 
     print_step "Pre-downloading model and indexing skills/implants..."
-    print_step "(this may take a few minutes on first run)"
+    print_step "(the first run downloads about 1.1 GB and then takes several minutes on a slow computer)"
     set +e
     # NixOS: numpy (via embedder) needs libstdc++ at load time. Same rationale as MCP env above.
     LD_LIB_ENV=()
@@ -704,7 +704,7 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.environ['REPO_ROOT'], '.env'))
 
 # 1. Download/cache the embedding model (with corrupt cache recovery)
-from src.engine.embedder import embed_texts
+from src.engine.embedder import embed_texts, show_progress
 MAX_RETRIES = 2
 for attempt in range(MAX_RETRIES):
     try:
@@ -723,11 +723,13 @@ for attempt in range(MAX_RETRIES):
 
 # 2. Pre-index skills and implants
 print('Indexing skills...', flush=True)
+show_progress('skills')
 from src.engine.skills import SkillRetriever
 sr = SkillRetriever()
 print(f'Skills indexed: {sr.store.count()} entries', flush=True)
 
 print('Indexing implants...', flush=True)
+show_progress('implants')
 from src.engine.implants import ImplantRetriever
 ir = ImplantRetriever()
 print(f'Implants indexed: {ir.store.count()} entries', flush=True)
