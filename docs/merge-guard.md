@@ -31,7 +31,8 @@ person who decides to bypass a rule does it on GitHub.
 The guard reads the command as shell text: quotes, heredocs, substitutions, variables
 assigned in the same command, `bash -c`, `eval`, and shell scripts that the command runs.
 A script is judged as it is before the command runs, so a command that first removes the
-flag from a script and then runs it is refused; edit and run in two steps.
+flag from a script and then runs it is refused; edit and run in two steps. A text too long to
+try every value of its variables is refused when it names a bypass anywhere, even in a comment.
 
 It stops a habit, not an attacker. It does not see:
 
@@ -40,8 +41,6 @@ It stops a habit, not an attacker. It does not see:
 - a launcher that takes its command as one string, such as `parallel`, `tmux` or `su`, and
   a script sent to `ssh` on its stdin;
 - the positional parameters of a shell function or a script;
-- an earlier value of a quoted variable, once a very long text has used up the time for
-  trying the values one by one;
 - a click in a browser;
 - a client without hooks, or one where the hook is not installed or not trusted.
 
@@ -75,7 +74,9 @@ On Windows the interpreter is `.venv\Scripts\python.exe`.
 The installer copies the guard to `hooks/agents-core-merge-guard.py` in the profile, keeps
 every other hook and setting, and backs up each file it changes. A profile has one entry
 for this copy, so a later run writes that entry anew, even when you changed it or another
-installation of Agents-Core wrote it. `CLAUDE_CONFIG_DIR` and
+installation of Agents-Core wrote it. If you moved the guard into one group with a hook of
+your own, setup leaves that group alone and adds its own entry; remove the old one yourself,
+because it still names the earlier interpreter. `CLAUDE_CONFIG_DIR` and
 `CODEX_HOME` select another profile. [Uninstalling](install.md#uninstall) Agents-Core
 removes the entries and the copy unless you changed them.
 

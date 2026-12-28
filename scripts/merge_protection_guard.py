@@ -306,10 +306,6 @@ def options(words, valued):
     return found
 
 
-class TooMuch(Exception):
-    """A text with more variables than the guard can look up in time; unread() judges it."""
-
-
 class Guard:
     """Looks for a bypass in shell text and in what that text runs."""
 
@@ -319,6 +315,7 @@ class Guard:
         self.values = {"PWD": [cwd], "HOME": [os.path.expanduser("~")]}
         self.chosen = {}  # NAME: the one of its values that the command is judged with
         self.work = self.fills = 0
+        self.partial = False  # a limit left values untried: what a text names decides then
         self.written = {}  # path: the commands of this text that write there, None for what was there before
         self.files = {}  # path: text on disk
         self.scripts = set()  # paths already looked at
@@ -336,9 +333,9 @@ class Guard:
                 reason = self.judge(command, depth)
                 if reason:
                     return reason
-        except (TooMuch, RecursionError):
-            return unread(text)
-        return None
+        except RecursionError:
+            self.partial = True
+        return unread(text) if self.partial else None
 
     def remember(self, command):
         """Keep what later commands may use: variables, folders, files written."""
@@ -392,7 +389,9 @@ class Guard:
         if value in values:
             values.remove(value)
         values.append(value)
-        del values[:-MAX_VALUES]
+        if len(values) > MAX_VALUES:
+            del values[0]
+            self.partial = True
 
     def assigned(self, name):
         return [self.chosen[name]] if name in self.chosen else self.values.get(name, [])
@@ -404,7 +403,8 @@ class Guard:
             values = self.assigned(name)
             self.fills += 1  # also those left as they are: nested values reach millions of them
             if self.fills > MAX_FILLS:
-                raise TooMuch
+                self.partial = True
+                return match.group(0)
             if not values or name in active or len(active) > 3:
                 return match.group(0)
             return self.fill_in(values[-1].replace(ITEM, " "), (*active, name))
@@ -440,6 +440,7 @@ class Guard:
         for way in ways:
             self.work += size
             if self.work > MAX_WORK:
+                self.partial = True
                 return
             yield way
 

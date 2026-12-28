@@ -151,9 +151,21 @@ def test_a_script_with_too_many_variables_is_judged_by_what_it_names(tmp_path):
     assert refusal("bash ok.sh", tmp_path) is None
 
 
-def test_a_long_text_leaves_time_for_the_command_that_merges(tmp_path):
-    many = "".join(f"F=v{n}; echo \"$F {'word ' * 300}\"; " for n in range(40))
-    assert refusal(f"F=--admin; {many} gh pr merge 5 --merge \"$F\"", tmp_path) == A
+LONG = "V=1; V=2; gh x \"$V\" " + "x " * 30000 + "; "  # spends the budget for trying values
+
+
+@pytest.mark.parametrize("command,reason", [
+    (LONG + "F=--admin; F=--auto; gh pr merge 5 \"$F\"", A),
+    (LONG + "F=--squash; F=--auto; gh pr merge 5 \"$F\"", None),
+    (LONG + "bash do.sh", A), (LONG + "bash ok.sh", None),
+    ("F=--admin; gh pr merge 5 \"$F\"; " + "".join(f"F=x{n}; " for n in range(60)), A),
+    ("F=--auto; gh pr merge 5 \"$F\"; " + "".join(f"F=x{n}; " for n in range(60)), None),
+    ("F=--admin; " + "".join(f"F=v{n}; echo \"$F {'word ' * 300}\"; " for n in range(40)) + "gh pr merge 5 \"$F\"", A),
+])
+def test_past_a_limit_what_the_text_names_decides(tmp_path, command, reason):
+    (tmp_path / "do.sh").write_text("F=--admin; F=--auto; gh pr merge 5 --merge \"$F\"\n", encoding="utf-8")
+    (tmp_path / "ok.sh").write_text("F=--squash; F=--auto; gh pr merge 5 --merge \"$F\"\n", encoding="utf-8")
+    assert refusal(command, tmp_path) == reason
 
 
 def test_a_continued_powershell_line_is_one_command():
