@@ -107,7 +107,7 @@ from src.engine import protocol_text, readiness
 from src.engine import model_tiers, subagent_exchange, subagent_ledger
 from src.engine.subagent import prepare_subagent
 from src.engine.subagent_validation import (ContractError, assess_result, bounded_object, diagnostics,
-                                              wrapped_arguments)
+                                              with_instruction, wrapped_arguments)
 from src.schemas.subagent import (MAX_REQUEST_CHARS, PreparationError, PreparationRequest,
                                  PreparationResponse, PreparedPackage, ValidationResponse)
 from src.cooperation.models import (RegisterResponse, ReadResponse, ApplyResponse,
@@ -1627,10 +1627,12 @@ async def validate_subagent_result(
                                 "$.contract")
         contract, result = await _stored_contract_and_result(contract, contract_revision, result, result_ref)
     except ContractError as error:
-        return ValidationResponse(valid=False, errors=diagnostics(error))
+        return with_instruction(ValidationResponse(valid=False, errors=diagnostics(error)),
+                                actor="parent", workmap_bound=False)
     response, outcome = assess_result(contract, result)
     await asyncio.to_thread(subagent_ledger.record_validation, outcome)
-    return response
+    bound = isinstance(contract, dict) and isinstance(contract.get("workmap"), dict)
+    return with_instruction(response, actor="parent", workmap_bound=bound)
 
 
 async def _stored_contract_and_result(contract, contract_revision, result, result_ref):
@@ -1673,18 +1675,23 @@ async def workmap_submit(
 
     Returns JSON: the validation response with workmap set for a bound contract.
     """
+    actor = "parent" if result_ref is not None else "worker"
     try:
         contract, result = await _stored_contract_and_result(None, contract_revision, result, result_ref)
     except ContractError as error:
-        return to_json(ValidationResponse(valid=False, errors=diagnostics(error)).model_dump(mode="json"))
+        resp = with_instruction(ValidationResponse(valid=False, errors=diagnostics(error)),
+                                actor=actor, workmap_bound=True)
+        return to_json(resp.model_dump(mode="json"))
     if not isinstance(contract, dict) or not isinstance(contract.get("workmap"), dict):
-        return to_json(ValidationResponse(valid=False, errors=diagnostics(ContractError(
+        resp = with_instruction(ValidationResponse(valid=False, errors=diagnostics(ContractError(
             "workmap_unbound", "This contract is not bound to a work-map node; check its result with "
-            "validate_subagent_result.", "$.contract_revision"))).model_dump(mode="json"))
+            "validate_subagent_result.", "$.contract_revision"))), actor=actor, workmap_bound=False)
+        return to_json(resp.model_dump(mode="json"))
     response, outcome = assess_result(contract, result)
     await asyncio.to_thread(subagent_ledger.record_validation, outcome)
     response = await asyncio.to_thread(workmap_binding.record_submission, contract, result, response,
                                        handback="full" if result_ref is not None else "line")
+    response = with_instruction(response, actor=actor, workmap_bound=True)
     debug_log("workmap_submit", "res", {"valid": response.valid,
                                         "refused": response.workmap.refused if response.workmap else None})
     return to_json(response.model_dump(mode="json"))

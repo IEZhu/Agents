@@ -408,3 +408,67 @@ def parsed_report(contract: dict, result: Any):
     else:
         value = bounded_object(result, max_chars=MAX_RESULT_CHARS, allow_json=True)
     return RESULT_MODELS[expected.result_type].model_validate(value)
+
+
+FINAL_WORKMAP_REFUSALS = frozenset({"already_submitted", "stale_contract", "node_not_open"})
+
+
+def validation_instruction(
+    response: ValidationResponse,
+    *,
+    actor: str = "parent",
+    workmap_bound: bool = False,
+) -> str | None:
+    """Concise actor-scoped next-step guidance for validation failures and escalations.
+
+    Omitted on clean non-escalated valid responses, on final work-map refusals (where escalation is
+    suppressed), on ``result_ref_empty`` (whose diagnostic already names the transcript paths), and
+    on ``extra_forbidden`` unknown-argument rejections.
+    """
+    if response.workmap is not None and response.workmap.refused is not None:
+        return None
+    codes = {error.code for error in response.errors}
+    if "result_ref_empty" in codes or "extra_forbidden" in codes:
+        return None
+    if response.escalation is not None:
+        esc = response.escalation
+        if actor == "worker":
+            if not response.valid:
+                return ("Correct the reported validation errors without editing identity fields "
+                        "and resubmit with workmap_submit.")
+            return (f"Submission recorded with escalation ({esc.reason}); reply with the one-line "
+                    f"receipt so the parent can decide whether to prepare a new attempt at "
+                    f"complexity='{esc.complexity}'.")
+        if response.valid:
+            return (f"Result escalated ({esc.reason}): prepare a new attempt with "
+                    f"complexity='{esc.complexity}' and a fresh attempt_id.")
+        return (f"Result failed validation and escalated ({esc.reason}): return diagnostics to "
+                f"correct without editing identity fields, or prepare a new attempt with "
+                f"complexity='{esc.complexity}' and a fresh attempt_id.")
+    if not response.valid:
+        if "contract_unknown" in codes and not workmap_bound:
+            if actor == "worker":
+                return ("Contract revision was not found in server exchange; reply with your "
+                        "full result so the parent can validate it.")
+            return ("Contract revision not found in server exchange (pruned after 7 days or "
+                    "unknown): verify contract_revision, validate with the retained inline "
+                    "contract if available, or prepare a new attempt.")
+        if actor == "worker":
+            return ("Correct the reported validation errors without editing identity fields "
+                    "and resubmit with workmap_submit.")
+        return ("Return these validation diagnostics to the worker to correct and resubmit "
+                "without editing task_id, attempt_id, bundle_revision, or contract_revision.")
+    return None
+
+
+def with_instruction(
+    response: ValidationResponse,
+    *,
+    actor: str = "parent",
+    workmap_bound: bool = False,
+) -> ValidationResponse:
+    """Attach ``validation_instruction`` to ``response`` when applicable."""
+    text = validation_instruction(response, actor=actor, workmap_bound=workmap_bound)
+    if text is None:
+        return response
+    return response.model_copy(update={"instruction": text})

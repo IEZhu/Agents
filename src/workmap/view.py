@@ -289,8 +289,16 @@ def render_node(workmap: WorkMap, node_id: str) -> str:
         lines.append(f"result status: {node['result_status']}")
     if node.get("question"):
         lines.append(f"question: {_cut(node['question'], QUESTION_MAX)}")
-    if node.get("escalation"):
-        lines.append(f"escalation: {_cut(_escalation(node['escalation']), QUESTION_MAX)}")
+    escalation = node.get("escalation")
+    if escalation:
+        lines.append(f"escalation: {_cut(_escalation(escalation), QUESTION_MAX)}")
+        if (not workmap.closed and not settled(node)
+                and node["status"] not in ("refuted", "superseded", "blocked")
+                and isinstance(escalation, dict) and escalation.get("complexity")):
+            lines.append(
+                f"next: prepare a new attempt with complexity '{escalation['complexity']}' "
+                "and a fresh attempt_id"
+            )
     contract = node["refs"].get("contract_revision", "")
     invalid = workmap.invalid.get(contract, 0)
     if invalid:  # in any status: it says why a node went to needs_attention

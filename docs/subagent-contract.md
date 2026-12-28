@@ -185,13 +185,23 @@ full result. `workmap_submit` validates exactly as `validate_subagent_result` do
 answers the same fields; a valid submission is stored and recorded on the node, and the
 response carries the receipt `workmap: {task_id, node, status, level, revision,
 duplicate, refused}`. The first valid submission is final for the contract: the same
-result again is accepted with `duplicate: true` and no new event. A structurally valid
-result the map refuses keeps `valid: true`, and `workmap.refused` names the code, with
+result again is accepted with `duplicate: true` and no new event. A structurally valid result the map refuses keeps `valid: true`, and `workmap.refused` names the code, with
 the node's status, level and revision as the map holds them when it could be read. Three
 codes are final for the contract: `already_submitted` (a different result is already
 recorded for it), `stale_contract` (the node was prepared again since) and
-`node_not_open` (the map is closed or the node no longer takes a result); the worker
-then answers `not recorded <task>/<node> <code>` instead of resubmitting. Any other
+`node_not_open` (the map is closed or the node no longer takes a result); final refusals
+suppress `escalation` and escalation instructions so neither actor retries a superseded or
+closed attempt, and the worker answers `not recorded <task>/<node> <code>` instead of
+resubmitting.
+
+Both `validate_subagent_result` and `workmap_submit` return optional `instruction` on
+validation failures and escalations (omitted on clean non-escalated valid results, on
+`result_ref_empty`, and on work-map refusals). The guidance is actor-scoped:
+`validate_subagent_result` and `workmap_submit(result_ref=...)` address the parent
+(return diagnostics without editing identity fields, or prepare a new attempt with the
+escalated `complexity` and a fresh `attempt_id`), while `workmap_submit(result=...)`
+addresses the worker (fix and resubmit with `workmap_submit`, or hand back the one-line
+receipt so the parent can decide on escalation). Any other
 code, `workmap_unavailable` (the map could not be read or written) or the store's own
 `store_full`, `unsafe_store`, `unknown_map`, `key_collision` or `unknown_node`, makes the
 worker submit once more and, refused again, hand back the full result, so that the

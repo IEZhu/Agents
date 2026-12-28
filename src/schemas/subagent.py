@@ -339,10 +339,11 @@ class ValidationResponse(StrictModel):
     result_sha256: Revision | None = None
     truncated: Truncation | None = None
     workmap: WorkmapReceipt | None = None
+    instruction: str | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_escalation(self, handler):
-        return _omit_none(handler(self), "escalation", "result_sha256", "truncated", "workmap")
+        return _omit_none(handler(self), "escalation", "result_sha256", "truncated", "workmap", "instruction")
 
 
 class WorkerDescriptor(StrictModel):
