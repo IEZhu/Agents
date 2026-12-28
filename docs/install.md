@@ -212,8 +212,12 @@ adds it) and Fedora 45 with Python 3.15. The download:
   needs no administrator rights and changes neither the system's Python nor `PATH`.
 
 A rerun reuses the private Python. To replace it, for example after a Python security
-release, update the installation, delete `.tools/python/` and `.venv` and run setup again. The
-versions and checksums are in
+release, update the installation and stop its server sessions. Move `.tools/python/`,
+`.venv` and, when it exists, `.venvs/` into a new directory `.tools/previous/`, then run
+setup again. These environments run only with the Python that made them, each at its
+own path. If setup fails, put all of them back in place of what it created; delete
+`.tools/previous/` only when the server has started with the new Python. The versions
+and checksums are in
 [`scripts/_helpers/python_bootstrap.sh`](../scripts/_helpers/python_bootstrap.sh).
 
 ## After Cloning
