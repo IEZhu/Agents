@@ -5,7 +5,7 @@
  * Fails open when the daemon is offline so client sessions stay responsive.
  */
 import { createHmac } from 'node:crypto';
-import { lstatSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, openSync, readSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 
 const MAX_INPUT_BYTES = 256 * 1024;
@@ -18,22 +18,43 @@ const VALID_EVENTS = new Set([
 
 function loadHookConfig(configPath) {
   if (!configPath || !isAbsolute(configPath)) return null;
+  let fd = null;
   try {
-    const linfo = lstatSync(configPath);
-    if (linfo.isSymbolicLink() || !linfo.isFile()) return null;
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK || 0) | (fsConstants.O_NOFOLLOW || 0);
+    fd = openSync(configPath, flags);
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > MAX_CONFIG_BYTES) return null;
     if (process.platform !== 'win32') {
       const uid = typeof process.getuid === 'function' ? process.getuid() : null;
-      if ((uid !== null && linfo.uid !== uid) || (linfo.mode & 0o077)) return null;
+      if ((uid !== null && info.uid !== uid) || (info.mode & 0o077)) return null;
     }
-    const info = statSync(configPath);
-    if (info.size > MAX_CONFIG_BYTES) return null;
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const buf = Buffer.alloc(MAX_CONFIG_BYTES + 1);
+    let offset = 0;
+    while (offset < buf.length) {
+      const read = readSync(fd, buf, offset, buf.length - offset, null);
+      if (read <= 0) break;
+      offset += read;
+    }
+    if (offset > MAX_CONFIG_BYTES) return null;
+    const config = JSON.parse(buf.subarray(0, offset).toString('utf8'));
     if (!config || typeof config !== 'object') return null;
     const url = new URL(config.endpoint || '');
-    if (url.protocol !== 'http:' || (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost')) return null;
+    if (
+      url.protocol !== 'http:'
+      || (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost')
+      || url.pathname !== '/v1/hooks/evaluate'
+      || url.search
+      || url.hash
+      || url.username
+      || url.password
+    ) return null;
     return config;
   } catch {
     return null;
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch {}
+    }
   }
 }
 
@@ -167,6 +188,7 @@ function formatNative(client, event, decision, patch) {
   if (client === 'antigravity') {
     if (action === 'block') return { decision: 'deny', reason: reason || 'Blocked by Agents-Core hook policy.' };
     const out = { decision: 'ask' };
+    if (action === 'ask' && reason) out.reason = reason;
     if (patch) out.overwrite = patch;
     if (advisories.length && event.event === 'PreInvocation') out.systemMessage = advisories.join('\n');
     return out;
@@ -184,26 +206,36 @@ function formatNative(client, event, decision, patch) {
       };
     }
     const specific = { hookEventName: eventName };
+    if (action === 'ask' && eventName === 'PreToolUse') {
+      specific.permissionDecision = 'ask';
+      specific.permissionDecisionReason = reason || 'Confirmation requested by Agents-Core hook policy.';
+    }
     if (patch) specific.updatedInput = patch;
     if (advisories.length) specific.additionalContext = advisories.join('\n');
     return Object.keys(specific).length > 1 ? { hookSpecificOutput: specific } : {};
   }
   if (action === 'block') return { decision: 'block', reason: reason || 'Blocked by Agents-Core hook policy.' };
+  if (action === 'ask') {
+    const out = { decision: 'ask', reason: reason || 'Confirmation requested by Agents-Core hook policy.' };
+    if (advisories.length) out.additionalContext = advisories.join('\n');
+    return out;
+  }
   if (advisories.length) return { additionalContext: advisories.join('\n') };
   return {};
 }
 
 async function main() {
   const args = process.argv.slice(2);
-  let configPath = process.env.AGENTS_HOOK_CONFIG || null;
+  let cliConfigPath = null;
   let clientOverride = null;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--client' && i + 1 < args.length) {
       clientOverride = args[++i];
-    } else if (!args[i].startsWith('-') && !configPath) {
-      configPath = args[i];
+    } else if (!args[i].startsWith('-') && !cliConfigPath) {
+      cliConfigPath = args[i];
     }
   }
+  const configPath = cliConfigPath || process.env.AGENTS_HOOK_CONFIG || null;
   const config = loadHookConfig(configPath);
   const chunks = [];
   let total = 0;

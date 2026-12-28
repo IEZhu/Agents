@@ -36,7 +36,7 @@ def _validate_policy(data: object) -> dict:
     if not isinstance(data, dict):
         raise StateFileError("policy.json must hold a JSON object")
     version = data.get("v", POLICY_VERSION)
-    if version != POLICY_VERSION:
+    if isinstance(version, bool) or version != POLICY_VERSION:
         raise StateFileError(f"unsupported policy version: {version!r}")
     default_mode = data.get("default_mode", DEFAULT_MODE)
     if default_mode not in MODES:

@@ -176,8 +176,15 @@ class HookEngine:
                 if len(advisories) < MAX_ADVISORIES:
                     advisories.append(f"[{finding.rule_id}] {safe_reason}")
             elif mode == "enforce":
-                if finding.action in ("block", "ask") and blocking is None:
-                    blocking = (finding.rule_id, finding.action, safe_reason)
+                if finding.action in ("block", "ask"):
+                    if blocking is None:
+                        blocking = (finding.rule_id, finding.action, safe_reason)
+                    elif finding.action == "block" and blocking[1] != "block":
+                        if len(advisories) < MAX_ADVISORIES:
+                            advisories.append(f"[{blocking[0]}] {blocking[2]}")
+                        blocking = (finding.rule_id, finding.action, safe_reason)
+                    elif len(advisories) < MAX_ADVISORIES:
+                        advisories.append(f"[{finding.rule_id}] {safe_reason}")
                 elif len(advisories) < MAX_ADVISORIES:
                     advisories.append(f"[{finding.rule_id}] {safe_reason}")
 

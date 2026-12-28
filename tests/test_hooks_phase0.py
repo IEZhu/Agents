@@ -287,6 +287,9 @@ def test_hook_shims_antigravity_and_claude_matrix_and_fail_open(tmp_path, shim_k
         if body.get("tool_name") == "Bash" and (body.get("tool_input") or {}).get("command") == "bad":
             return 200, {"protocol": "agents-core/hook/1", "action": "block", "mode": "enforce",
                          "rule_id": "safety.test", "reason": "Blocked test command."}
+        if body.get("tool_name") == "Bash" and (body.get("tool_input") or {}).get("command") == "ask-me":
+            return 200, {"protocol": "agents-core/hook/1", "action": "ask", "mode": "enforce",
+                         "rule_id": "safety.ask", "reason": "Confirm test command."}
         return 200, {"protocol": "agents-core/hook/1", "action": "allow", "mode": "shadow"}
 
     srv = _start_mock_hook_server(handle)
@@ -349,6 +352,83 @@ def test_hook_shims_antigravity_and_claude_matrix_and_fail_open(tmp_path, shim_k
             input=json.dumps(cc_block), text=True, capture_output=True, check=True, timeout=10,
         )
         assert json.loads(proc3.stdout) == {}
+
+        # 4. Explicit CLI config path takes precedence over AGENTS_HOOK_CONFIG env var,
+        # and HTTP_PROXY never diverts loopback hook evaluation.
+        env_override = dict(
+            os.environ,
+            AGENTS_HOOK_CONFIG=str(offline_cfg),
+            HTTP_PROXY="http://127.0.0.1:1",
+            http_proxy="http://127.0.0.1:1",
+        )
+        proc4 = subprocess.run(
+            [*shim_cmd, "--client", "claude", str(cfg_path)],
+            input=json.dumps(cc_block), text=True, capture_output=True, check=True, timeout=10,
+            env=env_override,
+        )
+        assert json.loads(proc4.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+        # 5. Claude PreToolUse action == "ask" emits permissionDecision="ask".
+        cc_ask = {
+            "hook_event_name": "PreToolUse",
+            "session_id": "cc-ask",
+            "tool_name": "Bash",
+            "tool_input": {"command": "ask-me"},
+        }
+        proc5 = subprocess.run(
+            [*shim_cmd, "--client", "claude", str(cfg_path)],
+            input=json.dumps(cc_ask), text=True, capture_output=True, check=True, timeout=10,
+        )
+        ask_out = json.loads(proc5.stdout)["hookSpecificOutput"]
+        assert ask_out["permissionDecision"] == "ask"
+        assert "Confirm test command." in ask_out["permissionDecisionReason"]
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_block_takes_precedence_over_ask_and_boolean_policy_version_rejected(tmp_path):
+    engine = HookEngine(tmp_path, MASTER)
+    engine.policy.save({"v": 1, "default_mode": "enforce", "rules": {}, "user_rules_consent": {}})
+    engine.register_rule(
+        "r.ask",
+        lambda _e, _l: RuleFinding(rule_id="r.ask", action="ask", reason="Confirm first."),
+    )
+    engine.register_rule(
+        "r.block",
+        lambda _e, _l: RuleFinding(rule_id="r.block", action="block", reason="Hard block."),
+    )
+    decision = engine.evaluate_sync(HookEvent(
+        client="claude", event="PreToolUse", session_id="s-prec", tool_name="Bash"
+    ))
+    assert decision.action == "block" and decision.rule_id == "r.block"
+    assert any("[r.ask] Confirm first." in a for a in decision.advisories)
+    engine.shutdown()
+
+    # Boolean version True == 1 must be rejected by PolicyStore validation.
+    with pytest.raises(StateFileError):
+        PolicyStore(tmp_path / "bool-v").save({"v": True, "default_mode": "shadow", "rules": {}, "user_rules_consent": {}})
+
+
+@pytest.mark.asyncio
+async def test_corrupt_policy_json_returns_structured_500_on_evaluate_hook(tmp_path):
+    svc = _make_service(tmp_path)
+    policy_path = tmp_path / "hooks" / "policy.json"
+    policy_path.parent.mkdir(parents=True, exist_ok=True)
+    policy_path.write_text("{corrupt json", encoding="utf-8")
+    if os.name != "nt":
+        os.chmod(policy_path.parent, 0o700)
+        os.chmod(policy_path, 0o600)
+
+    scoped = hook_token(MASTER)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=svc), base_url="http://127.0.0.1") as client:
+            resp = await client.post(
+                "/v1/hooks/evaluate",
+                headers={"Authorization": f"Bearer {scoped}"},
+                json={"client": "claude", "event": "PreToolUse", "session_id": "s-bad-pol"},
+            )
+        assert resp.status_code == 500
+        assert resp.json() == {"error": "policy_invalid"}
+    finally:
+        svc.hooks.shutdown()

@@ -20,9 +20,10 @@ from src import client_instructions, personal_runtime
 from .execution import TrackedExecutor, request_jobs, finish_jobs
 from .overview import Overview
 from .usage import Usage, app_name, observing
+from .state import StateFileError
 from .workspaces import ClientContext, WorkspaceRegistry, WorkspaceError
 from src.hooks.engine import HookEngine, MAX_HOOK_BODY_BYTES
-from src.hooks.models import HookEvent
+from src.hooks.models import HookEvent, validate_session_id
 from pydantic import ValidationError as PydanticValidationError
 
 logger = logging.getLogger(__name__)
@@ -422,6 +423,9 @@ class Service:
             decision = await self.hooks.evaluate(event)
         except RuntimeError:
             return JSONResponse({"error": "busy"}, 503, headers={"Retry-After": "1"})
+        except (StateFileError, OSError) as error:
+            logger.warning("Hook policy could not be loaded (%s)", type(error).__name__)
+            return JSONResponse({"error": "policy_invalid"}, 500)
         finally:
             self.last_activity = time.monotonic()
         return JSONResponse(decision.model_dump(mode="json"))
@@ -515,10 +519,15 @@ class Service:
         session_header = request.headers.get("x-agents-session", "").strip()
         hook_session = None
         if ":" in session_header and len(session_header) <= 160:
-            s_client, s_id = session_header.split(":", 1)
-            if s_client in ("claude", "codex", "cursor", "antigravity") and s_id and not any(ord(c) < 32 for c in s_id):
-                hook_session = (s_client, s_id)
-                scope["state"]["hook_session"] = hook_session
+            s_client, raw_sid = session_header.split(":", 1)
+            if s_client in ("claude", "codex", "cursor", "antigravity"):
+                try:
+                    s_id = validate_session_id(raw_sid)
+                except ValueError:
+                    s_id = None
+                if s_id is not None:
+                    hook_session = (s_client, s_id)
+                    scope["state"]["hook_session"] = hook_session
         if request.method == "POST":
             # Only an initialize names the client (clientInfo); the transport still reads every byte.
             receive = observing(receive, self.usage.apps, app, identity if root else None)

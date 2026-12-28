@@ -28,6 +28,16 @@ class TranscriptRef(StrictHookModel):
     project_dir: str | None = Field(default=None, max_length=1024)
 
 
+def validate_session_id(value: str) -> str:
+    """Validate and normalize a canonical hook/MCP session identifier."""
+    if not isinstance(value, str):
+        raise ValueError("session_id must be a string")
+    stripped = value.strip()
+    if not stripped or len(stripped) > 128 or any(ord(ch) < 32 or ch in "\x7f:" for ch in stripped):
+        raise ValueError("session_id must be 1..128 printable ASCII chars without control characters or ':'")
+    return stripped
+
+
 class HookEvent(StrictHookModel):
     protocol: Literal["agents-core/hook/1"] = HOOK_PROTOCOL
     client: HookClient
@@ -43,10 +53,7 @@ class HookEvent(StrictHookModel):
     @field_validator("session_id")
     @classmethod
     def _clean_session_id(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped or any(ord(ch) < 32 or ch in "\x7f:" for ch in stripped):
-            raise ValueError("session_id must be printable ASCII without control characters or ':'")
-        return stripped
+        return validate_session_id(value)
 
 
 class ShadowMatch(StrictHookModel):

@@ -10,14 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import http.client
 import json
 import os
 from pathlib import Path
 import stat
 import sys
-from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
 
 MAX_INPUT_BYTES = 256 * 1024
 MAX_CONFIG_BYTES = 64 * 1024
@@ -35,7 +34,12 @@ def _load_hook_config(path: str | None) -> dict | None:
     candidate = Path(path)
     if not candidate.is_absolute() or candidate.is_symlink():
         return None
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     try:
         fd = os.open(candidate, flags)
         with os.fdopen(fd, "rb") as stream:
@@ -59,7 +63,15 @@ def _load_hook_config(path: str | None) -> dict | None:
     if not isinstance(endpoint, str):
         return None
     parsed = urlsplit(endpoint)
-    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost"):
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname not in ("127.0.0.1", "localhost")
+        or parsed.path != "/v1/hooks/evaluate"
+        or parsed.query
+        or parsed.fragment
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
         return None
     return config
 
@@ -124,7 +136,7 @@ def _canonical_event(client: str, raw: dict) -> tuple[dict, str, dict]:
     turn_id = raw.get("turn_id")
     turn_id = turn_id.strip()[:128] if isinstance(turn_id, str) and turn_id.strip() else None
     transcript = raw.get("transcript_path")
-    transcript_ref = {"path": transcript} if isinstance(transcript, str) and transcript.strip() else None
+    transcript_ref = {"path": transcript.strip()} if isinstance(transcript, str) and transcript.strip() else None
     event = {
         "protocol": "agents-core/hook/1",
         "client": client,
@@ -180,25 +192,35 @@ def _post_evaluate(config: dict, event: dict) -> dict | None:
     token = config.get("hook_token")
     if not isinstance(token, str) or not token:
         return None
-    timeout = max(0.2, min(float(config.get("timeout_ms", DEFAULT_TIMEOUT_MS)) / 1000.0, 5.0))
-    body = json.dumps(event, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("utf-8")
-    req = Request(
-        config["endpoint"],
-        data=body,
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-    )
+    raw_timeout = config.get("timeout_ms", DEFAULT_TIMEOUT_MS)
     try:
-        with urlopen(req, timeout=timeout) as resp:
-            if resp.status != 200:
-                return None
-            return json.loads(resp.read(MAX_INPUT_BYTES).decode("utf-8"), parse_constant=_reject_constant)
-    except (OSError, URLError, ValueError):
+        timeout_ms = float(raw_timeout) if not isinstance(raw_timeout, bool) else float(DEFAULT_TIMEOUT_MS)
+    except (TypeError, ValueError):
+        timeout_ms = float(DEFAULT_TIMEOUT_MS)
+    timeout = max(0.2, min(timeout_ms / 1000.0, 5.0))
+    parsed = urlsplit(config["endpoint"])
+    body = json.dumps(event, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=timeout)
+    try:
+        conn.request(
+            "POST",
+            parsed.path,
+            body=body,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Content-Length": str(len(body)),
+            },
+        )
+        resp = conn.getresponse()
+        if resp.status != 200:
+            return None
+        return json.loads(resp.read(MAX_INPUT_BYTES).decode("utf-8"), parse_constant=_reject_constant)
+    except (OSError, http.client.HTTPException, ValueError, UnicodeDecodeError):
         return None
+    finally:
+        conn.close()
 
 
 def _format_native(client: str, event: dict, decision: dict | None, patch: dict | None) -> dict:
@@ -211,6 +233,8 @@ def _format_native(client: str, event: dict, decision: dict | None, patch: dict 
             return {"decision": "deny", "reason": reason or "Blocked by Agents-Core hook policy."}
         # Preserve native confirmation policy: always "ask" (never "allow").
         out: dict = {"decision": "ask"}
+        if action == "ask" and reason:
+            out["reason"] = reason
         if patch is not None:
             out["overwrite"] = patch
         if advisories and event.get("event") == "PreInvocation":
@@ -230,6 +254,9 @@ def _format_native(client: str, event: dict, decision: dict | None, patch: dict 
                 }
             }
         specific: dict = {"hookEventName": event_name}
+        if action == "ask" and event_name == "PreToolUse":
+            specific["permissionDecision"] = "ask"
+            specific["permissionDecisionReason"] = reason or "Confirmation requested by Agents-Core hook policy."
         if patch is not None:
             specific["updatedInput"] = patch
         if advisories:
@@ -239,6 +266,11 @@ def _format_native(client: str, event: dict, decision: dict | None, patch: dict 
     # Cursor / Codex
     if action == "block":
         return {"decision": "block", "reason": reason or "Blocked by Agents-Core hook policy."}
+    if action == "ask":
+        out = {"decision": "ask", "reason": reason or "Confirmation requested by Agents-Core hook policy."}
+        if advisories:
+            out["additionalContext"] = "\n".join(advisories)
+        return out
     if advisories:
         return {"additionalContext": "\n".join(advisories)}
     return {}
@@ -266,18 +298,19 @@ def run_shim(raw_bytes: bytes, *, config_path: str | None = None, client_overrid
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    config_path = os.environ.get("AGENTS_HOOK_CONFIG")
+    cli_config_path = None
     client_override = None
     index = 0
     while index < len(args):
         if args[index] == "--client" and index + 1 < len(args):
             client_override = args[index + 1]
             index += 2
-        elif not args[index].startswith("-") and config_path is None:
-            config_path = args[index]
+        elif not args[index].startswith("-") and cli_config_path is None:
+            cli_config_path = args[index]
             index += 1
         else:
             index += 1
+    config_path = cli_config_path or os.environ.get("AGENTS_HOOK_CONFIG")
     try:
         raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
         result = run_shim(raw, config_path=config_path, client_override=client_override)
