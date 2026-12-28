@@ -104,7 +104,7 @@ from src.local_inference import tools as local_inference_tools
 from src.artifacts import tools as artifact_tools
 from src.artifacts.store import ArtifactError
 from src.engine import protocol_text, readiness
-from src.engine import model_tiers, subagent_exchange, subagent_ledger
+from src.engine import model_tiers, subagent_exchange, subagent_ledger, subagent_sha
 from src.engine.subagent import prepare_subagent
 from src.engine.subagent_validation import (ContractError, assess_result, bounded_object, diagnostics,
                                               wrapped_arguments)
@@ -1594,7 +1594,44 @@ async def get_subagent_context(
         except OSError:
             return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
                 "workmap_unavailable", "The work map could not be written; try again.", "$.workmap_node"))))
-    return PreparationResponse(receipt if delivery == "file" and receipt is not None else result)
+    sha_root = await _resolve_subagent_sha_root(ctx, workspace, workmap_root)
+    warnings = await asyncio.to_thread(
+        subagent_sha.unread_sha_warnings,
+        task=result.contract.task,
+        acceptance_criteria=[item.description for item in result.contract.acceptance_criteria],
+        context=list(result.contract.context),
+        scope=list(result.contract.scope),
+        non_goals=list(result.contract.non_goals),
+        repo_root=sha_root,
+    )
+    chosen = receipt if delivery == "file" and receipt is not None else result
+    if warnings:
+        chosen = chosen.model_copy(update={"warnings": warnings})
+    return PreparationResponse(chosen)
+
+
+async def _resolve_subagent_sha_root(
+    ctx: Context | None, workspace: Optional[str], workmap_root: Optional[str] = None,
+) -> Optional[Path]:
+    """Authorized workspace root for commit-SHA preflight warnings, or None on mismatch."""
+    if workmap_root is not None:
+        return Path(workmap_root)
+    try:
+        client = await resolve_client_context(ctx, workspace, allow_install_fallback=False)
+        client.require_workspace_match()
+        root = client.workspace_root()
+    except (WorkspaceError, OSError, RuntimeError):
+        return None
+    if root is None:
+        return None
+    if client.transport == "stdio" and isinstance(workspace, str) and workspace.strip():
+        try:
+            named = Path(workspace.strip()).expanduser().resolve()
+        except (OSError, RuntimeError):
+            return None
+        if not (named == root or named.is_relative_to(root)):
+            return None
+    return root
 
 
 @protocol_tool("validate_subagent_result")
