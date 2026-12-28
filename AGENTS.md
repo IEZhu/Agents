@@ -150,7 +150,9 @@ plans and catalogs out of tracked repository files.
   one, is a step of the Full suite's job
   ([tests/README.md](tests/README.md#the-suite-in-ci)), not a workflow of its own:
   the organization gets five macOS runners at once, and `tests/test_ci_shard.py`
-  fails when another workflow asks for a macOS or Windows one.
+  fails when another workflow asks for a macOS or Windows one. The exception is
+  `.github/workflows/clean-install.yml`, one Linux job for installer changes and a
+  weekly schedule.
 - Run checks appropriate to the changed contract and report their actual result.
   Run only one heavy test or embedding process at a time.
 - In GitHub issue and PR descriptions, keep each prose paragraph and list item on one physical line. Do not hard-wrap text to a fixed width; preserve meaningful paragraph, list, table and code-block boundaries.

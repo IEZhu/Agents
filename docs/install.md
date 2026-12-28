@@ -10,8 +10,10 @@ after cloning, and a fully manual setup.
 
 ## One-command install (macOS and Linux)
 
-Requires `git`, `curl`, and Python 3.11 or newer as `python3`, with `pip3` on
-`PATH` (see [After Cloning](#after-cloning)).
+Requires `git`, `curl` and, for a new installation, about 2.1 GB of free disk
+space (1 GB with `--skip-index`). Python is optional: without a usable one, setup
+downloads a private copy ([Python](#python)). What is missing is listed at once,
+before anything is downloaded or changed.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/IEZhu/Agents/main/install.sh | bash
@@ -28,7 +30,10 @@ checkout), then runs `scripts/init_repo.sh --yes` after a single confirmation.
 - an existing `.venv` is reused and its dependencies are refreshed (in the
   environment it links to, after an [update delivered
   dependencies](install.md#standalone-stdio-auto-update)); it is recreated only when its
-  Python version is unknown or older than 3.11;
+  Python version is unknown or outside 3.11 to 3.14, or when pip is missing and cannot
+  be added;
+- a private Python is downloaded without a question when no usable one is found
+  ([Python](#python));
 - the Claude instruction and routing-reminder prompts are accepted. Client
   registration and Codex instructions never ask (see [After Cloning](#after-cloning));
 - sync between machines is not asked about: the summary says how to turn it on,
@@ -152,14 +157,16 @@ directory that `AGENTS_HOME`, `AGENTS_SERVICE_DIR`, `FASTEMBED_CACHE_DIR` or
 checkout `AGENTS_HOME` names is kept when it has uncommitted changes, untracked files, a branch
 outside the published `main` and `dev` channels, commits from local refs, reflogs or HEAD
 outside known remote-tracking history, or ignored files outside the installer's `.env` file, its
-`.venv` (a directory, or a link once an update delivered dependencies) and the updater's `.venvs/`
-environments), and
+`.venv` (a directory, or a link once an update delivered dependencies), the private Python in
+`.tools/` and the updater's `.venvs/` environments), and
 nothing that is or contains a filesystem root, the home directory, `~/Documents` or a profile
 or XDG base directory is ever removed. Backups are private (0700 directories, 0600 files). A
 checkout you cloned yourself and run the script from is kept when it is separate from the
 installation being removed. The commit check uses existing local remote-tracking refs without
-fetching; it does not confirm that the remote is still available. `.env`, `.venv` and `.venvs/`
-are intentional installation assets and can be removed, so keep personal files elsewhere. Other
+fetching; it does not confirm that the remote is still available. `.env`, `.venv`, `.venvs/`
+and `.tools/python/` are intentional installation assets and can be removed, so keep personal files
+elsewhere. When the system has no Python 3.11 or newer, `scripts/uninstall.sh` runs on a temporary
+copy of the private one. Other
 ignored material, including extra runtime caches, conservatively keeps the selected checkout.
 Registered submodules and retained `.git/modules` repositories also keep the whole checkout,
 because parent Git history does not establish ownership of nested private work.
@@ -182,13 +189,42 @@ create a cloud environment whose setup script runs
 allows Hugging Face. The [cloud environment guide](cloud-runs.md#cloud-environment-with-agents-core)
 lists the settings.
 
+## Python
+
+On macOS and Linux, setup takes the first of `python3`, `python3.14`, `python3.13`,
+`python3.12` and `python3.11` on `PATH` that is version 3.11 to 3.14 and can create
+a virtual environment. `pip3` is not needed. A newer Python is refused because
+`onnxruntime`, a required dependency, publishes no build for it. For the same reason
+Agents-Core runs on macOS only on Apple silicon, and on Linux only on x86-64 and ARM64
+with glibc: on another system `install.sh` stops before it changes anything.
+
+When there is none and no working `.venv` from an earlier setup either, setup names the
+reason and downloads a private Python:
+`install.sh` and `--yes` do it at once, `scripts/init_repo.sh` alone asks first. This
+covers, for example, macOS with only Apple's Python 3.9, Ubuntu 22.04 with Python 3.10,
+Debian and Ubuntu without the `python3-venv` package (the message names the command that
+adds it) and Fedora 45 with Python 3.15. The download:
+
+- is one pinned version of [uv](https://docs.astral.sh/uv/) and the standalone CPython
+  that this uv installs, about 50 MB together, over HTTPS. Setup checks uv's SHA-256
+  before it runs, and uv checks the SHA-256 of the Python; on a mismatch setup stops;
+- goes to `.tools/python/` of the installation. uv itself is deleted afterwards. It
+  needs no administrator rights and changes neither the system's Python nor `PATH`.
+
+A rerun reuses the private Python. To replace it, for example after a Python security
+release, update the installation and stop its server sessions. Move `.tools/python/`,
+`.venv` and, when it exists, `.venvs/` into a new directory `.tools/previous/`, then run
+setup again. These environments run only with the Python that made them, each at its
+own path. If setup fails, put all of them back in place of what it created; delete
+`.tools/previous/` only when the server has started with the new Python. The versions
+and checksums are in
+[`scripts/_helpers/python_bootstrap.sh`](../scripts/_helpers/python_bootstrap.sh).
+
 ## After Cloning
 
-Use Python 3.11 or newer, as required by [pyproject.toml](../pyproject.toml).
-On macOS and Linux, setup uses the `python3` on `PATH`, which needs the `venv`
-module, and requires `pip3` on `PATH`. It does not look for versioned names such
-as `python3.12`, and the macOS Command Line Tools `python3` is too old. On
-Windows, `init_repo.bat` tries `py -3`, `python` and `python3`.
+On macOS and Linux, setup chooses Python as [above](#python). On Windows,
+`init_repo.bat` tries `py -3`, `python` and `python3` and needs version 3.11 or newer;
+it downloads none.
 An existing `.venv` must also use a supported version. If it uses an older Python,
 choose to recreate it when the installer asks; setup stops if you decline.
 On NixOS, enable `programs.nix-ld` first: setup adds its library directory to

@@ -20,7 +20,7 @@ Agents-Core is one local [MCP](https://modelcontextprotocol.io) server for Claud
 curl -fsSL https://raw.githubusercontent.com/IEZhu/Agents/main/install.sh | bash
 ```
 
-One command installs the server on macOS or Linux (Python 3.11+, about 1.1 GB model download), registers it with the clients it finds and writes the protocol section into their instruction files; its defaults also add session hooks and, on macOS, the shared background service with cooperation. [Install and connect](docs/install.md) describes what it changes, Windows, the Claude Code plugin, manual setup, uninstalling and updates.
+One command installs the server on macOS or Linux (needs `git`; downloads a private Python when no usable one is found, and a model of about 1.1 GB), registers it with the clients it finds and writes the protocol section into their instruction files; its defaults also add session hooks and, on macOS, the shared background service with cooperation. [Install and connect](docs/install.md) describes what it changes, Windows, the Claude Code plugin, manual setup, uninstalling and updates.
 
 ## Contents
 
@@ -67,7 +67,7 @@ One command installs the server on macOS or Linux (Python 3.11+, about 1.1 GB mo
 | Context from earlier work on the same project | Repository description and interaction history | `describe_repo` and `read_history` |
 | Shared exact inputs across workers | Persistent artifacts and pinned manifests | [Shared artifacts](docs/shared-artifacts.md) |
 
-The core server needs no external API key. Setup requires Python 3.11+ and downloads a local embedding model (about 1.1 GB with the default configuration). Clients connect through standalone stdio or the shared local service; the Claude Code plugin launches a separately installed server. Native worker execution, file edits and shell commands remain the host client's responsibility. See the [agent guide](docs/agent-guide.md) for selection examples, data handling and limits.
+The core server needs no external API key. Setup uses Python 3.11 to 3.14, or on macOS and Linux downloads a private copy, and downloads a local embedding model (about 1.1 GB with the default configuration). Clients connect through standalone stdio or the shared local service; the Claude Code plugin launches a separately installed server. Native worker execution, file edits and shell commands remain the host client's responsibility. See the [agent guide](docs/agent-guide.md) for selection examples, data handling and limits.
 
 ## 🚀 Quick Start
 
