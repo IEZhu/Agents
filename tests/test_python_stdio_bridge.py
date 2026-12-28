@@ -402,18 +402,18 @@ class PythonStdioBridgeTests(unittest.TestCase):
     def test_alias_filters_tools_and_preserves_compatibility_view(self):
         def respond(event):
             message = event["message"]
-            result = {"tools": [{"name": "native"}, {"name": "plata__run"}, {"name": "other__run"}]} if message["method"] == "tools/list" else {
+            result = {"tools": [{"name": "native"}, {"name": "example__run"}, {"name": "other__run"}]} if message["method"] == "tools/list" else {
                 "serverInfo": {"name": "Agents-Core", "version": "test"}, "capabilities": {"tools": {}, "resources": {}}, "instructions": "native"}
             return 200, {"jsonrpc": "2.0", "id": message["id"], "result": result}
 
-        with self.session(settings={"alias": "plata"}, response=respond, roots=["file:///irrelevant-project"]) as (daemon, client):
+        with self.session(settings={"alias": "example"}, response=respond, roots=["file:///irrelevant-project"]) as (daemon, client):
             initialize = client.request({"jsonrpc": "2.0", "id": "init-again", "method": "initialize", "params": {"capabilities": {"roots": {}}}})
-            self.assertEqual(initialize["result"]["serverInfo"]["name"], "plata")
+            self.assertEqual(initialize["result"]["serverInfo"]["name"], "example")
             self.assertEqual(initialize["result"]["capabilities"], {"tools": {}})
             tools = client.request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
             self.assertEqual(tools["result"]["tools"], [{"name": "run"}])
             client.request(call(2, name="run"))
-            self.assertEqual(daemon.event(2)["message"]["params"]["name"], "plata__run")
+            self.assertEqual(daemon.event(2)["message"]["params"]["name"], "example__run")
             refusal = client.request({"jsonrpc": "2.0", "id": 3, "method": "resources/list"})
             self.assertEqual(refusal["error"]["code"], -32601)
             self.assertFalse(any(event["message"].get("id") == 3 for event in daemon.calls))
