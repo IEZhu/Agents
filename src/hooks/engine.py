@@ -107,7 +107,11 @@ class HookEngine:
         self._master_token = master_token
         self.policy = PolicyStore(self.state_dir)
         self.ledger = SessionEventLedger()
-        self._rules: list[tuple[str, HookRule]] = list(rules or [])
+        if rules is None:
+            from src.hooks.rules import default_safety_rules
+            self._rules: list[tuple[str, HookRule]] = list(default_safety_rules())
+        else:
+            self._rules = list(rules)
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="hook-eval")
         self._lock = threading.Lock()
         self._inflight = 0

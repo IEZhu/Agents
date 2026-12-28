@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import http.client
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -160,6 +161,12 @@ def _canonical_event(client: str, raw: dict) -> tuple[dict, str, dict]:
     turn_id = raw_turn.strip()[:128] if isinstance(raw_turn, str) and raw_turn.strip() else None
     transcript = raw.get("transcript_path")
     transcript_ref = {"path": transcript.strip()} if isinstance(transcript, str) and transcript.strip() else None
+    prompt = raw.get("prompt") if isinstance(raw.get("prompt"), str) else None
+    response = raw.get("tool_response") if isinstance(raw.get("tool_response"), dict) else {}
+    persisted_path = response.get("persistedOutputPath")
+    persisted_path = persisted_path.strip() if isinstance(persisted_path, str) and persisted_path.strip() else None
+    persisted_size = response.get("persistedOutputSize")
+    persisted_size = int(persisted_size) if isinstance(persisted_size, (int, float)) and not isinstance(persisted_size, bool) and persisted_size >= 0 else None
     event = {
         "protocol": "agents-core/hook/1",
         "client": client,
@@ -169,6 +176,9 @@ def _canonical_event(client: str, raw: dict) -> tuple[dict, str, dict]:
         "workspace": workspace,
         "tool_name": tool_name,
         "tool_input": tool_input if tool_name else None,
+        "prompt": prompt[:16384] if prompt else None,
+        "persisted_output_path": persisted_path,
+        "persisted_output_size": persisted_size,
         "transcript_ref": transcript_ref,
     }
     return event, tool_name or "", tool_input
@@ -323,6 +333,43 @@ def _format_native(client: str, event: dict, decision: dict | None, patch: dict 
     return {}
 
 
+def _offline_merge_guard(event: dict, tool_name: str, tool_args: dict) -> dict | None:
+    """Invoke the stdlib ``merge_guard.py`` directly when the daemon is offline."""
+    if event.get("event") != "PreToolUse":
+        return None
+    guard_path = Path(__file__).resolve().parent.parent / "src" / "hooks" / "rules" / "merge_guard.py"
+    if not guard_path.is_file():
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("_agents_offline_merge_guard", guard_path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        command = None
+        if isinstance(tool_args, dict):
+            for key in ("command", "CommandLine", "cmd"):
+                if isinstance(tool_args.get(key), str):
+                    command = tool_args[key]
+                    break
+        reason = module.refusal({
+            "tool_name": tool_name,
+            "tool_input": {"command": command} if command is not None else tool_args,
+            "cwd": event.get("workspace") or os.getcwd(),
+        })
+    except Exception:
+        return None
+    if not reason:
+        return None
+    return {
+        "protocol": "agents-core/hook/1",
+        "action": "block",
+        "mode": "enforce",
+        "rule_id": "safety.gh_merge_protection",
+        "reason": reason,
+    }
+
+
 def run_shim(raw_bytes: bytes, *, config_path: str | None = None, client_override: str | None = None) -> dict:
     config = _load_hook_config(config_path)
     if not raw_bytes.strip() or len(raw_bytes) > MAX_INPUT_BYTES:
@@ -340,6 +387,8 @@ def run_shim(raw_bytes: bytes, *, config_path: str | None = None, client_overrid
     sign_key = (config or {}).get("workspace_sign_key") if isinstance((config or {}).get("workspace_sign_key"), str) else None
     patch = _transport_patch(client, event, tool_name, tool_args, sign_key)
     decision = _post_evaluate(config, event) if config else None
+    if decision is None and (config is None or config.get("offline_merge_guard", True)):
+        decision = _offline_merge_guard(event, tool_name, tool_args)
     return _format_native(client, event, decision, patch)
 
 

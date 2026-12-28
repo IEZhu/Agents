@@ -50,5 +50,20 @@ tool argument validation and forward verified `X-Agents-Session: <client>:<sessi
 headers to the daemon's `SessionEventLedger`.
 
 Both shims use only language standard libraries (no `.venv` dependency), fail open on
-daemon unavailability, and preserve Antigravity's native confirmation policy (`"ask"`,
-never `"allow"`, on pass-through).
+daemon unavailability (except `PreToolUse` merge-protection checks, which invoke the
+zero-dependency `src/hooks/rules/merge_guard.py` directly when offline unless
+`offline_merge_guard` is `false`), and preserve Antigravity's native confirmation policy
+(`"ask"`, never `"allow"`, on pass-through).
+
+## Built-in safety rules (Phase 1)
+
+`HookEngine` registers five public, English-only safety rules by default (all starting in
+`shadow` mode until enabled in `<state>/hooks/policy.json`):
+
+| Rule ID | Event | Behavior when enforced / advisory |
+|---|---|---|
+| `safety.gh_merge_protection` | `PreToolUse` | Blocks `gh pr merge --admin`, REST/GraphQL pull-request merges via `gh api`/`curl`, ruleset or branch-protection mutations, and MCP `merge_pull_request` using the shell lexer in `src/hooks/rules/merge_guard.py`. |
+| `safety.gh_api_paginate` | `PreToolUse` | Blocks unpaginated `GET` `gh api` reads on pull-request reviews/comments, issue comments, and repository rulesets missing `--paginate`. |
+| `safety.git_restore_dirty` | `PreToolUse` | Blocks `git checkout` / `git restore` over uncommitted tracked edits on the first attempt and permits an explicit resend of the identical command in the same session. |
+| `safety.search_output_cut` | `PostToolUse` | Advises when a truncated search command (`grep`, `rg`, `find`, `fd`, `git grep`, etc.) sets `persisted_output_path`, reminding the model that truncated output cannot prove absence. |
+| `safety.named_flow` | `UserPromptSubmit` | Strips injected system/worker blocks and advises calling `list_flows` + `run_flow` when the user prompt names a workflow or built-in/repo/user flow ID. |

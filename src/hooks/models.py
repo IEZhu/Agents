@@ -48,6 +48,9 @@ class HookEvent(StrictHookModel):
     tool_name: str | None = Field(default=None, max_length=256)
     tool_input: dict[str, Any] | None = None
     tool_output_summary: str | None = Field(default=None, max_length=16384)
+    prompt: str | None = Field(default=None, max_length=16384)
+    persisted_output_path: str | None = Field(default=None, max_length=1024)
+    persisted_output_size: int | None = Field(default=None, ge=0)
     transcript_ref: TranscriptRef | None = None
 
     @field_validator("session_id")

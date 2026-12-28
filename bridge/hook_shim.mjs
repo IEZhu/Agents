@@ -4,9 +4,11 @@
  * Uses only derived non-admin keys (hook_token, workspace_sign_key) from its private config.
  * Fails open when the daemon is offline so client sessions stay responsive.
  */
+import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { closeSync, constants as fsConstants, fstatSync, openSync, readSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const MAX_INPUT_BYTES = 256 * 1024;
 const MAX_CONFIG_BYTES = 64 * 1024;
@@ -134,6 +136,12 @@ function canonicalEvent(client, raw) {
   const turnId = typeof rawTurn === 'string' && rawTurn.trim() ? rawTurn.trim().slice(0, 128) : null;
   const transcriptRef = typeof raw.transcript_path === 'string' && raw.transcript_path.trim()
     ? { path: raw.transcript_path.trim() } : null;
+  const prompt = typeof raw.prompt === 'string' && raw.prompt ? raw.prompt.slice(0, 16384) : null;
+  const resp = raw.tool_response && typeof raw.tool_response === 'object' ? raw.tool_response : {};
+  const persistedPath = typeof resp.persistedOutputPath === 'string' && resp.persistedOutputPath.trim()
+    ? resp.persistedOutputPath.trim() : null;
+  const persistedSize = typeof resp.persistedOutputSize === 'number' && Number.isFinite(resp.persistedOutputSize) && resp.persistedOutputSize >= 0
+    ? Math.trunc(resp.persistedOutputSize) : null;
   return {
     event: {
       protocol: 'agents-core/hook/1',
@@ -144,6 +152,9 @@ function canonicalEvent(client, raw) {
       workspace,
       tool_name: toolName,
       tool_input: toolName ? toolInput : null,
+      prompt,
+      persisted_output_path: persistedPath,
+      persisted_output_size: persistedSize,
       transcript_ref: transcriptRef,
     },
     toolName: toolName || '',
@@ -266,6 +277,33 @@ function formatNative(client, event, decision, patch) {
   return {};
 }
 
+function offlineMergeGuard(event, toolName, toolArgs) {
+  if (event.event !== 'PreToolUse') return null;
+  const command = typeof toolArgs?.command === 'string'
+    ? toolArgs.command
+    : (typeof toolArgs?.CommandLine === 'string' ? toolArgs.CommandLine : '');
+  const trigger = /merge|rulesets|protection|merge_pull_request/i;
+  if (!trigger.test(toolName) && !trigger.test(command)) return null;
+  const guardPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'hooks', 'rules', 'merge_guard.py');
+  if (!existsSync(guardPath)) return null;
+  const payload = JSON.stringify({
+    tool_name: toolName,
+    tool_input: command ? { command } : toolArgs,
+    cwd: event.workspace || process.cwd(),
+  });
+  const py = process.platform === 'win32' ? 'python' : 'python3';
+  const res = spawnSync(py, [guardPath], { input: payload, encoding: 'utf8', timeout: 1500 });
+  if (res.status !== 0 || !res.stdout?.trim()) return null;
+  try {
+    const parsed = JSON.parse(res.stdout);
+    const reason = parsed?.hookSpecificOutput?.permissionDecisionReason;
+    if (reason) {
+      return { protocol: 'agents-core/hook/1', action: 'block', mode: 'enforce', rule_id: 'safety.gh_merge_protection', reason };
+    }
+  } catch {}
+  return null;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   let cliConfigPath = null;
@@ -302,7 +340,10 @@ async function main() {
   const { event, toolName, toolArgs } = canonicalEvent(client, raw);
   const signKey = typeof config?.workspace_sign_key === 'string' ? config.workspace_sign_key : null;
   const patch = transportPatch(client, event, toolName, toolArgs, signKey);
-  const decision = config ? await postEvaluate(config, event) : null;
+  let decision = config ? await postEvaluate(config, event) : null;
+  if (!decision && config?.offline_merge_guard !== false) {
+    decision = offlineMergeGuard(event, toolName, toolArgs);
+  }
   process.stdout.write(JSON.stringify(formatNative(client, event, decision, patch)) + '\n');
 }
 
