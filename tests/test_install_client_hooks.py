@@ -67,18 +67,30 @@ def test_profile_override_preserves_user_hooks_and_repeat(profile, monkeypatch, 
 
 def test_interactive_choices_are_independent(profile, monkeypatch):
     (profile / '.codex').mkdir()
-    replies = iter(['n', 'y'])
+    replies = iter(['n', 'y', 'n'])
     monkeypatch.setattr('builtins.input', lambda prompt: next(replies))
     assert installer.main([]) == 0
     hooks = json.loads((profile / '.codex/hooks.json').read_text())['hooks']
     assert len(hooks['SessionStart']) == 1 and 'Interrupt' in hooks
+    assert 'PreToolUse' not in hooks
     assert not (profile / '.codex/hooks/agents-core-session-readiness.py').exists()
+    assert not (profile / '.codex/hooks/agents-core-merge-guard.py').exists()
 
 
 def test_explicit_skip_overrides_yes(profile):
     (profile / '.codex').mkdir()
-    assert installer.main(['--yes', '--skip-readiness', '--skip-thread-status']) == 0
+    assert installer.main(['--yes', '--skip-readiness', '--skip-thread-status', '--skip-merge-guard']) == 0
     assert not (profile / '.codex/hooks.json').exists()
+
+
+def test_merge_guard_is_an_option_of_its_own(profile):
+    for client in ('.codex', '.claude', '.cursor'):
+        (profile / client).mkdir()
+    assert installer.main(['--yes', '--skip-readiness', '--skip-thread-status']) == 0
+    for target, events in (('.codex/hooks.json', {'PreToolUse'}), ('.claude/settings.json', {'PreToolUse'}),
+                           ('.cursor/hooks.json', {'beforeShellExecution', 'beforeMCPExecution'})):
+        assert set(json.loads((profile / target).read_text())['hooks']) == events
+        assert (profile / target).with_name('hooks').joinpath('agents-core-merge-guard.py').is_file()
 
 
 def test_bad_hook_json_fails_without_success_or_secret_output(profile, capsys):

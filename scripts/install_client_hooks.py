@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / 'scripts/_helpers'))
 
 from install_codex_instructions import detect_codex_home
 from src.client_paths import client_config_path, client_home
+from scripts import install_merge_guard as merge_guard
 from scripts import install_session_readiness as readiness
 from scripts import install_thread_status as thread_status
 
@@ -76,9 +77,10 @@ def choose(label: str, *, assume_yes: bool, skip: bool) -> bool:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--yes', '-y', action='store_true', help='accept both hook options')
+    parser.add_argument('--yes', '-y', action='store_true', help='accept all hook options')
     parser.add_argument('--skip-readiness', action='store_true')
     parser.add_argument('--skip-thread-status', action='store_true')
+    parser.add_argument('--skip-merge-guard', action='store_true')
     args = parser.parse_args(argv)
     clients = detected_clients()
     if not clients:
@@ -90,6 +92,7 @@ def main(argv=None) -> int:
     for label, skipped, supported, installer in (
         ('session readiness and persona restore hooks', args.skip_readiness, readiness.CLIENTS, readiness.install),
         ('emoji thread-status hooks', args.skip_thread_status, thread_status.CLIENTS, thread_status.install),
+        ('merge-protection guard', args.skip_merge_guard, merge_guard.CLIENTS, merge_guard.install),
     ):
         selected = [client for client in clients if client in supported]
         if not selected or not choose(label, assume_yes=args.yes, skip=skipped):

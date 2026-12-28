@@ -34,9 +34,9 @@
 #                  and enabled, setup skips only Claude Code's Agents-Core entry.
 #   --skip-daemon / --skip-cooperation
 #                  Skip the named shared-runtime option; --yes accepts both on macOS/Windows
-#   --skip-hooks   Skip both lifecycle hook options (keeps daemon/cooperation choices)
-#   --skip-readiness / --skip-thread-status
-#                  Skip only the named hook option; --yes accepts both otherwise
+#   --skip-hooks   Skip all lifecycle hook options (keeps daemon/cooperation choices)
+#   --skip-readiness / --skip-thread-status / --skip-merge-guard
+#                  Skip only the named hook option; --yes accepts all otherwise
 #   --force-claude-code-mcp
 #                  Register Agents-Core for Claude Code even when the agents-core
 #                  plugin is installed and enabled (also
@@ -121,6 +121,7 @@ SKIP_MCP=false
 SKIP_HOOKS=false
 SKIP_READINESS=false
 SKIP_THREAD_STATUS=false
+SKIP_MERGE_GUARD=false
 SKIP_DAEMON=false
 SKIP_COOPERATION=false
 FORCE_CLAUDE_CODE_MCP=false
@@ -146,6 +147,7 @@ for arg in "$@"; do
         --skip-hooks) SKIP_HOOKS=true; shift ;;
         --skip-readiness) SKIP_READINESS=true; shift ;;
         --skip-thread-status) SKIP_THREAD_STATUS=true; shift ;;
+        --skip-merge-guard) SKIP_MERGE_GUARD=true; shift ;;
         --skip-daemon) SKIP_DAEMON=true; shift ;;
         --skip-cooperation) SKIP_COOPERATION=true; shift ;;
         --force-claude-code-mcp)
@@ -1084,6 +1086,7 @@ else
     if [ "$SKIP_HOOKS" = true ]; then HOOK_FLAGS+=(--skip-hooks); fi
     if [ "$SKIP_READINESS" = true ]; then HOOK_FLAGS+=(--skip-readiness); fi
     if [ "$SKIP_THREAD_STATUS" = true ]; then HOOK_FLAGS+=(--skip-thread-status); fi
+    if [ "$SKIP_MERGE_GUARD" = true ]; then HOOK_FLAGS+=(--skip-merge-guard); fi
     if [ "$SKIP_DAEMON" = true ]; then HOOK_FLAGS+=(--skip-daemon); fi
     if [ "$SKIP_COOPERATION" = true ]; then HOOK_FLAGS+=(--skip-cooperation); fi
     if [ "$FORCE_CLAUDE_CODE_MCP" = true ]; then HOOK_FLAGS+=(--force-claude-code-mcp); fi

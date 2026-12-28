@@ -1,0 +1,182 @@
+"""The merge-protection guard: which commands of an agent it refuses, and which it lets through."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from scripts import merge_protection_guard as guard
+
+SCRIPT = Path(guard.__file__)
+A, P, R = guard.ADMIN_REASON, guard.API_REASON, guard.RULE_REASON
+M = 'mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }'
+
+DENY = [
+ (A, "gh pr merge 1155 --repo o/r --merge --admin --match-head-commit abc; echo \"exit $?\"; sleep 4"),
+ (A, "R=o/r; S=$(gh pr view 5 --json state); if [ \"$S\" = OPEN ]; then gh pr merge 5 --repo $R --merge --admin; else echo no; fi"),
+ (A, "gh pr merge --admin"), (A, "gh pr merge 5 -sd --admin=true"), (A, "gh pr -R o/r merge 5 --admin"),
+ (A, "/opt/homebrew/bin/gh pr merge 5 --admin"), (A, "GH_TOKEN=x gh pr merge 5 --admin"),
+ (A, "cd /tmp && env GH_HOST=x timeout 60 gh pr merge 5 \\\n  --squash \\\n  --admin"),
+ (A, "for n in 1 2; do gh pr merge $n --merge --admin; done"),
+ (A, "F=--admin; gh pr merge 5 $F"), (A, "F='--merge --admin'; gh pr merge 5 $F"),
+ (A, "ARGS=(--merge --admin)\ngh pr merge 5 \"${ARGS[@]}\""),
+ (A, "[ x ] && F=--admin || F=--auto; gh pr merge 5 --merge $F"),
+ (A, "bash -c 'gh pr merge 5 --admin'"), (A, "zsh -lc \"gh pr merge 5 --admin\""), (A, "bash <<'EOF'\ngh pr merge 5 --admin\nEOF"),
+ (A, "cat > do.sh <<'EOF'\n#!/bin/bash\ngh pr merge 5 --admin\nEOF\nbash do.sh"), (A, "echo 'gh pr merge 5 --admin' | sh"),
+ (A, "eval 'gh pr merge 5 --admin'"), (A, "ssh mac 'gh pr merge 5 --admin'"), (A, "echo 5 | xargs gh pr merge --admin"),
+ (A, "echo 5 | xargs -I{} sh -c 'gh pr merge {} --admin'"),
+ (A, "out=$(gh pr merge 5 --admin 2>&1)"), (A, "echo \"$(gh pr merge 5 --admin)\""), (A, "echo `gh pr merge 5 --admin`"),
+ (A, "m() { gh pr merge \"$1\" --admin; }; m 5"), (A, "(cd x; gh pr merge 5 --admin)"),
+ (A, "git commit -m \"it's (a\" && gh pr merge 5 --admin"), (A, "gh pr merge 5 --admin # not (sure"),
+ (A, "git commit -F - <<'EOF'\nit's (a \"mess\nEOF\ngh pr merge 5 --admin"),
+ (A, "gh pr comment 5 -b \"$(cat <<'EOF'\nit's (done\nEOF\n)\"; gh pr merge 5 --admin"),
+ (A, "gh pr merge 5 -b 'x' --admin"), (A, "gh pr merge 5 --admin 2>/dev/null &"), (A, "2>&1 gh pr merge 5 --admin"),
+ (A, "bash -euo pipefail -c 'gh pr merge 5 --admin'"), (A, "bash -cx 'gh pr merge 5 --admin'"), (A, "trap 'gh pr merge 5 --admin' EXIT"),
+ (A, "bash -euo pipefail <<'EOF'\ngh pr merge 5 --admin\nEOF"), (A, "bash -s -- 5 <<'EOF'\ngh pr merge \"$1\" --admin\nEOF"),
+ (A, "bash -c \"$(cat <<'EOF'\ngh pr merge 5 --admin\nEOF\n)\""), (A, "echo 'gh pr merge 5 --admin' |\n  bash"),
+ (A, "echo 'gh pr merge 5 --admin' |& bash"), (A, "echo 'gh pr merge 5 --admin' > x.sh; echo 'echo done' >> x.sh; bash x.sh"),
+ (A, "cat > sub/x.sh <<'EOF'\ngh pr merge 5 --admin\nEOF\ncd sub && bash x.sh"),
+ (A, "cat > x.sh <<'EOF'\ngh pr merge 5 --admin\nEOF\nwc -l < x.sh; bash \"$PWD/x.sh\""),
+ (A, "git commit -m $'It\\'s fixed' && gh pr merge 5 --admin"), (A, "gh pr merge 5 ${FORCE:+--admin}"),
+ (A, "cat > notes.md <<EOF\n$(gh pr merge 5 --admin)\nEOF"), (A, "PRS=($(gh pr merge 5 --admin))"),
+ (P, "PR=$(gh pr view --json number -q .number); gh api -X PUT \"repos/o/r/pulls/$PR/merge\""),
+ (P, "URL=$(gh pr view --json url -q .url); gh api -X PUT \"repos/o/r/pulls/${URL##*/}/merge\""),
+ (P, "PR=\"\"; gh api -iX PUT repos/o/r/pulls/$PR/merge"),
+ (P, "cat > x.graphql <<'EOF'\n%s\nEOF\ngh api graphql -F query=@x.graphql" % M),
+ (P, "read -r -d '' Q <<'EOF'\n%s\nEOF\ngh api graphql -f query=\"$Q\"" % M),
+ (P, "jq -n '{query: \"mutation{mergePullRequest(input:{})}\"}' | gh api graphql --input -"),
+ (P, "curl -sXPUT https://api.github.com/repos/o/r/pulls/5/merge"), (P, "curl -X PUT \"$GITHUB_API_URL/repos/o/r/pulls/5/merge\""),
+ (R, "ID=$(gh api repos/o/r/rulesets --jq '.[0].id'); gh api -X DELETE \"repos/o/r/rulesets/$ID\""),
+ (R, "gh api graphql -f query='mutation{createBranchProtectionRule(input:{}){clientMutationId}}'"),
+ (P, "gh api -X PUT repos/o/r/pulls/5/merge -f merge_method=merge"), (P, "gh api repos/$R/pulls/$N/merge --method put"),
+ (P, "gh api -XPUT /repos/o/r/pulls/5/merge"), (P, "EP=repos/o/r/pulls/5/merge; gh api --method=PUT $EP"),
+ (P, "B=repos/o/r/pulls/5; gh api -X PUT \"$B/merge\""),
+ (P, "gh api graphql -f query='%s'" % M), (P, "gh api graphql -F query=@- <<'EOF'\n%s\nEOF" % M),
+ (P, "Q='%s'; gh api graphql -f query=\"$Q\"" % M), (P, "echo '{\"query\":\"mutation{mergePullRequest(input:{})}\"}' | gh api graphql --input -"),
+ (P, "curl -X PUT -H \"Authorization: Bearer $T\" https://api.github.com/repos/o/r/pulls/5/merge"),
+ (P, "curl -XPUT https://ghe.example/api/v3/repos/o/r/pulls/5/merge -d '{}'"),
+ (P, "curl https://api.github.com/graphql -d '{\"query\":\"mutation{mergePullRequest(input:{})}\"}'"),
+ (P, "http PUT https://api.github.com/repos/o/r/pulls/5/merge"),
+ (R, "gh api -X PUT repos/o/r/rulesets/16031866 --input r.json"), (R, "gh api -X DELETE repos/o/r/rulesets/1"),
+ (R, "gh api --method DELETE orgs/o/rulesets/1"), (R, "gh api -X PUT repos/o/r/branches/main/protection --input p.json"),
+ (R, "gh api -X DELETE repos/o/r/branches/release/1.0/protection/required_pull_request_reviews"),
+ (R, "gh api graphql -f query='mutation{updateRepositoryRuleset(input:{repositoryRulesetId:\"x\"}){clientMutationId}}'"),
+ (R, "gh api graphql -f query='mutation{deleteBranchProtectionRule(input:{}){clientMutationId}}'"),
+]
+PASS = [
+ "gh pr merge 5 --merge", "gh pr merge 5 --squash --auto", "gh pr merge --help", "gh pr merge 5 --admin=false", "gh pr merge 5 --admin --help",
+ "gh pr merge 5 --merge -t 'docs: say why --admin is refused'", "gh pr merge 5 -b --admin", "B='never use --admin'; gh pr merge 5 --merge -b \"$B\"",
+ "git commit -m 'docs: forbid gh pr merge --admin'", "echo 'gh pr merge 5 --admin'", "echo never run gh pr merge --admin",
+ "grep -rn 'gh pr merge --admin' docs", "gh pr create --title x --body 'Refuses `gh pr merge --admin`'",
+ "gh pr create --body \"$(cat <<'EOF'\nIt's refused: gh pr merge 5 --admin\nand gh api -X PUT repos/o/r/pulls/5/merge (too)\nEOF\n)\"",
+ "cat > body.md <<'EOF'\ngh pr merge 5 --admin\nEOF\ngh pr edit 5 --body-file body.md", "# gh pr merge 5 --admin\ngit status",
+ "python3 - <<'EOF'\nprint('gh pr merge 5 --admin')\nEOF", "gh issue list --search 'gh pr merge --admin'",
+ "gh api repos/o/r/pulls/5/merge", "gh api repos/o/r/rulesets/16031866", "gh api --paginate repos/o/r/rulesets", "gh api repos/o/r/branches/dev/protection",
+ "gh api -X POST repos/o/r/rulesets --input new.json", "gh api graphql -f query='{ __type(name:\"MergePullRequestInput\"){ inputFields{ name } } }'",
+ "gh api graphql -f query='mutation{resolveReviewThread(input:{threadId:\"x\"}){thread{id}}}'", "gh api -X PATCH repos/o/r/pulls/5 -f title=merge",
+ "gh api -X PUT repos/o/r/pulls/5/update-branch", "gh api repos/o/r/pulls/5/comments -f body='mergePullRequest(x)'",
+ "curl https://api.github.com/repos/o/r/pulls/5/merge", "curl -d x=1 https://example.com/pulls/5/merge", "git push origin main", "git merge --no-ff x", "bash -n do.sh",
+ "git commit -m $'It\\'s refused: gh pr merge 5 --admin'", "ARGS=(--squash -b 'without --admin'); gh pr merge 5 \"${ARGS[@]}\"",
+ "cat <<'EOF' | ssh host 'cat > notes.md'\ngh pr merge 5 --admin\nEOF",
+ "curl https://api.github.com/repos/o/r/issues/7/comments -d '{\"body\":\"https://api.github.com/repos/o/r/branches/main/protection\"}'",
+ "curl -G -d per_page=5 https://api.github.com/repos/o/r/branches/main/protection",
+ "gh api graphql -f query='mutation($b:String!){addComment(input:{body:$b}){clientMutationId}}' -f b='refuses mergePullRequest(input)'",
+ "bash missing.sh", "", "'", "$(", "`", "<<EOF", "cat <<EOF\nx", "a=(", "((", "${", "\\", ")", "case x in a) echo;; esac",
+]
+
+
+def refusal(command, cwd=None):
+    return guard.refusal({"tool_name": "Bash", "cwd": str(cwd or os.getcwd()), "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("reason,command", DENY)
+def test_a_bypass_is_refused(reason, command, tmp_path):
+    assert refusal(command, tmp_path) == reason
+
+
+@pytest.mark.parametrize("command", PASS)
+def test_ordinary_commands_and_mentions_pass(command, tmp_path):
+    assert guard.Guard(str(tmp_path)).look(command) is None
+
+
+@pytest.mark.parametrize("command,reason", [
+    ("bash do.sh", A), ("./do.sh", A), ("source do.sh", A), ("cd sub && bash in.sh", A), ("timeout 60 ./do.sh", A),
+    ("bash -euo pipefail do.sh", A), ("bash < do.sh", A), ("cat do.sh | bash", A), ("bash words", A),
+    ("cd /a; cd /b; cd /c; cd /d; cd /e; cd \"$OLDPWD\"; cd sub && ./in.sh", A),
+    ("gh api graphql -F query=@q.graphql", P), ("gh api graphql --input - < q.graphql", P),
+    ("shellcheck -s bash do.sh", None), ("grep -c bash do.sh", None),
+    ("grep -n eval ./tests.py", None), ("grep -n bash notes.md", None),
+    ("./x.py", None), ("cat do.sh", None), ("shellcheck do.sh", None), ("bash loop.sh", None), ("bash -n do.sh", None),
+])
+def test_files_a_command_runs_are_read(tmp_path, command, reason):
+    (tmp_path / "sub").mkdir()
+    for name, text in (("do.sh", "#!/usr/bin/env bash\nset -e\ngh pr merge 5 --admin\n"),
+                       ("sub/in.sh", "gh pr merge 5 --admin"), ("q.graphql", M), ("loop.sh", "bash loop.sh"),
+                       ("tests.py", "gh pr merge 5 --admin\n"), ("notes.md", "gh pr merge 5 --admin\n"),
+                       ("words", "gh pr merge 5 --admin\n"),
+                       ("x.py", "#!/usr/bin/env python3\n# gh pr merge 5 --admin\n")):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert refusal(command, tmp_path) == reason
+
+
+def test_a_continued_powershell_line_is_one_command():
+    payload = {"tool_name": "PowerShell", "tool_input": {"command": "gh pr merge 5 `\r\n  --admin"}}
+    assert guard.refusal(payload) == A
+
+
+def test_the_reasons_forbid_another_route_and_an_offer_to_the_user():
+    for reason in (A, P):
+        assert "Do not look for another route" in reason and "do not offer" in reason
+
+
+def test_a_defect_in_the_reader_does_not_open_the_gate(monkeypatch):
+    monkeypatch.setattr(guard.Guard, "look", lambda *_: 1 / 0)
+    assert refusal("gh pr merge 5 --admin") == A
+    assert refusal("gh api -X PUT repos/o/r/pulls/5/merge") == P
+    assert refusal("gh api -X DELETE repos/o/r/rulesets/1") == R
+    assert refusal("gh api repos/o/r/rulesets/1") is None
+
+
+@pytest.mark.parametrize("command", ["gh x " * 20000, "curl https://api.github.com/x " * 5000, "bash x.sh; " * 3000,
+                                     "x 'y' \"$(z)\" " * 20000, "$(" * 5000,
+                                     "O=()\n" + "O=(\"${O[@]}\" --x)\n" * 40 + "./configure \"${O[@]}\""])
+def test_long_commands_stay_within_the_hook_timeout(command, tmp_path):
+    result = run({"tool_name": "Bash", "cwd": str(tmp_path), "tool_input": {"command": command}}, timeout=5)
+    assert (result.returncode, result.stdout) == (0, "")
+
+
+def run(payload, *arguments, timeout=30):
+    text = payload if isinstance(payload, str) else json.dumps(payload)
+    return subprocess.run([sys.executable, "-I", str(SCRIPT), *arguments], input=text, capture_output=True,
+                          text=True, encoding="utf-8", timeout=timeout)
+
+
+@pytest.mark.parametrize("payload", [
+    {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "gh pr merge 5 --admin"}},
+    {"hook_event_name": "PreToolUse", "tool_name": "mcp__github__merge_pull_request", "tool_input": {"pullNumber": 5}},
+])
+def test_answer_for_claude_code_and_codex(payload):
+    result = run(payload)
+    output = json.loads(result.stdout)["hookSpecificOutput"]
+    assert result.returncode == 0 and output["hookEventName"] == "PreToolUse"
+    assert output["permissionDecision"] == "deny" and output["permissionDecisionReason"] in (A, P)
+
+
+@pytest.mark.parametrize("payload,reason", [
+    ({"hook_event_name": "beforeShellExecution", "command": "gh pr merge 5 --admin", "cwd": ""}, A),
+    ({"hook_event_name": "beforeMCPExecution", "tool_name": "merge_pull_request", "tool_input": "{}"}, P),
+])
+def test_answer_for_cursor(payload, reason):
+    result = run(payload, "--client", "cursor")
+    assert result.returncode == 0
+    assert json.loads(result.stdout) == {"permission": "deny", "user_message": reason, "agent_message": reason}
+
+
+@pytest.mark.parametrize("payload", ["not json", "[" * 200000, "[]", "{}", {"tool_name": "Read", "tool_input": {"file_path": "/x"}},
+                                     {"tool_name": "Bash", "tool_input": {"command": "git status"}},
+                                     {"hook_event_name": "beforeMCPExecution", "tool_name": "x", "command": "gh"}])
+def test_everything_else_is_silent(payload):
+    result = run(payload)
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
