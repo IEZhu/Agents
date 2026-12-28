@@ -73,6 +73,18 @@ DENY = [
  (P, "E=repos/o/r/pulls/5; gh api $E; E=$E/merge; E=repos/o/r/pulls/5/merge; gh api -X PUT $E"),
  (P, "if x; then M=PUT; E=pulls/5/merge; else M=GET; E=pulls/5; fi; gh api -X \"$M\" \"repos/o/r/$E\""),
  (P, "Q='%s'; echo \"$Q\" | gh api graphql --input -; Q=" % M),
+ (P, "".join(f"A{n}=1; A{n}=2; " for n in range(4)) + "M=PUT; M=GET; E=pulls/5/merge; E=pulls/5; gh api -X \"$M\" \"repos/o/r/$E\" "
+     + " ".join(f'-H "$A{n}"' for n in range(4))),
+ # `-b=` is an option with its value, so the next word is not the value.
+ (A, "gh pr merge 5 -b= --admin"), (P, "gh api -H= -X PUT repos/o/r/pulls/5/merge"),
+ # A file that a later command replaces, a file name with a space, an @ in the query itself.
+ (A, "cat > x.sh <<'EOF'\ngh pr merge 5 --admin\nEOF\nbash x.sh\n: > x.sh"),
+ (A, "echo 'gh pr merge 5 --admin' > x.sh; bash x.sh; echo \"it's\" > x.sh; bash x.sh"),
+ (A, "echo 'gh pr merge 5 --admin' > x.sh; cat x.sh | bash; echo \"it's\" > x.sh"),
+ (A, "echo \"it's\" > x.sh; cat x.sh; echo 'gh pr merge 5 --admin' > x.sh; cat x.sh | bash"),
+ (P, "echo '%s' > x.graphql; gh api graphql -F query=@x.graphql; echo '{viewer{login}}' > x.graphql; gh api graphql -F query=@x.graphql" % M),
+ (P, "echo '%s' > 'my x.graphql'; gh api graphql -F 'query=@my x.graphql'" % M),
+ (P, "gh api graphql -f 'query=mutation{mergePullRequest(input:{authorEmail:\"a@b.c\"}){clientMutationId}}'"),
 ]
 PASS = [
  "gh pr merge 5 --merge", "gh pr merge 5 --squash --auto", "gh pr merge --help", "gh pr merge 5 --admin=false", "gh pr merge 5 --admin --help",
@@ -93,7 +105,8 @@ PASS = [
  "curl -G -d per_page=5 https://api.github.com/repos/o/r/branches/main/protection",
  "gh api graphql -f query='mutation($b:String!){addComment(input:{body:$b}){clientMutationId}}' -f b='refuses mergePullRequest(input)'",
  "F=--squash; F=--merge; gh pr merge 5 \"$F\"", "E=repos/o/r/pulls/5; E=\"$E/files\"; gh api \"$E\"", "A=\"$B\"; B=\"$A\"; gh pr merge 5 \"$A\"",
- "bash missing.sh", "", "'", "$(", "`", "<<EOF", "cat <<EOF\nx", "a=(", "((", "${", "\\", ")", "case x in a) echo;; esac",
+ "echo true > x.sh; bash x.sh; echo false > x.sh; bash x.sh", "gh api graphql -F 'query=@my query.graphql'", "gh pr merge 5 -b= --auto",
+ "gh api -X=GET repos/o/r/pulls/5/merge", "bash missing.sh", "", "'", "$(", "`", "<<EOF", "cat <<EOF\nx", "a=(", "((", "${", "\\", ")", "case x in a) echo;; esac",
 ]
 
 
@@ -116,6 +129,10 @@ def test_ordinary_commands_and_mentions_pass(command, tmp_path):
     ("bash -euo pipefail do.sh", A), ("bash < do.sh", A), ("cat do.sh | bash", A), ("bash words", A),
     ("cd /a; cd /b; cd /c; cd /d; cd /e; cd \"$OLDPWD\"; cd sub && ./in.sh", A),
     ("gh api graphql -F query=@q.graphql", P), ("gh api graphql --input - < q.graphql", P),
+    ("gh api graphql --input 'my q.graphql'", P), ("gh api graphql -f query=\"$(cat 'my q.graphql')\"", P),
+    ("gh api graphql -f query=\"$(cat \"q.graphql\")\"", P), ("bash do.sh; echo true > do.sh", A),
+    ("; ".join(f"echo 'echo {n}' > n{n}.sh; bash n{n}.sh" for n in range(25)) + "; bash do.sh", A),
+    ("; ".join(f"echo 'echo {n}' > n{n}.sh; bash n{n}.sh" for n in range(25)) + "; bash words.sh", None),
     ("shellcheck -s bash do.sh", None), ("grep -c bash do.sh", None),
     ("grep -n eval ./tests.py", None), ("grep -n bash notes.md", None),
     ("./x.py", None), ("cat do.sh", None), ("shellcheck do.sh", None), ("bash loop.sh", None), ("bash -n do.sh", None),
@@ -123,7 +140,7 @@ def test_ordinary_commands_and_mentions_pass(command, tmp_path):
 def test_files_a_command_runs_are_read(tmp_path, command, reason):
     (tmp_path / "sub").mkdir()
     for name, text in (("do.sh", "#!/usr/bin/env bash\nset -e\ngh pr merge 5 --admin\n"),
-                       ("sub/in.sh", "gh pr merge 5 --admin"), ("q.graphql", M), ("loop.sh", "bash loop.sh"),
+                       ("sub/in.sh", "gh pr merge 5 --admin"), ("q.graphql", M), ("my q.graphql", M), ("loop.sh", "bash loop.sh"),
                        ("tests.py", "gh pr merge 5 --admin\n"), ("notes.md", "gh pr merge 5 --admin\n"),
                        ("words", "gh pr merge 5 --admin\n"),
                        ("x.py", "#!/usr/bin/env python3\n# gh pr merge 5 --admin\n")):
@@ -197,6 +214,14 @@ def test_past_a_limit_what_the_text_names_decides(tmp_path, command, reason):
     assert refusal(command, tmp_path) == reason
 
 
+@pytest.mark.parametrize("limit,least", [("MAX_DEPTH", 0), ("MAX_NESTED", 0), ("MAX_LOOKUPS", 1), ("MAX_CHOICES", 1),
+                                         ("MAX_WORK", 0), ("MAX_VALUES", 1), ("MAX_FILLS", 0)])
+def test_no_limit_leaves_something_out_in_silence(tmp_path, monkeypatch, limit, least):
+    """What a limit leaves out is judged by its text, so the least limit loses no refusal either."""
+    monkeypatch.setattr(guard, limit, least)
+    assert [command for _, command in DENY if refusal(command, tmp_path) is None] == []
+
+
 def test_a_continued_powershell_line_is_one_command():
     payload = {"tool_name": "PowerShell", "tool_input": {"command": "gh pr merge 5 `\r\n  --admin"}}
     assert guard.refusal(payload) == A
@@ -220,6 +245,9 @@ def test_a_defect_in_the_reader_does_not_open_the_gate(monkeypatch):
                                      "O=()\n" + "O=(\"${O[@]}\" --x)\n" * 40 + "./configure \"${O[@]}\"",
                                      "".join(f"V=a{n}; W=\"$V$V\"; gh x \"$V\" \"$W\" $W\n" for n in range(2000)),
                                      "".join(f"V{n}=\"{f'$V{n + 1}' * 50}\"; " for n in range(9)) + "V9=1; gh x \"$V0\"",
+                                     "echo x >> f.sh; bash f.sh; " * 2000,
+                                     "".join(f"cat f{n} >> f{n + 1}; cat f{n} >> f{n + 1}; " for n in range(30)) + "echo x > f0; bash f30.sh; bash f30",
+                                     "V=1; V=2; gh x \"$V\" " + "x " * 30000 + "; " + "gh api repos/o/r/pulls/5/files\n" * 20000,
                                      # A long command, or many, with a variable of forty values.
                                      "".join(f"V=a{n}; " for n in range(40)) + "gh x \"$V\" " + "gh x " * 20000,
                                      "".join(f"V=a{n}; " for n in range(40)) + ("echo \"gh x $V " + "word " * 2000 + "\" | bash\n") * 50])

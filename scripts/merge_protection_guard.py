@@ -53,12 +53,12 @@ WRAPPERS = {"env", "command", "exec", "sudo", "nohup", "timeout", "gtimeout", "n
 DECLARES = {"export", "local", "declare", "typeset", "readonly"}
 MAX_DEPTH = 5
 MAX_NESTED = 3  # variables whose value names the next one
-MAX_LOOKUPS = 20  # programs or variables in one command, folders, files
+MAX_LOOKUPS = 20  # programs or variables in one command, folders, files, versions of a file
 MAX_FILE = 256_000
 MAX_CHOICES = 32  # combinations of variable values for one command; beyond them one variable at a time
 MAX_WORK = 300_000  # characters judged again for these combinations, in the whole text
 MAX_VALUES = 50  # of one variable, the newest
-MAX_FILLS = 20_000  # variables looked up in words
+MAX_FILLS = 20_000  # variables looked up in words, and commands whose output a file or a pipe holds
 
 # Options of `gh pr merge` and `gh api` that take a value.
 MERGE_VALUES = {"-A", "--author-email", "-b", "--body", "-F", "--body-file", "--match-head-commit",
@@ -77,18 +77,20 @@ QUOTED = "\0"
 ITEM = "\1"  # stands before each item in the value of an array
 VARIABLE = re.compile(r"([$\0])(?:\{(\w+)(\[[@*]\])?\}|(\w+))")
 CAT_HEREDOC = re.compile(r"[$\0]\(\s*cat\s*<<-?\s*(['\"]?)(\w+)\1\s*\n(.*?)\n\s*\2\s*\)", re.DOTALL)
-CAT_FILE = re.compile(r"[$\0]\((?:cat\s|<)\s*([^\s()<>|]+)\s*\)")
-AT_FILE = re.compile(r"[^@\s]*@([^@\s]+)")
+CAT_FILE = re.compile(r"[$\0]\((?:cat\s|<)\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s()<>|]+))\s*\)")
+AT_FILE = re.compile(r"[^@\s]*@(.+)")  # of one word: the name of the file may have spaces
 METHOD = re.compile(r"(?:-[a-zA-Z]*X=?|--(?:request|method)=)?(GET|HEAD|POST|PUT|PATCH|DELETE)", re.IGNORECASE)
 SENDS = re.compile(r"(-d|--data(?:-\w+)*|--json|-F|--form(?:-string)?|--(?:post|body)-(?:data|file))"
                    r"(=.*|(?<=-[dF]).+)?", re.DOTALL)
 GITHUB_API = re.compile(r"api\.github\.com|/api/v3/|/api/graphql|GITHUB_(?:API|GRAPHQL)_URL")
 
-# The number or the name in an address may be a substitution with any text in it. An address ends
-# where its last name does: unread() looks for it in a whole text, where more words follow.
-PULL_MERGE = re.compile(r"(?:^|/)pulls/.*/merge(?![\w.-])", re.DOTALL)
-RULESET = re.compile(r"(?:^|/)rulesets/.", re.DOTALL)
-PROTECTION = re.compile(r"(?:^|/)branches/.*/protection(?![\w.-])", re.DOTALL)
+# The number or the name in an address may be a substitution with any text in it. An address begins
+# and ends with a whole name: unread() looks for it in a text, where more stands on both sides.
+PULLS = re.compile(r"(?<![\w.-])pulls/")
+BRANCHES = re.compile(r"(?<![\w.-])branches/")
+PULL_MERGE = re.compile(PULLS.pattern + r".*/merge(?![\w.-])", re.DOTALL)
+RULESET = re.compile(r"(?<![\w.-])rulesets/.", re.DOTALL)
+PROTECTION = re.compile(BRANCHES.pattern + r".*/protection(?![\w.-])", re.DOTALL)
 GRAPHQL = re.compile(r"(?:^|/)graphql/?(?:[?#]|$)|GITHUB_GRAPHQL_URL")
 MERGE_MUTATION = re.compile(r"\bmergePullRequest\s*\(")
 RULE_MUTATION = re.compile(r"\b(?:(?:update|delete)RepositoryRuleset"
@@ -300,7 +302,9 @@ def options(words, valued):
             while last + 1 < len(word) and "-" + word[last] not in valued and word[last + 1] != "=":
                 found.append(("-" + word[last], None))
                 last += 1
-            name, value = "-" + word[last], word[last + 1:].lstrip("=") or None
+            name, value = "-" + word[last], word[last + 1:] or None
+            if value and value[0] == "=":  # `-b=` has its value, so the next word is not it
+                value = value[1:]
         if name in valued and value is None and i < len(words):
             value = words[i]
             i += 1
@@ -319,9 +323,11 @@ class Guard:
         self.work = self.fills = 0
         self.partial = False  # a limit left something out: what all the texts name decides then
         self.texts = []  # the command, and the text of what it runs
-        self.written = {}  # path: the commands of this text that write there, None for what was there before
-        self.files = {}  # path: text on disk
-        self.scripts = set()  # paths already looked at
+        # path: its versions, each the commands of this text that write it; None is what was there before.
+        # A command may run the file before a later one replaces it, so every version counts.
+        self.written = {}
+        self.files, self.opened = {}, 0  # path: text on disk
+        self.scripts = set()  # (path, text) already looked at
 
     def look(self, text, depth=0):
         """The reason to refuse this shell text, or None."""
@@ -366,11 +372,14 @@ class Guard:
             targets += [(">>" if "-a" in words else ">", path) for path in words[1:]]
         for operator, path in targets:
             for folder in self.folders:
-                full = self.full(folder, path)
+                versions = self.written.setdefault(self.full(folder, path), [[None]])
                 if operator.endswith(">>"):
-                    self.written.setdefault(full, [None]).append(command)
+                    versions[-1].append(command)
                 else:
-                    self.written[full] = [command]
+                    versions.append([command])
+                if len(versions) > MAX_LOOKUPS:
+                    del versions[0]
+                    self.partial = True
 
     def expand(self, words, active=()):
         """The words with the variables this text assigns put in; `active` are those being put in."""
@@ -450,6 +459,7 @@ class Guard:
         if math.prod(map(len, several.values())) <= MAX_CHOICES:
             ways = (dict(zip(several, values)) for values in itertools.product(*several.values()))
         else:  # too many together: one variable at a time
+            self.partial = True
             ways = ({name: value} for name, values in several.items() for value in values)
         size += sum(max(map(len, values)) for values in several.values())
         for way in ways:
@@ -461,6 +471,10 @@ class Guard:
 
     def output(self, command):
         """What a command prints, as far as its words tell."""
+        self.fills += 1
+        if self.fills > MAX_FILLS:
+            self.partial = True
+            return ""
         words = self.expand(command.words)
         name = base(words[0]) if words else ""
         if name in ("echo", "printf"):
@@ -482,32 +496,32 @@ class Guard:
         return os.path.normpath(os.path.join(folder, os.path.expanduser(shown(path))))
 
     def content(self, path):
-        return "\n".join(self.contents(path).values())
+        texts = [text for _, text in self.contents(path)]
+        self.partial |= len(texts) > 1  # a quote in one of them can hide a command in the next
+        return "\n".join(texts)
 
     def contents(self, path):
-        """{full path: text} of a path in each folder the text may be in.
+        """[(full path, text)] of each version of a path in each folder the text may be in.
 
-        The text is what the commands write there, or else a small file on disk."""
-        found = {}
+        The versions are a small file on disk, and what the commands write there."""
+        found = []
         for folder in self.folders:
             full = self.full(folder, path)
-            commands = self.written.pop(full, None)  # not there while it is read: `cat a b > a`
-            if commands:
+            versions = self.written.pop(full, [[None]])  # not there while it is read: `cat a b > a`
+            for commands in versions:
                 text = "".join(self.output(command) if command else self.file(full) for command in commands)
-                self.written[full] = commands
-            else:
-                text = ""
-            text = text or self.file(full)
-            if text:
-                found[full] = text
+                if text and (full, text) not in found:
+                    found.append((full, text))
+            self.written[full] = versions
         return found
 
     def file(self, full):
         """The text of a small file, or "" when it cannot be read."""
-        if full not in self.files and len(self.files) < MAX_LOOKUPS:
+        if full not in self.files:
             self.files[full] = ""
             try:
-                if os.path.isfile(full) and os.path.getsize(full) <= MAX_FILE:
+                if self.opened < MAX_LOOKUPS and os.path.isfile(full) and os.path.getsize(full) <= MAX_FILE:
+                    self.opened += 1
                     with open(full, "rb") as stream:
                         content = stream.read()
                     self.files[full] = "" if b"\0" in content else content.decode("utf-8", "replace")
@@ -592,15 +606,19 @@ class Guard:
 
     def script(self, paths, depth):
         """Look inside the shell script a command runs."""
-        for full, text in (found for path in paths for found in self.contents(path).items()):
-            if full in self.scripts or len(self.scripts) >= MAX_LOOKUPS:
+        for full, text in (found for path in paths for found in self.contents(path)):
+            if (full, text) in self.scripts:
                 continue
-            self.scripts.add(full)
+            self.scripts.add((full, text))
             first = text.split("\n", 1)[0]
             if first.startswith("#!"):
                 shell = re.search(r"\b(?:ba|z|da|k)?sh\b", first)
             else:  # `runner bash notes.md` may name a document
                 shell = os.path.splitext(full)[1].lower() in SHELL_FILES
+            if shell and len(self.scripts) > MAX_LOOKUPS:
+                self.partial = True
+                self.texts.append(text)
+                continue
             reason = self.look(text, depth + 1) if shell else None
             if reason:
                 return reason
@@ -609,7 +627,7 @@ class Guard:
     def fill(self, word):
         """The word with the text of each $(cat file) and $(cat <<EOF ...) in it."""
         word = CAT_HEREDOC.sub(lambda match: match.group(3), word)
-        return CAT_FILE.sub(lambda match: self.content(match.group(1)), word)
+        return CAT_FILE.sub(lambda match: self.content(match[1] or match[2] or match[3]), word)
 
     def gh(self, rest, command):
         found = options(rest, {"-R", "--repo"})
@@ -677,22 +695,30 @@ class Guard:
     def graphql(self, bodies, command):
         texts = [self.stdin(command)]
         for body in bodies:
-            at_file = AT_FILE.fullmatch(body)
-            texts.append(self.content(at_file.group(1)) if at_file else self.fill(body))
+            texts.append(self.fill(body))
+            at_file = AT_FILE.fullmatch(body)  # or the text of a query with an @ in it
+            if at_file:
+                texts.append(self.content(at_file.group(1)))
         query = "\n".join(texts)
         return (API_REASON if MERGE_MUTATION.search(query) else
                 RULE_REASON if RULE_MUTATION.search(query) else None)
+
+
+def named(pattern, start, text):
+    """Whether an address is in a text. One try from its first name: a later one sees less of the text."""
+    first = start.search(text)
+    return bool(first and pattern.match(text, first.start()))
 
 
 def unread(command):
     """The reason to refuse a command the guard could not read: what it names is enough."""
     if re.search(r"\bmerge\b", command) and "--admin" in command:
         return ADMIN_REASON
-    if PULL_MERGE.search(command) or MERGE_MUTATION.search(command):
+    if named(PULL_MERGE, PULLS, command) or MERGE_MUTATION.search(command):
         return API_REASON
     writes = re.search(r"(?:\b|X)(?:PUT|PATCH|DELETE|POST)\b", command, re.IGNORECASE)
-    named = RULESET.search(command) or PROTECTION.search(command)
-    return RULE_REASON if (writes and named) or RULE_MUTATION.search(command) else None
+    rules = RULESET.search(command) or named(PROTECTION, BRANCHES, command)
+    return RULE_REASON if (writes and rules) or RULE_MUTATION.search(command) else None
 
 
 def refusal(payload):

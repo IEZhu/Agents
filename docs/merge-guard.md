@@ -30,10 +30,11 @@ person who decides to bypass a rule does it on GitHub.
 
 The guard reads the command as shell text: quotes, heredocs, substitutions, variables
 assigned in the same command, `bash -c`, `eval`, and shell scripts that the command runs.
-A script is judged as it is before the command runs, so a command that first removes the
-flag from a script and then runs it is refused; edit and run in two steps. A command too long
-or too deeply nested to try everything is refused when it and the scripts it runs together name
-a bypass anywhere, even in a comment.
+A script is judged in every version: as it is before the command runs, and as the command
+writes it. So a command that first removes the flag from a script, or replaces the script, and
+then runs it is refused; edit and run in two steps. A command too long or too deeply nested to
+try everything is refused when it and the scripts it runs together name a bypass anywhere, even
+in a comment.
 
 It stops a habit, not an attacker. It does not see:
 
@@ -42,7 +43,7 @@ It stops a habit, not an attacker. It does not see:
 - a launcher that takes its command as one string, such as `parallel`, `tmux` or `su`, and
   a script sent to `ssh` on its stdin;
 - the positional parameters of a shell function or a script;
-- a script larger than 256 kB, or one past the 20 files it looks up for a command;
+- a script larger than 256 kB, or one past the 20 files or the 20 folders it looks at for a command;
 - a click in a browser;
 - a client without hooks, or one where the hook is not installed or not trusted.
 
