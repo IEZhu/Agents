@@ -32,7 +32,9 @@ one file into the client's hook folder.
 """
 from __future__ import annotations
 
+import itertools
 import json
+import math
 import os
 import re
 import sys
@@ -52,6 +54,10 @@ DECLARES = {"export", "local", "declare", "typeset", "readonly"}
 MAX_DEPTH = 5
 MAX_LOOKUPS = 20  # programs in one command, folders, files
 MAX_FILE = 256_000
+MAX_CHOICES = 32  # combinations of variable values tried for one command
+MAX_TRIES = 1000  # the same for the whole text
+MAX_VALUES = 50  # of one variable, the newest
+MAX_FILLS = 50_000  # variables put into words
 
 # Options of `gh pr merge` and `gh api` that take a value.
 MERGE_VALUES = {"-A", "--author-email", "-b", "--body", "-F", "--body-file", "--match-head-commit",
@@ -100,9 +106,8 @@ API_REASON = (
     "`gh pr merge` without `--admin`, which refuses a blocked pull request. If it refuses:" + STOP)
 RULE_REASON = (
     "Merge-protection guard: this call changes or removes the rules that protect a branch. An agent "
-    "never does that: a person changes them in the repository settings. Say which rule should change "
-    "and why; if a pull request is blocked by it, leave the pull request open and report what it "
-    "waits for.")
+    "never does that: a person changes them in the repository settings. If a rule blocks a pull "
+    "request:" + STOP)
 
 
 class Command:
@@ -308,6 +313,8 @@ class Guard:
         self.folders = [cwd]
         # NAME: every value the text assigns to it
         self.values = {"PWD": [cwd], "HOME": [os.path.expanduser("~")]}
+        self.chosen = {}  # NAME: the one of its values that the command is judged with
+        self.tries = self.fills = 0
         self.written = {}  # path: the commands of this text that write there, None for what was there before
         self.files = {}  # path: text on disk
         self.scripts = set()  # paths already looked at
@@ -335,7 +342,7 @@ class Guard:
             match = ASSIGNMENT.fullmatch(word)
             if not match:
                 break
-            self.values.setdefault(match.group(1), []).append(match.group(2))
+            self.assign(match.group(1), match.group(2))
         words = self.expand(command.words[start:])
         if words[:1] in (["cd"], ["pushd"]) and len(words) > 1:
             for folder in list(self.folders):
@@ -343,7 +350,7 @@ class Guard:
                 if folder not in self.folders and len(self.folders) < MAX_LOOKUPS:
                     self.folders.append(folder)
         if words[:1] == ["read"] and command.stdin:  # read -r -d '' QUERY <<'EOF'
-            self.values.setdefault(words[-1], []).append(command.stdin)
+            self.assign(words[-1], command.stdin)
         targets = [(operator, path) for operator, word in command.writes for path in self.expand([word])]
         if words[:1] == ["tee"]:
             targets += [(">>" if "-a" in words else ">", path) for path in words[1:]]
@@ -366,16 +373,59 @@ class Guard:
                 name = whole.group(2) or whole.group(4)
                 if name in active:  # ARGS=("${ARGS[@]}" --more): its other values are in the list already
                     continue
-                parts = [part for value in self.values.get(name, [])
+                parts = [part for value in self.assigned(name)
                          for part in (value.split(ITEM)[1:] if value.startswith(ITEM) else value.split())]
                 found += self.expand(parts, (*active, name)) if parts else [word]
             else:
-                found.append(VARIABLE.sub(self.last_value, word))
+                found.append(self.fill_in(word, active))
         return found
 
-    def last_value(self, match):
-        values = self.values.get(match.group(2) or match.group(4))
-        return values[-1].replace(ITEM, " ") if values else match.group(0)
+    def assign(self, name, value):
+        values = self.values.setdefault(name, [])
+        if value in values:
+            values.remove(value)
+        values.append(value)
+        del values[:-MAX_VALUES]
+
+    def assigned(self, name):
+        return [self.chosen[name]] if name in self.chosen else self.values.get(name, [])
+
+    def fill_in(self, text, active):
+        """The text with one value of each variable in it: the chosen one, or else the last."""
+        def value(match):
+            name = match.group(2) or match.group(4)
+            values = self.assigned(name)
+            if not values or name in active or len(active) > 3:
+                return match.group(0)
+            self.fills += 1
+            if self.fills > MAX_FILLS:
+                raise ValueError("too many variables")  # unread() judges the text instead
+            return self.fill_in(values[-1].replace(ITEM, " "), (*active, name))
+        return VARIABLE.sub(value, text)
+
+    def choices(self, command):
+        """The ways to choose a value for each variable of a command that has several.
+
+        The first way chooses none: `$NAME` then stands for all its values, "$NAME" for the last."""
+        yield {}
+        texts, names = [*command.words, *command.reads, *(command.source.words if command.source else [])], []
+        for text in texts:  # grows by the values of the variables found
+            for match in VARIABLE.finditer(text):
+                name = match.group(2) or match.group(4)
+                if name in self.values and name not in names and len(names) < MAX_LOOKUPS:
+                    names.append(name)
+                    texts += self.values[name]
+        several = {name: self.values[name][::-1] for name in names}
+        several = {name: values for name, values in several.items() if len(values) > 1}
+        if not several:
+            return
+        if math.prod(map(len, several.values())) <= MAX_CHOICES:
+            ways = (dict(zip(several, values)) for values in itertools.product(*several.values()))
+        else:  # too many together: one variable at a time
+            ways = ({name: value} for name, values in several.items() for value in values)
+        for way in itertools.islice(ways, max(0, min(MAX_CHOICES, MAX_TRIES - self.tries))):
+            self.tries += 1
+            yield way
 
     def output(self, command):
         """What a command prints, as far as its words tell."""
@@ -400,7 +450,13 @@ class Guard:
         return os.path.normpath(os.path.join(folder, os.path.expanduser(shown(path))))
 
     def content(self, path):
-        """What a path holds: what this text writes there, or else a small file on disk."""
+        return "\n".join(self.contents(path).values())
+
+    def contents(self, path):
+        """{full path: text} of a path in each folder the text may be in.
+
+        The text is what the commands write there, or else a small file on disk."""
+        found = {}
         for folder in self.folders:
             full = self.full(folder, path)
             commands = self.written.pop(full, None)  # not there while it is read: `cat a b > a`
@@ -411,8 +467,8 @@ class Guard:
                 text = ""
             text = text or self.file(full)
             if text:
-                return text
-        return ""
+                found[full] = text
+        return found
 
     def file(self, full):
         """The text of a small file, or "" when it cannot be read."""
@@ -428,6 +484,17 @@ class Guard:
         return self.files.get(full, "")
 
     def judge(self, command, depth):
+        """The reason to refuse a command with any of the values its variables may have."""
+        before = self.chosen
+        for way in self.choices(command):
+            self.chosen = {**before, **way}
+            reason = self.judge_once(command, depth)
+            if reason:
+                break
+        self.chosen = before
+        return reason
+
+    def judge_once(self, command, depth):
         words = self.expand(command.words)
         start = self.program(words)
         name = base(words[start]) if start < len(words) else ""
@@ -492,18 +559,18 @@ class Guard:
 
     def script(self, paths, depth):
         """Look inside the shell script a command runs."""
-        for path in paths:
-            if path in self.scripts or len(self.scripts) >= MAX_LOOKUPS:
+        for full, text in (found for path in paths for found in self.contents(path).items()):
+            if full in self.scripts or len(self.scripts) >= MAX_LOOKUPS:
                 continue
-            self.scripts.add(path)
-            text = self.content(path)
+            self.scripts.add(full)
             first = text.split("\n", 1)[0]
             if first.startswith("#!"):
                 shell = re.search(r"\b(?:ba|z|da|k)?sh\b", first)
             else:  # `runner bash notes.md` may name a document
-                shell = os.path.splitext(path)[1].lower() in SHELL_FILES
-            if shell:
-                return self.look(text, depth + 1)
+                shell = os.path.splitext(full)[1].lower() in SHELL_FILES
+            reason = self.look(text, depth + 1) if shell else None
+            if reason:
+                return reason
         return None
 
     def fill(self, word):
@@ -617,7 +684,7 @@ def refusal(payload):
 
 def main():
     try:
-        payload = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig", "replace"))
     except (ValueError, RecursionError):
         return 0
     reason = refusal(payload) if isinstance(payload, dict) else None

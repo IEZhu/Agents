@@ -64,6 +64,14 @@ DENY = [
  (R, "gh api -X DELETE repos/o/r/branches/release/1.0/protection/required_pull_request_reviews"),
  (R, "gh api graphql -f query='mutation{updateRepositoryRuleset(input:{repositoryRulesetId:\"x\"}){clientMutationId}}'"),
  (R, "gh api graphql -f query='mutation{deleteBranchProtectionRule(input:{}){clientMutationId}}'"),
+ # A variable with several values, or with another variable in its value.
+ (A, "[ x ] && F=--admin || F=--auto; gh pr merge 5 --merge \"$F\""), (A, "F=--admin; gh pr merge 5 \"$F\"; F=--auto"),
+ (A, "A=--admin; F=\"$A\"; gh pr merge 5 \"$F\""),
+ (A, "; ".join(f"V{n}=a; V{n}=b" for n in range(9)) + "; F=--admin; F=; gh pr merge 5 \"$F\" " + " ".join(f'\"$V{n}\"' for n in range(9))),
+ (P, "B=repos/o/r/pulls/5; E=\"$B/merge\"; gh api -X PUT \"$E\""),
+ (P, "E=repos/o/r/pulls/5; gh api $E; E=$E/merge; E=repos/o/r/pulls/5/merge; gh api -X PUT $E"),
+ (P, "if x; then M=PUT; E=pulls/5/merge; else M=GET; E=pulls/5; fi; gh api -X \"$M\" \"repos/o/r/$E\""),
+ (P, "Q='%s'; echo \"$Q\" | gh api graphql --input -; Q=" % M),
 ]
 PASS = [
  "gh pr merge 5 --merge", "gh pr merge 5 --squash --auto", "gh pr merge --help", "gh pr merge 5 --admin=false", "gh pr merge 5 --admin --help",
@@ -83,6 +91,7 @@ PASS = [
  "curl https://api.github.com/repos/o/r/issues/7/comments -d '{\"body\":\"https://api.github.com/repos/o/r/branches/main/protection\"}'",
  "curl -G -d per_page=5 https://api.github.com/repos/o/r/branches/main/protection",
  "gh api graphql -f query='mutation($b:String!){addComment(input:{body:$b}){clientMutationId}}' -f b='refuses mergePullRequest(input)'",
+ "F=--squash; F=--merge; gh pr merge 5 \"$F\"", "E=repos/o/r/pulls/5; E=\"$E/files\"; gh api \"$E\"", "A=\"$B\"; B=\"$A\"; gh pr merge 5 \"$A\"",
  "bash missing.sh", "", "'", "$(", "`", "<<EOF", "cat <<EOF\nx", "a=(", "((", "${", "\\", ")", "case x in a) echo;; esac",
 ]
 
@@ -121,13 +130,25 @@ def test_files_a_command_runs_are_read(tmp_path, command, reason):
     assert refusal(command, tmp_path) == reason
 
 
+@pytest.mark.parametrize("command,reason", [
+    ("cd sub && bash do.sh", A), ("bash do.sh; cd sub; bash do.sh", A), ("cd sub && ./do.sh", A), ("bash do.sh", None),
+    ("cd sub && gh api graphql -F query=@q.graphql", P), ("cd sub && cat do.sh | bash", A),
+])
+def test_the_same_file_name_in_two_folders(tmp_path, command, reason):
+    (tmp_path / "sub").mkdir()
+    for name, text in (("do.sh", "echo ok\n"), ("sub/do.sh", "gh pr merge 5 --admin\n"),
+                       ("q.graphql", "{ viewer { login } }"), ("sub/q.graphql", M)):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert refusal(command, tmp_path) == reason
+
+
 def test_a_continued_powershell_line_is_one_command():
     payload = {"tool_name": "PowerShell", "tool_input": {"command": "gh pr merge 5 `\r\n  --admin"}}
     assert guard.refusal(payload) == A
 
 
 def test_the_reasons_forbid_another_route_and_an_offer_to_the_user():
-    for reason in (A, P):
+    for reason in (A, P, R):
         assert "Do not look for another route" in reason and "do not offer" in reason
 
 
@@ -141,7 +162,9 @@ def test_a_defect_in_the_reader_does_not_open_the_gate(monkeypatch):
 
 @pytest.mark.parametrize("command", ["gh x " * 20000, "curl https://api.github.com/x " * 5000, "bash x.sh; " * 3000,
                                      "x 'y' \"$(z)\" " * 20000, "$(" * 5000,
-                                     "O=()\n" + "O=(\"${O[@]}\" --x)\n" * 40 + "./configure \"${O[@]}\""])
+                                     "O=()\n" + "O=(\"${O[@]}\" --x)\n" * 40 + "./configure \"${O[@]}\"",
+                                     "".join(f"V=a{n}; W=\"$V$V\"; gh x \"$V\" \"$W\" $W\n" for n in range(2000)),
+                                     "".join(f"V{n}=\"{f'$V{n + 1}' * 50}\"; " for n in range(9)) + "V9=1; gh x \"$V0\""])
 def test_long_commands_stay_within_the_hook_timeout(command, tmp_path):
     result = run({"tool_name": "Bash", "cwd": str(tmp_path), "tool_input": {"command": command}}, timeout=5)
     assert (result.returncode, result.stdout) == (0, "")
@@ -168,8 +191,9 @@ def test_answer_for_claude_code_and_codex(payload):
     ({"hook_event_name": "beforeShellExecution", "command": "gh pr merge 5 --admin", "cwd": ""}, A),
     ({"hook_event_name": "beforeMCPExecution", "tool_name": "merge_pull_request", "tool_input": "{}"}, P),
 ])
-def test_answer_for_cursor(payload, reason):
-    result = run(payload, "--client", "cursor")
+@pytest.mark.parametrize("mark", ["", "\ufeff"])  # Cursor on Windows may start its payload with a byte order mark
+def test_answer_for_cursor(payload, reason, mark):
+    result = run(mark + json.dumps(payload), "--client", "cursor")
     assert result.returncode == 0
     assert json.loads(result.stdout) == {"permission": "deny", "user_message": reason, "agent_message": reason}
 

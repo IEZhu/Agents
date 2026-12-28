@@ -71,7 +71,9 @@ On Windows the interpreter is `.venv\Scripts\python.exe`.
 | Cursor | `~/.cursor/hooks.json` | `beforeShellExecution`, `beforeMCPExecution` |
 
 The installer copies the guard to `hooks/agents-core-merge-guard.py` in the profile, keeps
-every other hook and setting, and backs up each file it changes. `CLAUDE_CONFIG_DIR` and
+every other hook and setting, and backs up each file it changes. A profile has one entry
+for this copy, so a later run writes that entry anew, even when you changed it or another
+installation of Agents-Core wrote it. `CLAUDE_CONFIG_DIR` and
 `CODEX_HOME` select another profile. [Uninstalling](install.md#uninstall) Agents-Core
 removes the entries and the copy unless you changed them.
 
