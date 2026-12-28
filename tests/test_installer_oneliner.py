@@ -28,7 +28,9 @@ def git(*args, cwd=None):
     maintenance or an fsmonitor writes into a repository after the command returns. The C locale
     keeps git's messages untranslated, since a test matches them in English."""
     environment = hermetic_environment(LC_ALL="C", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-    result = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+    # Git 2.54 repacks in the background after a commit by default, under a clone that reads the objects.
+    result = subprocess.run(["git", "-c", "maintenance.auto=false",
+                             "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
                             cwd=cwd, capture_output=True, text=True, env=environment)
     if result.returncode != 0:  # CalledProcessError's message would leave git's own words out (#666)
         pytest.fail(f"git {' '.join(args)} in {cwd} exited {result.returncode}:\n{result.stderr}")
