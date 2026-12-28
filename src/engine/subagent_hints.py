@@ -224,7 +224,10 @@ def _read_claims_bounded(repo_root: Path) -> list[Claim]:
                     return []
                 if os.fstat(handle.fileno()).st_size > HINT_MAX_STORE_BYTES:
                     return []
-                events = store._parse(handle.read(HINT_MAX_STORE_BYTES + 1))
+                raw = handle.read(HINT_MAX_STORE_BYTES + 1)
+                if len(raw) > HINT_MAX_STORE_BYTES:
+                    return []
+                events = store._parse(raw)
     except (StoreError, OSError):
         return []
     return list(ClaimStore._group(events).values())
