@@ -315,14 +315,17 @@ class Guard:
         self.values = {"PWD": [cwd], "HOME": [os.path.expanduser("~")]}
         self.chosen = {}  # NAME: the one of its values that the command is judged with
         self.work = self.fills = 0
-        self.partial = False  # a limit left values untried: what a text names decides then
+        self.partial = False  # a limit left something out: what all the texts name decides then
+        self.texts = []  # the command, and the text of what it runs
         self.written = {}  # path: the commands of this text that write there, None for what was there before
         self.files = {}  # path: text on disk
         self.scripts = set()  # paths already looked at
 
     def look(self, text, depth=0):
         """The reason to refuse this shell text, or None."""
+        self.texts.append(text)
         if depth > MAX_DEPTH:
+            self.partial = True
             return None
         try:
             reader = Reader(text)
@@ -335,7 +338,8 @@ class Guard:
                     return reason
         except RecursionError:
             self.partial = True
-        return unread(text) if self.partial else None
+        # The flag can be in the command and the merge in a script it runs: judge them together.
+        return unread("\n".join(self.texts)) if self.partial and not depth else None
 
     def remember(self, command):
         """Keep what later commands may use: variables, folders, files written."""
@@ -527,6 +531,7 @@ class Guard:
                 return reason
         # A runner such as xargs or find -exec puts the program further along the words.
         programs = [index for index in range(start, len(words)) if base(words[index]) in PROGRAMS]
+        self.partial |= len(programs) > MAX_LOOKUPS
         for index in programs[:MAX_LOOKUPS]:
             name, rest = base(words[index]), words[index + 1:]
             if name == "gh":

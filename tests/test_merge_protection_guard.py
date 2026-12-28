@@ -160,10 +160,15 @@ LONG = "V=1; V=2; gh x \"$V\" " + "x " * 30000 + "; "  # spends the budget for t
     (LONG + "bash do.sh", A), (LONG + "bash ok.sh", None),
     ("F=--admin; gh pr merge 5 \"$F\"; " + "".join(f"F=x{n}; " for n in range(60)), A),
     ("F=--auto; gh pr merge 5 \"$F\"; " + "".join(f"F=x{n}; " for n in range(60)), None),
+    ("F=--admin; . flag.sh; " + "".join(f"F=x{n}; " for n in range(60)), A),
+    ("F=--auto; . flag.sh; " + "".join(f"F=x{n}; " for n in range(60)), None),
+    ("eval " * 7 + "gh pr merge 5 --admin", A), ("eval " * 7 + "gh pr merge 5 --auto", None),
+    ("xargs " + "gh x " * 25 + "gh pr merge 5 --admin", A),
     ("F=--admin; " + "".join(f"F=v{n}; echo \"$F {'word ' * 300}\"; " for n in range(40)) + "gh pr merge 5 \"$F\"", A),
 ])
 def test_past_a_limit_what_the_text_names_decides(tmp_path, command, reason):
     (tmp_path / "do.sh").write_text("F=--admin; F=--auto; gh pr merge 5 --merge \"$F\"\n", encoding="utf-8")
+    (tmp_path / "flag.sh").write_text("gh pr merge 5 --merge \"$F\"\n", encoding="utf-8")
     (tmp_path / "ok.sh").write_text("F=--squash; F=--auto; gh pr merge 5 --merge \"$F\"\n", encoding="utf-8")
     assert refusal(command, tmp_path) == reason
 

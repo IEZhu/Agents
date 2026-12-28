@@ -31,8 +31,9 @@ person who decides to bypass a rule does it on GitHub.
 The guard reads the command as shell text: quotes, heredocs, substitutions, variables
 assigned in the same command, `bash -c`, `eval`, and shell scripts that the command runs.
 A script is judged as it is before the command runs, so a command that first removes the
-flag from a script and then runs it is refused; edit and run in two steps. A text too long to
-try every value of its variables is refused when it names a bypass anywhere, even in a comment.
+flag from a script and then runs it is refused; edit and run in two steps. A command too long
+or too deeply nested to try everything is refused when it and the scripts it runs together name
+a bypass anywhere, even in a comment.
 
 It stops a habit, not an attacker. It does not see:
 
