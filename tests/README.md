@@ -386,10 +386,14 @@ The [Full suite workflow](../.github/workflows/full-suite.yml) runs
 once before it installs the server's dependencies and once with the suite.
 It launches the unchanged batch installer through `cmd.exe`, including its version
 probes and `set /p` prompt. Explicit `N` and empty Enter must reject an existing
-Python 3.10 venv or a broken venv whose base interpreter is missing, preserve the
-environment, and exit before activation. A supported venv reaches an activation
-sentinel that exits with code 77. This checks the reuse gate; it does not complete
-dependency installation, download a model, or change MCP client settings.
+Python 3.10 venv, one that reports version 3.15 or a broken venv whose base interpreter
+is missing, preserve the environment, and exit before activation. A supported venv
+reaches an activation sentinel that exits with code 77. The choice of Python runs with
+stand-ins for `py`, `python` and `python3` as the only ones on `PATH`: the newest
+supported version wins, and without one setup names the reason, keeps a working
+environment and refuses to recreate it. This checks the choice and the reuse gate; it
+does not complete dependency installation, download a model, or change MCP client
+settings.
 
 Its first run includes the Codex discovery, MCP registration and managed-instruction migration checks.
 `test_install_client_hooks.py` covers detected-client lifecycle selection, independent
