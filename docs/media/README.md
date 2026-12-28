@@ -18,7 +18,7 @@ Record again when the work map page or the delegation steps change enough to mak
 
 1. Create a throwaway project with a small planted bug. Use no real names, paths or projects.
 2. Start a separate daemon with its own state directory and port, as `scripts/daemon_smoke.py` does, so that the recording never reads or changes your own maps, history or client settings.
-3. Run the prompt with `claude -p --output-format stream-json`, connected only to that daemon, and save each event with its time.
+3. Run the prompt with `claude -p --output-format stream-json --verbose`, connected only to that daemon, and save each event with its time.
 4. Take screenshots of `/ui#workmap` in **Present** mode during the run.
 5. Join both in one page, export 10 frames a second and keep the GIF under 1 MB, because every installation clones this repository.
 6. Look at every changed frame for personal data before committing.
