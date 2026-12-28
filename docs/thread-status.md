@@ -259,7 +259,7 @@ old conversation. Unsupported clients do not get a false success indicator.
 
 ## Install
 
-Normal setup offers emoji thread-status hooks for detected Claude Code, Codex and Cursor profiles. `install.sh` uses `--yes`, which accepts both this option and session readiness; interactive `init_repo` asks for each separately. Use `--skip-thread-status`, `--skip-hooks` or `--skip-mcp` to opt out. Setup installs the pinned Claude title SDK in its persistent virtual environment when Claude's status option is selected. If that optional SDK installation fails, setup warns and still installs the stdlib hook; SDK-based CLI title writes remain unavailable until retry succeeds. Claude Desktop Code tabs use the app's own title tools. Existing hooks and other settings are preserved; absent clients are skipped.
+Normal setup offers emoji thread-status hooks for detected Claude Code, Codex and Cursor profiles. `install.sh` uses `--yes`, which accepts this option with the other hook options; interactive `init_repo` asks for each separately. Use `--skip-thread-status`, `--skip-hooks` or `--skip-mcp` to opt out. Setup installs the pinned Claude title SDK in its persistent virtual environment when Claude's status option is selected. If that optional SDK installation fails, setup warns and still installs the stdlib hook; SDK-based CLI title writes remain unavailable until retry succeeds. Claude Desktop Code tabs use the app's own title tools. Existing hooks and other settings are preserved; absent clients are skipped.
 
 To install or refresh this feature separately, use a stable Python 3.11+ interpreter. The standalone hook needs only the standard
 library. Claude's later SDK writes additionally need `claude-agent-sdk==0.2.168`

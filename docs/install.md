@@ -127,7 +127,8 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1 --dry-run   # Win
   `~/.claude/settings.json`), Claude Desktop, Codex, Cursor and Antigravity (with its
   `agents-core` plugin), and in the `.mcp.json`, `.codex/config.toml` and `.cursor/mcp.json` of
   every workspace the service registered. Other servers and settings stay byte for byte.
-  Readiness and thread-status hooks, and Desktop's `Agents-Readiness` entry, are removed only
+  Readiness and thread-status hooks, the merge-protection guard and Desktop's
+  `Agents-Readiness` entry are removed only
   when their generated settings still match and their interpreter belongs to this installation's
   `.venv`. Their copied runtimes are removed only when unchanged and no remaining handler
   references them. Modified entries, files and adapters from another installation are listed
@@ -283,7 +284,7 @@ The interactive script:
   configuration. When Codex is detected, it installs the same protocol in Codex's
   global instructions and registers its MCP connection without asking (see
   [Codex instruction installation](#codex-instruction-installation));
-- offers readiness/persona-restore hooks and emoji thread-status hooks separately for detected supported clients; `--yes` accepts both, with `--skip-hooks`, `--skip-readiness` and `--skip-thread-status` available to opt out;
+- offers readiness/persona-restore hooks, emoji thread-status hooks and the [merge-protection guard](merge-guard.md) separately for detected supported clients; `--yes` accepts all three, with `--skip-hooks`, `--skip-readiness`, `--skip-thread-status` and `--skip-merge-guard` available to opt out;
 - offers the shared daemon and cross-client agent cooperation separately on macOS and Windows; `--yes` accepts both, while `--skip-daemon` and `--skip-cooperation` opt out independently;
 - targets another profile when `CLAUDE_CONFIG_DIR` (Claude Code),
   `AGENTS_CURSOR_MCP_CONFIG`, `AGENTS_CLAUDE_DESKTOP_CONFIG` or
