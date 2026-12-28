@@ -390,15 +390,17 @@ Python 3.10 venv, one that reports version 3.15 or a broken venv whose base inte
 is missing, preserve the environment, and exit before activation. A supported venv
 reaches an activation sentinel that exits with code 77. The choice of Python runs with
 stand-ins for `py`, `python` and `python3` as the only ones on `PATH`: the newest
-supported version wins, and without one setup names the reason, keeps a working
-environment and refuses to recreate it. This checks the choice and the reuse gate; it
-does not complete dependency installation, download a model, or change MCP client
-settings.
+supported version wins, an activated `.venv` of the checkout does not count, and without
+a usable Python setup names the reason, keeps a working environment and refuses to
+recreate it. One case recreates an environment with a real Python. This checks the choice
+and the reuse gate; it does not complete dependency installation, download a model, or
+change MCP client settings.
 `test_installer_indexing.py` runs the installer's indexing section in `cmd.exe` with a
 stub engine and requires that setup shows its progress before each index. Its other case
 takes the same program from the file's `echo` lines and runs on every system.
 
-Its first run includes the Codex discovery, MCP registration and managed-instruction migration checks.
+The run before the dependencies also includes the Codex discovery, MCP registration and
+managed-instruction migration checks.
 `test_install_client_hooks.py` covers detected-client lifecycle selection, independent
 prompts, explicit skips, SDK setup failure and preservation in temporary profiles.
 The native installer hook harness verifies both real setup entrypoints.

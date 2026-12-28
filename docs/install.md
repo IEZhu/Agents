@@ -220,10 +220,11 @@ versions and checksums are in
 
 On macOS and Linux, setup chooses Python as [above](#python). On Windows,
 `init_repo.bat` takes the newest version from 3.14 down to 3.11 that the `py` launcher
-finds, otherwise `python` or `python3` when its version is in that range. It refuses a
-newer Python for the same reason as above, but it downloads none: without a usable one it
-names the reason and the command that installs Python 3.14, and a Python that is already
-there can stay. Only the
+finds, otherwise `python` or `python3` when its version is in that range. An activated
+`.venv` of the installation does not count, since setup may have to replace it. Setup
+refuses a newer Python for the same reason as above, but it downloads none: without a
+usable one it names the reason and the command that installs Python 3.14, and a Python
+that is already there can stay. Only the
 [Python install manager](https://docs.python.org/3/using/windows.html), when it has no
 Python at all yet, installs 3.14 by itself as soon as setup asks for it.
 

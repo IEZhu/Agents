@@ -145,6 +145,14 @@ set "SELECTED_PYTHON="
 set "PY_VER="
 set "PYTHON_PROBLEM="
 set "PYCHECK=%HELPERS%\check_version.py"
+if not exist "%PYCHECK%" goto :no_helpers
+
+REM An activated environment of this installation is no candidate, because setup may have to remove it:
+REM take its Scripts directory off this script's own PATH, so that python is the next one there.
+for %%E in ("!VIRTUAL_ENV!") do for %%O in ("%VENV_PATH%" "%REPO_ROOT%\.venvs\%%~nxE") do if /i "%%~E"=="%%~O" set "PATH=!PATH:%%~E\Scripts;=!"
+REM With one of these set, the py launcher downloads a version that it does not find.
+set "PYLAUNCHER_ALLOW_INSTALL="
+set "PYLAUNCHER_ALWAYS_INSTALL="
 
 echo   %GREEN%^>%NC% Looking for Python %PYTHON_MIN_VERSION% to %PYTHON_MAX_VERSION%...
 REM First the py launcher, from the newest supported version down (:~2 is the part after "3.").
@@ -152,7 +160,7 @@ REM `py -3` alone takes the newest Python there is, supported or not, so it come
 REM it can only name a version that does not fit.
 for /l %%V in (%PYTHON_MAX_VERSION:~2%,-1,%PYTHON_MIN_VERSION:~2%) do call :try_python py -3.%%V
 for %%P in ("py -3" python python3) do call :try_python %%~P
-if not defined PYTHON_PROBLEM set "PYTHON_PROBLEM=Python was not found"
+if not defined PYTHON_PROBLEM set "PYTHON_PROBLEM=none was found that runs"
 
 REM The existing environment. FOR /F invokes cmd /c, which strips the outer quote pair: keep another
 REM pair around the complete command so the executable path retains its own quotes. That leaves the
@@ -184,6 +192,12 @@ for /f "tokens=1,2" %%A in ('%* "%PYCHECK%" %PYTHON_MIN_VERSION% %PYTHON_MAX_VER
     if "%%A"=="version" if not defined PYTHON_PROBLEM set "PYTHON_PROBLEM=%* is Python %%B, not %PYTHON_MIN_VERSION% to %PYTHON_MAX_VERSION%"
 )
 exit /b 0
+
+:no_helpers
+echo   %RED%x%NC% Setup did not find its own file !PYCHECK!
+echo        If the path of this folder has an exclamation mark, which this script cannot read,
+echo        rename the folder or move it, then rerun setup.
+exit /b 1
 
 :no_python
 echo   %RED%x%NC% No usable Python: %PYTHON_PROBLEM%
@@ -286,13 +300,19 @@ echo   %RED%x%NC% Existing virtual environment requires Python %PYTHON_MIN_VERSI
 exit /b 1
 
 :venv_recreate
-REM The Python that makes the new environment must not be the old one's: setup takes that one when no
-REM other fits, and an activated .venv puts it first on PATH. Exit code 1 means that it is.
-%SELECTED_PYTHON% -c "import os, sys; sys.exit(os.path.samefile(sys.prefix, sys.argv[1]))" "%VENV_PATH%"
-if errorlevel 1 (
+REM The Python that makes the new environment must not be the old one's, which setup takes when no
+REM other fits. Exit code 3 means that it is; any other failure also leaves the environment alone.
+%SELECTED_PYTHON% -c "import os, sys; sys.exit(3 if os.path.samefile(sys.prefix, sys.argv[1]) else 0)" "%VENV_PATH%"
+set "_FATAL_EC=!errorlevel!"
+if "!_FATAL_EC!"=="3" (
     echo   %YELLOW%WARNING:%NC% The virtual environment stays: it holds the only usable Python
     goto :no_python
 )
+if not "!_FATAL_EC!"=="0" (
+    set "_FATAL_CTX=Could not check which Python .venv belongs to; nothing was removed"
+    goto :fatal_exit
+)
+set "_FATAL_EC="
 echo   %GREEN%^>%NC% Removing existing venv...
 REM A junction to the active environment goes without /S, keeping its target in .venvs.
 rmdir "%VENV_PATH%" 2>nul

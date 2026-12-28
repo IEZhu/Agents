@@ -2,7 +2,8 @@
 
 Run on Windows with Python 3.11 to 3.14 and AGENTS_TEST_PYTHON310 set to a Python 3.10
 executable. The activation sentinel ends cmd.exe before dependency installation,
-model downloads, or client configuration; the installer itself is unmodified.
+model downloads, or client configuration; the installer itself is unmodified. The one case
+that recreates the environment ends in pip, because the checkout has no requirements.txt.
 """
 import os
 from pathlib import Path
@@ -24,7 +25,8 @@ versions = os.environ.get("FAKE_" + command.upper(), "").split()
 if command == "py":
     wanted = arguments.pop(0)
     with open(os.environ["TEST_EVENTS"], "a") as events:
-        events.write(f"py {wanted}\\n")
+        installs = any(f"PYLAUNCHER_{name}_INSTALL" in os.environ for name in ("ALLOW", "ALWAYS"))
+        events.write(f"py {wanted}{' may install' * installs}\\n")
     versions = [version for version in versions if wanted in ("-3", "-" + version)]
 if not versions:
     sys.exit("No suitable Python runtime found")
@@ -63,21 +65,26 @@ def run_windows_installer(tmp_path):
     for key in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__"):
         env.pop(key, None)
 
-    def run(venv_kind, reply, **commands):
+    def run(venv_kind, reply, extra_env=(), first_on_path=None, recreated=False, **commands):
         """Prepare a real supported, old, too new, or broken venv and answer its reuse prompt.
 
-        ``commands`` (py, python, python3) replace every Python on PATH by the versions they name.
+        ``commands`` (py, python, python3) replace every Python on PATH by the versions they name;
+        python="real" is this test's interpreter. ``extra_env`` and ``first_on_path`` change the
+        environment of the installer alone.
         """
         if commands:
             fakes = tmp_path / "fake commands"
             fakes.mkdir()
             (fakes / "fake.py").write_text(FAKE_COMMAND, encoding="utf-8")
             for name in ("py", "python", "python3"):
+                if commands.get(name) == "real":
+                    continue
                 (fakes / f"{name}.cmd").write_bytes(
                     f'@"{sys.executable}" "{fakes / "fake.py"}" {name} %*\r\n'.encode())
                 env[f"FAKE_{name.upper()}"] = commands.get(name, "")
             system = Path(os.environ["SYSTEMROOT"]) / "System32"
-            env["PATH"] = os.pathsep.join(map(str, (fakes, system, system / "WindowsPowerShell/v1.0")))
+            real = [Path(sys.executable).parent] if "real" in commands.values() else []
+            env["PATH"] = os.pathsep.join(map(str, (fakes, *real, system, system / "WindowsPowerShell/v1.0")))
         python = sys.executable
         if venv_kind == "unsupported":
             python = os.environ.get("AGENTS_TEST_PYTHON310")
@@ -116,12 +123,16 @@ def run_windows_installer(tmp_path):
             b'echo activated>>"%TEST_EVENTS%"\r\nexit 77\r\n'
         )
         before_config, before_activation = config.read_bytes(), activation.read_bytes()
+        env.update(extra_env)
+        if first_on_path:
+            env["PATH"] = str(first_on_path) + os.pathsep + env["PATH"]
+        limit = 240 if recreated else 45  # A new environment gets pip.
         try:
             result = subprocess.run(
                 [os.environ["COMSPEC"], "/d", "/c",
                  r"scripts\init_repo.bat --skip-env --skip-index --skip-mcp"],
                 cwd=root, input=reply, text=True, encoding="utf-8", errors="replace",
-                capture_output=True, env=env, timeout=45,
+                capture_output=True, env=env, timeout=limit,
             )
         except subprocess.TimeoutExpired as exc:
             def captured(value):
@@ -131,18 +142,19 @@ def run_windows_installer(tmp_path):
 
             pytest.fail(f"Installer timed out after {exc.timeout}s.\n"
                         f"stdout:\n{captured(exc.stdout)}\nstderr:\n{captured(exc.stderr)}")
-        # Nothing here may change the existing environment: recreation is declined or refused.
-        assert config.read_bytes() == before_config, result.stdout + result.stderr
-        assert activation.read_bytes() == before_activation, result.stdout + result.stderr
+        # Only an accepted recreation may change the existing environment.
+        unchanged = (config.read_bytes() == before_config, activation.read_bytes() == before_activation)
+        assert unchanged == (not recreated, not recreated), result.stdout + result.stderr
         if venv_kind == "supported" or not commands:
             assert "Found suitable Python" in result.stdout, result.stdout + result.stderr
             assert "Reinstall? [y/N]:" in result.stdout, result.stdout + result.stderr
         if venv_kind == "supported":
             expected_version = probe.stdout.strip()
             assert f"Virtual environment exists ({expected_version})" in result.stdout, result.stdout + result.stderr
-        assert "Installing Dependencies" not in result.stdout
+        assert ("Installing Dependencies" in result.stdout) is recreated, result.stdout + result.stderr
         return result, events.read_text().splitlines() if events.exists() else []
 
+    run.root = root
     return run
 
 @pytest.mark.parametrize("reply", ["N\n", "\n"], ids=["explicit-no", "default-no"])
@@ -177,10 +189,29 @@ def test_windows_takes_the_newest_supported_python(run_windows_installer):
     assert "Found suitable Python: py -3.13 (3.13)" in result.stdout, result.stdout + result.stderr
     assert events == ["py -3.14", "py -3.13", "activated"]
 
+def test_windows_does_not_let_the_launcher_install_a_python(run_windows_installer):
+    """With these variables `py -3.14` downloads 3.14 although a 3.13 is there."""
+    result, events = run_windows_installer(
+        "supported", "N\n", {"PYLAUNCHER_ALLOW_INSTALL": "1", "PYLAUNCHER_ALWAYS_INSTALL": "1"}, py="3.13")
+    assert events == ["py -3.14", "py -3.13", "activated"], result.stdout + result.stderr
+
+@pytest.mark.parametrize("environment", [".venv", ".venvs/py311-0123456789ab"])
+def test_windows_takes_no_activated_environment_of_its_own(run_windows_installer, environment):
+    """Setup may have to remove it; auto-update keeps the active one in .venvs, behind a junction."""
+    active = run_windows_installer.root / environment
+    scripts = active / "Scripts"
+    if environment != ".venv":
+        scripts.mkdir(parents=True)
+        (scripts / "python.cmd").write_bytes(b"@echo ok 3.12\r\n")
+    result, events = run_windows_installer(
+        "supported", "N\n", {"VIRTUAL_ENV": str(active)}, scripts, python="3.13")
+    assert "Found suitable Python: python (3.13)" in result.stdout, result.stdout + result.stderr
+    assert events[-1] == "activated"
+
 @pytest.mark.parametrize("commands,reason", [
     ({"py": "3.15"}, "py -3 is Python 3.15, not 3.11 to 3.14"),
     ({"python": "3.10"}, "python is Python 3.10, not 3.11 to 3.14"),
-    ({"py": ""}, "Python was not found"),
+    ({"py": ""}, "none was found that runs"),
 ], ids=["too-new", "too-old", "none"])
 def test_windows_without_a_usable_python_says_why_and_what_to_install(run_windows_installer, commands, reason):
     """An environment whose own Python is too new does not help either."""
@@ -205,3 +236,33 @@ def test_windows_keeps_the_environment_until_there_is_a_python_for_the_next(run_
     assert "it holds the only usable Python" in result.stdout
     assert "winget install --id Python.Python.3.14 --exact" in result.stdout
     assert "Removing existing venv" not in result.stdout and "activated" not in events
+
+def test_windows_recreates_an_activated_environment_with_the_next_python(run_windows_installer):
+    """The environment runs Python 3.15 and hides a supported one that is later on PATH."""
+    active = run_windows_installer.root / ".venv"
+    result, events = run_windows_installer(
+        "too-new", "y\n", {"VIRTUAL_ENV": str(active)}, active / "Scripts", recreated=True, python="real")
+    assert "Creating fresh virtual environment using python..." in result.stdout, result.stdout + result.stderr
+    assert "Activated:" in result.stdout and "Failed to install requirements" in result.stdout
+    assert "activated" not in events
+
+def test_windows_removes_nothing_when_it_cannot_check_the_python(run_windows_installer, tmp_path):
+    """Exit code 3 alone means "the same environment"; here the check itself ends with another one."""
+    (tmp_path / "sitecustomize.py").write_text(
+        "import os, sys\nif '-c' in sys.orig_argv:\n    os._exit(9)\n", encoding="utf-8")
+    result, events = run_windows_installer("supported", "y\n", {"PYTHONPATH": str(tmp_path)}, python="real")
+    assert result.returncode == 9, result.stdout + result.stderr
+    assert "nothing was removed" in result.stdout and "only usable Python" not in result.stdout
+    assert "activated" not in events
+
+def test_windows_names_a_path_that_it_cannot_read(tmp_path):
+    """Delayed expansion drops an exclamation mark, so no Python would find the installer's helper."""
+    scripts = tmp_path / "wow!" / "scripts"
+    (scripts / "_helpers").mkdir(parents=True)
+    for name in ("init_repo.bat", "_helpers/check_version.py"):
+        shutil.copyfile(ROOT / "scripts" / name, scripts / name)
+    result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", r"scripts\init_repo.bat --skip-env"],
+                            cwd=scripts.parent, input="", text=True, encoding="utf-8", errors="replace",
+                            capture_output=True, timeout=45)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "has an exclamation mark" in result.stdout and "No usable Python" not in result.stdout
