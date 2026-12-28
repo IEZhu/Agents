@@ -22,14 +22,6 @@ platform_problem() {
     esac
 }
 
-# Succeeds when virtual environment $1 can stay: its Python is in the supported range and has pip.
-venv_usable() {
-    "$1/bin/python" -c '
-import sys, pip
-low, high = [tuple(int(part) for part in limit.split(".")) for limit in sys.argv[1:3]]
-sys.exit(not low <= sys.version_info[:2] <= high)' "$PYTHON_MIN_VERSION" "$PYTHON_MAX_VERSION" >/dev/null 2>&1
-}
-
 # Says why command $1 cannot create the virtual environment; says nothing when it can.
 python_problem() {
     local answer sudo=""
@@ -66,17 +58,17 @@ print("%s %d.%d" % ((state,) + version))' "$PYTHON_MIN_VERSION" "$PYTHON_MAX_VER
 }
 
 # shellcheck disable=SC2034  # both variables are the function's result
-# Sets FOUND_PYTHON to a Python that can create the virtual environment of installation $1, a
-# private one from an earlier run included. Otherwise fails and says why in PYTHON_PROBLEM.
+# Sets FOUND_PYTHON to a Python that can create the virtual environment of installation $1: one on
+# PATH, else one of the other arguments. Otherwise fails and says why in PYTHON_PROBLEM.
 find_python() {
-    local candidate problem
+    local installation="$1" candidate problem
+    shift
     FOUND_PYTHON=""
     PYTHON_PROBLEM=""
-    for candidate in python3 python3.14 python3.13 python3.12 python3.11 \
-            "$1"/.tools/python/cpython-*.*.*-*/bin/python3; do
+    for candidate in python3 python3.14 python3.13 python3.12 python3.11 "$@"; do
         case "$(command -v "$candidate")" in
             # An active environment of the installation itself, which setup may have to remove.
-            ""|"$1"/.venv/*|"$1"/.venvs/*) continue ;;
+            ""|"$installation"/.venv/*|"$installation"/.venvs/*) continue ;;
         esac
         problem="$(python_problem "$candidate")"
         if [ -z "$problem" ]; then
@@ -101,6 +93,24 @@ private_python_problem() {
 }
 # <<< choosing Python <<<
 
+# find_python, with the private Python of an earlier setup of installation $1 after those on PATH.
+find_any_python() {
+    find_python "$1" "$1"/.tools/python/cpython-*.*.*-*/bin/python3
+}
+
+# Succeeds when virtual environment $1 can stay: its Python is in the supported range and has pip
+# or can install it.
+venv_usable() {
+    "$1/bin/python" -c '
+import sys
+try:
+    import pip
+except ImportError:
+    import ensurepip
+low, high = [tuple(int(part) for part in limit.split(".")) for limit in sys.argv[1:3]]
+sys.exit(not low <= sys.version_info[:2] <= high)' "$PYTHON_MIN_VERSION" "$PYTHON_MAX_VERSION" >/dev/null 2>&1
+}
+
 # uv downloads one standalone CPython build. The four values change together: take a uv release,
 # put the SHA-256 of its three archives below (each release publishes them as <archive>.sha256),
 # and pick a Python that `uv python list --only-downloads` of that release names. uv carries the
@@ -116,19 +126,20 @@ uv_archive() {
     esac
 }
 
-# Downloads PRIVATE_PYTHON_VERSION into $1/.tools/python and sets FOUND_PYTHON to it. Nothing
-# from the network runs before its SHA-256 is checked, and nothing needs administrator rights.
-install_private_python() {
-    local tools="$1/.tools" name expected actual download url
+# Downloads PRIVATE_PYTHON_VERSION into directory $1/python. Nothing from the network runs before
+# its SHA-256 is checked, and nothing needs administrator rights. The body is a subshell, so that
+# its EXIT trap removes the download however this ends; a killed one leaves it to the uninstaller
+# (PRIVATE_PYTHON_FILE in src/uninstall.py names these files), since another setup may be using it.
+download_private_python_into() (
+    tools="$1"
     read -r name expected <<< "$(uv_archive)"
     url="https://github.com/astral-sh/uv/releases/download/$UV_VERSION/$name.tar.gz"
-    mkdir -p "$tools" || return 1
-    rm -rf "$tools"/.download.*  # what an interrupted setup left
-    download="$(mktemp -d "$tools/.download.XXXXXX")" || return 1
+    mkdir -p "$tools" && download="$(mktemp -d "$tools/.download.XXXXXX")" || exit 1
+    trap 'rm -rf "$download"' EXIT
+    trap 'exit 1' HUP INT TERM
     if ! curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$download/uv.tar.gz" "$url"; then
         echo "could not download $url" >&2
-        rm -rf "$download"
-        return 1
+        exit 1
     fi
     if command -v sha256sum >/dev/null 2>&1; then
         actual="$(sha256sum < "$download/uv.tar.gz")"
@@ -137,8 +148,7 @@ install_private_python() {
     fi
     if [ "${actual%% *}" != "$expected" ]; then
         echo "$url has SHA-256 ${actual%% *}, expected $expected; it was deleted and nothing from it ran" >&2
-        rm -rf "$download"
-        return 1
+        exit 1
     fi
     # The caller's own uv settings must not redirect this: another list of builds would bring
     # its own checksums. A mirror (UV_PYTHON_INSTALL_MIRROR) stays, its files are checked too.
@@ -147,11 +157,14 @@ install_private_python() {
                 UV_PYTHON_DOWNLOADS=manual UV_PYTHON_INSTALL_DIR="$tools/python" \
                 "$download/$name/uv" --no-config --no-cache python install --no-bin "$PRIVATE_PYTHON_VERSION"; then
         echo "uv $UV_VERSION could not install Python $PRIVATE_PYTHON_VERSION; its message is above" >&2
-        rm -rf "$download"
-        return 1
+        exit 1
     fi
-    rm -rf "$download"
-    find_python "$1" && return 0
+)
+
+# Gives installation $1 a private Python and sets FOUND_PYTHON to it.
+install_private_python() {
+    download_private_python_into "$1/.tools" || return 1
+    find_any_python "$1" && return 0
     echo "the downloaded Python does not work here: $PYTHON_PROBLEM" >&2
     return 1
 }

@@ -97,7 +97,7 @@ def helper(tmp_path, tools):
     return run
 
 
-FIND = 'if find_python "$ROOT"; then echo "found:$FOUND_PYTHON"; else echo "problem:$PYTHON_PROBLEM"; fi'
+FIND = 'if find_any_python "$ROOT"; then echo "found:$FOUND_PYTHON"; else echo "problem:$PYTHON_PROBLEM"; fi'
 
 
 @needs_bash
@@ -153,8 +153,9 @@ def test_an_active_environment_of_the_installation_makes_no_new_one(helper, tmp_
 
 @needs_bash
 @pytest.mark.parametrize("version,without,usable", [("3.10", "", False), ("3.11", "", True), ("3.14", "", True),
-                                                    ("3.15", "", False), ("3.13", "pip", False)])
-def test_an_environment_can_stay_when_its_python_is_supported_and_has_pip(helper, tmp_path, version, without, usable):
+                                                    ("3.15", "", False), ("3.13", "pip", True),
+                                                    ("3.13", "pip ensurepip", False)])
+def test_an_environment_can_stay_when_its_python_is_supported_and_has_or_makes_pip(helper, tmp_path, version, without, usable):
     executable(tmp_path / "environment/bin/python", FAKE_PYTHON.replace("@VERSION@", "VERSION"))
     result = helper('venv_usable "$ROOT/environment" && echo yes || echo no', VERSION=version, WITHOUT=without)
     assert result.stdout.strip() == ("yes" if usable else "no"), result.stderr
@@ -241,11 +242,20 @@ def test_an_archive_with_another_sha256_is_deleted_before_anything_runs(download
 
 
 @needs_bash
-def test_a_failed_download_says_so_and_leaves_nothing(download, tools, tmp_path):
-    executable(tmp_path / ".tools/.download.a1B2c3/uv", "what an interrupted setup left\n")
+def test_a_failed_download_says_so_and_removes_only_its_own_files(download, tools, tmp_path):
+    """The other directory may belong to a setup that runs at the same time."""
+    other = executable(tmp_path / ".tools/.download.a1B2c3/uv.tar.gz", "another setup's download\n")
     executable(tools / "curl", "#!/bin/sh\nexit 22\n")
     result = download()
     assert result.stdout.strip() == "failed" and "could not download https://" in result.stderr
+    assert list((tmp_path / ".tools").iterdir()) == [other.parent]
+
+
+@needs_bash
+def test_an_interrupted_download_leaves_nothing(download, tools, tmp_path):
+    executable(tools / "curl", '#!/bin/sh\nkill -TERM "$PPID"\nexit 0\n')
+    result = download()
+    assert result.stdout.strip() == "failed" and result.stderr == ""
     assert list((tmp_path / ".tools").iterdir()) == []
 
 
@@ -356,6 +366,15 @@ def test_unix_keeps_a_working_environment_when_the_system_python_is_unusable(run
     result, events = run_installer("3.15", "3.12", "--yes")
     assert result.returncode == 77, result.stdout + result.stderr
     assert events == ["activated"] and "python3 is version 3.15, not 3.11 to 3.14" in result.stdout
+
+
+def test_unix_gives_the_only_usable_environment_the_pip_it_lacks(run_installer, tmp_path):
+    """`uv venv` makes environments without pip. Setup needs no download (no curl here) to keep one."""
+    executable(tmp_path / ".venv/bin/python", FAKE_PYTHON.replace("@VERSION@", "VENV_VERSION").replace(
+        '[ "$1" = -c ]', '[ "$2" != ensurepip ] || { echo "$*" >> "$TEST_EVENTS"; exit 0; }\n[ "$1" = -c ]'))
+    result, events = run_installer("3.15", "3.12", "--yes", WITHOUT="pip")
+    assert result.returncode == 77, result.stdout + result.stderr
+    assert events == ["-m ensurepip --default-pip", "activated"]
 
 
 def test_unix_keeps_the_environment_until_there_is_a_python_for_the_next(run_installer, tmp_path):

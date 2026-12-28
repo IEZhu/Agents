@@ -85,7 +85,7 @@ NC='\033[0m' # No Color
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 VENV_PATH="$REPO_ROOT/.venv"
-# PYTHON_MIN_VERSION, PYTHON_MAX_VERSION, find_python and install_private_python
+# PYTHON_MIN_VERSION, PYTHON_MAX_VERSION, find_any_python, venv_usable and install_private_python
 # shellcheck source=scripts/_helpers/python_bootstrap.sh
 source "$SCRIPT_DIR/_helpers/python_bootstrap.sh"
 ROUTING_TEMPLATE="$REPO_ROOT/scripts/templates/routing-protocol-core.md"
@@ -484,7 +484,7 @@ download_private_python() {
 
 PLATFORM_PROBLEM="$(platform_problem)"
 [ -z "$PLATFORM_PROBLEM" ] || print_warn "$PLATFORM_PROBLEM"
-if find_python "$REPO_ROOT"; then
+if find_any_python "$REPO_ROOT"; then
     SELECTED_PYTHON="$FOUND_PYTHON"
     PYTHON_ORIGIN="found on this computer"
     case "$SELECTED_PYTHON" in

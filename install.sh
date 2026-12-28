@@ -47,14 +47,6 @@ platform_problem() {
     esac
 }
 
-# Succeeds when virtual environment $1 can stay: its Python is in the supported range and has pip.
-venv_usable() {
-    "$1/bin/python" -c '
-import sys, pip
-low, high = [tuple(int(part) for part in limit.split(".")) for limit in sys.argv[1:3]]
-sys.exit(not low <= sys.version_info[:2] <= high)' "$PYTHON_MIN_VERSION" "$PYTHON_MAX_VERSION" >/dev/null 2>&1
-}
-
 # Says why command $1 cannot create the virtual environment; says nothing when it can.
 python_problem() {
     local answer sudo=""
@@ -91,17 +83,17 @@ print("%s %d.%d" % ((state,) + version))' "$PYTHON_MIN_VERSION" "$PYTHON_MAX_VER
 }
 
 # shellcheck disable=SC2034  # both variables are the function's result
-# Sets FOUND_PYTHON to a Python that can create the virtual environment of installation $1, a
-# private one from an earlier run included. Otherwise fails and says why in PYTHON_PROBLEM.
+# Sets FOUND_PYTHON to a Python that can create the virtual environment of installation $1: one on
+# PATH, else one of the other arguments. Otherwise fails and says why in PYTHON_PROBLEM.
 find_python() {
-    local candidate problem
+    local installation="$1" candidate problem
+    shift
     FOUND_PYTHON=""
     PYTHON_PROBLEM=""
-    for candidate in python3 python3.14 python3.13 python3.12 python3.11 \
-            "$1"/.tools/python/cpython-*.*.*-*/bin/python3; do
+    for candidate in python3 python3.14 python3.13 python3.12 python3.11 "$@"; do
         case "$(command -v "$candidate")" in
             # An active environment of the installation itself, which setup may have to remove.
-            ""|"$1"/.venv/*|"$1"/.venvs/*) continue ;;
+            ""|"$installation"/.venv/*|"$installation"/.venvs/*) continue ;;
         esac
         problem="$(python_problem "$candidate")"
         if [ -z "$problem" ]; then
@@ -142,9 +134,11 @@ disk_space() {
             *) path=. ;;
         esac
     done
-    # The percentage ends the numbers; the name before them may contain spaces.
+    # The percentage ends the numbers; the name before them and the mount point may contain spaces.
     df -Pk "$path" 2>/dev/null | awk 'NR > 1 { for (i = 2; i < NF; i++) if ($i ~ /^[0-9]+%$/) {
-        print int($(i - 1) / 1024), $(i + 1); exit } }' 2>/dev/null || true
+        free = int($(i - 1) / 1024); mount = $0
+        for (; i > 0; i--) sub(/^ *[^ ]+ +/, "", mount)
+        print free, mount; exit } }' 2>/dev/null || true
 }
 
 # Says which disks lack room for a new installation in $1, one per line; $2 is true when setup
@@ -222,8 +216,10 @@ main() {
         problems+=("$problem")
     elif find_python "$home_dir"; then
         python_line="$FOUND_PYTHON"
-    elif venv_usable "$home_dir/.venv"; then
-        python_line="$home_dir/.venv ($PYTHON_PROBLEM)"
+    elif [ -x "$home_dir/.venv/bin/python" ] || compgen -G "$home_dir/.tools/python/cpython-*/bin/python3" >/dev/null; then
+        # Nothing in that directory runs before it is known as a checkout and the user agrees, so
+        # init_repo.sh finds out whether this Python works, and says what to do when it does not.
+        python_line="the one already in $home_dir, or a private copy there if it does not work ($PYTHON_PROBLEM)"
     else
         python_line="a private copy in $home_dir/.tools ($PYTHON_PROBLEM)"
         problem="$(private_python_problem)"
