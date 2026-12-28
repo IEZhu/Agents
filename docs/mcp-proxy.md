@@ -22,7 +22,7 @@ With `--bearer`, the command reads one line from standard input. Supply it throu
 Choose **Stdio** in the MCP form or pass an absolute executable path to the CLI:
 
 ```bash
-.venv/bin/python -m src.daemon mcp add plata --command /absolute/path/to/plata-mcp --env ENABLE_WRITE_TOOLS=false --env KUBERNETES_ENABLED=true --apps codex,claude-code,cursor,claude-desktop
+.venv/bin/python -m src.daemon mcp add example --command /absolute/path/to/example-mcp --env ENABLE_WRITE_TOOLS=false --env KUBERNETES_ENABLED=true --apps codex,claude-code,cursor,claude-desktop
 ```
 
 Repeat `--arg=VALUE` for arguments and `--env NAME=VALUE` for nonsecret settings. These values are portable library metadata, not a secret store. Stdio credentials must stay in the executable’s own local credential store; inline credential arguments, secret environment variables and HTTP authentication fields are rejected. The child inherits only the MCP SDK’s small platform environment allowlist plus the declared settings, not the daemon’s complete environment. Its stderr is discarded because upstream diagnostics may contain credentials.
@@ -31,9 +31,9 @@ The daemon owns one serialized stdio session and child per alias, shared across 
 
 ## Existing clients with cached direct commands
 
-The private stdio bridge configuration accepts an optional `alias` (for example, `plata`). In this compatibility view, `tools/list` exposes only that upstream and removes its `<alias>__` prefix; `tools/call` adds the prefix back before forwarding. Native tools and other aliases are withheld, and prompts/resources are not forwarded. App selection and exact-revision consent are still enforced by the daemon. The bridge never starts an upstream or falls back to a separate server when the daemon is unavailable.
+The private stdio bridge configuration accepts an optional `alias`, such as `example`. In this compatibility view, `tools/list` exposes only that upstream and removes its `<alias>__` prefix; `tools/call` adds the prefix back before forwarding. Native tools and other aliases are withheld, and prompts/resources are not forwarded. App selection and exact-revision consent are still enforced by the daemon. The bridge never starts an upstream or falls back to a separate server when the daemon is unavailable.
 
-On a migrated host, remove direct Plata registrations from every active client/profile and keep a private rollback copy. Cached sessions may still try their old executable until reconnecting. A host-local compatibility launcher may route that former stdio entry point through the alias view while the daemon alone uses the preserved native binary at a different path. Keep CLI maintenance commands pointed at that native binary in its separate directory, so self-updates cannot overwrite the compatibility launcher. Do not run another daemon, onboarding or installer that reinstates direct server entries. Reconnect existing clients and verify the actual process tree; editing only future-session configuration does not stop a cached launch.
+On a migrated host, remove that server's direct registrations from every active client/profile and keep a private rollback copy. Cached sessions may still try their old executable until reconnecting. A host-local compatibility launcher may route that former stdio entry point through the alias view while the daemon alone uses the preserved native binary at a different path. Keep CLI maintenance commands pointed at that native binary in its separate directory, so self-updates cannot overwrite the compatibility launcher. Do not run another daemon, onboarding or installer that reinstates direct server entries. Reconnect existing clients and verify the actual process tree; editing only future-session configuration does not stop a cached launch.
 
 ## Storage and consent
 
