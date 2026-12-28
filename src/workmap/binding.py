@@ -11,7 +11,7 @@ from src.artifacts import tools as artifact_tools
 from src.artifacts.store import ArtifactError
 from src.daemon.workspaces import WorkspaceError, resolve_client_context
 from src.engine import subagent_exchange
-from src.engine.subagent_validation import canonical_json, parsed_report
+from src.engine.subagent_validation import FINAL_WORKMAP_REFUSALS, canonical_json, parsed_report
 from src.schemas.subagent import PreparationRequest, ValidationResponse, WorkmapReceipt
 from src.workmap.store import QUESTION_MAX, SUMMARY_MAX, WorkmapError, WorkmapStore
 
@@ -203,5 +203,9 @@ def _refused(response: ValidationResponse, contract: dict, store: WorkmapStore, 
             held = {"status": node["status"], "level": node["level"], "revision": workmap.revision}
     except (OSError, WorkmapError):
         pass
-    return response.model_copy(update={"workmap": WorkmapReceipt(
-        task_id=contract["task_id"], node=contract["workmap"]["node"], refused=code, **held)})
+    updates: dict = {"workmap": WorkmapReceipt(
+        task_id=contract["task_id"], node=contract["workmap"]["node"], refused=code, **held)}
+    if code in FINAL_WORKMAP_REFUSALS:
+        updates["escalation"] = None
+        updates["instruction"] = None
+    return response.model_copy(update=updates)

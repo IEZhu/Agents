@@ -259,7 +259,10 @@ never the raw event log.
   `inputs`, `result_sha256`), check, limitation and finding counts, `hand-back: line` or
   `full`, the worker's `result status`, its `question` and the escalation validation
   named, as `escalation: complexity <c>, reason <r>, tier <t>`, each cut to 300
-  characters, and `invalid submissions: <n> (codes <codes>)` in any status once the node's
+  characters (followed on an open unsettled node by
+  `next: prepare a new attempt with complexity '<c>' and a fresh attempt_id` so the parent
+  sees the escalation action even when the worker called `workmap_submit` directly), and
+  `invalid submissions: <n> (codes <codes>)` in any status once the node's
   current contract has one; the codes are those of the last invalid submission, not of
   all of them.
 - With `node` and `detail="result"`: the stored result itself. This is the explicit escape
