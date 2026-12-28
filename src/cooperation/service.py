@@ -134,7 +134,7 @@ UNREGISTERED_REPOSITORY = (
     "registers again first when its own identifiers are void and then registers the child.")
 
 
-def _acquire_guidance(claims: list[dict[str, Any]], revision: int) -> str:
+def _acquire_guidance(claims: list[dict], revision: int) -> str:
     """Short post-acquire next-step guidance naming the exact claim revision for release/handoff."""
     if any(claim.get("resource", {}).get("resource_type") == EXTERNAL_QUOTA for claim in claims):
         return (
