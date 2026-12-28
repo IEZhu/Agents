@@ -65,7 +65,12 @@ from src.engine.config import SESSION_CACHE_MAX_SIZE, SESSION_CACHE_TTL_SECONDS,
 from src.utils.prompt_loader import load_agent_prompt, get_agent_metadata
 from src.utils.debug_logger import debug_log
 from src.utils import debug_logger
-from src.memory.describer import RepoDescriber, describable_project
+from src.memory.describer import (
+    RepoDescriber,
+    describable_project,
+    in_git_work_tree,
+    needs_summary_instruction,
+)
 from src.memory import entry_actuality
 from src.memory import fallback
 from src.memory import record as turn_record
@@ -2360,19 +2365,12 @@ async def describe_repo(
             "repo_hash": decision.current_hash,
             "repo_path": describer.repo_path,
             "prompt": prompt,
-            "instruction": (
-                f"{write_rejection} Generate the overview for your answer only, or use a "
-                "separate worktree with repo_path inside the authorized workspace. "
-                "For an external worktree, first set a per-project AGENTS_CLIENT_REPO_ROOT "
-                "to its physical path and reconnect MCP, or register that physical root "
-                "over HTTP. Call describe_repo again to obtain that target's own hash. "
-                "Do not persist a summary in this checkout."
-                if write_rejection else
-                "Generate the repository overview by "
-                "following the prompt above, then call write_repo_summary("
-                f'summary=<your output>, repo_hash="{decision.current_hash}", '
-                f'repo_path={json.dumps(repo_path)}, workspace_id={json.dumps(client.workspace_id)}'
-                ") to persist it."
+            "instruction": needs_summary_instruction(
+                repo_hash=decision.current_hash,
+                repo_path=describer.repo_path,
+                workspace_id=client.workspace_id,
+                write_rejection=write_rejection,
+                is_git=in_git_work_tree(describer.repo_path),
             ),
         }
         debug_log("describe_repo", "res", payload)
