@@ -417,7 +417,7 @@ echo   %GREEN%+%NC% Embedding model: !CURRENT_MODEL!
 :model_selected
 
 echo   %GREEN%^>%NC% Pre-downloading model and indexing skills/implants...
-echo   %GREEN%^>%NC% (this may take a few minutes on first run)
+echo   %GREEN%^>%NC% (the first run downloads about 1.1 GB and then takes several minutes on a slow computer)
 
 set "EMBEDDING_MODEL=!CURRENT_MODEL!"
 set "_TMPIDX=%TEMP%\agents_preindex_%RANDOM%.py"
@@ -430,7 +430,7 @@ set "_TMPIDX=%TEMP%\agents_preindex_%RANDOM%.py"
     echo load_dotenv(os.path.join(os.environ['REPO_ROOT'], '.env'^)^)
     echo.
     echo # 1. Download/cache the embedding model (with corrupt cache recovery^)
-    echo from src.engine.embedder import embed_texts
+    echo from src.engine.embedder import embed_texts, show_progress
     echo MAX_RETRIES = 2
     echo for attempt in range(MAX_RETRIES^):
     echo     try:
@@ -449,11 +449,13 @@ set "_TMPIDX=%TEMP%\agents_preindex_%RANDOM%.py"
     echo.
     echo # 2. Pre-index skills and implants
     echo print('Indexing skills...', flush=True^)
+    echo show_progress('skills'^)
     echo from src.engine.skills import SkillRetriever
     echo sr = SkillRetriever(^)
     echo print(f'Skills indexed: {sr.store.count(^)} entries', flush=True^)
     echo.
     echo print('Indexing implants...', flush=True^)
+    echo show_progress('implants'^)
     echo from src.engine.implants import ImplantRetriever
     echo ir = ImplantRetriever(^)
     echo print(f'Implants indexed: {ir.store.count(^)} entries', flush=True^)
