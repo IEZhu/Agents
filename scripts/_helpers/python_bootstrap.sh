@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+#
+# Finds the Python that scripts/init_repo.sh builds .venv from, or downloads a private one into
+# the installation's .tools directory. Sourced by init_repo.sh (macOS bash 3.2 included).
+
+# >>> choosing Python: the same lines stand in install.sh, which runs before anything is
+# cloned and cannot source this file; tests/test_installer_python.py compares the two >>>
+PYTHON_MIN_VERSION="3.11"
+# The newest Python that every dependency publishes a build for. onnxruntime decides: it has no
+# source package, so pip fails on a newer Python. Raise this when onnxruntime supports the next one.
+PYTHON_MAX_VERSION="3.14"
+
+# Says why Agents-Core cannot run here whatever Python there is; says nothing when it can.
+# onnxruntime publishes builds only for these systems, and on Linux only for glibc.
+platform_problem() {
+    case "$(uname -s)-$(uname -m)" in
+        Linux-x86_64|Linux-aarch64)
+            ! compgen -G '/lib/ld-musl-*' >/dev/null || compgen -G '/lib*/ld-linux-*' >/dev/null ||
+                echo "Linux with musl is not supported: onnxruntime, a required package, needs glibc" ;;
+        Darwin-arm64) ;;
+        *) echo "$(uname -s) on $(uname -m) is not supported: onnxruntime, a required package, has no build for it" ;;
+    esac
+}
+
+# Succeeds when virtual environment $1 can stay: its Python is in the supported range and has pip.
+venv_usable() {
+    "$1/bin/python" -c '
+import sys, pip
+low, high = [tuple(int(part) for part in limit.split(".")) for limit in sys.argv[1:3]]
+sys.exit(not low <= sys.version_info[:2] <= high)' "$PYTHON_MIN_VERSION" "$PYTHON_MAX_VERSION" >/dev/null 2>&1
+}
+
+# Says why command $1 cannot create the virtual environment; says nothing when it can.
+python_problem() {
+    local answer sudo=""
+    # Until Apple's Command Line Tools are installed, this file only opens a dialog that offers them.
+    if [ "$(command -v "$1")" = /usr/bin/python3 ] && [ "$(uname -s)" = Darwin ] \
+            && ! xcode-select -p >/dev/null 2>&1; then
+        echo "$1 needs Apple's Command Line Tools, which are not installed"
+        return 0
+    fi
+    # A pyenv shim without a chosen version, for one, exists but answers nothing.
+    answer="$("$1" -c '
+import sys
+version = sys.version_info[:2]
+low, high = [tuple(int(part) for part in limit.split(".")) for limit in sys.argv[1:3]]
+state = "ok" if low <= version <= high else "version"
+if state == "ok":
+    try:
+        import ensurepip, venv
+    except ImportError:
+        state = "venv"
+print("%s %d.%d" % ((state,) + version))' "$PYTHON_MIN_VERSION" "$PYTHON_MAX_VERSION" 2>/dev/null)" || answer=""
+    case "$answer" in
+        "ok "*) ;;
+        "version "*) echo "$1 is version ${answer#* }, not $PYTHON_MIN_VERSION to $PYTHON_MAX_VERSION" ;;
+        "venv "*)
+            if [ -f /etc/debian_version ]; then
+                [ "$(id -u)" = 0 ] || sudo="sudo "
+                echo "$1 (${answer#* }) cannot create virtual environments: the package $1-venv is missing (${sudo}apt install $1-venv)"
+            else
+                echo "$1 (${answer#* }) cannot create virtual environments (no venv or ensurepip module)"
+            fi ;;
+        *) echo "$1 does not run" ;;
+    esac
+}
+
+# shellcheck disable=SC2034  # both variables are the function's result
+# Sets FOUND_PYTHON to a Python that can create the virtual environment of installation $1, a
+# private one from an earlier run included. Otherwise fails and says why in PYTHON_PROBLEM.
+find_python() {
+    local candidate problem
+    FOUND_PYTHON=""
+    PYTHON_PROBLEM=""
+    for candidate in python3 python3.14 python3.13 python3.12 python3.11 \
+            "$1"/.tools/python/cpython-*.*.*-*/bin/python3; do
+        case "$(command -v "$candidate")" in
+            # An active environment of the installation itself, which setup may have to remove.
+            ""|"$1"/.venv/*|"$1"/.venvs/*) continue ;;
+        esac
+        problem="$(python_problem "$candidate")"
+        if [ -z "$problem" ]; then
+            FOUND_PYTHON="$candidate"
+            PYTHON_PROBLEM=""
+            return 0
+        fi
+        PYTHON_PROBLEM="${PYTHON_PROBLEM:-$problem}"
+    done
+    PYTHON_PROBLEM="${PYTHON_PROBLEM:-Python was not found}"
+    return 1
+}
+
+# Says why this computer cannot download a private Python; says nothing when it can.
+private_python_problem() {
+    local command missing=""
+    for command in curl tar gzip; do
+        command -v "$command" >/dev/null 2>&1 || missing="$missing $command"
+    done
+    command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || missing="$missing sha256sum"
+    [ -z "$missing" ] || echo "downloading a private Python needs:$missing"
+}
+# <<< choosing Python <<<
+
+# uv downloads one standalone CPython build. The four values change together: take a uv release,
+# put the SHA-256 of its three archives below (each release publishes them as <archive>.sha256),
+# and pick a Python that `uv python list --only-downloads` of that release names. uv carries the
+# SHA-256 of every Python build it knows and refuses another file, so these sums cover both.
+UV_VERSION="0.14.0"
+PRIVATE_PYTHON_VERSION="3.13.18"
+
+uv_archive() {
+    case "$(uname -s)-$(uname -m)" in
+        Linux-x86_64) echo "uv-x86_64-unknown-linux-gnu 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9" ;;
+        Linux-aarch64) echo "uv-aarch64-unknown-linux-gnu 8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef" ;;
+        Darwin-arm64) echo "uv-aarch64-apple-darwin 9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1" ;;
+    esac
+}
+
+# Downloads PRIVATE_PYTHON_VERSION into $1/.tools/python and sets FOUND_PYTHON to it. Nothing
+# from the network runs before its SHA-256 is checked, and nothing needs administrator rights.
+install_private_python() {
+    local tools="$1/.tools" name expected actual download url
+    read -r name expected <<< "$(uv_archive)"
+    url="https://github.com/astral-sh/uv/releases/download/$UV_VERSION/$name.tar.gz"
+    mkdir -p "$tools" || return 1
+    rm -rf "$tools"/.download.*  # what an interrupted setup left
+    download="$(mktemp -d "$tools/.download.XXXXXX")" || return 1
+    if ! curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$download/uv.tar.gz" "$url"; then
+        echo "could not download $url" >&2
+        rm -rf "$download"
+        return 1
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual="$(sha256sum < "$download/uv.tar.gz")"
+    else
+        actual="$(shasum -a 256 < "$download/uv.tar.gz")"
+    fi
+    if [ "${actual%% *}" != "$expected" ]; then
+        echo "$url has SHA-256 ${actual%% *}, expected $expected; it was deleted and nothing from it ran" >&2
+        rm -rf "$download"
+        return 1
+    fi
+    # The caller's own uv settings must not redirect this: another list of builds would bring
+    # its own checksums. A mirror (UV_PYTHON_INSTALL_MIRROR) stays, its files are checked too.
+    if ! tar -xzf "$download/uv.tar.gz" -C "$download" \
+            || ! env -u UV_PYTHON_DOWNLOADS_JSON_URL -u UV_PYTHON_PREFERENCE -u UV_NO_MANAGED_PYTHON \
+                UV_PYTHON_DOWNLOADS=manual UV_PYTHON_INSTALL_DIR="$tools/python" \
+                "$download/$name/uv" --no-config --no-cache python install --no-bin "$PRIVATE_PYTHON_VERSION"; then
+        echo "uv $UV_VERSION could not install Python $PRIVATE_PYTHON_VERSION; its message is above" >&2
+        rm -rf "$download"
+        return 1
+    fi
+    rm -rf "$download"
+    find_python "$1" && return 0
+    echo "the downloaded Python does not work here: $PYTHON_PROBLEM" >&2
+    return 1
+}

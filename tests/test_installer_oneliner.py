@@ -145,6 +145,102 @@ def test_missing_git_fails_clearly(tmp_path, upstream):
     assert "git is required" in result.stderr
 
 
+@pytest.fixture
+def binaries(tmp_path):
+    """A directory to use as the whole PATH of install.sh: without git, Python and curl."""
+    directory = tmp_path / "isolated-bin"
+    directory.mkdir()
+    for command in ("awk", "bash", "cat", "dirname", "gzip", "id", "tar", "uname"):
+        (directory / command).symlink_to(shutil.which(command))
+    return directory
+
+
+def fake_df(directory, free_mb, mounts=("/",)):
+    """df whose file system names contain a space; ``mounts``: every path below a mount is on it."""
+    cases = "".join(f'    {mount.rstrip("/")}/*) mount={mount} ;;\n' for mount in mounts)
+    (directory / "df").write_text(
+        '#!/bin/sh\nfor path; do :; done\ncase "$path/" in\n' + cases + 'esac\n'
+        'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+        f'echo "map auto 99999999 1 {free_mb * 1024} 42% $mount"\n')
+    (directory / "df").chmod(0o755)
+
+
+def test_everything_missing_is_listed_at_once_before_the_clone(tmp_path, upstream, binaries):
+    """One run names git, Python and the disk (#200); nothing is created."""
+    fake_df(binaries, 5)
+    result = run_install(tmp_path, upstream, path=str(binaries))
+    assert result.returncode == 1 and result.stdout == ""
+    problems = [line for line in result.stderr.splitlines() if line.startswith("  - ")]
+    assert len(problems) == 3, result.stderr
+    assert problems[0].startswith("  - git is required but was not found; to install it: ")
+    assert problems[1].startswith("  - Python 3.11 to 3.14 is required: Python was not found; ")
+    assert problems[2] == f"  - disk space: {tmp_path}/home/.agents-core needs about 2100 MB, and / has 5 MB free"
+    assert "Nothing was downloaded or changed" in result.stderr
+    assert not (tmp_path / "home/.agents-core").exists()
+
+
+def test_an_unsupported_computer_is_named_even_with_a_usable_python(tmp_path, upstream, binaries):
+    """On an Intel Mac, for one, pip would fail after the clone whatever Python is there."""
+    (binaries / "uname").unlink()
+    (binaries / "uname").write_text('#!/bin/sh\n[ "$1" = -s ] && echo Darwin || echo x86_64\n')
+    (binaries / "uname").chmod(0o755)
+    result = run_install(tmp_path, upstream, path=f"{binaries}{os.pathsep}{os.environ['PATH']}")
+    assert result.returncode == 1 and "  - Darwin on x86_64 is not supported: onnxruntime" in result.stderr
+    assert not (tmp_path / "home/.agents-core").exists()
+
+
+@pytest.mark.parametrize("free_mb,arguments,expected", [
+    (2100, [], []),
+    (2099, [], ["needs about 2100 MB, and / has 2099 MB free"]),
+    (1000, ["--skip-index"], []),
+    (999, ["--skip-index"], ["needs about 1000 MB, and / has 999 MB free"]),
+])
+def test_the_disk_must_hold_the_installation_and_the_model(tmp_path, upstream, binaries, free_mb, arguments, expected):
+    fake_df(binaries, free_mb)
+    result = run_install(tmp_path, upstream, *arguments, path=str(binaries))
+    found = [line for line in result.stderr.splitlines() if "disk space" in line]
+    assert len(found) == len(expected) and all(part in line for part, line in zip(expected, found)), result.stderr
+
+
+def test_a_model_cache_on_another_disk_is_counted_there(tmp_path, upstream, binaries):
+    """Each disk needs only its own part, and a model that is already cached needs none."""
+    cache = tmp_path / "other disk"
+    cache.mkdir()
+    fake_df(binaries, 1050, mounts=(f"{str(cache).replace(' ', '?')}", "/"))
+    environment = {"FASTEMBED_CACHE_DIR": str(cache)}
+    result = run_install(tmp_path, upstream, extra_env=environment, path=str(binaries))
+    found = [line for line in result.stderr.splitlines() if "disk space" in line]
+    assert len(found) == 1 and f"the embedding model in {cache} needs about 1100 MB" in found[0], result.stderr
+    (cache / "local/microsoft--harrier-oss-v1-270m/0123").mkdir(parents=True)
+    result = run_install(tmp_path, upstream, extra_env=environment, path=str(binaries))
+    assert "disk space" not in result.stderr
+
+
+def test_an_update_asks_for_no_free_disk_space(tmp_path, upstream, binaries):
+    assert run_install(tmp_path, upstream).returncode == 0
+    fake_df(binaries, 5)
+    result = run_install(tmp_path, upstream, path=f"{binaries}{os.pathsep}{os.environ['PATH']}")
+    assert result.returncode == 0, result.stderr
+
+
+def test_the_installer_says_which_python_it_will_use(tmp_path, upstream, binaries):
+    for command in ("git", "rm", "mktemp"):
+        (binaries / command).symlink_to(shutil.which(command))
+    for command in ("curl", "sha256sum"):
+        (binaries / command).write_text("#!/bin/sh\nexit 1\n")
+        (binaries / command).chmod(0o755)
+    (binaries / "python3").write_text("#!/bin/sh\necho version 3.9\n")
+    (binaries / "python3").chmod(0o755)
+    result = run_install(tmp_path, upstream, path=str(binaries))
+    if "is not supported" in result.stderr:
+        pytest.skip("no private Python for this platform")
+    assert result.returncode == 0, result.stderr
+    assert (f"  Python     : a private copy in {tmp_path}/home/.agents-core/.tools "
+            "(python3 is version 3.9, not 3.11 to 3.14)") in result.stdout
+    assert "  Python     : python3\n" in run_install(tmp_path, upstream, path=os.path.dirname(sys.executable) + os.pathsep
+                                                    + os.environ["PATH"]).stdout
+
+
 TRANSCRIPT = 6000  # the terminal's last characters that a failure message carries
 
 TERMINAL = r"""
@@ -585,7 +681,7 @@ def test_a_rerun_without_agents_branch_keeps_a_dev_checkout_on_dev(tmp_path, cha
 
 
 @pytest.mark.parametrize("flags,has_status,has_readiness", [([], True, True), (["--skip-thread-status"], False, True), (["--skip-hooks"], False, False)])
-def test_oneliner_reaches_real_lifecycle_hook_setup(tmp_path, upstream, flags, has_status, has_readiness, monkeypatch):
+def test_oneliner_reaches_real_lifecycle_hook_setup(tmp_path, upstream, binaries, flags, has_status, has_readiness, monkeypatch):
     """Real oneliner, argument parser and hook stage; only dependency/model stages omitted."""
     import shlex
     source = (ROOT / "scripts/init_repo.sh").read_text()
@@ -610,10 +706,8 @@ def test_oneliner_reaches_real_lifecycle_hook_setup(tmp_path, upstream, flags, h
     git("commit", "-q", "-m", "real hook stage", cwd=upstream)
     profile = tmp_path / "home/.codex"
     profile.mkdir(parents=True)
-    binaries = tmp_path / "isolated-bin"
-    binaries.mkdir()
-    for command in ("git", "bash", "dirname"):
-        (binaries / command).symlink_to(shutil.which(command))
+    (binaries / "git").symlink_to(shutil.which("git"))
+    (binaries / "python3").symlink_to(sys.executable)
     inactive = tmp_path / "inactive codex profile"
     inactive.mkdir()
     marker = inactive / "hooks.json"
