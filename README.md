@@ -14,6 +14,7 @@ Agents-Core is one local [MCP](https://modelcontextprotocol.io) server for Claud
 [![Documentation checks (dev)](https://github.com/IEZhu/Agents/actions/workflows/documentation-quality.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/documentation-quality.yml?query=branch%3Adev+event%3Apush)
 [![MCP API reference coverage](docs/badges/mcp-api-docs.svg)](docs/mcp-tools.md)
 [![Vulnerability scan (dev)](https://github.com/IEZhu/Agents/actions/workflows/vulnerability-scan.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/vulnerability-scan.yml?query=branch%3Adev+event%3Apush)
+[![Agents-Core MCP server on Glama](https://glama.ai/mcp/servers/IEZhu/Agents/badges/score.svg)](https://glama.ai/mcp/servers/IEZhu/Agents)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/IEZhu/Agents/main/install.sh | bash
@@ -26,6 +27,7 @@ One command installs the server on macOS or Linux (Python 3.11+, about 1.1 GB mo
 - [What you get](#-what-you-get) and [supported clients](#-supported-clients)
 - [When to use Agents-Core](#when-to-use-agents-core)
 - [Quick start](#-quick-start)
+- [Try it on Glama](#try-it-on-glama) before installing
 - [First call](#first-call)
 - [How it works](#-how-it-works)
 - [Documentation](#-documentation), [checks](#checks) and [development](#development)
@@ -76,6 +78,15 @@ The one-command installer above covers macOS and Linux. Everything else lives in
 - [Install in another MCP client](llms-install.md): a hand-written stdio entry, including Cline.
 - [Configuration and observability](docs/configuration.md): environment variables, optional integrations and tracing.
 - [User library sync](docs/user-sync.md): your personal flows, components and history on every machine.
+
+## Try it on Glama
+
+[Agents-Core on Glama](https://glama.ai/mcp/servers/IEZhu/Agents) is the project's page in a public directory of MCP servers. Before you install anything, you can:
+
+- browse the server's tools and check its quality score;
+- start a temporary sandbox with **Try in Browser** and call the tools in the [MCP Inspector](https://glama.ai/mcp/inspector).
+
+The sandbox runs on Glama's machines, so send it no private code or data. Project memory, session hooks and the work map page need a [local installation](docs/install.md).
 
 ## First call
 
