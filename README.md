@@ -4,6 +4,10 @@
 
 Agents-Core is one local [MCP](https://modelcontextprotocol.io) server for Claude Code, Codex, Cursor, Claude Desktop, Antigravity and other MCP clients. It gives your current model a task-relevant expert persona with skills, shared rules and optional reasoning patterns called cognitive implants, Markdown workflows it executes with its own tools, bounded and validated delegated workers, and a memory of each project. The core server needs no external API key and runs on your machine.
 
+![Recording: a separate reviewer checks a pricing function, the server sends the first report back and stores the corrected one, and the work map moves from planned to closed](docs/media/worker-review.gif)
+
+*A real run on a sample project, shortened from 93 seconds to 30 ([still image](docs/media/worker-review.png), [what it shows](docs/media/README.md)). Claude Code hands a review to a fresh worker, the server checks each report against its contract, sends the first one back and stores the corrected one, and the [work map](docs/workmap-plan.md) shows every stage. The server checks a report's form, not whether a finding is true: here a new test failed before the fix and passes after it.*
+
 **Documentation**: [documentation map](docs/README.md) · [agent guide](docs/agent-guide.md) · [features and client support](docs/features.md) · [install and connect](docs/install.md) · [install in another MCP client](llms-install.md)
 
 [![Full suite (dev)](https://github.com/IEZhu/Agents/actions/workflows/full-suite.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/full-suite.yml?query=branch%3Adev+event%3Apush)
