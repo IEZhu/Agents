@@ -13,8 +13,9 @@ verdict a verifier's submission gave on it, and the disputing ones are what a si
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 
-from src.workmap.store import SETTLED, History, WorkMap
+from src.workmap.store import SETTLED, History, WorkMap, done_problem
 
 # An attempt's last invalid submissions carry the same validation codes this many times in a row.
 SAME_CODES = 3
@@ -34,6 +35,16 @@ CODES_SHOWN = 3
 # What the reasons of a node that is still prepared open with: a signal dates a state, the worker
 # of that attempt may still be at work, and a new attempt would make its result stale.
 CHECK_WORKER = "check its worker before a new attempt"
+# English completion phrasing in a parent-authored summary of a planned node that can be marked done.
+_COMPLETE_SUMMARY = re.compile(
+    r"\b(?:completed|merged|closed|shipped|finished|resolved|landed)\b",
+    re.IGNORECASE,
+)
+_NEGATED_COMPLETE = re.compile(
+    r"\b(?:not(?:\s+yet)?|never)\s+(?:completed|merged|closed|shipped|finished|resolved|landed)\b",
+    re.IGNORECASE,
+)
+UNMARKED_LIMIT = 5
 
 
 def _span(seconds: float) -> str:
@@ -136,22 +147,61 @@ def _prepared_age(node: dict, steps: list[dict], reissued: set[int], now: float)
 
 
 def signals(history: History, now: float) -> dict[str, list[str]]:
-    """Why each looping or stalled node of an open map needs the parent, in creation order.
+    """Why each looping or stalled node of an open map needs the parent.
 
-    ``now`` is the clock the ages are taken against, in seconds since the epoch. A node that the
-    parent settled or set aside shows nothing, and neither does a closed map: nothing more happens
-    to either. The reasons of a node that is still prepared open with CHECK_WORKER.
+    Urgent loop and failure signals (repeated disputes, failed attempts, repeated invalid codes)
+    precede pure prepared-age warnings so tight map budgets never crowd out active loops, keeping
+    creation order within each tier. ``now`` is the clock the ages are taken against, in seconds
+    since the epoch. A node that the parent settled or set aside shows nothing, and neither does a
+    closed map: nothing more happens to either. The reasons of a node that is still prepared open
+    with CHECK_WORKER.
     """
     workmap = history.workmap
     if workmap is None or workmap.closed:
         return {}
-    found: dict[str, list[str]] = {}
+    urgent: dict[str, list[str]] = {}
+    aged: dict[str, list[str]] = {}
     for node_id, node in workmap.nodes.items():
         steps = history.steps.get(node_id, [])
-        reasons = [reason for reason in (_failed_attempts(node, steps, history.reissued),
-                                         _same_codes(workmap, node, history.invalid.get(node_id, [])),
-                                         _same_disputes(node, history.judged.get(node_id, [])),
-                                         _prepared_age(node, steps, history.reissued, now)) if reason is not None]
-        if reasons:
-            found[node_id] = ([CHECK_WORKER] if node["status"] == "prepared" else []) + reasons
+        loop_reasons = [reason for reason in (_failed_attempts(node, steps, history.reissued),
+                                              _same_codes(workmap, node, history.invalid.get(node_id, [])),
+                                              _same_disputes(node, history.judged.get(node_id, [])))
+                        if reason is not None]
+        age_reason = _prepared_age(node, steps, history.reissued, now)
+        reasons = loop_reasons + ([age_reason] if age_reason is not None else [])
+        if not reasons:
+            continue
+        full = ([CHECK_WORKER] if node["status"] == "prepared" else []) + reasons
+        (urgent if loop_reasons else aged)[node_id] = full
+    return {**urgent, **aged}
+
+
+def _has_completion_language(text: str) -> bool:
+    """Whether ``text`` states completion in English without simple preceding negation."""
+    cleaned = _NEGATED_COMPLETE.sub("", text)
+    return _COMPLETE_SUMMARY.search(cleaned) is not None
+
+
+def unmarked_nodes(history: History, *, limit: int = UNMARKED_LIMIT) -> list[dict]:
+    """Planned parent-authored nodes eligible for ``done`` whose summary already reads complete.
+
+    Advisory only: skips goals, verifiers, nodes that hold results, and non-parent states by
+    reusing ``done_problem``.
+    """
+    workmap = history.workmap
+    if workmap is None or workmap.closed or limit <= 0:
+        return []
+    found: list[dict] = []
+    for node_id, node in workmap.nodes.items():
+        if node["status"] != "planned" or done_problem(workmap, node) is not None:
+            continue
+        steps = history.steps.get(node_id, [])
+        if steps and steps[-1].get("by") != "parent":
+            continue
+        summary = node.get("summary") or ""
+        if not _has_completion_language(summary):
+            continue
+        found.append({"id": node_id, "summary": summary})
+        if len(found) >= limit:
+            break
     return found

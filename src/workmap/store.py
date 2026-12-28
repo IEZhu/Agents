@@ -52,6 +52,7 @@ SERVER_STATUSES = ("prepared", "validated", "needs_attention", "verified", "disp
 REASONED = ("done", "refuted", "superseded", "blocked")
 PREPARABLE = ("planned", "prepared", "needs_attention", "disputed")
 SETTLED = ("validated", "verified", "accepted")
+TERMINAL_SET_ASIDE = ("refuted", "superseded", "blocked")
 # What a dependant may build on, at the level settled() asks for: a settled node, or work done before
 # the map or outside it (done), which the parent records with a reason and a reference. No worker of
 # the map made a done node, so it holds no result: it is never validated or verified, never a
@@ -434,7 +435,7 @@ def _is_ref(value: object) -> bool:
             and (REF.fullmatch(value) is not None or _is_https(value)))
 
 
-def _done_problem(workmap: WorkMap, node: dict) -> str | None:
+def done_problem(workmap: WorkMap, node: dict) -> str | None:
     """Why ``node`` cannot be marked done, or None. done records work no worker of the map did, so it
     goes only on a node that holds no result and that no worker may still submit to: a stage,
     decision or question in a parent status (planned, blocked, refuted, superseded or done). Every
@@ -450,6 +451,9 @@ def _done_problem(workmap: WorkMap, node: dict) -> str | None:
     if node["status"] not in PARENT_STATUSES:
         return "a worker may still submit to the node: set it aside (blocked) first, once that worker stopped"
     return None
+
+
+_done_problem = done_problem
 
 
 def _refuse_done_during_update(where: str) -> None:
@@ -878,6 +882,21 @@ def settled(node: dict) -> bool:
     if node["status"] == "accepted" and node["risk"] != "critical":
         return True
     return LEVELS.index(node["level"]) >= LEVELS.index(required_level(node))
+
+
+def all_nodes_settled(workmap: WorkMap) -> bool:
+    """Whether every non-goal node of an open map is settled or set aside.
+
+    Uses ``settled(node)`` so a critical node marked ``done`` at V0 (without the user's V4) or a
+    node below its required verification level never looks ready to close. A closed map, or an open
+    map that holds only goals, returns False.
+    """
+    if workmap.closed:
+        return False
+    non_goals = [node for node in workmap.nodes.values() if node["kind"] != "goal"]
+    if not non_goals:
+        return False
+    return all(settled(node) or node["status"] in TERMINAL_SET_ASIDE for node in non_goals)
 
 
 def is_ready(workmap: WorkMap, node: dict, edges: EdgeIndex | None = None) -> bool:

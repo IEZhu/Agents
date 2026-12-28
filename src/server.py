@@ -78,7 +78,7 @@ from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as
 from src.workmap import binding as workmap_binding
 from src.workmap import view as workmap_text
 from src.workmap import stalls as workmap_stalls
-from src.workmap.store import WorkmapError, WorkmapStore
+from src.workmap.store import WorkmapError, WorkmapStore, all_nodes_settled
 from src.decisions import fold as decisions_fold
 from src.decisions import validation as decisions_validation
 from src.decisions.heads import HeadBook
@@ -1152,6 +1152,13 @@ async def save_flow(
         result = await asyncio.to_thread(flows.save, flow, content, scope=scope,
                                          expected_revision=expected_revision, override=override,
                                          library=library)
+        if (result.get("status") in ("created", "saved", "unchanged")
+                and isinstance(result.get("flow"), dict)
+                and result["flow"].get("source") == "repo"
+                and flows.repo_root is not None):
+            cited = await asyncio.to_thread(ClaimStore(flows.repo_root).cited_claims_for_text, content)
+            if cited:
+                result["cited_claims"] = cited
         return json.dumps(result, ensure_ascii=False)
     except (FlowError, OSError, RuntimeError) as error:
         return _flow_error(error, ctx, mismatch)
@@ -2447,6 +2454,15 @@ async def write_repo_summary(
         payload = await loop.run_in_executor(
             None, describer.write_summary, summary, repo_hash
         )
+        if payload.get("status") == "refreshed":
+            stale, contested = await loop.run_in_executor(
+                None, ClaimStore(client.require_root()).stale_or_contested_counts
+            )
+            if stale or contested:
+                parts = ([f"{contested} contested"] if contested else []) + ([f"{stale} stale"] if stale else [])
+                payload["claims_hint"] = (
+                    f"Workspace has {' and '.join(parts)} claims; run claim_lookup to review before relying on them."
+                )
         debug_log("write_repo_summary", "res", payload)
         return json.dumps(payload, ensure_ascii=False)
     except WorkspaceError as e:
@@ -2837,6 +2853,16 @@ async def claim_record(
             importance=(importance or "load_bearing").strip(), volatility=(volatility or "normal").strip(),
             evidence=evidence, contract_revision=(contract_revision or "").strip() or None,
             result_sha256=(result_sha256 or "").strip() or None))
+        related = await asyncio.get_running_loop().run_in_executor(
+            None,
+            lambda: store.related_claims(
+                key=result["claim"]["key"],
+                subject=result["claim"]["subject"],
+                claim_text=result["claim"]["claim"],
+            ),
+        )
+        if related:
+            result["related_claims"] = related
         result.update(workspace_report)
         debug_log("claim_record", "res", {"key": result["claim"]["key"], "state": result["claim"]["state"],
                                           "contradiction": result["contradiction"]})
@@ -3014,14 +3040,28 @@ async def workmap_update(
     The map is append-only in data/workmap/ of this workspace. A workspace argument outside
     the registered root is refused with workspace_mismatch, and nothing is written.
 
-    Returns JSON: {status: applied, task_id, revision, changed, workspace}. Errors: {status:
+    Returns JSON: {status: applied, task_id, revision, changed, all_nodes_settled,
+    unmarked_nodes?, workspace}. Errors: {status:
     error, code (invalid_request, unknown_node, status_reserved, invalid_transition, cycle,
     revision_conflict, map_closed, key_collision, store_full, unsafe_store,
     update_in_progress, workspace), error}.
     """
     debug_log("workmap_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
     return await _workmap_call("workmap_update", ctx, workspace, writing=True,
-                               work=lambda store: store.apply(task_id, ops, expected_revision))
+                               work=lambda store: _workmap_apply(store, task_id, ops, expected_revision))
+
+
+def _workmap_apply(store: WorkmapStore, task_id, ops, expected_revision) -> dict:
+    """Apply parent operations and attach parent-only settlement and unmarked-node hints."""
+    result = store.apply(task_id, ops, expected_revision)
+    history = store.history(task_id)
+    result["all_nodes_settled"] = (
+        all_nodes_settled(history.workmap) if history.workmap is not None else False
+    )
+    unmarked = workmap_stalls.unmarked_nodes(history)
+    if unmarked:
+        result["unmarked_nodes"] = unmarked
+    return result
 
 
 # What _workmap_call adds to a result after _workmap_read measured it: the workspace report,
@@ -3063,9 +3103,14 @@ def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget) -> 
     for name, value in (("since", since), ("budget", budget)):
         if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
             raise WorkmapError("invalid_request", f"{name} is an integer")
-    return {"status": "ok", "mode": "map", "revision": current.revision,
-            "view": workmap_text.render_map(current, budget=budget or workmap_text.DEFAULT_BUDGET, since=since,
-                                            stalls=workmap_stalls.signals(history, store.clock()))}
+    payload = {"status": "ok", "mode": "map", "revision": current.revision,
+               "view": workmap_text.render_map(current, budget=budget or workmap_text.DEFAULT_BUDGET, since=since,
+                                               stalls=workmap_stalls.signals(history, store.clock())),
+               "all_nodes_settled": all_nodes_settled(current)}
+    unmarked = workmap_stalls.unmarked_nodes(history)
+    if unmarked:
+        payload["unmarked_nodes"] = unmarked
+    return payload
 
 
 @protocol_tool("workmap_view", meta=WORKMAP_VIEW_META)
