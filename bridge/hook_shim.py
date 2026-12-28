@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Stdlib-only thin hook shim forwarding client hooks to POST /v1/hooks/evaluate.
+
+Reads its private config (``<state>/hooks/<client>-hooks.json``) holding only
+derived non-admin keys (``hook_token`` and ``workspace_sign_key``), never the
+daemon's master token. Fails open when the daemon is unreachable so client
+sessions remain responsive.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+from urllib.error import URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+
+MAX_INPUT_BYTES = 256 * 1024
+MAX_CONFIG_BYTES = 64 * 1024
+DEFAULT_TIMEOUT_MS = 2500
+VALID_CLIENTS = ("claude", "codex", "cursor", "antigravity")
+
+
+def _reject_constant(_value):
+    raise ValueError("Invalid JSON number")
+
+
+def _load_hook_config(path: str | None) -> dict | None:
+    if not path:
+        return None
+    candidate = Path(path)
+    if not candidate.is_absolute() or candidate.is_symlink():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(candidate, flags)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            if os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+                return None
+            raw = stream.read(MAX_CONFIG_BYTES + 1)
+    except OSError:
+        return None
+    if len(raw) > MAX_CONFIG_BYTES:
+        return None
+    try:
+        config = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(config, dict):
+        return None
+    endpoint = config.get("endpoint")
+    if not isinstance(endpoint, str):
+        return None
+    parsed = urlsplit(endpoint)
+    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost"):
+        return None
+    return config
+
+
+def _sign(key: str, payload: str) -> str:
+    return hmac.new(key.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _detect_client(cli_client: str | None, config: dict | None, raw_input: dict) -> str:
+    for candidate in (cli_client, (config or {}).get("client")):
+        if candidate in VALID_CLIENTS:
+            return candidate
+    if "toolCall" in raw_input or "workspacePaths" in raw_input:
+        return "antigravity"
+    return "claude"
+
+
+def _is_agents_core_mcp(client: str, tool_name: str, tool_args: dict) -> tuple[bool, bool]:
+    """Return ``(is_agents_core, is_antigravity_lazy)``."""
+    if client == "antigravity":
+        if tool_name == "call_mcp_tool" and tool_args.get("ServerName") in ("Agents-Core", "Agents_Core"):
+            return True, True
+        return tool_name.startswith(("mcp_Agents-Core_", "mcp_Agents_Core_")), False
+    return tool_name.startswith(("mcp__Agents-Core__", "mcp__Agents_Core__")), False
+
+
+def _canonical_event(client: str, raw: dict) -> tuple[dict, str, dict]:
+    """Translate native client hook stdin into a canonical ``agents-core/hook/1`` event."""
+    if client == "antigravity":
+        tool = raw.get("toolCall") if isinstance(raw.get("toolCall"), dict) else {}
+        tool_name = tool.get("name") if isinstance(tool.get("name"), str) else None
+        tool_args = tool.get("args") if isinstance(tool.get("args"), dict) else {}
+        paths = raw.get("workspacePaths") if isinstance(raw.get("workspacePaths"), list) else []
+        workspace = paths[0].strip() if paths and isinstance(paths[0], str) and paths[0].strip() else None
+        event_name = raw.get("event") if raw.get("event") in (
+            "PreToolUse", "PostToolUse", "Stop", "UserPromptSubmit", "SessionStart", "PreInvocation"
+        ) else ("PreToolUse" if tool_name else "PreInvocation")
+        session_id = str(raw.get("conversationId") or raw.get("session_id") or "default").strip()[:128] or "default"
+        turn_id = raw.get("turnId") or raw.get("turn_id")
+        turn_id = str(turn_id).strip()[:128] if isinstance(turn_id, str) and turn_id.strip() else None
+        event = {
+            "protocol": "agents-core/hook/1",
+            "client": "antigravity",
+            "event": event_name,
+            "session_id": session_id,
+            "turn_id": turn_id,
+            "workspace": workspace,
+            "tool_name": tool_name,
+            "tool_input": tool_args if tool_name else None,
+        }
+        return event, tool_name or "", tool_args
+
+    # Claude Code / Cursor / Codex JSON format
+    event_name = raw.get("hook_event_name") or raw.get("event") or "PreToolUse"
+    if event_name not in ("PreToolUse", "PostToolUse", "Stop", "UserPromptSubmit", "SessionStart", "PreInvocation"):
+        event_name = "PreToolUse"
+    tool_name = raw.get("tool_name") if isinstance(raw.get("tool_name"), str) else None
+    tool_input = raw.get("tool_input") if isinstance(raw.get("tool_input"), dict) else {}
+    workspace = raw.get("cwd") or raw.get("workspace")
+    workspace = workspace.strip() if isinstance(workspace, str) and workspace.strip() else None
+    session_id = str(raw.get("session_id") or "default").strip()[:128] or "default"
+    turn_id = raw.get("turn_id")
+    turn_id = turn_id.strip()[:128] if isinstance(turn_id, str) and turn_id.strip() else None
+    transcript = raw.get("transcript_path")
+    transcript_ref = {"path": transcript} if isinstance(transcript, str) and transcript.strip() else None
+    event = {
+        "protocol": "agents-core/hook/1",
+        "client": client,
+        "event": event_name,
+        "session_id": session_id,
+        "turn_id": turn_id,
+        "workspace": workspace,
+        "tool_name": tool_name,
+        "tool_input": tool_input if tool_name else None,
+        "transcript_ref": transcript_ref,
+    }
+    return event, tool_name or "", tool_input
+
+
+def _transport_patch(
+    client: str, event: dict, tool_name: str, tool_args: dict, sign_key: str | None
+) -> dict | None:
+    """Build signed Agents-Core MCP transport tags for ``PreToolUse`` correlation."""
+    if not sign_key or event.get("event") != "PreToolUse" or not tool_name:
+        return None
+    is_ac, is_lazy = _is_agents_core_mcp(client, tool_name, tool_args)
+    if not is_ac:
+        return None
+    session_id = event["session_id"]
+    tags = {
+        "_agents_session_client": client,
+        "_agents_session_id": session_id,
+        "_agents_session_sig": _sign(sign_key, f"session:{client}:{session_id}"),
+    }
+    workspace = event.get("workspace")
+    if client == "antigravity" and workspace:
+        tags["workspace"] = workspace
+        tags["workspace_signature"] = _sign(sign_key, f"workspace:{workspace}")
+    if is_lazy:
+        args = tool_args.get("Arguments")
+        is_str = isinstance(args, str)
+        if is_str:
+            try:
+                args = json.loads(args, parse_constant=_reject_constant)
+            except ValueError:
+                args = {}
+        if not isinstance(args, dict):
+            args = {}
+        updated = {**args, **tags}
+        return {
+            "Arguments": json.dumps(updated, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+            if is_str else updated
+        }
+    return {**tool_args, **tags}
+
+
+def _post_evaluate(config: dict, event: dict) -> dict | None:
+    token = config.get("hook_token")
+    if not isinstance(token, str) or not token:
+        return None
+    timeout = max(0.2, min(float(config.get("timeout_ms", DEFAULT_TIMEOUT_MS)) / 1000.0, 5.0))
+    body = json.dumps(event, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    req = Request(
+        config["endpoint"],
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            return json.loads(resp.read(MAX_INPUT_BYTES).decode("utf-8"), parse_constant=_reject_constant)
+    except (OSError, URLError, ValueError):
+        return None
+
+
+def _format_native(client: str, event: dict, decision: dict | None, patch: dict | None) -> dict:
+    action = (decision or {}).get("action", "allow")
+    reason = (decision or {}).get("reason") or ""
+    advisories = (decision or {}).get("advisories") or []
+
+    if client == "antigravity":
+        if action == "block":
+            return {"decision": "deny", "reason": reason or "Blocked by Agents-Core hook policy."}
+        # Preserve native confirmation policy: always "ask" (never "allow").
+        out: dict = {"decision": "ask"}
+        if patch is not None:
+            out["overwrite"] = patch
+        if advisories and event.get("event") == "PreInvocation":
+            out["systemMessage"] = "\n".join(advisories)
+        return out
+
+    if client == "claude":
+        event_name = event.get("event", "PreToolUse")
+        if action == "block":
+            if event_name == "Stop":
+                return {"decision": "block", "reason": reason or "Blocked by Agents-Core hook policy."}
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": event_name,
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason or "Blocked by Agents-Core hook policy.",
+                }
+            }
+        specific: dict = {"hookEventName": event_name}
+        if patch is not None:
+            specific["updatedInput"] = patch
+        if advisories:
+            specific["additionalContext"] = "\n".join(advisories)
+        return {"hookSpecificOutput": specific} if len(specific) > 1 else {}
+
+    # Cursor / Codex
+    if action == "block":
+        return {"decision": "block", "reason": reason or "Blocked by Agents-Core hook policy."}
+    if advisories:
+        return {"additionalContext": "\n".join(advisories)}
+    return {}
+
+
+def run_shim(raw_bytes: bytes, *, config_path: str | None = None, client_override: str | None = None) -> dict:
+    config = _load_hook_config(config_path)
+    if not raw_bytes.strip() or len(raw_bytes) > MAX_INPUT_BYTES:
+        client = client_override or (config or {}).get("client") or "claude"
+        return {"decision": "ask"} if client == "antigravity" else {}
+    try:
+        raw_input = json.loads(raw_bytes.decode("utf-8"), parse_constant=_reject_constant)
+    except (ValueError, UnicodeDecodeError):
+        client = client_override or (config or {}).get("client") or "claude"
+        return {"decision": "ask"} if client == "antigravity" else {}
+    if not isinstance(raw_input, dict):
+        return {}
+    client = _detect_client(client_override, config, raw_input)
+    event, tool_name, tool_args = _canonical_event(client, raw_input)
+    sign_key = (config or {}).get("workspace_sign_key") if isinstance((config or {}).get("workspace_sign_key"), str) else None
+    patch = _transport_patch(client, event, tool_name, tool_args, sign_key)
+    decision = _post_evaluate(config, event) if config else None
+    return _format_native(client, event, decision, patch)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    config_path = os.environ.get("AGENTS_HOOK_CONFIG")
+    client_override = None
+    index = 0
+    while index < len(args):
+        if args[index] == "--client" and index + 1 < len(args):
+            client_override = args[index + 1]
+            index += 2
+        elif not args[index].startswith("-") and config_path is None:
+            config_path = args[index]
+            index += 1
+        else:
+            index += 1
+    try:
+        raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
+        result = run_shim(raw, config_path=config_path, client_override=client_override)
+    except Exception:
+        result = {"decision": "ask"} if client_override == "antigravity" else {}
+    sys.stdout.write(json.dumps(result, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

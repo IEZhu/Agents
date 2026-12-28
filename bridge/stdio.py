@@ -242,19 +242,53 @@ class Bridge:
                 cache.pop(key, None)
             raise
 
+    @staticmethod
+    def _signing_secrets(*tokens):
+        secrets = []
+        for secret in tokens:
+            if not secret:
+                continue
+            derived = hmac.new(secret.encode("utf-8"), b"scope:workspace-sign", hashlib.sha256).hexdigest()
+            secrets.append(derived)
+            secrets.append(secret)
+        return secrets
+
     def valid_signature(self, workspace, signature):
         token = re.sub(r"^Bearer\s+", "", self.config["headers"]["Authorization"], flags=re.I).strip()
         if not workspace or not re.fullmatch(r"[0-9a-fA-F]{64}", signature):
             return False
         try:
-            for secret in (token, self.native_token):
-                if secret:
-                    expected = hmac.new(secret.encode("utf-8"), ("workspace:" + workspace).encode("utf-8"), hashlib.sha256).hexdigest()
-                    if hmac.compare_digest(signature.lower(), expected):
-                        return True
+            for secret in self._signing_secrets(token, self.native_token):
+                expected = hmac.new(secret.encode("utf-8"), ("workspace:" + workspace).encode("utf-8"), hashlib.sha256).hexdigest()
+                if hmac.compare_digest(signature.lower(), expected):
+                    return True
             return False
         except UnicodeEncodeError:
             return False
+
+    def extract_session(self, message):
+        """Strip ``_agents_session_*`` transport metadata and return verified ``client:session_id``."""
+        params = message.get("params")
+        args = params.get("arguments") if message.get("method") == "tools/call" and isinstance(params, dict) else None
+        if not isinstance(args, dict):
+            return None
+        s_client = args.pop("_agents_session_client", None)
+        s_id = args.pop("_agents_session_id", None)
+        s_sig = args.pop("_agents_session_sig", None)
+        if (not isinstance(s_client, str) or s_client not in ("claude", "codex", "cursor", "antigravity")
+                or not isinstance(s_id, str) or not s_id.strip() or len(s_id) > 128
+                or any(ord(c) < 32 or c in "\x7f:" for c in s_id)
+                or not isinstance(s_sig, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", s_sig.strip())):
+            return None
+        token = re.sub(r"^Bearer\s+", "", self.config["headers"]["Authorization"], flags=re.I).strip()
+        try:
+            for secret in self._signing_secrets(token, self.native_token):
+                expected = hmac.new(secret.encode("utf-8"), f"session:{s_client}:{s_id}".encode("utf-8"), hashlib.sha256).hexdigest()
+                if hmac.compare_digest(s_sig.strip().lower(), expected):
+                    return f"{s_client}:{s_id}"
+        except UnicodeEncodeError:
+            return None
+        return None
 
     async def workspace_for(self, message):
         params = message.get("params")
@@ -343,6 +377,7 @@ class Bridge:
         if method == "notifications/roots/list_changed":
             self.named.clear()
         tool = params.get("name") if method == "tools/call" and isinstance(params, dict) else None
+        session_header = self.extract_session(message)
         workspace, refused = None, None
         try:
             workspace = await self.workspace_for(message)
@@ -354,6 +389,8 @@ class Bridge:
             refused = match.group(0) if match else None
             self.log(f"workspace refused ({problem}); the turn goes to the fallback journal.")
         headers = dict(self.config["headers"])
+        if session_header:
+            headers["X-Agents-Session"] = session_header
         if workspace:
             headers["X-Agents-Workspace"] = workspace
         if tool in HISTORY_TOOLS and not workspace and not headers.get("X-Agents-Workspace"):

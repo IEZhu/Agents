@@ -114,15 +114,46 @@ function ask(method) {
   send({ jsonrpc: '2.0', id, method });
   return answer;
 }
+function signingSecrets(token) {
+  if (!token) return [];
+  const derived = createHmac('sha256', token).update('scope:workspace-sign').digest('hex');
+  return [derived, token];
+}
 function verifySignature(token, workspace, signature) {
   if (!token || typeof workspace !== 'string' || typeof signature !== 'string') return false;
-  const expected = createHmac('sha256', token).update('workspace:' + workspace).digest('hex');
-  if (signature.length !== expected.length) return false;
-  try {
-    return timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(expected, 'hex'));
-  } catch {
-    return false;
+  if (!/^[0-9a-fA-F]{64}$/.test(signature)) return false;
+  const sigBuf = Buffer.from(signature, 'hex');
+  for (const secret of signingSecrets(token)) {
+    const expected = createHmac('sha256', secret).update('workspace:' + workspace).digest('hex');
+    try {
+      if (timingSafeEqual(sigBuf, Buffer.from(expected, 'hex'))) return true;
+    } catch {}
   }
+  return false;
+}
+function extractSession(message) {
+  const args = message.method === 'tools/call' ? message.params?.arguments : undefined;
+  if (!args || typeof args !== 'object') return undefined;
+  const client = args._agents_session_client;
+  const sessionId = args._agents_session_id;
+  const sig = args._agents_session_sig;
+  delete args._agents_session_client;
+  delete args._agents_session_id;
+  delete args._agents_session_sig;
+  if (typeof client !== 'string' || !['claude', 'codex', 'cursor', 'antigravity'].includes(client)) return undefined;
+  if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 128 || /[\x00-\x1f\x7f:]/.test(sessionId)) return undefined;
+  if (typeof sig !== 'string' || !/^[0-9a-fA-F]{64}$/.test(sig.trim())) return undefined;
+  const token = (config.headers?.Authorization || '').replace(/^Bearer\s+/i, '').trim();
+  const sigBuf = Buffer.from(sig.trim(), 'hex');
+  for (const base of [token, nativeToken]) {
+    for (const secret of signingSecrets(base)) {
+      const expected = createHmac('sha256', secret).update(`session:${client}:${sessionId}`).digest('hex');
+      try {
+        if (timingSafeEqual(sigBuf, Buffer.from(expected, 'hex'))) return `${client}:${sessionId}`;
+      } catch {}
+    }
+  }
+  return undefined;
 }
 // One bridge can serve several sessions (the Claude desktop app): a tool call may name its
 // workspace, which counts only inside the client's MCP roots; the daemon checks that.
@@ -240,6 +271,7 @@ async function forward(message) {
   if (message.method === 'initialize') clientRoots = Boolean(message.params?.capabilities?.roots);
   if (message.method === 'notifications/roots/list_changed') named.clear();
   const tool = message.method === 'tools/call' ? message.params?.name : undefined;
+  const sessionHeader = extractSession(message);
   let workspace, refused;
   try {
     workspace = await workspaceFor(message);
@@ -262,6 +294,7 @@ async function forward(message) {
     const response = await fetch(endpoint, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(120_000),
       headers: { ...config.headers, ...(workspace && { 'X-Agents-Workspace': workspace }),
+        ...(sessionHeader && { 'X-Agents-Session': sessionHeader }),
         ...(claim && { 'X-Agents-Claimed-Workspace': claim }), ...(refused && { 'X-Agents-Workspace-Refused': refused }),
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': protocolVersion },

@@ -17,6 +17,8 @@ import re
 import stat
 
 from src import runtime_paths
+from src.hooks.engine import strip_session_tag
+from src.hooks.tokens import verify_workspace_signature
 
 
 AUTH_CONFIG_ENV = "AGENTS_WORKSPACE_AUTH_CONFIG"
@@ -30,6 +32,7 @@ class RequestWorkspace:
 
 
 request_workspace: ContextVar[RequestWorkspace | None] = ContextVar("stdio_request_workspace", default=None)
+request_session: ContextVar[tuple[str, str] | None] = ContextVar("stdio_request_session", default=None)
 
 
 def load_auth_config(path, *, installation=None) -> dict:
@@ -74,19 +77,22 @@ def load_auth_config(path, *, installation=None) -> dict:
     return config
 
 
+def _load_token() -> str | None:
+    try:
+        config = load_auth_config(os.environ.get(AUTH_CONFIG_ENV))
+        return config["headers"]["Authorization"][len("Bearer "):]
+    except (OSError, ValueError, TypeError, RuntimeError, UnicodeError):
+        return None
+
+
 def _authenticated_workspace(arguments, signature) -> RequestWorkspace:
     invalid = RequestWorkspace(error="workspace_invalid: native workspace proof is invalid")
     workspace = arguments.get("workspace")
     if (not isinstance(signature, str) or re.fullmatch(r"[0-9a-f]{64}", signature) is None
             or not isinstance(workspace, str) or not workspace.strip() or "\x00" in workspace):
         return invalid
-    try:
-        config = load_auth_config(os.environ.get(AUTH_CONFIG_ENV))
-        token = config["headers"]["Authorization"][len("Bearer "):]
-        expected = hmac.new(token.encode("utf-8"), ("workspace:" + workspace).encode("utf-8"), hashlib.sha256).hexdigest()
-    except (OSError, ValueError, TypeError, RuntimeError, UnicodeError):
-        return invalid
-    if not hmac.compare_digest(expected, signature):
+    token = _load_token()
+    if not token or not verify_workspace_signature(token, workspace, signature):
         return invalid
     # A valid proof is private transport metadata even when the named directory
     # is unsafe; never forward the authenticated hint into a tool's arguments.
@@ -106,12 +112,17 @@ def bind(arguments, *, enabled=True):
     """Yield sanitized tool arguments with isolated, finally-reset request context."""
     sanitized = dict(arguments) if isinstance(arguments, dict) else arguments
     binding = None
+    session_info = None
     if isinstance(sanitized, dict):
+        token = _load_token() if enabled else None
+        sanitized, session_info = strip_session_tag(sanitized, token)
         signature = sanitized.pop("workspace_signature", None)
         if enabled and signature is not None:
             binding = _authenticated_workspace(sanitized, signature)
     reset = request_workspace.set(binding)
+    reset_session = request_session.set(session_info)
     try:
         yield sanitized
     finally:
         request_workspace.reset(reset)
+        request_session.reset(reset_session)
