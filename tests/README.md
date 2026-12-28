@@ -201,23 +201,6 @@ it concluded, so one run shows everything, and a failure in any of them fails th
 | `bridge/test.mjs` and the context compaction mod's `compaction.test.js` | all | They are Node tests, run with Node 22 |
 | `scripts/dev/peer_check_probe.py` as a temporary standard user | Windows | The runner's own account is an administrator |
 
-### Clean installation
-
-```bash
-tests/clean_install/run.sh ubuntu:22.04 private --packages python3 -- --skip-index
-```
-
-This installs the committed state of the checkout in a fresh container with
-`install.sh` on standard input, as the README command does, and needs Docker. An
-ordinary user without `sudo` runs it; the container has only `git`, `curl`,
-certificates and the packages named. It checks where the environment's Python came
-from (`system` or `private`), the stdio handshake and, without `--skip-index`, that
-every skill and implant is indexed. Then it installs a second time, which must
-download no Python, and uninstalls. The
-[Clean install workflow](../.github/workflows/clean-install.yml) runs it on Ubuntu,
-Debian and Fedora when an installer file changes, and weekly on the default branch,
-because a new distribution release can break an unchanged installer.
-
 ### Checks outside pytest
 
 Check local Markdown navigation and the public MCP tool inventory without
@@ -464,6 +447,23 @@ instruction hook tests run their Bash variants and skip the `cmd.exe` cases. On
 Windows, the Python 3.10 cases skip when the variable is absent locally and fail
 if it is absent in CI. The workflow supplies the actual interpreter path from
 `setup-python`.
+
+## Clean installation
+
+```bash
+tests/clean_install/run.sh ubuntu:22.04 private --packages python3 -- --skip-index
+```
+
+This installs the committed state of the checkout in a fresh container with
+`install.sh` on standard input, as the README command does, and needs Docker. An
+ordinary user without `sudo` runs it; the container has only `git`, `curl`,
+certificates and the packages named. It checks where the environment's Python came
+from (`system` or `private`), the stdio handshake and, without `--skip-index`, that
+every skill and implant is indexed. Then it installs a second time, which must
+download no Python, and uninstalls. The
+[Clean install workflow](../.github/workflows/clean-install.yml) runs it on Ubuntu,
+Debian and Fedora when an installer file changes, and weekly on the default branch,
+because a new distribution release can break an unchanged installer.
 
 ## Isolation and resource use
 
