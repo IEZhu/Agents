@@ -42,6 +42,7 @@ It stops a habit, not an attacker. It does not see:
 - a launcher that takes its command as one string, such as `parallel`, `tmux` or `su`, and
   a script sent to `ssh` on its stdin;
 - the positional parameters of a shell function or a script;
+- a script larger than 256 kB, or one past the 20 files it looks up for a command;
 - a click in a browser;
 - a client without hooks, or one where the hook is not installed or not trusted.
 

@@ -154,6 +154,17 @@ def test_a_script_with_too_many_variables_is_judged_by_what_it_names(tmp_path):
 LONG = "V=1; V=2; gh x \"$V\" " + "x " * 30000 + "; "  # spends the budget for trying values
 
 
+def chain(value, length):
+    """V0=value; V1=$V0; V2=$V1; ..."""
+    return f"V0={value}; " + "".join(f"V{n + 1}=$V{n}; " for n in range(length))
+
+
+def two_values(flag, count):
+    """A merge whose words are `count` variables of two values and then the flag, overwritten later."""
+    return ("".join(f"A{n}=x; A{n}=y; " for n in range(count)) + f"F={flag}; F=--squash; gh pr merge 5 "
+            + " ".join(f'"$A{n}"' for n in range(count)) + ' "$F"')
+
+
 @pytest.mark.parametrize("command,reason", [
     (LONG + "F=--admin; F=--auto; gh pr merge 5 \"$F\"", A),
     (LONG + "F=--squash; F=--auto; gh pr merge 5 \"$F\"", None),
@@ -164,6 +175,19 @@ LONG = "V=1; V=2; gh x \"$V\" " + "x " * 30000 + "; "  # spends the budget for t
     ("F=--auto; . flag.sh; " + "".join(f"F=x{n}; " for n in range(60)), None),
     ("eval " * 7 + "gh pr merge 5 --admin", A), ("eval " * 7 + "gh pr merge 5 --auto", None),
     ("xargs " + "gh x " * 25 + "gh pr merge 5 --admin", A),
+    (chain("--admin", 4) + "gh pr merge 5 $V4", A), (chain("--admin", 4) + "gh pr merge 5 \"$V4\"", A),
+    (chain("--auto", 4) + "gh pr merge 5 $V4", None),
+    (two_values("--admin", 22), A), (two_values("--auto", 22), None),
+    # In a text the address of a request is not the last thing.
+    ("eval " * 7 + "curl -X PUT https://api.github.com/repos/o/r/pulls/5/merge ; bash -c ':'", P),
+    ("eval " * 7 + "gh api -X PUT repos/o/r/pulls/5/merge -f merge_method=squash", P),
+    ("eval " * 7 + "'gh api -X PUT \"repos/o/r/pulls/5/merge\" --silent'", P),
+    ("eval " * 7 + "gh api -X DELETE repos/o/r/branches/main/protection --silent", R),
+    ("eval " * 7 + "curl -XDELETE https://api.github.com/repos/o/r/rulesets/1 -H x", R),
+    ("eval " * 7 + "gh api -X delete repos/o/r/rulesets/1", R),
+    ("eval " * 7 + "gh api repos/o/r/rulesets/1 --jq .name", None),
+    ("eval " * 7 + "gh api repos/o/r/branches/main/protection --jq .url", None),
+    ("eval " * 7 + "cat docs/pulls/a/merge-guard.md docs/pulls/a/merge.md", None),
     ("F=--admin; " + "".join(f"F=v{n}; echo \"$F {'word ' * 300}\"; " for n in range(40)) + "gh pr merge 5 \"$F\"", A),
 ])
 def test_past_a_limit_what_the_text_names_decides(tmp_path, command, reason):

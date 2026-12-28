@@ -52,7 +52,8 @@ KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "tim
 WRAPPERS = {"env", "command", "exec", "sudo", "nohup", "timeout", "gtimeout", "nice", "caffeinate"}
 DECLARES = {"export", "local", "declare", "typeset", "readonly"}
 MAX_DEPTH = 5
-MAX_LOOKUPS = 20  # programs in one command, folders, files
+MAX_NESTED = 3  # variables whose value names the next one
+MAX_LOOKUPS = 20  # programs or variables in one command, folders, files
 MAX_FILE = 256_000
 MAX_CHOICES = 32  # combinations of variable values for one command; beyond them one variable at a time
 MAX_WORK = 300_000  # characters judged again for these combinations, in the whole text
@@ -83,10 +84,11 @@ SENDS = re.compile(r"(-d|--data(?:-\w+)*|--json|-F|--form(?:-string)?|--(?:post|
                    r"(=.*|(?<=-[dF]).+)?", re.DOTALL)
 GITHUB_API = re.compile(r"api\.github\.com|/api/v3/|/api/graphql|GITHUB_(?:API|GRAPHQL)_URL")
 
-# The number or the name in an address may be a substitution with any text in it.
-PULL_MERGE = re.compile(r"(?:^|/)pulls/.*/merge/?(?:[?#]|$)", re.DOTALL)
+# The number or the name in an address may be a substitution with any text in it. An address ends
+# where its last name does: unread() looks for it in a whole text, where more words follow.
+PULL_MERGE = re.compile(r"(?:^|/)pulls/.*/merge(?![\w.-])", re.DOTALL)
 RULESET = re.compile(r"(?:^|/)rulesets/.", re.DOTALL)
-PROTECTION = re.compile(r"(?:^|/)branches/.*/protection(?:[/?#]|$)", re.DOTALL)
+PROTECTION = re.compile(r"(?:^|/)branches/.*/protection(?![\w.-])", re.DOTALL)
 GRAPHQL = re.compile(r"(?:^|/)graphql/?(?:[?#]|$)|GITHUB_GRAPHQL_URL")
 MERGE_MUTATION = re.compile(r"\bmergePullRequest\s*\(")
 RULE_MUTATION = re.compile(r"\b(?:(?:update|delete)RepositoryRuleset"
@@ -375,7 +377,10 @@ class Guard:
         found = []
         for word in words:
             whole = VARIABLE.fullmatch(word)
-            if len(active) > 3 or not VARIABLE.search(word):
+            if not VARIABLE.search(word):
+                found.append(word)
+            elif len(active) > MAX_NESTED:
+                self.partial = True
                 found.append(word)
             elif whole and (whole.group(1) == "$" or whole.group(3)):
                 name = whole.group(2) or whole.group(4)
@@ -409,7 +414,10 @@ class Guard:
             if self.fills > MAX_FILLS:
                 self.partial = True
                 return match.group(0)
-            if not values or name in active or len(active) > 3:
+            if not values or name in active:
+                return match.group(0)
+            if len(active) > MAX_NESTED:
+                self.partial = True
                 return match.group(0)
             return self.fill_in(values[-1].replace(ITEM, " "), (*active, name))
         return VARIABLE.sub(value, text)
@@ -428,10 +436,13 @@ class Guard:
         for text in texts:  # grows by the values of the variables found
             for match in VARIABLE.finditer(text):
                 name = match.group(2) or match.group(4)
-                if (name in self.values and name not in self.chosen and name not in names
-                        and len(names) < MAX_LOOKUPS):
-                    names.append(name)
-                    texts += self.values[name]
+                if name not in self.values or name in self.chosen or name in names:
+                    continue
+                if len(names) == MAX_LOOKUPS:
+                    self.partial = True
+                    break
+                names.append(name)
+                texts += self.values[name]
         several = {name: self.values[name][::-1] for name in names}
         several = {name: values for name, values in several.items() if len(values) > 1}
         if not several:
@@ -679,7 +690,7 @@ def unread(command):
         return ADMIN_REASON
     if PULL_MERGE.search(command) or MERGE_MUTATION.search(command):
         return API_REASON
-    writes = re.search(r"\b(?:PUT|PATCH|DELETE|POST)\b", command)
+    writes = re.search(r"(?:\b|X)(?:PUT|PATCH|DELETE|POST)\b", command, re.IGNORECASE)
     named = RULESET.search(command) or PROTECTION.search(command)
     return RULE_REASON if (writes and named) or RULE_MUTATION.search(command) else None
 
