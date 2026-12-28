@@ -92,6 +92,7 @@ class SessionEventLedger:
         action: str = "allow",
         rule_id: str | None = None,
         reason: str | None = None,
+        note: str | None = None,
     ) -> None:
         now = self._clock()
         entry = {
@@ -103,6 +104,7 @@ class SessionEventLedger:
             "action": action,
             "rule_id": rule_id,
             "reason": _safe_excerpt(reason),
+            "note": _safe_excerpt(note),
         }
         with self._lock:
             record = self._get_or_create_locked(client, session_id, now, turn_id=turn_id)
@@ -117,15 +119,15 @@ class SessionEventLedger:
         workspace: str | None = None,
     ) -> None:
         now = self._clock()
-        entry = {
-            "source": "mcp",
-            "at": round(now, 3),
-            "tool_name": tool_name,
-            "workspace": workspace,
-        }
         with self._lock:
             record = self._get_or_create_locked(client, session_id, now)
-            record.events.append(entry)
+            record.events.append({
+                "source": "mcp",
+                "at": round(now, 3),
+                "turn_id": record.current_turn_id,
+                "tool_name": tool_name,
+                "workspace": workspace,
+            })
 
     def queue_advisory(
         self, client: str, session_id: str, message: str, *, turn_id: str | None = None

@@ -101,15 +101,17 @@ class HookEngine:
         master_token: str,
         *,
         rules: list[tuple[str, HookRule]] | None = None,
+        user_rules_path: Path | str | None = None,
         max_workers: int = 4,
     ):
         self.state_dir = Path(state_dir)
         self._master_token = master_token
         self.policy = PolicyStore(self.state_dir)
         self.ledger = SessionEventLedger()
+        self._user_rules_path = Path(user_rules_path) if user_rules_path is not None else None
         if rules is None:
-            from src.hooks.rules import default_safety_rules
-            self._rules: list[tuple[str, HookRule]] = list(default_safety_rules())
+            from src.hooks.rules import default_protocol_rules, default_safety_rules
+            self._rules: list[tuple[str, HookRule]] = list(default_safety_rules()) + list(default_protocol_rules())
         else:
             self._rules = list(rules)
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="hook-eval")
@@ -164,7 +166,14 @@ class HookEngine:
         if event.event == "PreInvocation":
             advisories.extend(self.ledger.drain_advisories(event.client, event.session_id, turn_id=event.turn_id))
 
-        for rule_id, evaluator in self._rules:
+        active_rules = list(self._rules)
+        if self._user_rules_path is not None:
+            from src.hooks.user_rules import load_consented_user_rules
+            loaded = load_consented_user_rules(self.policy, self._user_rules_path, policy=policy)
+            if loaded.status == "loaded":
+                active_rules.extend(loaded.rules)
+
+        for rule_id, evaluator in active_rules:
             mode = self.policy.mode_for(rule_id, policy=policy)
             if mode == "off":
                 continue
@@ -225,6 +234,18 @@ class HookEngine:
                     event.client, event.session_id, message, turn_id=event.turn_id
                 )
 
+        notes: list[str] = []
+        if event.turn_log_hook_active or (
+            isinstance(event.prompt, str) and ("Stop hook logs" in event.prompt or "turn_log_hook" in event.prompt)
+        ):
+            notes.append("turn_log_active")
+        if event.tool_name and event.tool_name.endswith("cooperation_apply") and isinstance(event.tool_input, dict):
+            req = event.tool_input.get("request")
+            if isinstance(req, dict):
+                kind = (req.get("action") or {}).get("kind") if isinstance(req.get("action"), dict) else None
+                if isinstance(kind, str) and kind in ("acquire", "release", "handoff", "recover", "checkpoint"):
+                    notes.append(f"coop:{kind}")
+
         self.ledger.record_hook(
             client=event.client,
             session_id=event.session_id,
@@ -234,6 +255,7 @@ class HookEngine:
             action=decision.action,
             rule_id=decision.rule_id,
             reason=decision.reason,
+            note=" ".join(notes) if notes else None,
         )
         return decision
 

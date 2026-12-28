@@ -22,8 +22,8 @@ def _enforced_engine(tmp_path: Path) -> HookEngine:
     engine = HookEngine(tmp_path, MASTER)
     engine.policy.save({
         "v": 1,
-        "default_mode": "enforce",
-        "rules": {},
+        "default_mode": "shadow",
+        "rules": {rid: "enforce" for rid in SAFETY_RULE_IDS},
         "user_rules_consent": {},
     })
     return engine

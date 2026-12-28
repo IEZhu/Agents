@@ -67,3 +67,35 @@ zero-dependency `src/hooks/rules/merge_guard.py` directly when offline unless
 | `safety.git_restore_dirty` | `PreToolUse` | Blocks `git checkout` / `git restore` over uncommitted tracked edits on the first attempt and permits an explicit resend of the identical command in the same session. |
 | `safety.search_output_cut` | `PostToolUse` | Advises when a truncated search command (`grep`, `rg`, `find`, `fd`, `git grep`, etc.) sets `persisted_output_path`, reminding the model that truncated output cannot prove absence. |
 | `safety.named_flow` | `UserPromptSubmit` | Strips injected system/worker blocks and advises calling `list_flows` + `run_flow` when the user prompt names a workflow or built-in/repo/user flow ID. |
+
+## Stateful protocol-core rules (Phase 2, `#928`)
+
+`HookEngine` also registers seven stateful protocol-core rules keyed by
+`(client, session_id)` in `SessionEventLedger` (so parallel sessions in the same
+workspace stay isolated; all rules default to `shadow` mode until enabled locally):
+
+| Rule ID | Event | Behavior when enforced / advisory |
+|---|---|---|
+| `protocol.persona_activation` | `PreToolUse` | Blocks the first substantive work tool once per session if no `route_and_load`, `get_agent_context`, `refresh_persona_context`, or `run_flow` activation has been observed. |
+| `protocol.describe_repo` | `PreToolUse` | Blocks writes (advises reads) once per git repository (sharing `.git` `commondir` across linked worktrees without running `git`) until `describe_repo` has been recorded for that repository. |
+| `protocol.cooperation_register` | `PostToolUse` | Advises registering a bounded scope via `cooperation_register` after `git worktree add/remove`, `git branch -d/-D`, or `gh pr create` when unregistered. |
+| `protocol.claim_window` | `PreToolUse` | Guards foreground long waits (`sleep >= 60s` or sleeping loops, once per command digest) and advises when a long build/test command runs while a cooperation claim window is open (bypassable via `CLAIM_WINDOW_OK=1` or background execution). |
+| `protocol.pr_review_before_create` | `PreToolUse` | Advises running `list_flows` + `run_flow("builtin:pr-review")` before `gh pr create` or `gh pr ready` when no `run_flow` has been recorded. |
+| `protocol.workmap_discipline` | `PreToolUse` | Advises calling `workmap_view` before `workmap_update` in sessions that have not inspected the current map revision yet. |
+| `protocol.stop_turn_checks` | `Stop` | Checks that turns with an active Agents-Core persona called `log_interaction` (at most once per turn). Automatically suppressed whenever built-in `turn_log_hook.py` is active (`AGENTS_TURN_LOG_HOOK=1`, `turn_log_hook_active=true`, or the turn-log notice in the session ledger). |
+
+## Consented declarative user rules and unified shim installer (Phase 3, `#579`)
+
+- **Consented user rules (`src/hooks/user_rules.py`):** optional declarative rules in
+  `flows/.user/hooks/rules.yaml` (namespaced under `user.*`, read-only `advise`/`block`
+  actions only, linear regex validation rejecting nested quantifiers, backreferences, and
+  lookarounds) are loaded **only** when the file's exact SHA-256 digest is approved in
+  `<state>/hooks/policy.json` (`user_rules_consent`). Any synced edit invalidates consent
+  immediately until locally re-approved via `approve_user_rules` or
+  `python -m src.hooks.install --state-dir <state> --approve-user-rules <path>`.
+- **Unified shim installer (`src/hooks/install.py`):** writes private
+  `<state>/hooks/<client>-hooks.json` with derived `hook_token` and `workspace_sign_key`
+  (never the master token) and registers Claude Code, Codex, Cursor, or Antigravity hook
+  entries pointing directly to `<install_root>/bridge/hook_shim.{py,mjs}` using a runtime
+  outside `<install_root>/.venv` whenever available. Existing user hooks are preserved and
+  `uninstall_hook_shim` removes only Agents-Core shim entries.

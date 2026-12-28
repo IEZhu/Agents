@@ -155,6 +155,7 @@ function canonicalEvent(client, raw) {
       prompt,
       persisted_output_path: persistedPath,
       persisted_output_size: persistedSize,
+      turn_log_hook_active: raw.turn_log_hook_active === true || process.env.AGENTS_TURN_LOG_HOOK === '1',
       transcript_ref: transcriptRef,
     },
     toolName: toolName || '',

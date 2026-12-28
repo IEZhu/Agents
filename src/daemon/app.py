@@ -127,7 +127,11 @@ class Service:
         self.artifacts = artifact_service if artifact_service is not None else ArtifactService(self.directory / "artifacts")
         self.local_inference = (local_inference_service if local_inference_service is not None else
                                 LocalInferenceService(self.directory / "local-inference", artifact_service=self.artifacts))
-        self.hooks = HookEngine(self.directory, self.token)
+        self.hooks = HookEngine(
+            self.directory,
+            self.token,
+            user_rules_path=library / "hooks" / "rules.yaml",
+        )
 
     def health(self):
         import sys

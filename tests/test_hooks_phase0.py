@@ -489,7 +489,7 @@ async def test_startup_aborted_drain_resume_restores_hook_admission(tmp_path):
 
 
 def test_block_takes_precedence_over_ask_and_boolean_policy_version_rejected(tmp_path):
-    engine = HookEngine(tmp_path, MASTER)
+    engine = HookEngine(tmp_path, MASTER, rules=[])
     engine.policy.save({"v": 1, "default_mode": "enforce", "rules": {}, "user_rules_consent": {}})
     engine.register_rule(
         "r.ask",

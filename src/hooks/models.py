@@ -51,6 +51,7 @@ class HookEvent(StrictHookModel):
     prompt: str | None = Field(default=None, max_length=16384)
     persisted_output_path: str | None = Field(default=None, max_length=1024)
     persisted_output_size: int | None = Field(default=None, ge=0)
+    turn_log_hook_active: bool = False
     transcript_ref: TranscriptRef | None = None
 
     @field_validator("session_id")

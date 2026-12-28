@@ -179,6 +179,9 @@ def _canonical_event(client: str, raw: dict) -> tuple[dict, str, dict]:
         "prompt": prompt[:16384] if prompt else None,
         "persisted_output_path": persisted_path,
         "persisted_output_size": persisted_size,
+        "turn_log_hook_active": bool(
+            raw.get("turn_log_hook_active") is True or os.environ.get("AGENTS_TURN_LOG_HOOK") == "1"
+        ),
         "transcript_ref": transcript_ref,
     }
     return event, tool_name or "", tool_input
