@@ -612,7 +612,8 @@ def _parse(command: str, index: int, depth: int, context: str | None) -> tuple[l
         reads = bool(tokens) and tokens[0] in SHELLS and _shell_input(tokens)[0] == "stdin"
         for entry in piped:  # `cat <<'EOF' | bash`: the body reaches this shell, unless it has its own
             entry[2] = entry[2] or (reads and not undecided)
-        passes = tokens[:1] == ["tee"] or (tokens[:1] == ["cat"] and set(_positional(tokens[1:], set())) <= {"-"})
+        passes = tokens[:1] == ["tee"] or (tokens[:1] == ["cat"] and set(_positional(tokens[1:], set())) <= {"-"}
+                                           and not any(map(REDIRECTION.match, tokens[1:])))
         carried = piped[:] if passes else []  # `| cat |` and `| tee log |` pass their input on
         piped.clear()
         for entry in undecided:  # decided once per simple command, from its whole text
@@ -823,7 +824,10 @@ def _dry_run(sub: str, args: list[str]) -> bool:
 
 
 def _git_subcommand_kind(sub: str, args: list[str]) -> str:
-    first = args[0] if args else ""
+    index = 0
+    while index < len(args) and _redirection_words(args[index]):
+        index += _redirection_words(args[index])
+    first = args[index] if index < len(args) else ""  # `git notes 2>/dev/null` names no subcommand
     if sub in GIT_READ_ONLY:
         return "read"
     if sub in GIT_WRITES:
@@ -855,7 +859,7 @@ def _git_subcommand_kind(sub: str, args: list[str]) -> str:
     if sub == "hash-object":
         return "write" if "-w" in args else "read"
     if sub == "symbolic-ref":
-        return "write" if len([a for a in args if not a.startswith("-")]) >= 2 else "read"
+        return "write" if len(_positional(args, set())) >= 2 else "read"
     return "unknown"
 
 
@@ -902,13 +906,24 @@ def _list_or_create(args: list[str], writes: set, reads: set, values: set) -> st
     return "write" if _positional(args, values) else "read"
 
 
+def _redirection_words(word: str) -> int:
+    """How many words a redirection beginning at ``word`` takes: 2 for an operator before its
+    target (`>` or `2>`), 1 for a joined one (`2>&1`, `>file`), 0 when ``word`` is none."""
+    if word in ("<<", "<<-", "<<<") or REDIRECTION.fullmatch(word):
+        return 2
+    return 1 if REDIRECTION.match(word) else 0
+
+
 def _positional(args: list[str], values: set) -> list[str]:
     """Arguments that are not options, skipping the value of each option in ``values``; after
-    `--` every argument is an operand, as in `cd -- -repo`."""
+    `--` every argument is an operand, as in `cd -- -repo`. A redirection is the shell's, not an
+    operand: `git clone <url> 2>&1` names no destination and `git tag 2>/dev/null` only lists."""
     found, skip, options = [], False, True
     for arg in args:
         if skip:
             skip = False
+        elif _redirection_words(arg):
+            skip = _redirection_words(arg) == 2
         elif options and arg == "--":
             options = False
         elif options and arg in values:

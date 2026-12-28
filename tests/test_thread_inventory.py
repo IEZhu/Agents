@@ -489,6 +489,26 @@ def test_git_clone_and_init_destinations_are_directories():
     assert [d for d in unresolved["directories"] if "$" in d] == []  # a shell variable is not a path
 
 
+def test_a_redirection_is_not_an_operand_of_a_git_command():
+    inv = thread_inventory.inventory(bash(
+        "cd /w && git clone -q https://github.com/o/r.git 2>&1 | tail -1; git clone https://github.com/o/s.git > log"
+        " && git clone 2>/dev/null https://github.com/o/t.git named && git init new >/dev/null", "rd"))
+    assert set(inv["directories"]) == {"/work/repo", "/w", "/w/r", "/w/s", "/w/named", "/w/new"}
+    listed = thread_inventory.inventory(bash(
+        "git branch 2>&1 | head; git tag 2>/dev/null | tail -4; git tag > /tmp/tags; git config user.email 2>/dev/null;"
+        " git symbolic-ref HEAD 2>/dev/null; git symbolic-ref --short HEAD 2> /tmp/err; git notes 2>&1;"
+        " git submodule > /tmp/s",
+        "ls"))
+    assert listed["git_mutations"] == []  # each prints; none creates a ref or sets a value
+    assert listed["unclassified_commands"] == []
+    written = thread_inventory.inventory(bash(
+        "git tag -a v1 -m '> note' 2>&1; git tag -m '> note' v2; git branch topic 2>/dev/null;"
+        " git config user.email a@b.c >/dev/null; git symbolic-ref HEAD refs/heads/x 2>&1; git notes 2>&1 add -m x", "wr"))
+    assert len(written["git_mutations"]) == 6
+    teed = thread_inventory.inventory(bash("echo z | tee out.txt 2>/dev/null", "te"))
+    assert [w["files"] for w in teed["shell_writes"]] == [["/work/repo/out.txt"]]
+
+
 def test_cd_in_a_subshell_or_child_shell_stays_there():
     inv = thread_inventory.inventory(bash(
         "(cd /tmp/other); git init next && cd /a && (cd b && git init x) && git init y"
