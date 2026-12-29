@@ -2252,6 +2252,11 @@ class HistoryStore:
         self._embedded = (0, 0)  # entries with a vector, and all of them, in the refresh that runs
 
     # ------------------------------------------------------------------ public
+    @property
+    def refreshing(self) -> bool:
+        """Whether a refresh that a search with ``wait`` began still runs."""
+        return self._refreshing is not None
+
     def search(
         self,
         query: str,

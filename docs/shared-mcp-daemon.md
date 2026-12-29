@@ -1594,8 +1594,8 @@ stdio servers use separate slots, and history indexes within each slot are keyed
 by workspace. A restart reuses an available slot and its compatible indexes.
 Without process locking, stdio uses temporary state and file locks serialize
 threads within that process only. The HistoryStore LRU holds
-at most eight stores and retains active entries. Cache resets and rollback
-retain source history.
+at most eight stores and retains active entries: those a search uses and those
+whose index is being refreshed. Cache resets and rollback retain source history.
 
 ## Updates and recovery
 
