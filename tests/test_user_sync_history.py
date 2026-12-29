@@ -2032,3 +2032,19 @@ def test_a_history_export_says_that_git_did_not_answer(shared, clock, silent_git
     silent_git("rev-parse")
     with pytest.raises(engine_module.SyncError, match="run the command again"):
         a.export(**{"path": {"paths": [str(a.repo)]}, "key": {"keys": [KEY]}, "all": {}}[chosen])
+
+
+def test_a_checkout_registered_under_another_spelling_has_a_last_known_origin(shared, clock, silent_git):
+    """An older version kept a root as it was given; ``_register`` finds it, and so must a slow git."""
+    a, b = shared
+    b.log("beta")
+    b.sync()
+    a.sync()
+    view = a.integration().machines(str(a.history))
+    other = os.path.join(a.repo, os.pardir, a.repo.name)
+    history_sync._change_state(a.machine.state, lambda state: state["roots"].update(
+        {other: state["roots"].pop(history_sync._root_key(a.repo))}))
+    silent_git("config", "rev-parse")
+    history_sync._WORKSPACES.clear()
+
+    assert a.integration().machines(str(a.history)) == view

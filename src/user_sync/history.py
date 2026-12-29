@@ -285,9 +285,17 @@ def _workspace(root, machine: "_Machine | None" = None, *, last_known: bool = Fa
     return workspace
 
 
+def _record(registry: dict[str, dict], root: str) -> dict | None:
+    """The registry's record of a checkout, also one kept under another spelling of its root
+    (an older version, another platform's form)."""
+    if root in registry:
+        return registry[root]
+    return next((record for kept, record in registry.items() if _root_key(kept) == root), None)
+
+
 def _registered(machine: "_Machine | None", root: str) -> _Workspace | None:
     """The checkout as this machine's registry knows it; only top levels with an origin are there."""
-    record = _roots(machine).get(root) if machine is not None else None
+    record = _record(_roots(machine), root) if machine is not None else None
     if not isinstance(record, dict) or not all(isinstance(record.get(name), str) for name in ("key", "origin")):
         return None
     return _Workspace(root, True, record["key"], record["origin"])
@@ -311,10 +319,7 @@ def _register(machine: _Machine, workspace: _Workspace, fresh=frozenset()) -> di
     hold again for anything still unshared once ``history share approved`` returns to the review.
     ``fresh`` are ids this process appended through sync in that checkout: new turns, not past.
     """
-    registry = _roots(machine)
-    current = registry.get(workspace.root)
-    if current is None:  # kept under another spelling (an older version, another platform's form)?
-        current = next((value for root, value in registry.items() if _root_key(root) == workspace.root), None)
+    current = _record(_roots(machine), workspace.root)
     joins = current is None or current.get("key") != workspace.key or current.get("origin") != workspace.origin
     unreviewed = sorted(_journal_ids(workspace.root) - set(fresh)) \
         if joins and workspace.key in _approved(machine.settings) else []
