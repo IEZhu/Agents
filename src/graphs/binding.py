@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from functools import partial
+import hashlib
 from pathlib import Path
 import re
 import uuid
@@ -38,7 +39,8 @@ def _validate_specs(raw: object) -> list[tuple[str, str, int]]:
     return parsed
 
 
-def _render_slices(root: Path, specs: list[tuple[str, str, int]]) -> list[tuple[str, str, str]]:
+def _render_slices(root: Path, specs: list[tuple[str, str, int]], *,
+                   exclude_investigates: tuple[str, str] | None = None) -> list[tuple[str, str, str]]:
     """Load each referenced Domain Graph once and render pinned epistemic slices."""
     store = GraphStore(root)
     loaded = {}
@@ -50,12 +52,14 @@ def _render_slices(root: Path, specs: list[tuple[str, str, int]]) -> list[tuple[
             if graph is None or not graph.initialized:
                 raise GraphError("unknown_graph", f"no domain graph {gid}")
             loaded[gid] = graph
-            overlays[gid] = bridge.build_overlay(graph, root)
+            overlays[gid] = bridge.build_overlay(graph, root, exclude_investigates=exclude_investigates)
         graph = loaded[gid]
         cid = graph.resolve_id(nid)
         if cid not in graph.nodes:
             raise GraphError("unknown_node", f"graph {gid} has no node {nid}")
-        text = bridge.slice_subgraph(graph, [cid], depth=depth, budget=SLICE_BUDGET, overlay=overlays[gid])
+        rev_for_slice = graph.content_revision if exclude_investigates is not None else graph.revision
+        text = bridge.slice_subgraph(graph, [cid], depth=depth, budget=SLICE_BUDGET,
+                                     overlay=overlays[gid], revision_override=rev_for_slice)
         slices.append((gid, cid, text))
     return slices
 
@@ -68,17 +72,53 @@ def _data(answer: dict) -> dict:
     return answer["data"]
 
 
+async def _reusable_graph_manifest(service, client, root: Path, task_id: str, workmap_node: str,
+                                   attempt_id: str, expected_sig: list[tuple[str, str]]) -> dict | None:
+    """Reuse the work-map node's current contract manifest on a same-attempt retry when all
+    pinned entries (work-map inputs + domain-graph slices) match byte-for-byte."""
+    try:
+        workmap = await asyncio.to_thread(WorkmapStore(root).load, task_id)
+    except (OSError, Exception):
+        return None
+    node = workmap.nodes.get(workmap_node) if workmap is not None else None
+    refs = (node or {}).get("refs") or {}
+    if (node is None or node["status"] not in ("prepared", "needs_attention")
+            or refs.get("attempt_id") != attempt_id):
+        return None
+    try:
+        manifest = subagent_exchange.load_contract(refs.get("contract_revision")).get("artifact_manifest")
+    except Exception:
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    existing_sig: list[tuple[str, str]] = []
+    for item in manifest.get("entries") or []:
+        art = item.get("artifact") if isinstance(item.get("artifact"), dict) else item
+        existing_sig.append((item.get("purpose", ""), art.get("sha256", "")))
+    if existing_sig != expected_sig:
+        return None
+    try:
+        return await service.verify_snapshot(client, manifest)
+    except (ArtifactError, WorkspaceError, OSError, ValueError, ValidationError):
+        return None
+
+
 async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
                          artifact_manifest: dict | None, *,
                          base_manifest: dict | None = None,
+                         workmap_node: str | None = None,
+                         attempt_id: str | None = None,
                          workspace: str | None = None
                          ) -> tuple[str, str, dict, list[tuple[str, str]]]:
     """Render and pin Domain Graph slices into an artifact manifest for a delegated worker.
 
     Returns ``(workspace_root, effective_task_id, verified_manifest, resolved_targets)``, where
     ``resolved_targets`` is ``[(graph_id, canonical_node_id), ...]``.
-    When ``base_manifest`` is provided (from ``workmap_inputs``), its entries are preserved in
-    the new combined manifest so the worker receives both work-map results and graph slices.
+    When ``base_manifest`` is provided (from ``workmap_inputs``), its non-graph entries are
+    preserved in the new combined manifest so the worker receives both work-map results and
+    graph slices. When ``workmap_node`` is provided and the attempt retries with identical
+    inputs, the node's current contract manifest is reused so ``record_prepared`` recognizes
+    the retry instead of refusing with ``attempt_reused``.
     """
     if artifact_manifest is not None:
         raise GraphError("invalid_request", "graph_inputs builds the artifact manifest; "
@@ -87,26 +127,43 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
     client = await resolve_client_context(ctx, workspace)
     root = client.require_root()
     client.require_workspace_match()
+    exclude = (task_id, workmap_node) if task_id and workmap_node else None
     try:
-        slices = await asyncio.to_thread(partial(_render_slices, root, specs))
+        slices = await asyncio.to_thread(partial(_render_slices, root, specs, exclude_investigates=exclude))
     except OSError:
         raise GraphError("graph_unavailable", "The domain graph could not be read; try again.") from None
 
     effective_task_id = task_id or f"graph-{uuid.uuid4().hex[:12]}"
+    base_entries: list[dict] = []
+    if base_manifest is not None:
+        for item in base_manifest.get("entries") or []:
+            purpose = item.get("purpose", "Pinned task input")
+            # A reused workmap_inputs manifest already holds previous graph slices; drop them
+            # before comparing/rebuilding so current slices are never duplicated.
+            if isinstance(purpose, str) and purpose.startswith("Domain graph slice "):
+                continue
+            art = item.get("artifact") if isinstance(item.get("artifact"), dict) else item
+            base_entries.append({
+                "artifact_id": art["artifact_id"],
+                "sha256": art["sha256"],
+                "required": item.get("required", True),
+                "purpose": purpose,
+            })
+    targets = [(gid, cid) for gid, cid, _ in slices]
+    expected_sig = [(e["purpose"], e["sha256"]) for e in base_entries] + [
+        (f"Domain graph slice {gid}/{cid}", hashlib.sha256(text.encode("utf-8")).hexdigest())
+        for gid, cid, text in slices
+    ]
+
     owned, service = False, None
     try:
         client, service, owned = await artifact_tools.resolve_service(ctx, client)
-        entries: list[dict] = []
-        if base_manifest is not None:
-            for item in base_manifest.get("entries") or []:
-                art = item.get("artifact") if isinstance(item.get("artifact"), dict) else item
-                entries.append({
-                    "artifact_id": art["artifact_id"],
-                    "sha256": art["sha256"],
-                    "required": item.get("required", True),
-                    "purpose": item.get("purpose", "Pinned task input"),
-                })
-        targets: list[tuple[str, str]] = []
+        if workmap_node is not None and task_id is not None:
+            reused = await _reusable_graph_manifest(
+                service, client, root, task_id, workmap_node, attempt_id or "1", expected_sig)
+            if reused is not None:
+                return str(root), effective_task_id, reused, targets
+        entries = list(base_entries)
         for gid, cid, text in slices:
             published = _data(await service.call("artifact_publish", client, {
                 "content": text,
@@ -119,7 +176,6 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
                 "required": True,
                 "purpose": f"Domain graph slice {gid}/{cid}",
             })
-            targets.append((gid, cid))
         created = _data(await service.call("artifact_manifest_create", client, {
             "task_id": effective_task_id,
             "entries": entries,
@@ -144,6 +200,13 @@ def record_investigates_links(root: str | Path, task_id: str, workmap_node: str,
     store = GraphStore(root)
     for gid, nids in by_graph.items():
         try:
+            existing = store.load(gid)
+            if existing is not None and any(
+                link["task_id"] == task_id and link["workmap_node"] == workmap_node
+                and link["relation"] == "investigates" and set(nids).issubset(link["targets"])
+                for link in existing.workmap_links
+            ):
+                continue
             store.apply(gid, [{
                 "op": "link_workmap",
                 "task_id": task_id,

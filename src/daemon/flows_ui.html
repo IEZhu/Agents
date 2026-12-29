@@ -451,6 +451,7 @@ details.persona summary { cursor: pointer; }
 .dg-bar select { max-width: 20rem; }
 .dg-bar input[type="search"] { width: 12rem; max-width: 100%; }
 .dg-meta { color: var(--muted); font-size: 12px; }
+.dg-error { color: var(--danger); font-size: 12px; width: 100%; }
 .dg-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .dg-chip {
   padding: 3px 9px; border-radius: var(--r-pill); border: 1px solid var(--line); background: transparent;
@@ -475,6 +476,8 @@ details.persona summary { cursor: pointer; }
 .dg-edge[data-dim="1"] { opacity: .12; }
 .dg-edge[data-flag="1"] { stroke-width: 2.3; }
 .dg-node { cursor: pointer; }
+.dg-node:focus-visible { outline: none; }
+.dg-node:focus-visible rect { stroke: var(--accent); stroke-width: 2.5; }
 .dg-node rect { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; rx: 8; }
 .dg-node[data-selected="1"] rect { stroke: var(--accent); stroke-width: 2.5; }
 .dg-node[data-flag-contested="1"] rect { stroke: var(--danger); }
@@ -1498,6 +1501,7 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
       <button type="button" class="dg-chip" id="dg-only-match">Only matches</button>
       <button type="button" class="dg-chip" id="dg-refresh">Refresh</button>
     </div>
+    <div id="dg-error" class="dg-error" role="alert" hidden></div>
   </div>
   <div class="dg-body">
     <div class="dg-canvas-wrap" id="dg-canvas-wrap">
@@ -9951,7 +9955,26 @@ window.addEventListener("hashchange", () => {
 
 // --- Domain Graphs: bot-authored research/domain graphs linked to work maps ------------------
 const dg = { list: [], open: null, data: null, selected: null, filter: "all", focusMode: false,
-             onlyMatches: false, groupBy: "type", groupByManual: false, search: "", poll: null, gen: 0 };
+             onlyMatches: false, groupBy: "type", groupByManual: false, search: "", poll: null,
+             selectGen: 0, pollGen: 0, loadingExplicit: 0 };
+
+function dgSetSvgVisible(svg, visible) {
+  if (visible) svg.removeAttribute("hidden");
+  else svg.setAttribute("hidden", "");
+}
+
+function dgShowError(msg) {
+  const box = $("dg-error");
+  if (!msg) { box.hidden = true; box.textContent = ""; return; }
+  box.textContent = msg;
+  box.hidden = false;
+}
+
+function dgRestoreSelect() {
+  if (!dg.open) return;
+  const val = `${dg.open.workspace}\n${dg.open.graph}`;
+  if ([...$("dg-select").options].some((o) => o.value === val)) $("dg-select").value = val;
+}
 
 function dgSyncGroupOptions(data) {
   const select = $("dg-group");
@@ -10041,7 +10064,7 @@ function renderDomainGraph() {
   const svg = $("dg-svg"), emptyBox = $("dg-empty"), panel = $("dg-panel");
   const data = dg.data;
   if (!data) {
-    svg.hidden = true; emptyBox.hidden = false;
+    dgSetSvgVisible(svg, false); emptyBox.hidden = false;
     panel.replaceChildren();
     return;
   }
@@ -10064,12 +10087,12 @@ function renderDomainGraph() {
   $("dg-only-match").classList.toggle("active", dg.onlyMatches);
 
   if (!data.nodes.length) {
-    svg.hidden = true; emptyBox.hidden = false;
+    dgSetSvgVisible(svg, false); emptyBox.hidden = false;
     emptyBox.textContent = "This graph has a schema but no nodes yet.";
     renderDomainPanel();
     return;
   }
-  emptyBox.hidden = true; svg.hidden = false;
+  emptyBox.hidden = true; dgSetSvgVisible(svg, true);
 
   const focusSet = (dg.focusMode && dg.selected && data.nodes.some((n) => n.id === dg.selected))
     ? dgNeighbors(data, dg.selected) : null;
@@ -10081,7 +10104,7 @@ function renderDomainGraph() {
   };
   const drawnNodes = dg.onlyMatches ? data.nodes.filter(visibleNode) : data.nodes;
   if (!drawnNodes.length) {
-    svg.hidden = true; emptyBox.hidden = false;
+    dgSetSvgVisible(svg, false); emptyBox.hidden = false;
     emptyBox.textContent = "No nodes match the active filter.";
     renderDomainPanel();
     return;
@@ -10120,6 +10143,9 @@ function renderDomainGraph() {
     cursorX += bandW + colGap;
     colIndex += subCols;
   }
+  const activeEl = document.activeElement;
+  const focusedNodeId = (activeEl && activeEl.classList && activeEl.classList.contains("dg-node"))
+    ? activeEl.getAttribute("data-id") : null;
   const totalW = Math.max(640, cursorX - colGap + padX);
   svg.setAttribute("viewBox", `0 0 ${totalW} ${maxH}`);
   svg.setAttribute("width", String(totalW));
@@ -10179,16 +10205,22 @@ function renderDomainGraph() {
   }
   svg.appendChild(edgeLayer);
 
-  // Node cards.
+  // Node cards (keyboard-focusable buttons with focus restoration across re-renders).
   const nodeLayer = dgSvgEl("g");
+  let restoreFocusEl = null;
   for (const n of drawnNodes) {
     const p = pos.get(n.id);
     if (!p) continue;
     const flags = new Set(n.flags || []);
+    const isSel = dg.selected === n.id;
     const g = dgSvgEl("g", {
       class: "dg-node",
+      tabindex: "0",
+      role: "button",
+      "aria-pressed": isSel ? "true" : "false",
+      "aria-label": `${n.id}: ${n.title} (${n.type}, ${n.state} ${n.level})`,
       "data-id": n.id,
-      "data-selected": dg.selected === n.id ? "1" : "0",
+      "data-selected": isSel ? "1" : "0",
       "data-dim": visibleNode(n) ? "0" : "1",
       "data-flag-contested": flags.has("contested") ? "1" : "0",
       "data-flag-disputed": (flags.has("evidence_disputed") || flags.has("evidence_stale")) ? "1" : "0",
@@ -10201,13 +10233,22 @@ function renderDomainGraph() {
     g.appendChild(dgSvgEl("text", { class: "dg-node-sub", x: p.x + 10, y: p.y + 40 }, sub.slice(0, 30)));
     if (flags.has("active_work")) g.appendChild(dgSvgEl("circle", { class: "dg-node-dot", cx: p.x + cardW - 10, cy: p.y + 12, r: 4 }));
     g.appendChild(dgSvgEl("title", {}, `${n.id} (${n.type}) [${n.state} ${n.level}]\n${n.title}${n.summary ? "\n" + n.summary : ""}`));
-    g.addEventListener("click", () => {
+    const toggleNode = () => {
       dg.selected = dg.selected === n.id ? null : n.id;
       renderDomainGraph();
+    };
+    g.addEventListener("click", toggleNode);
+    g.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        toggleNode();
+      }
     });
+    if (focusedNodeId && focusedNodeId === n.id) restoreFocusEl = g;
     nodeLayer.appendChild(g);
   }
   svg.appendChild(nodeLayer);
+  if (restoreFocusEl && restoreFocusEl.focus) restoreFocusEl.focus({ preventScroll: true });
   renderDomainPanel();
 }
 
@@ -10316,28 +10357,46 @@ async function loadGraphsList() {
   return first;
 }
 
-async function openDomainGraph(workspace, graphId, pushHash = true) {
-  const gen = ++dg.gen;
-  const params = new URLSearchParams({ graph_id: graphId });
-  if (workspace) params.set("workspace", workspace);
-  const data = await api("/ui/api/graphs/graph?" + params.toString());
-  if (gen !== dg.gen) return;
-  const switched = !dg.open || dg.open.workspace !== data.workspace || dg.open.graph !== data.graph_id;
-  if (switched) { dg.groupBy = "type"; dg.groupByManual = false; }
-  dg.open = { workspace: data.workspace, graph: data.graph_id };
-  dg.data = data;
-  dgSyncGroupOptions(data);
-  if (dg.selected && !data.nodes.some((n) => n.id === dg.selected)) dg.selected = null;
-  const val = `${data.workspace}\n${data.graph_id}`;
-  if ([...$("dg-select").options].some((o) => o.value === val)) $("dg-select").value = val;
-  if (pushHash) history.replaceState(null, "", graphsHref(data.workspace, data.graph_id));
-  renderDomainGraph();
+async function openDomainGraph(workspace, graphId, pushHash = true, isPoll = false) {
+  const mySelectGen = isPoll ? dg.selectGen : ++dg.selectGen;
+  const myPollGen = isPoll ? ++dg.pollGen : dg.pollGen;
+  if (!isPoll) dg.loadingExplicit += 1;
+  try {
+    const params = new URLSearchParams({ graph_id: graphId });
+    if (workspace) params.set("workspace", workspace);
+    const data = await api("/ui/api/graphs/graph?" + params.toString());
+    if (mySelectGen !== dg.selectGen) return;
+    if (isPoll && (myPollGen !== dg.pollGen || state.tab !== "graphs")) return;
+    dgShowError("");
+    const switched = !dg.open || dg.open.workspace !== data.workspace || dg.open.graph !== data.graph_id;
+    if (switched) { dg.selected = null; dg.groupBy = "type"; dg.groupByManual = false; }
+    dg.open = { workspace: data.workspace, graph: data.graph_id };
+    dg.data = data;
+    dgSyncGroupOptions(data);
+    if (dg.selected && !data.nodes.some((n) => n.id === dg.selected)) dg.selected = null;
+    dgRestoreSelect();
+    if (pushHash) history.replaceState(null, "", graphsHref(data.workspace, data.graph_id));
+    renderDomainGraph();
+  } catch (error) {
+    if (mySelectGen !== dg.selectGen) return;
+    throw error;
+  } finally {
+    if (!isPoll) dg.loadingExplicit = Math.max(0, dg.loadingExplicit - 1);
+  }
 }
 
 async function showGraphsPage(link) {
   $("graphs-page").classList.remove("hidden");
+  dgShowError("");
   $("dg-empty").textContent = "Loading domain graphs…";
-  const first = await loadGraphsList();
+  let first;
+  try {
+    first = await loadGraphsList();
+  } catch (error) {
+    dgShowError("Failed to load graphs: " + (error.message || error));
+    if (!dg.data) $("dg-empty").textContent = "Failed to load graphs: " + (error.message || error);
+    return;
+  }
   const target = (link && link.graph) ? link : (dg.open || first);
   if (!target) {
     dg.data = null; dg.open = null;
@@ -10346,11 +10405,20 @@ async function showGraphsPage(link) {
     renderDomainGraph();
     return;
   }
-  await openDomainGraph(target.workspace, target.graph, Boolean(link && link.graph));
+  try {
+    await openDomainGraph(target.workspace, target.graph, Boolean(link && link.graph), false);
+  } catch (error) {
+    dgShowError("Failed to load graph: " + (error.message || error));
+    if (!dg.data) $("dg-empty").textContent = "Failed to load graph: " + (error.message || error);
+    dgRestoreSelect();
+    return;
+  }
   if (state.tab !== "graphs") return;
   clearInterval(dg.poll);
   dg.poll = setInterval(() => {
-    if (state.tab === "graphs" && dg.open) openDomainGraph(dg.open.workspace, dg.open.graph, false).catch(() => {});
+    if (state.tab === "graphs" && dg.open && dg.loadingExplicit === 0) {
+      openDomainGraph(dg.open.workspace, dg.open.graph, false, true).catch(() => {});
+    }
   }, 5000);
 }
 
@@ -10362,7 +10430,13 @@ function hideGraphsPage() {
 
 $("dg-select").addEventListener("change", () => {
   const [ws, gid] = ($("dg-select").value || "").split("\n");
-  if (gid) { dg.selected = null; dg.groupBy = "type"; dg.groupByManual = false; openDomainGraph(ws, gid, true).catch((e) => { $("dg-empty").textContent = e.message; }); }
+  if (!gid) return;
+  dgShowError("");
+  openDomainGraph(ws, gid, true, false).catch((e) => {
+    dgShowError("Failed to load graph: " + (e.message || e));
+    dgRestoreSelect();
+    if (!dg.data) $("dg-empty").textContent = "Failed to load graph: " + (e.message || e);
+  });
 });
 $("dg-group").addEventListener("change", () => { dg.groupBy = $("dg-group").value || "type"; dg.groupByManual = true; renderDomainGraph(); });
 $("dg-search").addEventListener("input", (event) => { dg.search = event.target.value || ""; renderDomainGraph(); });
@@ -10372,8 +10446,16 @@ for (const btn of $("dg-filters").querySelectorAll("[data-filter]")) {
 $("dg-focus-toggle").addEventListener("click", () => { dg.focusMode = !dg.focusMode; renderDomainGraph(); });
 $("dg-only-match").addEventListener("click", () => { dg.onlyMatches = !dg.onlyMatches; renderDomainGraph(); });
 $("dg-refresh").addEventListener("click", () => {
-  if (dg.open) openDomainGraph(dg.open.workspace, dg.open.graph, false).catch(() => {});
-  else showGraphsPage().catch(() => {});
+  dgShowError("");
+  if (dg.open) {
+    openDomainGraph(dg.open.workspace, dg.open.graph, false, false).catch((e) => {
+      dgShowError("Refresh failed: " + (e.message || e));
+    });
+  } else {
+    showGraphsPage().catch((e) => {
+      dgShowError("Refresh failed: " + (e.message || e));
+    });
+  }
 });
 async function openGraphsLink(link) {
   hideSyncPage();
@@ -10385,7 +10467,7 @@ async function openGraphsLink(link) {
 }
 window.addEventListener("hashchange", () => {
   const link = graphsLink(location.hash);
-  if (link) openGraphsLink(link).catch(() => {});
+  if (link) openGraphsLink(link).catch((e) => { dgShowError("Failed to load graph: " + (e.message || e)); });
 });
 
 // --- Decisions: the questions sessions put to the user, answered here ---------------------------

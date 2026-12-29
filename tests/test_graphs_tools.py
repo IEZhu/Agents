@@ -198,3 +198,35 @@ async def test_proposal_refuses_stale_contract_closed_map_and_bad_booleans(serve
     assert bad_inc["status"] == "error" and bad_inc["code"] == "invalid_request"
     bad_since = json.loads(await server.graph_view(graph_id="g-sec", mode="overview", since=-1))
     assert bad_since["status"] == "error" and bad_since["code"] == "invalid_request"
+
+
+@pytest.mark.asyncio
+async def test_graph_inputs_reuses_manifest_on_same_attempt_retry_and_refuses_changed_slice(served):
+    await server.graph_update(graph_id="g-retry", ops=[
+        {"op": "init", "title": "Retry", "preset": "research"},
+        {"op": "add_node", "id": "h1", "type": "hypothesis", "title": "H1", "summary": "Initial"},
+    ])
+    await server.workmap_update(task_id="t-retry", ops=[
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Goal"},
+        {"op": "add_node", "id": "s1", "title": "Stage 1"},
+    ])
+    args = dict(
+        agent_name="deep_researcher", task="Check H1", acceptance_criteria=["Cite trial"],
+        task_id="t-retry", workmap_node="s1", attempt_id="1",
+        graph_inputs=["g-retry/h1@1"], result_type="research",
+    )
+    first = (await server.get_subagent_context(**args)).model_dump(mode="json")
+    assert first["status"] == "prepared", first
+
+    # Same-attempt retry with unchanged graph content reuses the manifest and contract_revision.
+    retry = (await server.get_subagent_context(**args)).model_dump(mode="json")
+    assert retry["status"] == "prepared", retry
+    assert retry["contract_revision"] == first["contract_revision"]
+
+    # Mutating the sliced graph node changes the snapshot, so same attempt_id is refused with attempt_reused.
+    await server.graph_update(graph_id="g-retry", ops=[
+        {"op": "update_node", "id": "h1", "summary": "Changed content"},
+    ])
+    changed = (await server.get_subagent_context(**args)).model_dump(mode="json")
+    assert changed["status"] == "error"
+    assert any(e["code"] == "attempt_reused" for e in changed["errors"])

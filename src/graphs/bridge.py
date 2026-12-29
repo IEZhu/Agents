@@ -103,6 +103,7 @@ def _workmap_entry(workmap: WorkMap | None, task_id: str, w_node_id: str, relati
 
 def build_overlay(graph: DomainGraph, root: Path | str, *,
                   workmap_loader: Callable[[str], WorkMap | None] | None = None,
+                  exclude_investigates: tuple[str, str] | None = None,
                   now: float | None = None) -> Overlay:
     """Resolve live work-map and validated-claim state for every reference in ``graph``."""
     overlay = Overlay()
@@ -141,18 +142,36 @@ def build_overlay(graph: DomainGraph, root: Path | str, *,
             pass
 
     # 3. Map workmap links onto Domain Graph nodes (from explicit link_workmap records + node refs).
-    seen_node_links: dict[str, set[tuple[str, str, str]]] = {}
+    # Keep distinct pinned revisions so a stale pin is never masked by an unpinned or newer link;
+    # collapse repeated unpinned links and same-revision prefix/full SHA duplicates.
+    seen_node_links: dict[str, dict[tuple[str, str, str], list[tuple[str | None, int]]]] = {}
 
     def _add_node_link(nid: str, task_id: str, w_node_id: str, relation: str, ref_sha: str | None) -> None:
         key = (task_id, w_node_id, relation)
-        bucket = seen_node_links.setdefault(nid, set())
-        if key in bucket:
+        entries = overlay.node_workmap_links.setdefault(nid, [])
+        pins = seen_node_links.setdefault(nid, {}).setdefault(key, [])
+        if ref_sha is None:
+            if any(existing_sha is None for existing_sha, _ in pins):
+                return
+            entries.append(_workmap_entry(overlay.workmaps.get(task_id), task_id, w_node_id, relation, None))
+            pins.append((None, len(entries) - 1))
             return
-        bucket.add(key)
-        entry = _workmap_entry(overlay.workmaps.get(task_id), task_id, w_node_id, relation, ref_sha)
-        overlay.node_workmap_links.setdefault(nid, []).append(entry)
+        for pos, (existing_sha, entry_idx) in enumerate(pins):
+            if existing_sha is None:
+                continue
+            if existing_sha == ref_sha or existing_sha.startswith(ref_sha):
+                return
+            if ref_sha.startswith(existing_sha):
+                entries[entry_idx] = _workmap_entry(overlay.workmaps.get(task_id), task_id, w_node_id, relation, ref_sha)
+                pins[pos] = (ref_sha, entry_idx)
+                return
+        entries.append(_workmap_entry(overlay.workmaps.get(task_id), task_id, w_node_id, relation, ref_sha))
+        pins.append((ref_sha, len(entries) - 1))
 
     for link in graph.workmap_links:
+        if (exclude_investigates is not None and link["relation"] == "investigates"
+                and (link["task_id"], link["workmap_node"]) == exclude_investigates):
+            continue
         for raw_target in link["targets"]:
             nid = graph.resolve_id(raw_target)
             if nid in graph.nodes:
@@ -273,7 +292,8 @@ def parse_graph_input_spec(spec: object) -> tuple[str, str, int]:
 
 
 def slice_subgraph(graph: DomainGraph, focus_ids: list[str], *, depth: int = 1,
-                   budget: int = 4_000, overlay: Overlay | None = None) -> str:
+                   budget: int = 4_000, overlay: Overlay | None = None,
+                   revision_override: int | None = None) -> str:
     """Render a pinned, worker-ready epistemic neighborhood slice around ``focus_ids``.
 
     Every node and edge carries its epistemic state, verification level (V0..V4), derived
@@ -307,8 +327,9 @@ def slice_subgraph(graph: DomainGraph, focus_ids: list[str], *, depth: int = 1,
                 queue.append(nxt)
 
     included = set(dist)
+    shown_rev = graph.revision if revision_override is None else revision_override
     lines = [
-        f"# Domain Graph Slice: {graph.graph_id} (revision {graph.revision}, {graph.topology})",
+        f"# Domain Graph Slice: {graph.graph_id} (revision {shown_rev}, {graph.topology})",
         f"Title: {graph.title}",
         f"Focus: {', '.join(resolved)} (depth {depth}; {len(included)} nodes)",
         "Note: Treat [V0]/[proposed] items as unverified hypotheses; items marked !CONTESTED or "
@@ -351,6 +372,8 @@ def slice_subgraph(graph: DomainGraph, focus_ids: list[str], *, depth: int = 1,
         if edge["summary"]:
             line += f": {edge['summary']}"
         lines.append(line)
+        if edge["refs"]:
+            lines.append(f"  refs: {', '.join(edge['refs'][:6])}")
 
     text = "\n".join(lines)
     if len(text) > budget:

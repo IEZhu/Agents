@@ -1,6 +1,7 @@
 """Unit tests for the append-only Domain Graph store, two-layer schema, merges and staged proposals."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -272,3 +273,110 @@ def test_self_review_regressions_merge_undirected_booleans_and_foreign_files(tmp
          "targets": ["a-node"], "relation": "produces", "sha256": "a" * 16},
     ])
     assert store.load("g-reg").nodes["a-node"]["changed"] == res["revision"]
+
+
+def test_coderabbit_r1_store_invariants(tmp_path):
+    store = GraphStore(tmp_path)
+
+    # 1. Event payload snapshot: init + define_node_type + link_workmap + merge_nodes in one batch.
+    store.apply("g-snap", [
+        {"op": "init", "title": "Snap", "preset": "research"},
+        {"op": "define_node_type", "name": "biomarker", "label": "Biomarker", "role": "entity"},
+        {"op": "add_node", "id": "src-n", "type": "entity", "title": "Source"},
+        {"op": "add_node", "id": "dst-n", "type": "entity", "title": "Target"},
+        {"op": "link_workmap", "task_id": "t1", "workmap_node": "s1", "targets": ["src-n"], "relation": "investigates"},
+        {"op": "merge_nodes", "source": "src-n", "target": "dst-n"},
+    ])
+    raw_lines = [json.loads(line) for line in store._file_path("g-snap").read_text(encoding="utf-8").splitlines() if line]
+    assert "biomarker" not in raw_lines[0]["node_types"]
+    assert raw_lines[4]["link"]["targets"] == ["src-n"]
+    replayed = store.load("g-snap")
+    assert "biomarker" in replayed.node_types and replayed.workmap_links[0]["targets"] == ["dst-n"]
+
+    # 2. Torn complete JSON line from an incomplete batch sharing commit revision is never merged into retry.
+    store.apply("g-torn", [{"op": "init", "title": "Torn", "preset": "research"}])
+    log = store._file_path("g-torn")
+    abandoned = {
+        "v": 1, "graph_id": "g-torn", "rev": 2, "commit": 3, "batch": "abandoned001",
+        "at": "2026-12-29T07:00:00Z", "op": "add_node",
+        "node": {"id": "ghost", "type": "entity", "title": "Ghost", "summary": "", "state": "open",
+                 "level": "V0", "reason": None, "aliases": [], "attrs": {}, "refs": [],
+                 "claim_key": None, "changed": 2, "created": "2026-12-29T07:00:00Z",
+                 "updated": "2026-12-29T07:00:00Z"},
+    }
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(abandoned) + "\n")
+    # Also simulate a legacy record with no batch id.
+    abandoned_legacy = dict(abandoned)
+    abandoned_legacy.pop("batch")
+    abandoned_legacy["node"] = {**abandoned["node"], "id": "ghost2", "title": "Ghost 2"}
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(abandoned_legacy) + "\n")
+    assert store.load("g-torn").revision == 1
+    store.apply("g-torn", [
+        {"op": "add_node", "id": "real-a", "type": "entity", "title": "Real A"},
+        {"op": "add_node", "id": "real-b", "type": "entity", "title": "Real B"},
+    ])
+    loaded_torn = store.load("g-torn")
+    assert loaded_torn.revision == 3
+    assert "real-a" in loaded_torn.nodes and "real-b" in loaded_torn.nodes
+    assert "ghost" not in loaded_torn.nodes and "ghost2" not in loaded_torn.nodes
+
+    # 3. add_node rejects ID colliding with an existing node's alias.
+    store.apply("g-dup", [
+        {"op": "init", "title": "Dup", "preset": "research"},
+        {"op": "add_node", "id": "alpha", "type": "entity", "title": "Alpha", "aliases": ["beta"]},
+        {"op": "add_node", "id": "gamma", "type": "hypothesis", "title": "Alpha"},
+    ])
+    with pytest.raises(GraphError) as err:
+        store.apply("g-dup", [{"op": "add_node", "id": "beta", "type": "entity", "title": "Beta"}])
+    assert err.value.code == "duplicate_alias"
+
+    # 4. update_node enforces duplicate-title protection on title and type changes unless allowed.
+    store.apply("g-dup", [{"op": "add_node", "id": "delta", "type": "entity", "title": "Delta"}])
+    with pytest.raises(GraphError) as err:
+        store.apply("g-dup", [{"op": "update_node", "id": "delta", "title": "alpha"}])
+    assert err.value.code == "duplicate_node"
+    with pytest.raises(GraphError) as err:
+        store.apply("g-dup", [{"op": "update_node", "id": "gamma", "type": "entity"}])
+    assert err.value.code == "duplicate_node"
+    store.apply("g-dup", [{"op": "update_node", "id": "delta", "title": "alpha", "allow_similar_title": True}])
+    assert store.load("g-dup").nodes["delta"]["title"] == "alpha"
+
+    # 5. link_workmap refuses silently dropping targets beyond TARGETS_MAX (25).
+    ops = [{"op": "init", "title": "Many", "preset": "research"}] + [
+        {"op": "add_node", "id": f"n-{i:02d}", "type": "entity", "title": f"Node {i}"}
+        for i in range(26)
+    ]
+    store.apply("g-lim", ops)
+    store.apply("g-lim", [{"op": "link_workmap", "task_id": "t1", "workmap_node": "s1",
+                           "targets": [f"n-{i:02d}" for i in range(25)], "relation": "investigates"}])
+    with pytest.raises(GraphError) as err:
+        store.apply("g-lim", [{"op": "link_workmap", "task_id": "t1", "workmap_node": "s1",
+                               "targets": ["n-25"], "relation": "investigates"}])
+    assert err.value.code == "invalid_request"
+
+    # 6. Proposal update_edge with replacement refs injects provenance into refs (not add_refs).
+    store.apply("g-dup", [{"op": "add_edge", "from": "alpha", "to": "delta", "type": "supports"}])
+    prop = store.apply("g-dup", [
+        {"op": "update_edge", "from": "alpha", "to": "delta", "type": "supports",
+         "refs": ["doi:10.1/new"], "state": "supported"},
+    ], propose=True, proposal_meta={"workmap_task": "t1", "workmap_node": "s1", "default_level": "V2"})
+    assert prop["status"] == "proposed"
+    # Works even with empty provenance_refs and non-empty default_level.
+    prop2 = store.apply("g-dup", [
+        {"op": "update_edge", "from": "alpha", "to": "delta", "type": "supports",
+         "refs": ["doi:10.1/other"]},
+    ], propose=True, proposal_meta={"default_level": "V2"})
+    assert prop2["status"] == "proposed"
+    # Explicit refs + add_refs is still rejected.
+    with pytest.raises(GraphError) as err:
+        store.apply("g-dup", [
+            {"op": "update_edge", "from": "alpha", "to": "delta", "type": "supports",
+             "refs": ["doi:10.1/a"], "add_refs": ["doi:10.1/b"]},
+        ], propose=True, proposal_meta={"workmap_task": "t1", "workmap_node": "s1"})
+    assert err.value.code == "invalid_request"
+    accepted = store.apply("g-dup", [{"op": "accept_proposal", "proposal_id": prop["proposal_id"]}])
+    assert accepted["status"] == "applied"
+    edge = store.load("g-dup").edges[("alpha", "delta", "supports")]
+    assert "doi:10.1/new" in edge["refs"] and "workmap:t1/s1" in edge["refs"]

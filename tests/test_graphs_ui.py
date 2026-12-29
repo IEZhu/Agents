@@ -132,3 +132,16 @@ async def test_graphs_ui_lists_graph_with_large_init_record_over_4kb(tmp_path):
     listed = graphs_web.list_graphs(gs, graphs_web.GraphFoldCache())
     assert listed["total"] == 1 and listed["skipped"] == 0
     assert listed["graphs"][0]["graph_id"] == "wide-schema"
+
+
+def test_graphs_ui_html_svg_visibility_keyboard_access_and_error_guards():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "src/daemon/flows_ui.html").read_text(encoding="utf-8")
+    # SVG visibility must manipulate the hidden attribute, never svg.hidden.
+    assert "svg.hidden" not in html
+    assert 'svg.removeAttribute("hidden")' in html
+    assert 'svg.setAttribute("hidden", "")' in html
+    # Node cards provide keyboard focus, role=button, aria-pressed, and Enter/Space activation.
+    assert 'role: "button"' in html and 'tabindex: "0"' in html and 'event.key === "Enter"' in html
+    # Visible error container and explicit-vs-poll generation guards exist.
+    assert 'id="dg-error"' in html and "dg.selectGen" in html and "dg.loadingExplicit" in html

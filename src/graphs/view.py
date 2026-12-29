@@ -46,6 +46,40 @@ def _fit_lines(header: list[str], body: list[str], footer: list[str], budget: in
     return text if len(text) <= budget else text[:budget - 1] + "…"
 
 
+def _echo_query(query: str, limit: int = 120) -> str:
+    clean = " ".join(query.split())
+    return clean if len(clean) <= limit else clean[:limit - 1] + "…"
+
+
+def _fmt_val(value: object, limit: int = 40) -> str:
+    if isinstance(value, list):
+        preview = ", ".join(str(v) for v in value[:3])
+        if len(value) > 3:
+            preview += f" +{len(value) - 3}"
+        text = f"[{preview}]"
+    elif isinstance(value, dict):
+        preview = ", ".join(f"{k}={v}" for k, v in list(sorted(value.items()))[:3])
+        if len(value) > 3:
+            preview += f" +{len(value) - 3}"
+        text = f"{{{preview}}}"
+    else:
+        text = str(value)
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _fmt_patch(current: dict | None, op: dict, skip: set[str]) -> str:
+    parts: list[str] = []
+    for k, v in op.items():
+        if k in skip:
+            continue
+        if current is not None and k in current and k not in ("attrs",):
+            parts.append(f"{k}={_fmt_val(current[k], 24)}->{_fmt_val(v, 36)}")
+        else:
+            parts.append(f"{k}={_fmt_val(v, 40)}")
+    joined = ", ".join(parts)
+    return joined if len(joined) <= 220 else joined[:219] + "…"
+
+
 def _flag_suffix(flags: set[str]) -> str:
     if not flags:
         return ""
@@ -190,7 +224,7 @@ def render_overview(graph: DomainGraph, overlay: Overlay | None = None, *,
         header.append(f"changed after rev {since}: {len(nodes)} of {len(graph.nodes)} nodes")
     if preds or terms:
         nodes = [n for n in nodes if _matches_node(n, overlay, preds, terms)]
-        header.append(f"filter {query!r}: {len(nodes)} matching nodes")
+        header.append(f"filter {_echo_query(query)!r}: {len(nodes)} matching nodes")
 
     nodes.sort(key=lambda n: (
         0 if (overlay and overlay.flags_for_node(n["id"])) else 1,
@@ -381,7 +415,7 @@ def render_frontier(graph: DomainGraph, overlay: Overlay, *, budget: int = DEFAU
     preds, terms = _parse_query(query)
     header = [f"frontier {graph.graph_id} · rev {graph.revision} · {graph.title}"]
     if preds or terms:
-        header.append(f"filter {query!r}")
+        header.append(f"filter {_echo_query(query)!r}")
 
     def _bucket_nodes(flag: str) -> list[dict]:
         nids = [nid for nid, flags in overlay.node_flags.items() if flag in flags and nid in graph.nodes]
@@ -432,7 +466,11 @@ def render_frontier(graph: DomainGraph, overlay: Overlay, *, budget: int = DEFAU
         ))
 
     if not buckets:
-        return "\n".join(header + ["frontier is clean: no contradictions, disputed evidence, unverified hubs or open gaps"])
+        return _fit_lines(
+            header,
+            ["frontier is clean: no contradictions, disputed evidence, unverified hubs or open gaps"],
+            [], budget, "more",
+        )
 
     header.append("buckets: " + " · ".join(summary_parts))
 
@@ -591,12 +629,20 @@ def render_proposals(graph: DomainGraph, *, budget: int = DEFAULT_BUDGET, includ
             if kind == "add_node":
                 body.append(f"  + node {op['id']} ({op['type']} {op.get('level', 'V0')}): {op['title']}")
             elif kind == "update_node":
-                fields = ", ".join(k for k in op if k not in ("op", "id"))
-                body.append(f"  ~ node {op['id']} ({fields})")
+                cur_node = graph.nodes.get(graph.resolve_id(op["id"]))
+                detail = _fmt_patch(cur_node, op, {"op", "id"})
+                body.append(f"  ~ node {op['id']} ({detail})")
             elif kind == "add_edge":
                 body.append(f"  + edge {op['from']} -[{op['type']} {op.get('level', 'V0')}]-> {op['to']}")
             elif kind == "update_edge":
-                body.append(f"  ~ edge {op['from']} -[{op['type']}]-> {op['to']}")
+                src = graph.resolve_id(op["from"])
+                dst = graph.resolve_id(op["to"])
+                espec = graph.edge_types.get(op["type"]) or {}
+                if not espec.get("directed", True) and src > dst:
+                    src, dst = dst, src
+                cur_edge = graph.edges.get((src, dst, op["type"]))
+                detail = _fmt_patch(cur_edge, op, {"op", "from", "to", "type"})
+                body.append(f"  ~ edge {op['from']} -[{op['type']}]-> {op['to']} ({detail})")
             elif kind == "remove_edge":
                 body.append(f"  - edge {op['from']} -[{op['type']}]-> {op['to']}")
     return _fit_lines(header, body, [], budget, "more proposal details")

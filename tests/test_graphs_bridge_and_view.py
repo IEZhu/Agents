@@ -10,11 +10,12 @@ from src.workmap.store import WorkmapStore
 
 
 def _settle_workmap_node(wm: WorkmapStore, task_id: str, node_id: str, text: str, *,
-                         status: str = "validated", level: str = "V2", revision_hex: str = "1" * 64) -> str:
+                         status: str = "validated", level: str = "V2", revision_hex: str = "1" * 64,
+                         attempt_id: str = "1") -> str:
     sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    wm.record_prepared(task_id, node_id, contract_revision=revision_hex, attempt_id="1", complexity=None)
+    wm.record_prepared(task_id, node_id, contract_revision=revision_hex, attempt_id=attempt_id, complexity=None)
     wm.record_result(
-        task_id, node_id, contract_revision=revision_hex, attempt_id="1", text=text, sha256=sha,
+        task_id, node_id, contract_revision=revision_hex, attempt_id=attempt_id, text=text, sha256=sha,
         outcome={"status": status, "level": level, "summary": "Done",
                  "checks": {"passed": 1, "failed": 0, "not_run": 0},
                  "findings": None, "limitations": 0},
@@ -180,3 +181,50 @@ def test_balanced_frontier_query_filtering_and_high_degree_focus(tmp_path):
     foc = view.render_focus(g, ov, "hub", depth=1, budget=2_500)
     assert len(foc) <= 2_500
     assert "hop 1:" in foc and foc.count("hop 1:") >= 10
+
+
+def test_coderabbit_r1_bridge_and_view_fixes(tmp_path):
+    wm = WorkmapStore(tmp_path)
+    wm.apply("t-pin", [
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Goal"},
+        {"op": "add_node", "id": "s1", "title": "Stage 1"},
+    ])
+    sha1 = _settle_workmap_node(wm, "t-pin", "s1", "First result")
+    # Re-prepare and settle s1 with a newer result sha2.
+    wm.apply("t-pin", [{"op": "update_node", "id": "s1", "status": "planned"}])
+    sha2 = _settle_workmap_node(wm, "t-pin", "s1", "Updated result", revision_hex="9" * 64, attempt_id="2")
+    assert sha1 != sha2
+
+    gs = GraphStore(tmp_path)
+    gs.apply("g-pin", [
+        {"op": "init", "title": "Pin", "preset": "research"},
+        {"op": "add_node", "id": "n1", "type": "hypothesis", "title": "Pinned hyp",
+         "refs": [f"workmap:t-pin/s1@{sha1[:16]}"]},
+        {"op": "add_node", "id": "n2", "type": "evidence", "title": "Ev"},
+        {"op": "add_edge", "from": "n2", "to": "n1", "type": "supports", "refs": ["pmid:99887766"]},
+        # Unpinned explicit produces link must NOT mask the stale pinned ref on n1.
+        {"op": "link_workmap", "task_id": "t-pin", "workmap_node": "s1",
+         "targets": ["n1"], "relation": "produces"},
+    ])
+    g = gs.load("g-pin")
+    ov = bridge.build_overlay(g, tmp_path)
+    assert "evidence_stale" in ov.flags_for_node("n1")
+
+    # Worker slice includes edge provenance refs.
+    sl = bridge.slice_subgraph(g, ["n1"], depth=1, overlay=ov)
+    assert "pmid:99887766" in sl
+
+    # Clean frontier with a very long query strictly stays within budget=500.
+    long_q = "axis=" + ("x" * 600)
+    clean_fr = view.render_frontier(g, ov, budget=500, query=long_q)
+    assert len(clean_fr) <= 500
+    assert "frontier is clean" in clean_fr
+
+    # Proposal diff shows proposed and previous values for both update_node and update_edge.
+    gs.apply("g-pin", [
+        {"op": "update_node", "id": "n1", "state": "refuted", "level": "V2"},
+        {"op": "update_edge", "from": "n2", "to": "n1", "type": "supports", "state": "contested", "weight": 0.25},
+    ], propose=True, proposal_meta={"author": "verifier", "summary": "Challenge n1"})
+    pview = view.render_proposals(gs.load("g-pin"))
+    assert "state=open->refuted" in pview and "level=V0->V2" in pview
+    assert "state=open->contested" in pview and "weight=None->0.25" in pview

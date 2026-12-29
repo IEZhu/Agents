@@ -1574,7 +1574,8 @@ async def get_subagent_context(
         try:
             graph_root, graph_task_id, graph_manifest, graph_targets = await graph_binding.prepare_inputs(
                 ctx, arguments.get("task_id"), graph_inputs, artifact_manifest,
-                base_manifest=inputs_manifest, workspace=workspace)
+                base_manifest=inputs_manifest, workmap_node=workmap_node,
+                attempt_id=arguments.get("attempt_id"), workspace=workspace)
         except (GraphError, ArtifactError) as error:
             return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
                 error.code, getattr(error, "message", None) or str(error), "$.graph_inputs"))))
@@ -3539,7 +3540,7 @@ def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, query, i
 @mcp.tool(**TOOL_HINTS["graph_update"])
 async def graph_update(
     graph_id: Annotated[str, Field(description="Domain graph ID, 1..128 chars (letters, digits, '_', '.', ':', '-').")],
-    ops: ta.unparsed_arg("array", "1 to 50 operations applied atomically: init {title, summary?, preset? (research|causal|argument|architecture), topology? (network|dag|causal), node_types?, edge_types?}; define_node_type {name, label?, role?, required_attrs?, deprecated?}; define_edge_type {name, label?, polarity?, directed?, style?, deprecated?}; add_node {id, type, title, summary?, state?, level?, aliases?, attrs?, refs?, claim_key?, allow_similar_title?}; update_node {id, type?, title?, summary?, state?, level?, reason?, add_aliases?, remove_aliases?, attrs?, add_refs?, remove_refs?, claim_key?}; merge_nodes {source, target, reason?}; add_edge {from, to, type, summary?, state?, level?, refs?, claim_key?, weight?}; update_edge; remove_edge; link_workmap {task_id, workmap_node, targets, relation? (investigates|produces|verifies|governs), sha256?}; accept_proposal {proposal_id, note?}; reject_proposal {proposal_id, reason}; archive {reason?}; reopen {}.",
+    ops: ta.unparsed_arg("array", "1 to 50 operations applied atomically: init {title, summary?, preset? (research|causal|argument|architecture), topology? (network|dag|causal), node_types?, edge_types?}; define_node_type {name, label?, role?, required_attrs?, deprecated?}; define_edge_type {name, label?, polarity?, directed?, style?, deprecated?}; add_node {id, type, title, summary?, state?, level?, aliases?, attrs?, refs?, claim_key?, allow_similar_title?}; update_node {id, type?, title?, summary?, state?, level?, reason?, add_aliases?, remove_aliases?, attrs?, add_refs?, remove_refs?, claim_key?, allow_similar_title?}; merge_nodes {source, target, reason?}; add_edge {from, to, type, summary?, state?, level?, refs?, claim_key?, weight?}; update_edge; remove_edge; link_workmap {task_id, workmap_node, targets, relation? (investigates|produces|verifies|governs), sha256?}; accept_proposal {proposal_id, note?}; reject_proposal {proposal_id, reason}; archive {reason?}; reopen {}.",
                          items={"type": "object"}),
     expected_revision: ta.unparsed_arg("integer", "Optional revision the graph must be at (0 requires a new graph).") = None,
     propose: ta.unparsed_arg("boolean", "Stage ops as a reviewable proposal instead of mutating canonical state.") = False,

@@ -187,7 +187,8 @@ OPERATIONS: dict[str, set[str]] = {
     "add_node": {"op", "id", "type", "title", "summary", "state", "level", "aliases", "attrs", "refs",
                  "claim_key", "allow_similar_title"},
     "update_node": {"op", "id", "type", "title", "summary", "state", "level", "reason",
-                    "add_aliases", "remove_aliases", "attrs", "add_refs", "remove_refs", "claim_key"},
+                    "add_aliases", "remove_aliases", "attrs", "add_refs", "remove_refs", "claim_key",
+                    "allow_similar_title"},
     "merge_nodes": {"op", "source", "target", "reason"},
     "add_edge": {"op", "from", "to", "type", "summary", "state", "level", "refs", "claim_key", "weight"},
     "update_edge": {"op", "from", "to", "type", "summary", "state", "level", "refs",
@@ -463,6 +464,7 @@ class DomainGraph:
     topology: str = "network"
     preset: str | None = None
     revision: int = 0
+    content_revision: int = 0
     initialized: bool = False
     archived: bool = False
     archive_reason: str | None = None
@@ -584,7 +586,10 @@ def _inject_provenance(ops: list[dict], provenance_refs: list[str], default_leve
         op = copy.deepcopy(raw)
         kind = op.get("op")
         if kind in ("add_node", "add_edge"):
-            existing = list(op.get("refs") or [])
+            raw_refs = op.get("refs")
+            if raw_refs is not None and not isinstance(raw_refs, list):
+                raise GraphError("invalid_request", f"{kind}.refs: expected a list of references")
+            existing = list(raw_refs or [])
             for ref in provenance_refs:
                 if ref not in existing:
                     if len(existing) >= REFS_MAX:
@@ -597,14 +602,34 @@ def _inject_provenance(ops: list[dict], provenance_refs: list[str], default_leve
             if kind == "add_node" and not op.get("state"):
                 op["state"] = "proposed"
         elif kind in ("update_node", "update_edge"):
-            existing = list(op.get("add_refs") or [])
-            for ref in provenance_refs:
-                if ref not in existing:
-                    if len(existing) >= REFS_MAX:
-                        raise GraphError("invalid_request",
-                                         f"{kind}: too many add_refs ({len(existing)}) to attach server provenance")
-                    existing.append(ref)
-            op["add_refs"] = existing
+            if not provenance_refs:
+                stamped.append(op)
+                continue
+            if kind == "update_edge" and op.get("refs") is not None:
+                # If caller passed both refs and add_refs/remove_refs, leave untouched so _apply_one rejects it.
+                if "add_refs" not in op and "remove_refs" not in op:
+                    if not isinstance(op["refs"], list):
+                        raise GraphError("invalid_request", f"{kind}.refs: expected a list of references")
+                    existing = list(op["refs"])
+                    for ref in provenance_refs:
+                        if ref not in existing:
+                            if len(existing) >= REFS_MAX:
+                                raise GraphError("invalid_request",
+                                                 f"{kind}: too many refs ({len(existing)}) to attach server provenance")
+                            existing.append(ref)
+                    op["refs"] = existing
+            else:
+                raw_add = op.get("add_refs")
+                if raw_add is not None and not isinstance(raw_add, list):
+                    raise GraphError("invalid_request", f"{kind}.add_refs: expected a list of references")
+                existing = list(raw_add or [])
+                for ref in provenance_refs:
+                    if ref not in existing:
+                        if len(existing) >= REFS_MAX:
+                            raise GraphError("invalid_request",
+                                             f"{kind}: too many add_refs ({len(existing)}) to attach server provenance")
+                        existing.append(ref)
+                op["add_refs"] = existing
         stamped.append(op)
     return stamped
 
@@ -667,7 +692,8 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
         graph.edge_types = edge_types
         graph.updated = at
         return {"op": "init", "title": title, "summary": summary, "preset": preset_name,
-                "topology": topology, "node_types": node_types, "edge_types": edge_types}
+                "topology": topology, "node_types": copy.deepcopy(node_types),
+                "edge_types": copy.deepcopy(edge_types)}
 
     if not graph.initialized:
         raise GraphError("not_initialized", f"{where}: initialize graph {graph.graph_id} first with an 'init' op")
@@ -726,6 +752,10 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
         if nid in graph.redirects:
             target = graph.resolve_id(nid)
             raise GraphError("node_merged", f"{where}: node {nid} was merged into {target}; update {target} instead")
+        alias_owner = graph.find_alias_owner(normalize_token(nid))
+        if alias_owner is not None:
+            raise GraphError("duplicate_alias", f"{where}: id {nid!r} already belongs as an alias to node {alias_owner}; "
+                                                "update or merge instead")
         ntype = _type_name(op.get("type"), f"{where}.type")
         tspec = graph.node_types.get(ntype)
         if tspec is None or tspec.get("deprecated"):
@@ -830,9 +860,19 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
             patch["refs"] = _merge_refs(node["refs"], add_r, rem_r)
         if not patch:
             raise GraphError("invalid_request", f"{where}: update_node needs at least one field to change")
-        # Check required attrs if type or attrs changed.
+        # Check required attrs and duplicate-title protection on effective type/title.
         eff_type = patch.get("type", node["type"])
+        eff_title = patch.get("title", node["title"])
         eff_attrs = patch.get("attrs", node["attrs"])
+        allow_similar = _bool_field(f"{where}.allow_similar_title", op.get("allow_similar_title"), default=False)
+        if ("type" in patch or "title" in patch) and not allow_similar:
+            norm_title = normalize_token(eff_title)
+            if norm_title:
+                similar = graph.find_similar_title(eff_type, norm_title, exclude=nid)
+                if similar is not None:
+                    raise GraphError("duplicate_node",
+                                     f"{where}: {eff_type} with matching title already exists as {similar}; "
+                                     "merge nodes or set allow_similar_title=true")
         tspec = graph.node_types.get(eff_type) or {}
         for req_attr in tspec.get("required_attrs", ()):
             if req_attr not in eff_attrs or eff_attrs[req_attr] in (None, ""):
@@ -1073,10 +1113,10 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
         for existing in graph.workmap_links:
             if (existing["task_id"] == task_id and existing["workmap_node"] == w_node
                     and existing["relation"] == relation):
-                merged_t = list(existing["targets"])
-                for t in targets:
-                    if t not in merged_t and len(merged_t) < TARGETS_MAX:
-                        merged_t.append(t)
+                merged_t = list(dict.fromkeys([*existing["targets"], *targets]))
+                if len(merged_t) > TARGETS_MAX:
+                    raise GraphError("invalid_request",
+                                     f"{where}.targets: link would hold {len(merged_t)} targets; at most {TARGETS_MAX}")
                 existing["targets"] = merged_t
                 if sha is not None:
                     existing["sha256"] = sha
@@ -1085,7 +1125,7 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
                 replaced = True
                 break
         if not replaced:
-            graph.workmap_links.append(link)
+            graph.workmap_links.append(copy.deepcopy(link))
         # Also stamp workmap ref onto target nodes if relation is produces/verifies.
         if relation in ("produces", "verifies"):
             wref = f"workmap:{task_id}/{w_node}" + (f"@{sha}" if sha else "")
@@ -1097,7 +1137,7 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
                     node["updated"] = at
         graph.updated = at
         touched.extend(targets)
-        return {"op": "link_workmap", "link": link}
+        return {"op": "link_workmap", "link": copy.deepcopy(link)}
 
     if kind == "accept_proposal":
         if not allow_proposal_ops:
@@ -1257,6 +1297,9 @@ def _replay_event(graph: DomainGraph, event: dict) -> None:
         graph.archived = False
         graph.archive_reason = None
     graph.revision = max(graph.revision, rev)
+    is_investigates_link = kind == "link_workmap" and (event.get("link") or {}).get("relation") == "investigates"
+    if not is_investigates_link:
+        graph.content_revision = max(graph.content_revision, rev)
     if at and STAMP.fullmatch(at):
         graph.updated = at
 
@@ -1270,26 +1313,47 @@ def fold_records(graph_id: str, records: list[dict]) -> DomainGraph | None:
     if stored_id != graph_id:
         raise GraphError("key_collision", f"graph key for {graph_id} already belongs to {stored_id}")
     graph = DomainGraph(graph_id=graph_id)
-    # Group records by commit revision and apply only complete commits (where last event's rev == commit).
+    # Group records into atomic batches and apply only complete contiguous commits.
+    # A torn batch can leave complete JSON lines that share ``commit`` with a retried batch;
+    # requiring both matching ``batch`` id (when present) and strictly contiguous revisions
+    # starting at ``committed_rev + 1`` ensures abandoned lines are never merged into a retry.
+    committed_rev = 0
     by_commit: list[tuple[int, list[dict]]] = []
     cur_commit: int | None = None
+    cur_batch_id: object = None
     cur_batch: list[dict] = []
+
+    def _flush_batch() -> None:
+        nonlocal committed_rev, cur_commit, cur_batch_id, cur_batch
+        if (cur_batch and cur_commit is not None
+                and cur_batch[0]["rev"] == committed_rev + 1
+                and cur_batch[-1]["rev"] == cur_commit
+                and all(cur_batch[i]["rev"] == committed_rev + 1 + i for i in range(len(cur_batch)))):
+            by_commit.append((cur_commit, cur_batch))
+            committed_rev = cur_commit
+        cur_commit = None
+        cur_batch_id = None
+        cur_batch = []
+
     for record in records:
         if not isinstance(record, dict) or record.get("v") != FORMAT_VERSION:
             continue
         commit = record.get("commit")
         rev = record.get("rev")
-        if not isinstance(commit, int) or not isinstance(rev, int):
+        if (isinstance(commit, bool) or not isinstance(commit, int)
+                or isinstance(rev, bool) or not isinstance(rev, int)):
             continue
-        if commit != cur_commit:
-            if cur_batch and cur_batch[-1].get("rev") == cur_commit:
-                by_commit.append((cur_commit, cur_batch))
+        batch_id = record.get("batch")
+        if cur_batch and (commit != cur_commit or batch_id != cur_batch_id
+                          or rev != cur_batch[-1]["rev"] + 1):
+            _flush_batch()
+        if not cur_batch:
             cur_commit = commit
+            cur_batch_id = batch_id
             cur_batch = [record]
         else:
             cur_batch.append(record)
-    if cur_batch and cur_batch[-1].get("rev") == cur_commit:
-        by_commit.append((cur_commit, cur_batch))
+    _flush_batch()
     last_touched: list[str] = []
     for _, batch in by_commit:
         last_touched = []
@@ -1431,12 +1495,13 @@ class GraphStore:
         for idx, op in enumerate(ops):
             rev = base_rev + idx + 1
             payload = _apply_one(working, op, where=f"ops[{idx}]", rev=rev, at=now, touched=touched)
-            events.append(payload)
+            events.append(copy.deepcopy(payload))
         commit_rev = base_rev + len(events)
+        batch_id = uuid.uuid4().hex[:12]
         lines = []
         for idx, payload in enumerate(events):
             record = {"v": FORMAT_VERSION, "graph_id": current.graph_id, "rev": base_rev + idx + 1,
-                      "commit": commit_rev, "at": now, **payload}
+                      "commit": commit_rev, "batch": batch_id, "at": now, **payload}
             lines.append(json.dumps(record, ensure_ascii=False, sort_keys=True))
         blob = ("\n".join(lines) + "\n").encode("utf-8")
         safe_store.append_line(handle, blob, MAX_STORE_BYTES, path)
@@ -1502,7 +1567,7 @@ class GraphStore:
             "revision": rev,
         }
         record = {"v": FORMAT_VERSION, "graph_id": current.graph_id, "rev": rev, "commit": rev,
-                  "at": now, "op": "stage_proposal", "proposal": proposal}
+                  "batch": uuid.uuid4().hex[:12], "at": now, "op": "stage_proposal", "proposal": proposal}
         blob = (json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
         safe_store.append_line(handle, blob, MAX_STORE_BYTES, path)
         return {
