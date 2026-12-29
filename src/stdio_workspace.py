@@ -17,8 +17,49 @@ import re
 import stat
 
 from src import runtime_paths
-from src.hooks.engine import strip_session_tag
-from src.hooks.tokens import verify_workspace_signature
+
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_SESSION_TAG_FIELDS = ("_agents_session_client", "_agents_session_id", "_agents_session_sig")
+
+
+def _derived_workspace_key(master_token: str) -> str:
+    return hmac.new(master_token.encode("utf-8"), b"scope:workspace-sign", hashlib.sha256).hexdigest()
+
+
+def _verify_scoped_hmac(master_token: str, message: str, signature: str) -> bool:
+    if not master_token or not message or not isinstance(signature, str):
+        return False
+    lowered = signature.strip().lower()
+    if _HEX64.fullmatch(lowered) is None:
+        return False
+    try:
+        payload = message.encode("utf-8")
+        for secret in (_derived_workspace_key(master_token), master_token):
+            digest = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+            if hmac.compare_digest(digest, lowered):
+                return True
+    except UnicodeEncodeError:
+        return False
+    return False
+
+
+def _strip_session_tag(arguments: object, master_token: str | None) -> tuple[object, tuple[str, str] | None]:
+    """Strip ``_agents_session_*`` transport metadata using stdlib-only verification."""
+    if not isinstance(arguments, dict) or not any(k in arguments for k in _SESSION_TAG_FIELDS):
+        return arguments, None
+    sanitized = dict(arguments)
+    client = sanitized.pop("_agents_session_client", None)
+    session_id = sanitized.pop("_agents_session_id", None)
+    signature = sanitized.pop("_agents_session_sig", None)
+    if (
+        master_token
+        and isinstance(client, str)
+        and isinstance(session_id, str)
+        and isinstance(signature, str)
+        and _verify_scoped_hmac(master_token, f"session:{client}:{session_id}", signature)
+    ):
+        return sanitized, (client, session_id)
+    return sanitized, None
 
 
 AUTH_CONFIG_ENV = "AGENTS_WORKSPACE_AUTH_CONFIG"
@@ -92,7 +133,7 @@ def _authenticated_workspace(arguments, signature) -> RequestWorkspace:
             or not isinstance(workspace, str) or not workspace.strip() or "\x00" in workspace):
         return invalid
     token = _load_token()
-    if not token or not verify_workspace_signature(token, workspace, signature):
+    if not token or not _verify_scoped_hmac(token, f"workspace:{workspace}", signature):
         return invalid
     # A valid proof is private transport metadata even when the named directory
     # is unsafe; never forward the authenticated hint into a tool's arguments.
@@ -115,7 +156,7 @@ def bind(arguments, *, enabled=True):
     session_info = None
     if isinstance(sanitized, dict):
         token = _load_token() if enabled else None
-        sanitized, session_info = strip_session_tag(sanitized, token)
+        sanitized, session_info = _strip_session_tag(sanitized, token)
         signature = sanitized.pop("workspace_signature", None)
         if enabled and signature is not None:
             binding = _authenticated_workspace(sanitized, signature)
