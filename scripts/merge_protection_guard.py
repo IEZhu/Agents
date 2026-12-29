@@ -63,7 +63,7 @@ MAX_CHOICES = 32  # combinations of variable values for one command; beyond them
 MAX_WORK = 300_000  # characters judged again for these combinations, in the whole text
 MAX_VALUES = 50  # of one variable, the newest
 MAX_FILLS = 20_000  # variables looked up, commands whose output a file or a pipe holds, 100 characters of either
-MAX_SECONDS = 2  # the client runs the command when the hook has not answered in 5
+MAX_SECONDS = 2  # for trying values; at twice that judging ends: past 5 the client runs the command
 
 # Options of `gh pr merge` and `gh api` that take a value.
 MERGE_VALUES = {"-A", "--author-email", "-b", "--body", "-F", "--body-file", "--match-head-commit",
@@ -339,12 +339,13 @@ class Guard:
         # path: its versions, each the commands of this text that write it; None is what was there before.
         # A command may run the file before a later one replaces it, so every version counts.
         self.written = {}
+        self.dropped = {}  # path: the commands that wrote the versions past MAX_LOOKUPS
         self.files, self.opened = {}, 0  # path: text on disk
         self.scripts = set()  # (path, text) already looked at
 
-    def late(self):
-        """Whether the time to answer is over."""
-        over = time.monotonic() >= self.deadline
+    def late(self, more=0):
+        """Whether the time to answer, with so many seconds more, is over."""
+        over = time.monotonic() >= self.deadline + more
         self.partial |= over
         return over
 
@@ -364,7 +365,7 @@ class Guard:
             reason = self.look(text)
             if reason:
                 return reason
-            if len(self.known) == self.told:
+            if len(self.known) == self.told or self.late():
                 break
         else:
             self.partial = True
@@ -388,6 +389,8 @@ class Guard:
             if not depth:
                 self.told = len(self.known)
             for command in commands:
+                if self.late(MAX_SECONDS):
+                    break
                 reason = self.judge(command, depth)
                 if reason:
                     return reason
@@ -433,8 +436,8 @@ class Guard:
                 self.known.add((full, command))
                 versions = self.written.setdefault(full, [[None]])
                 versions.append([*(versions[-1] if operator.endswith(">>") else ()), command])
-                if len(versions) > MAX_LOOKUPS:
-                    del versions[0]
+                if len(versions) > MAX_LOOKUPS:  # the first stays: no command tells what was there before
+                    self.dropped.setdefault(full, []).append(versions.pop(1)[-1])
                     self.partial = True
 
     def expand(self, words, active=()):
@@ -573,6 +576,8 @@ class Guard:
                 self.spend(len(text))
                 if text and (full, text) not in found:
                     found.append((full, text))
+            for command in self.dropped.pop(full, ()):
+                self.texts.setdefault(self.output(command))
             self.written[full] = versions
         return found
 

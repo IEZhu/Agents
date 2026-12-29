@@ -293,8 +293,38 @@ def test_the_work_is_bounded_by_characters_and_by_time(tmp_path, monkeypatch):
     monkeypatch.setattr(guard, "MAX_SECONDS", 0)
     judge = guard.Guard(str(tmp_path))
     assert judge.check("X=1; gh x $X") is None and judge.partial
+    monkeypatch.setattr(guard, "MAX_SECONDS", 600)
     monkeypatch.setattr(guard, "MAX_READ", 0)  # the command itself is always read
     assert refusal("gh pr merge 5 --ad'min'", tmp_path) == A
+
+
+@pytest.mark.parametrize("spent,reason,partial,passes", [(0, None, False, 2), (900, None, True, 1), (1300, None, True, 1),
+                                                         (0, A, False, 1), (900, A, True, 1)])
+def test_judging_ends_before_the_client_stops_waiting(tmp_path, monkeypatch, spent, reason, partial, passes):
+    """Past the time a script is still judged, because a busy machine can use it all up; past twice the time no more."""
+    monkeypatch.setattr(guard, "MAX_SECONDS", 600)
+    (tmp_path / "set.sh").write_text("F=--squash\n", encoding="utf-8")
+    (tmp_path / "run.sh").write_text("gh pr merge 5 --admin\n", encoding="utf-8")
+    judge, looks = guard.Guard(str(tmp_path)), []
+    judge.deadline -= spent
+    look = judge.look
+    judge.look = lambda text, depth=0: looks.append(depth) or look(text, depth)
+    assert judge.check(". set.sh" if reason is None and spent < 1200 else "bash run.sh") == reason
+    assert (judge.partial, looks.count(0)) == (partial, passes)
+
+
+@pytest.mark.parametrize("command,reason", [
+    ("bash run.sh", A), ("cat run.sh > new.sh; bash new.sh", A), ("cp run.sh new.sh; bash new.sh", A),
+    ("cat run.sh > new.sh; echo ok >> new.sh; bash new.sh", A), ("echo ok > new.sh; cat run.sh >> new.sh; bash new.sh", A),
+    ("cat query > new.sh; gh api graphql --input new.sh", P), ("echo 'gh pr merge 5 --admin' > new.sh; bash new.sh", A),
+    ("bash ok.sh; cat ok.sh > new.sh; bash new.sh", None), ("cat run.sh > new.sh", None),
+])
+def test_a_file_written_too_often_keeps_what_only_the_disk_tells(tmp_path, command, reason):
+    """The command does not say what the versions past the limit hold."""
+    for name, text in (("run.sh", "gh pr merge 5 --admin\n"), ("ok.sh", "gh pr merge 5 --auto\n"), ("query", json.dumps({"query": M}))):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    again = "".join(f"; echo ok > {name}.sh" for name in ("run", "ok", "new") for _ in range(guard.MAX_LOOKUPS + 5))
+    assert refusal(command + again, tmp_path) == reason
 
 
 def test_a_continued_powershell_line_is_one_command():

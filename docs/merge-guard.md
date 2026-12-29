@@ -46,8 +46,8 @@ It stops a habit, not an attacker. It does not see:
 - a launcher that takes its command as one string, such as `parallel`, `tmux` or `su`, and
   a script sent to `ssh` on its stdin;
 - a bypass that only a script names which the guard could not read: one that a program writes, one
-  larger than 256 kB, or one past the 20 files, the 20 folders or the million characters it
-  looks at for a command;
+  larger than 256 kB, or one past the limits for one command: 20 files, 20 folders, a million
+  characters and four seconds;
 - a click in a browser;
 - a client without hooks, or one where the hook is not installed or not trusted.
 
