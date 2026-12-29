@@ -1437,13 +1437,17 @@ def _plan(machine: _Machine, keys=(), paths=()) -> dict:
     For a repository not shared here: every entry not shared yet. For an approved one: the
     unreviewed entries of checkouts that joined after the approval; under ``history share all``
     only revoked repositories wait. Each repository lists its checkouts, which the confirmation
-    covers too.
+    covers too. A checkout that git does not answer for ends the plan: left out, it would look
+    like one with nothing to share.
     """
-    for path in paths:
+    def asked(path) -> _Workspace:
         try:
-            workspace = _workspace(path, machine)
+            return _workspace(path, machine)
         except executables.GitUnanswered as error:
             raise SyncError("git_unanswered", f"{error}; run the command again") from error
+
+    for path in paths:
+        workspace = asked(path)
         if not workspace.top:
             raise SyncError("invalid", f"{path} is not the top level of a git checkout")
         if not _shared(workspace):
@@ -1456,10 +1460,7 @@ def _plan(machine: _Machine, keys=(), paths=()) -> dict:
         key = record.get("key")
         if not isinstance(key, str) or not os.path.isdir(root) or (keys and key not in keys):
             continue
-        try:
-            workspace = _workspace(root, machine)
-        except executables.GitUnanswered:
-            continue
+        workspace = asked(root)
         if not _shared(workspace) or workspace.key != key:
             continue
         if workspace.root not in roots.get(key, []):

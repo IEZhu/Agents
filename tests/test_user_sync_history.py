@@ -2026,8 +2026,9 @@ def test_a_deletion_is_recorded_while_git_does_not_answer(shared, clock, silent_
                                           state_dir=a.machine.state, library=a.machine.lib)
 
 
-def test_a_history_export_says_that_git_did_not_answer(shared, clock, silent_git):
+@pytest.mark.parametrize("chosen", ["path", "key", "all"])
+def test_a_history_export_says_that_git_did_not_answer(shared, clock, silent_git, chosen):
     a, _ = shared
     silent_git("rev-parse")
     with pytest.raises(engine_module.SyncError, match="run the command again"):
-        a.export(paths=[str(a.repo)])
+        a.export(**{"path": {"paths": [str(a.repo)]}, "key": {"keys": [KEY]}, "all": {}}[chosen])
