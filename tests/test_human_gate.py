@@ -600,6 +600,8 @@ def test_a_call_cannot_name_the_addressee_as_its_sender_to_pass(signing, sender,
     other = {"to": LETTER["to"], "subject": "About N.", "body": "N. is a thief."}
     assert signing.call(value={**other, sender: LETTER["to"]}) == verdict("similar", why="'to'")
     assert signing.call(value={**other, "cc": LETTER["to"], sender: LETTER["to"]}) == verdict("similar", why="'to'")
+    copied = {**other, "to": "bob@example.org", "cc": LETTER["to"], sender: LETTER["to"]}
+    assert signing.call(value=copied) == verdict("similar", why="'to'")
     # Mail that only comes from there goes to somebody else.
     assert signing.call(value={**NOTE, sender: LETTER["to"]}) == verdict("permitted")
 
@@ -772,7 +774,7 @@ def test_nothing_the_agent_records_ends_what_a_no_holds_back(desk, passkey, opti
         desk.enroll()
     desk.allow("mcp__mail", "mcp__mail2", "mcp__unknown")
     desk.ask()
-    desk.act(option="reject", signed=passkey)
+    desk.act(option="reject", signed=passkey, ago=60)  # of two answers in one second the No is the last anyway
     still_held(desk)
     desk.ask(key="person.b")
     said = {"option": option} if option else {"text": "Fine by me"}
@@ -786,7 +788,7 @@ def test_an_answer_to_another_question_under_the_same_key_is_none_about_the_acti
     """The agent asks about the refused letter again, puts another action in its place, and that one is approved."""
     signing.allow("mcp__mail", "mcp__mail2", "mcp__unknown")
     signing.ask()
-    signing.act(option="reject")
+    signing.act(option="reject", ago=60)
     signing.ask(key="person.b")
     signing.ask(value=NOTE, key="person.b")
     signing.approve(key="person.b")
@@ -1060,7 +1062,7 @@ def test_a_signature_on_a_question_the_agent_worded_like_the_gates_approves_noth
 def test_a_refused_ask_ends_nothing_and_changes_no_question_that_stands(signing):
     signing.allow("mcp__mail", "mcp__mail2", "mcp__unknown")
     signing.ask()
-    signing.act(option="reject")
+    signing.act(option="reject", ago=60)
     signing.update(op="ask", key="tea", title="Tea?", question="Tea or coffee?", context="Breakfast.",
                    options=[{"key": "approve", "label": "Tea"}, {"key": "coffee", "label": "Coffee"}])
     signing.update(op="answer_from_chat", key="tea", option="approve", quote="Tea", recorded_by="agent")
