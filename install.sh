@@ -146,7 +146,10 @@ disk_space() {
 disk_problems() {
     local home_dir="$1" cache="${FASTEMBED_CACHE_DIR:-$HOME/.cache/fastembed}"
     local install_mb="$INSTALL_MB" model_mb=0 free mount model_free model_mount
-    if [ "$2" = true ] && ! compgen -G "$cache/$MODEL_CACHE_NAME" >/dev/null; then model_mb="$MODEL_MB"; fi
+    # AGENTS_MODEL_PATH names a model directory of the user's own: nothing is downloaded then.
+    if [ "$2" = true ] && [ -z "${AGENTS_MODEL_PATH:-}" ] && ! compgen -G "$cache/$MODEL_CACHE_NAME" >/dev/null; then
+        model_mb="$MODEL_MB"
+    fi
     read -r free mount <<< "$(disk_space "$home_dir")"
     read -r model_free model_mount <<< "$(disk_space "$cache")"
     if [ "$mount" = "$model_mount" ]; then
