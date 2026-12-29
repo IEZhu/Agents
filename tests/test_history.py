@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from src.memory.history import (
     HistoryReader,
     HistoryStore,
     HistoryWriter,
+    IndexRefreshing,
     MachineHistory,
     RangeError,
     range_bounds,
@@ -978,6 +980,72 @@ class TestIncrementalIndex:
 
         assert embedded == []
         assert sorted(r["intent"] for r in results) == ["alpha", "gamma"]
+
+
+@pytest.mark.skipif(not _numpy_available(), reason="numpy unavailable in this env")
+class TestRefreshBesideTheSearch:
+    """A search with ``wait`` never embeds a history inside the request (#582)."""
+
+    @pytest.fixture
+    def model(self):
+        """Fake embeddings that wait for ``release`` and count their calls."""
+        fake = FakeEmbedder(["alpha", "beta", "gamma"])
+
+        class Model:
+            release, started, calls = threading.Event(), threading.Event(), []
+            embed_query = staticmethod(fake.embed_query)
+
+            @classmethod
+            def embed_texts(cls, texts):
+                cls.calls.append(list(texts))
+                cls.started.set()
+                assert cls.release.wait(30)
+                return fake.embed_texts(texts)
+
+        yield Model
+        Model.release.set()
+
+    @pytest.fixture
+    def search(self, tmp_path, writer, model):
+        store = HistoryStore(history_path=writer.history_path, data_dir=str(tmp_path / "memory_data"))
+        return lambda text, wait: [entry["intent"] for entry in store.search(
+            text, embed_query=model.embed_query, embed_texts=model.embed_texts, wait=wait)]
+
+    def test_a_long_refresh_goes_on_after_the_search_that_began_it(self, writer, search, model):
+        writer.append_entry("alpha", "a", "o")
+        writer.append_entry("beta", "a", "o")
+        with pytest.raises(IndexRefreshing):
+            search("alpha", 0.05)
+        assert model.started.wait(30)
+        with pytest.raises(IndexRefreshing) as refreshing:
+            search("beta", 0.05)
+        assert (refreshing.value.embedded, refreshing.value.total) == (0, 2)
+
+        model.release.set()
+
+        assert search("beta", 30)[0] == "beta"
+        assert [len(batch) for batch in model.calls] == [2]  # one refresh served all three
+
+    def test_a_search_finds_what_was_logged_while_an_earlier_refresh_ran(self, writer, search, model):
+        writer.append_entry("alpha", "a", "o")
+        with pytest.raises(IndexRefreshing):
+            search("alpha", 0.05)
+        assert model.started.wait(30)
+        writer.append_entry("beta", "a", "o")  # the running refresh has read the journal already
+        threading.Timer(0.2, model.release.set).start()
+
+        assert search("beta", 30) == ["beta", "alpha"]
+        assert [len(batch) for batch in model.calls] == [1, 1]
+
+    def test_a_failed_refresh_fails_its_search_and_the_next_one_tries_again(self, writer, search, model, monkeypatch):
+        writer.append_entry("alpha", "a", "o")
+        model.release.set()
+        with monkeypatch.context() as broken:
+            broken.setattr(model, "embed_texts", lambda texts: 1 / 0)
+            with pytest.raises(ZeroDivisionError):
+                search("alpha", 30)
+
+        assert search("alpha", 30) == ["alpha"]
 
 
 class TestRotationWithOpenHandle:

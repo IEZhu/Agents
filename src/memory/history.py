@@ -2204,6 +2204,27 @@ CHECKPOINT_SECONDS = 60.0  # how much embedding an interrupted refresh loses at 
 EMBED_AT_ONCE = 32  # entries
 
 
+class IndexRefreshing(RuntimeError):
+    """The index is still being refreshed when a search has waited as long as its caller allows.
+
+    ``embedded`` of ``total`` entries have a vector so far; ``total`` is 0 before they are counted.
+    """
+
+    def __init__(self, embedded: int, total: int):
+        super().__init__(f"the history index is being refreshed: {embedded} of {total} entries are embedded")
+        self.embedded, self.total = embedded, total
+
+
+class _Refresh:
+    """One refresh that runs beside the searches waiting for it."""
+
+    def __init__(self):
+        self.begun = time.monotonic()
+        self.done = threading.Event()
+        self.result = None  # what ``HistoryStore._indexed`` returns
+        self.error: Optional[Exception] = None
+
+
 class HistoryStore:
     """Lazy semantic recall over history entries.
 
@@ -2226,6 +2247,9 @@ class HistoryStore:
         self.archive_dir = archive_dir or os.path.join(os.path.dirname(self.history_path), "history")
         self._store = None  # lazy
         self._index_lock = threading.RLock()
+        self._refreshing: Optional[_Refresh] = None
+        self._refreshing_guard = threading.Lock()
+        self._embedded = (0, 0)  # entries with a vector, and all of them, in the refresh that runs
 
     # ------------------------------------------------------------------ public
     def search(
@@ -2239,8 +2263,14 @@ class HistoryStore:
         since: Optional[str] = None,
         until: Optional[str] = None,
         counts: Optional[Dict[str, Any]] = None,
+        wait: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """Return top-``limit`` entries with semantic distance.
+
+        The index is refreshed first. With ``wait`` that runs on a thread of
+        its own, and a search that has waited ``wait`` seconds raises
+        ``IndexRefreshing`` while the refresh goes on (#582); without it the
+        caller embeds whatever is missing itself.
 
         ``embed_query`` / ``embed_texts`` are injectable so tests can swap in
         deterministic fakes; production callers leave them None and the
@@ -2261,23 +2291,25 @@ class HistoryStore:
         within = _range_filter(first, last)
         if within is not None and counts is not None:
             counts["range_excluded"] = 0  # an empty index excludes nothing
-        with self._index_lock:
-            machines = self._listed()
-            if isinstance(machines, Exception):
-                if counts is not None:
-                    counts["not_refreshed"] = str(machines) or type(machines).__name__
-            local = within is not None and counts is not None and machines is None
+        deadline = None if wait is None else time.monotonic() + wait
+
+        def index():
+            return self._indexed(embed_texts) if deadline is None else self._refreshed(embed_texts, deadline)
+
+        # A search beside the refreshes takes no part in their lock: each works on a store of its own.
+        with self._index_lock if deadline is None else contextlib.nullcontext():
+            checked = model_fingerprint()
+            store, machines = index()
 
             def unsearched(oldest: str) -> None:
                 # Called only after ``_ensure`` read history.md: a rotation that finished before that
                 # read has written its archive or pending file by then, so the check sees it. One that
                 # finishes after the read is seen too, although the index already holds its entries:
                 # the note then asks for a repeat that was not needed, which is the safe side.
+                local = within is not None and counts is not None and machines is None
                 if local and self._unindexed_may_reach(first):
                     counts["unsearched_before"] = oldest
 
-            checked = model_fingerprint()
-            store = self._ensure(machines, embed_texts)
             if store.count() == 0:
                 unsearched("")
                 return []
@@ -2288,12 +2320,12 @@ class HistoryStore:
             if model_fingerprint() != checked:
                 # Loading the model changed the fingerprint the index was
                 # checked against: check it again for the loaded snapshot.
-                if isinstance(machines, Exception):  # which the stored index may not be of
-                    machines = self._listed()
-                store = self._ensure(machines, embed_texts)
+                store, machines = index()
                 if store.count() == 0:
                     unsearched("")
                     return []
+            if isinstance(machines, Exception) and counts is not None:
+                counts["not_refreshed"] = str(machines) or type(machines).__name__
             keep = _machine_filter(machine, machines if isinstance(machines, MachineHistory) else None)
             tags = _tag_filter(tag)
             result = store.query(vec, n_results=store.count() if keep or tags or within else limit)
@@ -2378,10 +2410,50 @@ class HistoryStore:
 
         Returns the underlying ``NumpyVectorStore``.
         """
-        with self._index_lock:
-            return self._ensure(self._listed(), embed_texts)
+        return self._indexed(embed_texts)[0]
 
     # ------------------------------------------------------------------ helpers
+    def _indexed(self, embed_texts=None):
+        """The refreshed store and what ``_listed`` said of the machines whose history it covers."""
+        with self._index_lock:
+            machines = self._listed()
+            return self._ensure(machines, embed_texts), machines
+
+    def _refreshed(self, embed_texts, deadline: float):
+        """``_indexed`` from a refresh that began after this call, waited for until ``deadline``.
+
+        Searches share the one refresh that runs. A long one held the request that started it, every
+        other search of the repository and, through the inference queue, persona routing, until the
+        shared service had no thread left to answer with.
+        """
+        arrived = time.monotonic()
+        while True:
+            with self._refreshing_guard:
+                refresh = self._refreshing
+                if refresh is None:
+                    refresh, self._embedded = _Refresh(), (0, 0)
+                    # Assigned once the thread runs: one that cannot start leaves nothing to wait for.
+                    threading.Thread(target=self._run, args=(refresh, embed_texts), name="history-index",
+                                     daemon=True).start()
+                    self._refreshing = refresh
+            if not refresh.done.wait(max(0.0, deadline - time.monotonic())):
+                raise IndexRefreshing(*self._embedded)
+            if refresh.begun >= arrived:  # an earlier one may have read the journal before its last entry
+                if refresh.error is not None:
+                    raise refresh.error
+                return refresh.result
+
+    def _run(self, refresh: _Refresh, embed_texts) -> None:
+        try:
+            refresh.result = self._indexed(embed_texts)
+        except Exception as error:  # for the searches that wait; one that left finds it in the log
+            logger.warning("could not refresh the history index of %s: %s", self.history_path, error)
+            refresh.error = error
+        finally:
+            with self._refreshing_guard:
+                self._refreshing = None
+            refresh.done.set()
+
     def _listed(self) -> "MachineHistory | Exception | None":
         """The machines whose history the index covers, or the error that kept them from being listed
         while a stored index can still be searched. Without one, the error leaves the local journal."""
@@ -2568,6 +2640,7 @@ class HistoryStore:
         missing = sorted((i for i, id_ in enumerate(ids) if id_ not in vectors), key=lambda i: len(documents[i]))
         stored = time.monotonic()
         for start in range(0, len(missing), EMBED_AT_ONCE):
+            self._embedded = (len(vectors), len(ids))
             if start and time.monotonic() - stored >= CHECKPOINT_SECONDS:
                 store()
                 saved()

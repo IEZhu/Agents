@@ -61,7 +61,8 @@ from src.engine.enrichment import (
     resolve_profile,
     get_implant_retriever,
 )
-from src.engine.config import SESSION_CACHE_MAX_SIZE, SESSION_CACHE_TTL_SECONDS, get_client_repo_root
+from src.engine.config import (SESSION_CACHE_MAX_SIZE, SESSION_CACHE_TTL_SECONDS, WARMUP_WAIT_SECONDS,
+                               get_client_repo_root)
 from src.utils.prompt_loader import load_agent_prompt, get_agent_metadata
 from src.utils.debug_logger import debug_log
 from src.utils import debug_logger
@@ -69,8 +70,8 @@ from src.memory.describer import RepoDescriber, describable_project
 from src.memory import entry_actuality
 from src.memory import fallback
 from src.memory import record as turn_record
-from src.memory.history import (ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected, RangeError,
-                                range_bounds)
+from src.memory.history import (ENTRY_ID, HistoryReader, HistoryWriter, IndexRefreshing, MemoryWriteRejected,
+                                RangeError, range_bounds)
 from src.memory.history_results import dated, listing, to_json
 from src.memory import shared as shared_memory
 from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as claim_history_view,
@@ -167,8 +168,8 @@ def _persona_not_ready(problem: str) -> str:
 
 
 # Per-workspace HistoryStore cache (bounded LRU) — avoids reloading .npz from disk
-# on every read_history call. HistoryStore.ensure_index() rebuilds a stale index
-# from a content fingerprint.
+# on every read_history call. HistoryStore refreshes a stale index from a content
+# fingerprint, on a thread of its own.
 _history_stores = HistoryStores()
 
 from src.daemon.mcp_proxy.exposure import ProxyToolsMixin
@@ -2475,6 +2476,16 @@ def _unsearched_note(oldest: str) -> str:
             "with total 0.")
 
 
+def _refreshing_hint(refreshing: IndexRefreshing) -> str:
+    """What a search says while the index it needs is refreshed beside it, which can take long after
+    a model change or on first use of a long history (#582)."""
+    progress = (f"{refreshing.embedded} of {refreshing.total} entries are embedded" if refreshing.total
+                else "it has not counted the entries yet")
+    return (f"The semantic index of this history is being refreshed in the background: {progress}. Search again "
+            "in a few minutes; until then read_history without query lists the newest entries and reads single "
+            "ones by entry_id.")
+
+
 def _not_refreshed_note(reason: str) -> str:
     """What a search says when it ran on the index as last stored: the newest turns may be missing."""
     return (f"The index was searched as it was last stored, because the other machines' history could not be "
@@ -2508,8 +2519,8 @@ async def read_history(
     """Read recent history entries, search them, or read one entry whole.
 
     - Without ``query``: up to ``limit`` newest entries, archives included.
-    - With ``query``: the semantically nearest entries by cosine distance; the index builds on first use
-      and rebuilds when history.md or the embedding setup changes.
+    - With ``query``: the semantically nearest entries by cosine distance. The index is refreshed first;
+      ``status`` ``warming_up`` says that this takes long: search again later.
     - ``since`` and ``until`` (ISO8601 prefixes, UTC) keep the entries between them (``range`` repeats
       them); a search counts those left out in ``range_excluded``.
     - ``tag`` keeps entries with exactly that tag, ``#`` optional.
@@ -2625,8 +2636,12 @@ async def read_history(
                 # can rank anywhere below the page asked for. The range bounds the ranking itself.
                 counts: dict = {}  # range_excluded, when a bound left entries out
                 with _history_stores.acquire(client) as store:
-                    results = store.search(query, limit=entry_actuality.WHOLE_INDEX, machine=machine, tag=tag,
-                                           since=since, until=until, counts=counts)
+                    try:
+                        results = store.search(query, limit=entry_actuality.WHOLE_INDEX, machine=machine, tag=tag,
+                                               since=since, until=until, counts=counts, wait=WARMUP_WAIT_SECONDS)
+                    except IndexRefreshing as refreshing:
+                        return {"status": "warming_up", "error": _refreshing_hint(refreshing), **stamp,
+                                **workspace_report}
                 if results:  # nothing ranked, nothing to arrange: the journal is not read for it
                     # The journal is read after the index: a row's metadata counts only in the revision it shows.
                     entries, unmatched = entry_actuality.evidence(results, reader.search_entries())
@@ -2646,8 +2661,8 @@ async def read_history(
                                              until=until)
                 return page("recency", [e.to_dict() for e in entries[offset:]])
             payload = await loop.run_in_executor(None, recent)
-        debug_log("read_history", "res", {"mode": payload["mode"], "total": payload["total"],
-                                          "omitted": payload.get("omitted", 0)})
+        debug_log("read_history", "res", {"mode": payload.get("mode", payload.get("status")),
+                                          "total": payload.get("total", 0), "omitted": payload.get("omitted", 0)})
         return to_json(payload)
     except WorkspaceError as e:
         # A known condition (no usable workspace): no traceback per call.

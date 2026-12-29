@@ -457,6 +457,29 @@ async def test_a_search_of_an_index_that_could_not_be_refreshed_says_so(client_r
     assert "(git config did not answer): entries added since may be missing" in stale["instruction"]
 
 
+@pytest.mark.asyncio
+async def test_a_search_answers_while_the_index_is_refreshed(client_root, at_noon, fake_model, monkeypatch):
+    """#582: it embedded the whole history inside the request, past the client's timeout."""
+    import threading
+
+    import src.engine.embedder as embedder
+    import src.server as server
+
+    release, vectors = threading.Event(), embedder.embed_texts
+    monkeypatch.setattr(embedder, "embed_texts", lambda texts: release.wait(30) and vectors(texts))
+    monkeypatch.setattr(server, "WARMUP_WAIT_SECONDS", 0.2)
+    journal(client_root, *PROBE)
+    try:
+        refreshing = json.loads(await server.read_history(query="release plan"))
+        assert refreshing["status"] == "warming_up" and refreshing["now"] == "2026-12-23T12:00:00Z"
+        assert "being refreshed in the background" in refreshing["error"] and "entries" not in refreshing
+        assert json.loads(await server.read_history())["total"] == 4  # a listing needs no index
+    finally:
+        release.set()
+    monkeypatch.setattr(server, "WARMUP_WAIT_SECONDS", 30)
+    assert json.loads(await server.read_history(query="release plan"))["total"] == 4
+
+
 def test_dated_rows_keep_a_listing_within_its_budget():
     rows = [dated(row, NOON) for row in entries(500)]
     payload = listing("recency", rows, {"now": actuality.utc(NOON), "pid": 1})

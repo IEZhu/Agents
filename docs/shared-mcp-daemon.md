@@ -1903,7 +1903,8 @@ generation ([src/model_migration.py](../src/model_migration.py)) moves to
    restores the previous `service.json`, indexes and code and starts the service
    again; `recover` does the same after an interrupted switch.
 
-Histories re-embed and the router cache resets on first use. With automatic
+Histories re-embed and the router cache resets on first use; a history search
+answers `warming_up` with its progress until its index is ready. With automatic
 updates enabled, the first scheduled run after the update that brought this code
 switches the model even without a new commit, once the service is idle. Without
 them, run `update` once more after the update that brought this code: the
