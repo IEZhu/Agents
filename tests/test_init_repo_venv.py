@@ -158,7 +158,7 @@ def test_a_failed_pip_ends_setup_with_its_own_error(install_packages, root, fail
     result = install_packages(fails_on, "ERROR: No matching distribution found for onnxruntime")
     assert result.returncode == 1 and "went on" not in result.stdout and "installed" not in result.stdout
     assert "ERROR: No matching distribution found for onnxruntime" in result.stderr
-    assert "run the same command again" in result.stderr and "FATAL" not in result.stderr
+    assert "run the same command again; it continues" in result.stderr and "FATAL" not in result.stderr
     log = root / ".venv/pip.log"
     assert str(log) in result.stderr and "Collecting wheel-of-the-day" in log.read_text()
 
@@ -169,12 +169,14 @@ def test_a_pip_that_dies_without_an_error_line_shows_its_last_output(install_pac
 
 
 def test_a_failed_pip_without_a_log_still_says_what_to_do(install_packages, root):
-    """A full disk, one of the causes setup names, can leave no log to quote."""
+    """A full disk, one of the causes setup names, can leave no log to quote. Without it a run that
+    keeps the environment skips the packages (the test at the end of this file), unless it has --yes."""
     (root / ".venv").rename(root / "gone")
     result = install_packages("--upgrade", "ERROR: No space left on device")
     assert result.returncode == 1 and "FATAL" not in result.stderr
     assert "ERROR: No space left on device" in result.stdout
-    assert "a full disk is the cause" in result.stderr and "run the same command again" in result.stderr
+    assert "a full disk is the cause" in result.stderr
+    assert "run the same command again, with --yes if it had none" in result.stderr
 
 
 def test_installed_packages_leave_no_log(install_packages, root):
