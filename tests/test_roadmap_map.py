@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import subprocess
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -31,6 +32,29 @@ REPO = "IEZhu/Agents"
 def build(source=None):
     roadmap = rm.parse_roadmap(ROADMAP)
     return rm.build_data(roadmap, source or rm.read_fixture(FIXTURE), REPO, NOW, "fixture")
+
+
+class FakeTime:
+    """What the merge reader uses of the time module: a clock that moves only when it sleeps, or a test says so."""
+
+    def __init__(self):
+        self.now, self.pauses = 0.0, []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.pauses.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture(autouse=True)
+def fake_time(monkeypatch):
+    """No test here really sleeps: the script waits on this clock. Nor does one write a real workflow run's output."""
+    timer = FakeTime()
+    monkeypatch.setattr(rm, "time", timer, raising=False)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    return timer
 
 
 # --- docs/roadmap.md ------------------------------------------------------------------------------
@@ -86,8 +110,9 @@ def test_a_missing_section_stops_the_build(heading):
 
 # --- stage rules ----------------------------------------------------------------------------------
 
-def pr(number=900, kind="closes", state="open", draft=False, owner_review=""):
-    return {"number": number, "kind": kind, "state": state, "draft": draft, "owner_review": owner_review}
+def pr(number=900, kind="closes", state="open", draft=False, owner_review="", merge_reasons=()):
+    return {"number": number, "kind": kind, "state": state, "draft": draft, "owner_review": owner_review,
+            "merge_reasons": list(merge_reasons)}
 
 
 @pytest.mark.parametrize(("issue", "links", "stage", "rule"), [
@@ -97,7 +122,6 @@ def pr(number=900, kind="closes", state="open", draft=False, owner_review=""):
     ({"state": "open", "labels": ["autodev:blocked"]}, [pr(state="merged")], "in_dev", 3),
     ({"state": "open"}, [pr(state="merged"), pr(901, owner_review="its autodev state says complete")], "in_dev", 3),
     ({"state": "open"}, [pr(owner_review="its autodev state says complete")], "waiting_for_owner", 4),
-    ({"state": "open"}, [pr(draft=True, owner_review="complete")], "waiting_for_owner", 4),
     ({"state": "open", "labels": ["autodev:in-progress"]}, [pr()], "in_review", 5),
     ({"state": "open"}, [pr(draft=True)], "in_progress", 6),
     ({"state": "open", "labels": ["autodev:in-progress", "autodev:blocked"]}, [], "in_progress", 6),
@@ -222,7 +246,7 @@ def test_the_fixture_build_gives_each_case_its_stage_and_rule():
                      797: ("in_review", 5), 782: ("waiting_for_owner", 4), 802: ("blocked", 7),
                      697: ("in_progress", 6), 808: ("queued", 10), 633: ("ready", 9), 739: ("done", 2),
                      679: ("in_review", 5), 738: ("in_review", 5), 724: ("in_dev", 3), 666: ("done", 2),
-                     180: ("dropped", 1), 493: ("queued", 10), 548: ("waiting_for_owner", 4),
+                     180: ("dropped", 1), 493: ("queued", 10), 548: ("blocked", 4),
                      549: ("in_review", 5), 599: ("in_review", 5)}
     assert issues["640"]["prs"][0]["released"] is True and issues["724"]["prs"][0]["released"] is False
     assert issues["808"]["prs"][0]["link"] == "part_of"
@@ -321,7 +345,7 @@ def test_the_offline_build_writes_a_self_contained_site(tmp_path):
     names = sorted(path.name for path in (tmp_path / "site").iterdir())
     assert names == ["data.json", "favicon.svg", "index.html", "map.css", "map.js"]
     data = json.loads((tmp_path / "site" / "data.json").read_text(encoding="utf-8"))
-    assert data["schema"] == 2 and data["mode"] == "fixture" and data["generated_at"] == "2026-12-06T12:00:00Z"
+    assert data["schema"] == 3 and data["mode"] == "fixture" and data["generated_at"] == "2026-12-06T12:00:00Z"
 
 
 def test_a_broken_roadmap_fails_the_build_without_writing(tmp_path, capsys):
@@ -390,10 +414,13 @@ PUBLIC = {"private": False, "visibility": "public"}
 
 def endless(request, timeout):
     """Every page holds old items and names a next page, every open pull request into dev is one the
-    map checks, and no answer about one holds everything: the worst case for the bounds."""
+    map checks, no answer about one holds everything, and GitHub never works out whether one merges: the
+    worst case for the bounds."""
     url = request.full_url
     if url == f"{rm.API}/repos/{REPO}":
         return FakeResponse(PUBLIC)
+    if url == f"{rm.API}/graphql":
+        return graphql_answer(request, lambda number: merge_answer(number, f"{number:040x}", "UNKNOWN"))
     if "/check-runs?" in url:
         return FakeResponse({"total_count": 101, "check_runs": []})
     found = re.search(r"[?&]page=(\d+)", url)
@@ -410,10 +437,10 @@ def endless(request, timeout):
 def test_a_live_run_stays_under_its_request_budget_and_reports_truncation():
     github = rm.GitHub("token", opener=endless)
     data = rm.read_live(github, REPO, "2026-12-04", NOW)
-    # The repository twice, every list at its bound, three reads for each pull request checked, and one page of
-    # the open pull requests read again to confirm their heads: 68 requests, which leaves 12 of the budget for
-    # redirects; a client refusing the request past its budget is tested below.
-    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 3 * rm.CHECKED_PULLS + 1 == 68
+    # The repository twice, every list at its bound, three reads for each pull request checked, and the merge
+    # states asked for once and again after each pause: 73 requests, which leaves 7 of the budget for redirects;
+    # a client refusing the request past its budget is tested below.
+    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 3 * rm.CHECKED_PULLS + 1 + len(rm.MERGE_PAUSES) == 73
     assert data["requests"] <= rm.MAX_REQUESTS == 80
     # The twelve of the fourteen with the highest numbers: all were updated at once.
     checked = [26, 25, 24, 23, 22, 21, 20, 16, 15, 14, 13, 12]
@@ -472,17 +499,40 @@ def test_open_pull_requests_are_read_newest_update_first():
     assert "base" not in query
 
 
-def test_the_promotions_list_stops_at_the_page_that_holds_one():
+def test_the_last_release_is_found_although_older_pull_requests_were_updated_since():
+    # On 2026-12-26 the 30 pull requests into main updated last held no promotion: a sweep had updated old ones, and
+    # #836, the last release, fell off that page, so the map named no release (#1131).
+    promotion = {"number": 836, "title": "release: promote dev to main", "merged_at": "2026-12-05T12:39:53Z",
+                 "updated_at": "2026-12-05T12:39:53Z", "html_url": f"https://github.com/{REPO}/pull/836",
+                 "base": {"ref": "main"}, "head": {"ref": "dev", "repo": {"full_name": REPO}}}
+    swept = [{"number": number, "merged_at": "2026-06-09T10:22:12Z", "updated_at": "2026-12-06T10:00:00Z",
+              "base": {"ref": "main"}, "head": {"ref": f"feat/{number}", "repo": {"full_name": REPO}}}
+             for number in range(1, 31)]
+    delivered = closed_pull(720, "2026-12-01T10:00:00Z", "Closes #493")
+    asked = []
+
     def opener(request, timeout):
+        url = urllib.parse.urlsplit(request.full_url)
+        query = {key: value[0] for key, value in urllib.parse.parse_qs(url.query).items()}
         if request.full_url == f"{rm.API}/repos/{REPO}":
             return FakeResponse(PUBLIC)
-        if "base=main" in request.full_url:
-            return FakeResponse([{"number": 1, "merged_at": "2026-12-02T00:00:00Z",
-                                  "head": {"ref": "dev", "repo": {"full_name": REPO}}}],
-                                f'<{rm.API}/next>; rel="next"')
-        return FakeResponse([])
+        if query.get("base") == "main":
+            asked.append(query)
+            # GitHub's own filter by head and order by creation; either answer names a next page.
+            page = [promotion] if query.get("head") == "IEZhu:dev" else swept
+            return FakeResponse(page, f'<{rm.API}/next>; rel="next"')
+        return FakeResponse([delivered] if query.get("base") == "dev" else [])
 
-    assert "main_pulls" not in rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)["truncated"]
+    source = rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
+    data = rm.build_data(rm.parse_roadmap(ROADMAP), source, REPO, NOW, "live")
+    assert (data["promotion"]["number"], data["promotion"]["merged_at"][:10]) == (836, "2026-12-05")
+    # An issue delivered before it is marked released.
+    assert [(pull["number"], pull["released"]) for pull in data["issues"]["493"]["prs"]] == [(720, True)]
+    own = [query for query in asked if "head" in query]
+    assert own == [{"state": "closed", "base": "main", "head": "IEZhu:dev", "sort": "created", "direction": "desc",
+                    "per_page": "5"}]
+    # The page that holds the release is all that is needed of its list, so no cut is named for it.
+    assert "promotions" not in source["truncated"]
 
 
 def test_the_promotions_list_names_its_cut_while_its_page_ends_inside_the_changes_window():
@@ -511,19 +561,22 @@ def test_the_promotions_list_names_its_cut_while_its_page_ends_inside_the_change
 def test_a_forks_dev_branch_is_not_taken_for_the_promotion():
     fork = {"number": 2, "merged_at": "2026-12-05T00:00:00Z", "head": {"ref": "dev", "repo": {"full_name": "fork/x"}}}
     own = {"number": 1, "merged_at": "2026-12-02T00:00:00Z", "head": {"ref": "dev", "repo": {"full_name": REPO}}}
-    pages = iter([[fork], [own]])
 
-    def opener(request, timeout):
-        if request.full_url == f"{rm.API}/repos/{REPO}":
-            return FakeResponse(PUBLIC)
-        if "base=main" in request.full_url:
-            return FakeResponse(next(pages), f'<{rm.API}/repos/{REPO}/pulls?base=main&page=2>; rel="next"')
-        return FakeResponse([])
+    def read(page):
+        def opener(request, timeout):
+            if request.full_url == f"{rm.API}/repos/{REPO}":
+                return FakeResponse(PUBLIC)
+            return FakeResponse(page if "head=IEZhu%3Adev" in request.full_url else [], f'<{rm.API}/next>; rel="next"')
 
-    source = rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
-    # The fork's page does not stop the read, and its merge is not the promotion.
-    assert [pull["number"] for pull in source["main_pulls"]] == [2]
-    assert "main_pulls" in source["truncated"] and not rm.is_promotion(fork, REPO) and rm.is_promotion(own, REPO)
+        source = rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
+        return source["truncated"], rm.build_data(rm.parse_roadmap(ROADMAP), source, REPO, NOW, "live")["promotion"]
+
+    # A page with the fork's alone does not hold the release, so the read names its cut and the map no release.
+    truncated, promotion = read([fork])
+    assert "promotions" in truncated and promotion is None
+    truncated, promotion = read([fork, own])
+    assert "promotions" not in truncated and promotion["number"] == 1
+    assert not rm.is_promotion(fork, REPO) and rm.is_promotion(own, REPO)
     gone = dict(own, head={"ref": "dev", "repo": None})
     assert not rm.is_promotion(gone, REPO) and not rm.is_promotion(dict(own, head={"ref": "dev"}), REPO)
 
@@ -620,7 +673,8 @@ SHA840, SHA841 = "40" * 20, "41" * 20
 def open_pull(number, sha, body="", updated="2026-12-06T10:00:00Z", **changes):
     """An open pull request into dev from this repository's own branch by a member, as the pulls list
     gives it."""
-    return {"number": number, "title": f"ci: change {number}", "state": "open", "draft": False, "body": body,
+    return {"number": number, "node_id": f"PR_{number}", "title": f"ci: change {number}", "state": "open",
+            "draft": False, "body": body,
             "html_url": f"https://github.com/{REPO}/pull/{number}",
             "head": {"ref": f"agent/change-{number}", "repo": {"full_name": REPO}, "sha": sha},
             "base": {"ref": "dev"}, "merged_at": None, "closed_at": None, "updated_at": updated, "labels": [],
@@ -716,14 +770,45 @@ COPILOT_REFUSALS = {
 }
 
 
+def head_check(name, conclusion="SUCCESS", workflow="Full suite", started="2026-12-06T09:00:00Z"):
+    """A check run as GitHub's rollup of a head gives it; without a conclusion it still runs."""
+    return {"__typename": "CheckRun", "name": name, "status": "COMPLETED" if conclusion else "IN_PROGRESS",
+            "conclusion": conclusion, "startedAt": started, "checkSuite": {"app": {"slug": "github-actions"},
+            "workflowRun": {"event": "pull_request", "workflow": {"name": workflow}}}}
+
+
+def merge_answer(number, sha, mergeable="MERGEABLE", resolved=0, unresolved=0, checks=None, base="dev"):
+    """GitHub's answer to MERGE_QUERY for an open pull request, by default one whose merge nothing stops."""
+    threads = [{"isResolved": True}] * resolved + [{"isResolved": False}] * unresolved
+    checks = [head_check("documentation")] if checks is None else checks
+    return {"number": number, "state": "OPEN", "mergeable": mergeable, "reviewDecision": None, "headRefOid": sha,
+            "baseRefName": base,
+            "reviewThreads": {"totalCount": len(threads), "nodes": threads},
+            "statusCheckRollup": {"contexts": {"totalCount": len(checks), "nodes": checks}} if checks else None}
+
+
+def graphql_answer(request, answer, errors=()):
+    """GitHub's answer to a MERGE_QUERY request: answer(number) for each pull request its ids name, in their order."""
+    numbers = [int(identifier.removeprefix("PR_")) for identifier in json.loads(request.data)["variables"]["ids"]]
+    body = {"data": {"nodes": [answer(number) for number in numbers]}}
+    return FakeResponse(body | {"errors": errors} if errors else body)
+
+
+def nothing_stops(source, number):
+    """source with GitHub's answer that nothing stops the merge of its pull request #number."""
+    pull = next(pull for pull in source["open_pulls"] if pull["number"] == number)
+    source["merge_states"][str(number)] = merge_answer(number, pull["head"]["sha"], base=pull["base"]["ref"])
+    return source
+
+
 def with_ready_pull(source, number, sha, **changes):
     """source plus a member's open pull request into dev that no issue names and whose head is ready to
-    merge: green checks, both review bots on it, and no review thread."""
+    merge: green checks, both review bots on it, no review thread, and no conflict."""
     source["open_pulls"].append(open_pull(number, sha, **changes))
     source["check_runs"][sha] = green_runs(sha)
     source["reviews"][str(number)] = [copilot_review(sha)]
     source["review_comments"][str(number)] = []
-    return source
+    return nothing_stops(source, number)
 
 
 def listed(source):
@@ -747,10 +832,10 @@ def test_the_owner_pulls_are_the_members_pull_requests_no_mapped_issue_names_wit
     # self-development ones, drafts, into another branch, or name an issue in a wave.
     assert list(pulls) == [873, 836, 835]
     assert (pulls[835]["ready"], pulls[835]["head"], pulls[835]["why"]) == (True, READY, (
-        "every check passed or was skipped, both review bots finished on head 35a7c9e, and no review thread is "
-        "open on its current lines"))
+        "every check passed or was skipped, both review bots finished on head 35a7c9e, every review thread is "
+        "resolved, and GitHub finds no conflict"))
     assert (pulls[836]["ready"], pulls[836]["why"]) == (False, "Copilot has not reviewed its head with a body")
-    assert (pulls[873]["ready"], pulls[873]["why"]) == (False, "1 review thread open on its current lines")
+    assert (pulls[873]["ready"], pulls[873]["why"]) == (False, "1 thread open")
     assert (pulls[873]["issues"], pulls[873]["base"], pulls[873]["stacked_on"]) == ([9818], "dev", None)
     assert pulls[835]["ci"] == {"read": True, "total": 5, "complete": True, "state": "green", "success": 4,
                                 "skipped": 1, "failed": 0, "cancelled": 0, "running": 0, "queued": 0, "other": 0}
@@ -802,10 +887,18 @@ READINESS_FAILURES = {
     "no Copilot review": (lambda runs, reviews, comments: reviews.clear(), "Copilot"),
     "another account's review": (lambda runs, reviews, comments: reviews[0].update(user={"login": "someone"}),
                                  "Copilot"),
-    "a thread on current lines": (lambda runs, reviews, comments: comments.extend(
-        [thread(1, 12), thread(2, 12, reply_to=1)]), "1 review thread open"),
-    "a thread on a whole file": (lambda runs, reviews, comments: comments.append(thread(1, None, subject="file")),
-                                 "1 review thread open"),
+    # The last ones change GitHub's answer on the merge.
+    "an open thread": (lambda runs, reviews, merge: merge.update(
+        reviewThreads={"totalCount": 2, "nodes": [{"isResolved": True}, {"isResolved": False}]}), "1 thread open"),
+    "a conflict": (lambda runs, reviews, merge: merge.update(mergeable="CONFLICTING"), "conflicts with dev"),
+    "a check started again since its runs were read": (lambda runs, reviews, merge: merge.update(
+        statusCheckRollup={"contexts": {"totalCount": 1, "nodes": [head_check("documentation", None)]}}),
+                                                       "checks running"),
+    "a merge state not known yet": (lambda runs, reviews, merge: merge.update(mergeable="UNKNOWN"),
+                                    "merge state not known yet"),
+    "a push since the reads": (lambda runs, reviews, merge: merge.update(headRefOid=SHA841), "pushed to while"),
+    "a retarget since the reads": (lambda runs, reviews, merge: merge.update(baseRefName="main"), "retargeted while"),
+    "a merge since the reads": (lambda runs, reviews, merge: merge.update(state="MERGED"), "closed or merged while"),
 }
 
 
@@ -814,12 +907,12 @@ def test_a_pull_request_whose_head_is_not_ready_is_not_ready_to_merge(case):
     change, reason = READINESS_FAILURES[case]
     source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
     assert 840 in ready(copy.deepcopy(source))
-    runs, reviews, comments = source["check_runs"][SHA840], source["reviews"]["840"], source["review_comments"]["840"]
-    change(runs, reviews, comments)
+    runs, reviews, merge = source["check_runs"][SHA840], source["reviews"]["840"], source["merge_states"]["840"]
+    change(runs, reviews, merge)
     data = build(source)
     pull = next(pull for pull in data["owner_pulls"] if pull["number"] == 840)
     assert 840 not in [item["number"] for item in data["owner"]["ready"]] and not pull["ready"] and reason in pull["why"]
-    is_ready, why = rm.merge_ready(SHA840, runs, reviews, comments)
+    is_ready, why = rm.merge_ready(SHA840, runs, reviews, rm.merge_view(merge, SHA840, "dev"))
     assert not is_ready and reason in why
 
 
@@ -850,18 +943,25 @@ def test_the_documentation_names_both_places_the_map_is_stricter_than_the_merge_
 
 
 def test_an_outdated_thread_leaves_a_pull_request_ready_and_unread_threads_do_not():
-    # A push that changed a thread's lines outdated it: GitHub then gives its comments no line.
+    # Outdated or on current lines, a thread leaves it ready once it is resolved, and only then. REST says nothing about
+    # that, so the map counted the threads on current lines: 2 on #1053 and 3 on #1052 while none was open (#1131).
     source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
-    source["review_comments"]["840"] += [thread(1, None), thread(2, None, reply_to=1)]
-    assert 840 in ready(copy.deepcopy(source))
-    # REST does not say whether a thread is resolved: one on current lines counts as open even if resolved.
-    source["review_comments"]["840"].append(thread(3, 40))
-    assert 840 not in ready(copy.deepcopy(source))
-    del source["review_comments"]["840"]
-    assert rm.merge_ready(SHA840, source["check_runs"][SHA840], source["reviews"]["840"], None) == (
-        False, "its review comments were not read")
-    assert rm.merge_ready(SHA840, source["check_runs"][SHA840], source["reviews"]["840"], [], cut=True) == (
-        False, "its review comments fill more than the page read")
+    source["review_comments"]["840"] += [thread(1, 12), thread(2, 40), thread(3, None, subject="file"), thread(4, None)]
+
+    def read(answer):
+        source["merge_states"]["840"] = answer
+        pull = next(pull for pull in build(copy.deepcopy(source))["owner_pulls"] if pull["number"] == 840)
+        return pull["ready"], pull["threads"]["total"], pull["threads"]["open"], pull["merge"]["reasons"]
+
+    assert read(merge_answer(840, SHA840, resolved=4)) == (True, 4, 0, [])
+    assert read(merge_answer(840, SHA840, resolved=3, unresolved=1)) == (False, 4, 1, ["1 thread open"])
+    assert read(merge_answer(840, SHA840, resolved=2, unresolved=2)) == (False, 4, 2, ["2 threads open"])
+    # Threads past the page, or that GitHub failed on, are not known to be resolved.
+    cut = merge_answer(840, SHA840, resolved=4)
+    cut["reviewThreads"]["totalCount"] = 104
+    assert read(cut) == (False, 104, 0, ["not every thread was read"])
+    for lost in (dict(cut, reviewThreads=None), merge_answer(840, SHA840) | {"unread": ["reviewThreads"]}):
+        assert read(lost)[0] is False and read(lost)[3] == ["not every thread was read"]
 
 
 @pytest.mark.parametrize("refusal", sorted(COPILOT_REFUSALS))
@@ -887,11 +987,11 @@ def test_a_copilot_review_of_the_head_counts_beside_a_refusal_and_when_it_quotes
     # A repeated request refused after the review, or one answered after a refusal, leaves the head reviewed.
     for reviews in ([review], [review, *refusals], [*refusals, review]):
         assert rm.bot_state(SHA840, runs, reviews) == {"coderabbit": True, "copilot": True}
-        assert rm.merge_ready(SHA840, runs, reviews, [])[0]
+        assert rm.merge_ready(SHA840, runs, reviews, rm.merge_view(merge_answer(840, SHA840), SHA840, "dev"))[0]
     # Only an answer that opens with the refusal is one: a review of a change to these texts may quote them.
     for body in COPILOT_REFUSALS.values():
         quoting = [copilot_review(SHA840, f"## Pull request overview\n\nThe map stops counting this answer:\n\n{body}")]
-        assert rm.merge_ready(SHA840, runs, quoting, [])[0]
+        assert rm.merge_ready(SHA840, runs, quoting, rm.merge_view(merge_answer(840, SHA840), SHA840, "dev"))[0]
 
 
 @pytest.mark.parametrize("changes", [
@@ -948,14 +1048,18 @@ def test_at_most_twelve_pull_requests_are_checked_and_the_page_names_the_rest():
     assert [pull["number"] for pull in data["owner"]["ready"]] == [863, 862, 861, 860, 859, 858, 857, 856, 855]
     unread = {pull["number"]: pull["why"] for pull in data["owner_pulls"] if not pull["checked"]}
     assert sorted(unread) == [835, 836, 850, 851, 852, 853, 854, 873]
-    assert set(unread.values()) == {"its checks, reviews and threads were not read"}
+    assert set(unread.values()) == {"its check runs and reviews were not read"}
     assert data["source"]["notes"] == [
-        "The map reads the checks, reviews and threads of only 12 open pull requests toward dev, the "
+        "The map reads the check runs and reviews of only 12 open pull requests toward dev, the "
         "self-development ones first, then the most recently updated; 12 more were not checked."]
+    # What stops a merge comes in one answer for every open pull request, so the unchecked ones say it too.
+    assert {pull["number"]: pull["merge"]["reasons"] for pull in data["owner_pulls"] if not pull["checked"]} == {
+        835: [], 836: [], 873: ["1 thread open"], 850: [], 851: [], 852: [], 853: [], 854: []}
 
 
 PULL_FIELDS = {"number", "title", "url", "head", "base", "stacked_on", "draft", "self_development", "stage", "rule",
-               "hold", "comment", "autodev", "notice", "issues", "checked", "ci", "bots", "threads", "ready", "why"}
+               "hold", "comment", "autodev", "notice", "issues", "checked", "ci", "bots", "threads", "merge", "ready",
+               "why"}
 
 
 def test_a_listed_pull_request_links_only_to_itself_on_github():
@@ -972,6 +1076,7 @@ def test_a_listed_pull_request_links_only_to_itself_on_github():
 def test_a_live_build_reads_three_answers_for_each_candidate_before_the_last_visibility_check(tmp_path, monkeypatch):
     pulls = [open_pull(840, SHA840), open_pull(841, SHA841, body="Closes #640"),
              open_pull(842, "42" * 20, draft=True)]
+    heads = {pull["number"]: pull["head"]["sha"] for pull in pulls}
     calls = []
 
     def opener(request, timeout):
@@ -979,6 +1084,8 @@ def test_a_live_build_reads_three_answers_for_each_candidate_before_the_last_vis
         calls.append(url)
         if url == f"{rm.API}/repos/{REPO}":
             return FakeResponse(PUBLIC)
+        if url == f"{rm.API}/graphql":
+            return graphql_answer(request, lambda number: merge_answer(number, heads[number]))
         if "/pulls?" in url and "state=open" in url:
             return FakeResponse(pulls)
         if "/check-runs?" in url:
@@ -1004,98 +1111,49 @@ def test_a_live_build_reads_three_answers_for_each_candidate_before_the_last_vis
         f"commits/{SHA840}/check-runs", "pulls/840/reviews", "pulls/840/comments")]
     assert [url for url in calls if re.search(r"/(?:check-runs|reviews|comments)\?", url)
             and "/issues/" not in url] == reads
-    # Then the open pull requests again, whose heads confirm the ones read for, and the visibility check.
-    again = f"{rm.API}/repos/{REPO}/pulls?state=open&sort=updated&direction=desc&per_page=100"
-    assert calls[-8:] == reads + [again, f"{rm.API}/repos/{REPO}"] and data["source"]["requests"] == len(calls)
+    # Then what stops each merge, in one request for all three, the draft included, and the visibility check.
+    assert calls[-8:] == reads + [f"{rm.API}/graphql", f"{rm.API}/repos/{REPO}"]
+    assert data["source"]["requests"] == len(calls)
+    assert [pull["merge"]["state"] for pull in data["owner_pulls"]] == ["clean", "clean"]
 
 
-def test_a_pull_request_whose_head_moves_while_the_map_reads_it_is_not_ready():
-    # The list gives head SHA840, whose checks and Copilot review pass, and its one thread is open on SHA840's
-    # lines. A push of SHA841 that lands after the reviews are read outdates the thread before the review
-    # comments are read: SHA840's answers next to SHA841's threads, which neither head has (CodeRabbit on #960).
-    def opener(push):
-        pushed = []
+@pytest.mark.parametrize(("change", "why"), [
+    (None, None),
+    ({"head": {"ref": "agent/change-840", "repo": {"full_name": REPO}, "sha": SHA841}},
+     "pushed to while the map read it"),
+    ({"base": {"ref": "agent/change-839"}}, "retargeted while the map read it"),
+    ({"state": "closed"}, "closed or merged while the map read it"),
+], ids=["unchanged", "pushed-to", "retargeted", "closed"])
+def test_a_pull_request_that_changes_while_the_map_reads_it_is_not_ready(change, why):
+    # The list gives #840 into dev with head SHA840, whose checks and Copilot review pass. What lands after the reviews
+    # are read is in GitHub's answer on the merge, which names the head and the base it is about: SHA840's checks next
+    # to SHA841's threads, or a retarget, which keeps the head (CodeRabbit on #960).
+    pull, calls = open_pull(840, SHA840), []
 
-        def answer(request, timeout):
-            url = request.full_url
-            if url == f"{rm.API}/repos/{REPO}":
-                return FakeResponse(PUBLIC)
-            if "/pulls?" in url and "state=open" in url:
-                return FakeResponse([open_pull(840, SHA841 if pushed else SHA840)])
-            if "/check-runs?" in url:
-                return FakeResponse(green_runs(SHA840))
-            if "/reviews?" in url:
-                pushed.extend([True] if push else [])
-                return FakeResponse([copilot_review(SHA840)])
-            if "/pulls/840/comments?" in url:
-                # Without the push, an earlier one outdated the thread before the list was read.
-                return FakeResponse([thread(1, None), thread(2, None, reply_to=1)])
-            return FakeResponse([])
-        return answer
+    def opener(request, timeout):
+        url = request.full_url
+        calls.append(url)
+        if url == f"{rm.API}/repos/{REPO}":
+            return FakeResponse(PUBLIC)
+        if url == f"{rm.API}/graphql":
+            now = pull | (change or {})
+            answer = merge_answer(840, now["head"]["sha"], base=now["base"]["ref"])
+            return graphql_answer(request, lambda number: answer | {"state": now["state"].upper()})
+        if "/pulls?" in url and "state=open" in url:
+            return FakeResponse([pull])
+        if "/check-runs?" in url:
+            return FakeResponse(green_runs(SHA840))
+        return FakeResponse([copilot_review(SHA840)] if "/reviews?" in url else [])
 
-    def read(push):
-        source = rm.read_live(rm.GitHub("token", opener=opener(push)), REPO, "2026-12-04", NOW)
-        data = rm.build_data(rm.parse_roadmap(ROADMAP), source, REPO, NOW, "live")
-        return source, data, next(pull for pull in data["owner_pulls"] if pull["number"] == 840)
-
-    source, data, pull = read(push=True)
-    assert (pull["ready"], pull["head"], pull["why"]) == (
-        False, SHA840, "its head moved to 4141414 while the map read it")
-    assert data["owner"]["ready"] == [] and source["heads_after"] == {"840": SHA841}
-    source, data, pull = read(push=False)
-    assert pull["ready"] and [pull["number"] for pull in data["owner"]["ready"]] == [840]
-    assert source["heads_after"] == {"840": SHA840}
-    # A pull request the page read again does not hold, closed since or past the page, is not confirmed either.
-    source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
-    source["heads_after"] = {"840": None}
-    pull = next(pull for pull in build(source)["owner_pulls"] if pull["number"] == 840)
-    assert (pull["ready"], pull["why"]) == (False, "its head was not confirmed after its reads")
-
-
-def test_a_pull_request_retargeted_while_the_map_reads_it_is_not_ready():
-    # The list gives #840 into dev with a ready head. Once its reviews are read, it is retargeted onto the
-    # branch of #839, which now merges first; a retarget keeps the head (CodeRabbit on #960).
-    def opener(retarget, calls):
-        moved = []
-
-        def answer(request, timeout):
-            url = request.full_url
-            calls.append(url)
-            if url == f"{rm.API}/repos/{REPO}":
-                return FakeResponse(PUBLIC)
-            if "/pulls?" in url and "state=open" in url:
-                return FakeResponse([open_pull(840, SHA840, base={"ref": "agent/change-839" if moved else "dev"})])
-            if "/check-runs?" in url:
-                return FakeResponse(green_runs(SHA840))
-            if "/reviews?" in url:
-                moved.extend([True] if retarget else [])
-                return FakeResponse([copilot_review(SHA840)])
-            return FakeResponse([])
-        return answer
-
-    def read(retarget):
-        calls = []
-        source = rm.read_live(rm.GitHub("token", opener=opener(retarget, calls)), REPO, "2026-12-04", NOW)
-        data = rm.build_data(rm.parse_roadmap(ROADMAP), source, REPO, NOW, "live")
-        # The base comes from the same read again: the repository twice, one page of each list, three reads
-        # for #840 and the open pull requests again, as before.
-        assert source["requests"] == len(calls) == 2 + len(rm.PAGE_BOUNDS) + 3 + 1
-        return source, data, next(pull for pull in data["owner_pulls"] if pull["number"] == 840)
-
-    source, data, pull = read(retarget=True)
-    assert (pull["ready"], pull["head"], pull["base"], pull["why"]) == (
-        False, SHA840, "dev", "its base changed to agent/change-839 while the map read it")
-    assert data["owner"]["ready"] == [] and source["bases_after"] == {"840": "agent/change-839"}
-    source, data, pull = read(retarget=False)
-    assert pull["ready"] and [pull["number"] for pull in data["owner"]["ready"]] == [840]
-    assert source["bases_after"] == {"840": "dev"}
-    # A base no longer dev, or not given on the page read again, is not confirmed either.
-    for after, why in (("main", "its base changed to main while the map read it"),
-                       (None, "its base was not confirmed after its reads")):
-        source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
-        source["heads_after"], source["bases_after"] = {"840": SHA840}, {"840": after}
-        pull = next(pull for pull in build(source)["owner_pulls"] if pull["number"] == 840)
-        assert (pull["ready"], pull["why"]) == (False, why)
+    source = rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
+    data = rm.build_data(rm.parse_roadmap(ROADMAP), source, REPO, NOW, "live")
+    # The repository twice, one page of each list, three reads for #840 and one for what stops its merge.
+    assert source["requests"] == len(calls) == 2 + len(rm.PAGE_BOUNDS) + 3 + 1
+    found = next(item for item in data["owner_pulls"] if item["number"] == 840)
+    assert (found["head"], found["base"], found["ready"]) == (SHA840, "dev", change is None)
+    assert [item["number"] for item in data["owner"]["ready"]] == ([840] if change is None else [])
+    if change:
+        assert (found["why"], found["merge"]) == (why, {"state": "unknown", "reasons": [why]})
 
 
 def _page_constants(*names):
@@ -1107,7 +1165,7 @@ def _page_constants(*names):
 def test_waiting_for_you_shows_the_ready_pull_requests_after_its_issues_as_github_links():
     page = _page_constants("SVG_NS", "GITHUB", "STAGE_WORDS", "STATUS_ICON", "app") + _page_functions(
         "el", "svgEl", "icon", "disc", "safeHref", "link", "text", "issueOf", "renderSlot", "slots", "asList",
-        "readyPulls", "counted", "forYouLead")
+        "mergeReasons", "readyPulls", "counted", "forYouLead")
     run = """
 class FakeNode {
   constructor(tag) {
@@ -1119,7 +1177,7 @@ class FakeNode {
 const document = { createElement: (tag) => new FakeNode(tag), createElementNS: (ns, tag) => new FakeNode(tag),
   createTextNode: (value) => ({ textContent: String(value) }) };
 """ + page + f"""
-app.data = {json.dumps(build())};
+app.data = {json.dumps(build(nothing_stops(rm.read_fixture(FIXTURE), 870)))};
 // A chip's words are in its last child; a plain span's are its own.
 const words = (node) => (node.childNodes.length ? node.childNodes.at(-1) : node).textContent;
 const chips = (numbers, pulls, lead) => {{
@@ -1193,7 +1251,7 @@ HEAD = "4f2a9c1d7e5b3a8f6c0d2e4b1a3c5d7e9f0b2a4c"
 
 def test_a_blocked_self_development_pull_request_waits_for_you_with_its_reason_and_comment():
     # The fixture's #870, the bottom of the cloud's stack, was blocked at the bot-round limit.
-    data = build()
+    data = build(nothing_stops(rm.read_fixture(FIXTURE), 870))
     issue = data["issues"]["548"]
     assert (issue["stage"], issue["rule"]["n"]) == ("waiting_for_owner", 4)
     assert issue["rule"].get("url") == BLOCKED_COMMENT
@@ -1248,10 +1306,12 @@ def with_state(source, number, user=None, comment_id=9900, when="2026-12-06T11:5
 
 def test_a_block_holds_a_stacked_self_development_pull_request_but_no_other_one():
     # #872 is stacked on #871: a completed review would wait for #871, but a block is the owner's decision.
-    issue = build(with_state(rm.read_fixture(FIXTURE), 872, review_status="blocked"))["issues"]["599"]
+    source = with_state(rm.read_fixture(FIXTURE), 872, review_status="blocked")
+    issue = build(nothing_stops(source, 872))["issues"]["599"]
     assert (issue["stage"], issue["rule"]["n"]) == ("waiting_for_owner", 4) and "for the current head" in issue["rule"]["text"]
     # Out of rounds with findings open and the review not complete: the pipeline takes no further round.
-    issue = build(with_state(rm.read_fixture(FIXTURE), 872, rounds=3, findings=["review:1"]))["issues"]["599"]
+    source = with_state(rm.read_fixture(FIXTURE), 872, rounds=3, findings=["review:1"])
+    issue = build(nothing_stops(source, 872))["issues"]["599"]
     assert issue["stage"] == "waiting_for_owner" and "at round 3 with findings open" in issue["rule"]["text"]
     # The same state on a pull request that is not a self-development one decides nothing.
     source = with_state(rm.read_fixture(FIXTURE), 822, review_status="blocked", rounds=3, findings=["review:1"])
@@ -1379,7 +1439,10 @@ def test_the_stack_runs_from_dev_upward_with_each_base_stage_ci_threads_and_a_he
         (870, 0, "dev", None), (871, 1, "claude/autodev-548-own-text", 870),
         (872, 2, "claude/autodev-549-replay-liveness", 871)]
     assert [(pull["stage"], pull["ci"]["state"], pull["threads"]["open"]) for pull in stack] == [
-        ("waiting_for_owner", "cancelled", 4), ("in_review", "green", 0), ("in_review", "pending", 1)]
+        ("blocked", "cancelled", 4), ("in_review", "green", 0), ("in_review", "pending", 1)]
+    assert [pull["merge"]["reasons"] for pull in stack] == [
+        ["4 threads open", "checks failed: tests (windows-latest)"], [],
+        ["conflicts with #871", "1 thread open", "checks running"]]
     assert [pull["issues"] for pull in stack] == [[548], [549], [599]]
     assert [pull["why"] for pull in stack] == ["the pipeline holds it for your decision",
                                                "it is stacked on #870, which merges first",
@@ -1522,14 +1585,14 @@ def test_the_page_words_each_pull_requests_checks_and_draws_the_stack_top_first(
     source = rm.read_fixture(FIXTURE)
     next(pull for pull in source["open_pulls"] if pull["number"] == 823)["labels"] = [{"name": "autodev"}]
     two_chains = build(source)["stack"]
-    run = _page_functions("counted", "asList", "ciWords", "botWords", "threadWords", "percent", "stamp",
-                          "gateFacts", "stackSteps") + f"""
+    run = _page_functions("counted", "asList", "ciWords", "botWords", "percent", "stamp", "gateFacts",
+                          "stackSteps") + f"""
 const data = {json.dumps(data)};
 const pulls = Object.fromEntries(data.owner_pulls.concat(data.stack).map((pull) => [pull.number, pull]));
 const steps = (stack) => stackSteps(stack).map((step) => [step.pull.number, step.arrow]);
 process.stdout.write(JSON.stringify({{
   ci: [835, 870, 872].map((number) => ciWords(pulls[number].ci)), unread: ciWords({{ read: false }}),
-  bots: botWords(pulls[836].bots), threads: [873, 835, 870].map((number) => threadWords(pulls[number].threads)),
+  bots: botWords(pulls[836].bots),
   steps: steps(data.stack), twoChains: steps({json.dumps(two_chains)}), gate: gateFacts(data.autodev.gate),
 }}));"""
     words = json.loads(subprocess.run(["node", "-"], input=run, capture_output=True, text=True, check=True).stdout)
@@ -1537,7 +1600,6 @@ process.stdout.write(JSON.stringify({{
                            ["CI 1 of 2 passed or skipped, 1 running or queued", "busy"]]
     assert words["unread"] == ["checks not read", ""]
     assert words["bots"] == ["CodeRabbit on this head", "Copilot not on this head"]
-    assert words["threads"] == ["1 open thread", "no open thread", "4 open threads"]
     # Top first: #872 sits on #871, which sits on #870, the one into dev. No arrow joins two chains.
     assert words["steps"] == [[872, True], [871, True], [870, False]]
     assert words["twoChains"] == [[872, True], [871, True], [870, False], [823, False]]
@@ -1563,6 +1625,484 @@ process.stdout.write(JSON.stringify(notes));"""
     assert 'el("p", decide, roundLimitNote(owner), "meta");' in owner_level
 
 
+# --- what stops the merge of a pull request that rule 4 picks ----------------------------------------
+
+FAILED = [head_check(name, "FAILURE") for name in ("documentation", "check", "tests (ubuntu-latest)", "slow", "model")]
+# What GitHub answers about the pull request, and what the map says stops its merge.
+STOPPED = {
+    "a conflict": ({"mergeable": "CONFLICTING"}, ["conflicts with dev"]),
+    "a conflict, on which no check runs": ({"mergeable": "CONFLICTING", "checks": []}, ["conflicts with dev"]),
+    "one open thread": ({"resolved": 2, "unresolved": 1}, ["1 thread open"]),
+    "open threads": ({"resolved": 3, "unresolved": 5}, ["5 threads open"]),
+    "a failed check": ({"checks": [head_check("documentation"), head_check("tests (windows-latest)", "FAILURE")]},
+                       ["checks failed: tests (windows-latest)"]),
+    "a cancelled check": ({"checks": [head_check("tests (macos-latest)", "CANCELLED")]},
+                          ["checks failed: tests (macos-latest)"]),
+    "a failed commit status": ({"checks": [{"__typename": "StatusContext", "context": "ci/lint", "state": "ERROR"}]},
+                               ["checks failed: ci/lint"]),
+    "more failed checks than a card names": (
+        {"checks": FAILED}, ["checks failed: documentation, check, tests (ubuntu-latest) and 2 more"]),
+    "a running check": ({"checks": [head_check("documentation"), head_check("tests (macos-latest)", None)]},
+                        ["checks running"]),
+    "a check that waits for a machine": ({"checks": [head_check("slow", None) | {"status": "QUEUED"}]}, ["checks running"]),
+    "a pending commit status": ({"checks": [{"__typename": "StatusContext", "context": "ci/lint", "state": "PENDING"}]},
+                                ["checks running"]),
+    "no check": ({"checks": []}, ["no check ran"]),
+    "a state GitHub has not worked out": ({"mergeable": "UNKNOWN"}, ["merge state not known yet"]),
+    "a state GitHub left out": ({"mergeable": None}, ["merge state not known yet"]),
+    "everything at once": (
+        {"mergeable": "CONFLICTING", "unresolved": 2, "checks": [FAILED[0], head_check("slow", None)]},
+        ["conflicts with dev", "2 threads open", "checks failed: documentation", "checks running"]),
+}
+
+
+@pytest.mark.parametrize("case", sorted(STOPPED))
+def test_a_pull_request_that_rule_4_picks_is_blocked_with_its_reasons_while_something_stops_its_merge(case):
+    # The fixture's #823 closes #782, and its pipeline says that its review is complete.
+    source, (answer, reasons) = rm.read_fixture(FIXTURE), STOPPED[case]
+    head = next(pull["head"]["sha"] for pull in source["open_pulls"] if pull["number"] == 823)
+    source["merge_states"]["823"] = merge_answer(823, head, **answer)
+    data = build(source)
+    issue = data["issues"]["782"]
+    assert (issue["stage"], issue["rule"]["n"]) == ("blocked", 4)
+    assert issue["rule"]["blocked"] == {"pull": 823, "reasons": reasons}
+    assert issue["rule"]["text"] == ("pull request #823 is open and its autodev state for the current head says "
+                                     f"review_status complete, but it is not ready to merge: {'; '.join(reasons)}")
+    assert issue["rule"]["url"].endswith("/pull/823#issuecomment-9006")
+    # It is counted as blocked and not as waiting for the owner, and no list calls it ready.
+    before, after = build()["counts"]["mapped"], data["counts"]["mapped"]
+    assert {stage: after[stage] - before[stage] for stage in rm.STAGES if after[stage] != before[stage]} == {
+        "waiting_for_owner": -1, "blocked": 1}
+    assert 823 not in [pull["number"] for pull in data["owner"]["ready"]]
+
+
+def test_a_pull_request_that_nothing_stops_still_waits_for_the_owner():
+    harmless = [head_check("documentation"), head_check("publish", "SKIPPED"), head_check("CodeRabbit", "NEUTRAL")]
+    for checks in (None, harmless):
+        source = rm.read_fixture(FIXTURE)
+        head = next(pull["head"]["sha"] for pull in source["open_pulls"] if pull["number"] == 823)
+        source["merge_states"]["823"] = merge_answer(823, head, resolved=7, checks=checks)
+        issue = build(source)["issues"]["782"]
+        assert (issue["stage"], issue["rule"]["n"]) == ("waiting_for_owner", 4) and "blocked" not in issue["rule"]
+        assert issue["rule"]["text"].endswith("says review_status complete")
+        assert issue["prs"][0]["merge"]["state"] == "clean" and issue["prs"][0]["merge"]["reasons"] == []
+
+
+def test_rule_4_never_takes_a_missing_answer_for_a_clean_one_and_prefers_a_pull_request_that_can_merge():
+    source = rm.read_fixture(FIXTURE)
+    source["merge_states"] = {}
+    issue = build(source)["issues"]["782"]
+    assert (issue["stage"], issue["rule"]["blocked"]["reasons"]) == ("blocked", ["merge state not known yet"])
+    link = pr(owner_review="its review is complete")
+    del link["merge_reasons"]
+    assert rm.derive_stage({"state": "open"}, [link])[0] == "blocked"
+    # Of two that it picks, the one that can merge now decides, whichever GitHub lists first.
+    stopped = pr(901, owner_review="its review is complete", merge_reasons=["conflicts with dev"])
+    clean = pr(902, owner_review="its review is complete")
+    for links in ([stopped, clean], [clean, stopped]):
+        stage, rule = rm.derive_stage({"state": "open"}, links)
+        assert stage == "waiting_for_owner" and rule["text"].startswith("pull request #902 ")
+    # A pull request in review names no reason on its issue: it does not wait for the owner in any case.
+    assert rm.derive_stage({"state": "open"}, [pr(merge_reasons=["conflicts with dev"])])[0] == "in_review"
+
+
+def test_a_hold_that_cannot_merge_is_blocked_on_the_map_and_stays_a_decision_for_the_owner():
+    # The fixture's #870 waits for a decision with four threads open and a check cancelled.
+    data = build()
+    issue = data["issues"]["548"]
+    reasons = ["4 threads open", "checks failed: tests (windows-latest)"]
+    assert (issue["stage"], issue["rule"]["blocked"]) == ("blocked", {"pull": 870, "reasons": reasons})
+    assert "the pipeline holds it for your decision, but it is not ready to merge: " in issue["rule"]["text"]
+    decision = data["owner"]["decisions"][0]
+    assert (decision["number"], decision["merge"], decision["comment"]) == (870, reasons, BLOCKED_COMMENT)
+    assert data["owner"]["count"] == 5
+
+
+def test_a_run_started_again_on_a_head_replaces_the_checks_of_the_run_before():
+    # On 2026-12-26 #1112's head had two runs of Release version: a check of each is in GitHub's rollup.
+    def view(*checks):
+        return rm.merge_view(merge_answer(840, SHA840, checks=list(checks)), SHA840, "dev")["reasons"]
+
+    early, late = "2026-12-06T09:00:00Z", "2026-12-06T10:00:00Z"
+    cancelled, passed = head_check("tests", "CANCELLED", started=early), head_check("tests", started=late)
+    assert view(cancelled, passed) == view(passed, cancelled) == []
+    failed = ["checks failed: tests"]
+    assert view(head_check("tests", started=early), head_check("tests", "FAILURE", started=late)) == failed
+    # One that waits for a machine has not started, so it is the newer of the two.
+    assert view(head_check("tests", started=late), head_check("tests", None, started=None)) == ["checks running"]
+    # The same name in another workflow is another check, whose failure still counts.
+    assert view(head_check("tests", "FAILURE", workflow="Shared runtime", started=early), passed) == failed
+
+
+def merge_reads(*turns, timer=None, seconds=0):
+    """What read_merge_states gives for #840 and #841 while GitHub answers each request with the next turn, the
+    last one again and again: the mergeable of both, an exception to raise, or errors beside an answer. Each
+    request takes seconds on timer's clock. Returns the reasons by number, those still pending, the problem and
+    how many requests were made."""
+    heads, requests = {840: SHA840, 841: SHA841}, []
+
+    def opener(request, timeout):
+        turn = turns[min(len(requests), len(turns) - 1)]
+        requests.append(json.loads(request.data)["variables"]["ids"])
+        if timer:
+            timer.now += seconds
+        if isinstance(turn, Exception):
+            raise turn
+        states, errors = turn if isinstance(turn, tuple) else (turn, ())
+        return graphql_answer(request, lambda number: merge_answer(number, heads[number], states[number]), errors)
+
+    answers, pending, problem = rm.read_merge_states(
+        rm.GitHub("token", opener=opener), [open_pull(number, sha) for number, sha in heads.items()], timer)
+    # Each request asks for both again, so the page shows one moment's answer.
+    assert all(ids == ["PR_840", "PR_841"] for ids in requests)
+    return ({number: rm.merge_view(answers.get(str(number)), sha, "dev")["reasons"] for number, sha in heads.items()},
+            pending, problem, len(requests))
+
+
+BOTH, ONE, NEITHER = ({840: "MERGEABLE", 841: "CONFLICTING"}, {840: "MERGEABLE", 841: "UNKNOWN"},
+                      {840: "UNKNOWN", 841: None})
+UNKNOWN = ["merge state not known yet"]
+
+
+def test_an_unknown_merge_state_is_asked_again_after_growing_pauses_until_github_knows_it(fake_time):
+    assert merge_reads(BOTH) == ({840: [], 841: ["conflicts with dev"]}, [], "", 1) and fake_time.pauses == []
+    # Neither is known at first, then one, then both: two pauses, the second the longer.
+    assert merge_reads(NEITHER, ONE, BOTH) == ({840: [], 841: ["conflicts with dev"]}, [], "", 3)
+    assert fake_time.pauses == [4, 8]
+    assert list(rm.MERGE_PAUSES) == sorted(set(rm.MERGE_PAUSES)) and sum(rm.MERGE_PAUSES) == 57 <= rm.MERGE_LIMIT == 90
+
+
+def test_the_asking_ends_at_its_limit_and_what_is_still_unknown_is_never_ready(fake_time):
+    assert merge_reads(ONE) == ({840: [], 841: UNKNOWN}, [841], "", 5)
+    assert (fake_time.pauses, fake_time.now) == ([4, 8, 15, 30], 57)
+    # Slow answers use the limit up too: no pause starts that would end after it.
+    slow = FakeTime()
+    assert merge_reads(NEITHER, timer=slow, seconds=20) == ({840: UNKNOWN, 841: UNKNOWN}, [840, 841], "", 4)
+    assert (slow.pauses, slow.now) == ([4, 8, 15], 107) and slow.now - 20 <= rm.MERGE_LIMIT
+    # On the page it is blocked where it would wait for the owner, and no list calls it ready.
+    source = with_state(self_development_pull(rm.read_fixture(FIXTURE)), 840, review_status="complete")
+    source["open_pulls"][-1]["body"] = "Closes #493"
+    assert build(copy.deepcopy(source))["issues"]["493"]["stage"] == "waiting_for_owner"
+    source["merge_states"]["840"]["mergeable"], source["merge_pending"] = "UNKNOWN", [840]
+    data = build(source)
+    assert (data["issues"]["493"]["stage"], data["issues"]["493"]["rule"]["blocked"]["reasons"]) == ("blocked", UNKNOWN)
+    assert 840 not in [pull["number"] for pull in data["owner"]["ready"]]
+    assert next(pull for pull in data["stack"] if pull["number"] == 840)["why"] == UNKNOWN[0]
+    assert data["source"]["notes"] == [
+        "GitHub had not worked out whether these pull requests merge when the build stopped asking: #840. None of them "
+        "reads as ready, and the next build asks again."]
+
+
+def test_a_failed_request_is_made_again_and_a_refused_one_is_not(fake_time):
+    def http(code, reason):
+        return urllib.error.HTTPError(f"{rm.API}/graphql", code, reason, {}, None)
+
+    known = {840: [], 841: ["conflicts with dev"]}
+    assert merge_reads(http(502, "Bad Gateway"), TimeoutError("timed out"), BOTH) == (known, [], "", 3)
+    assert fake_time.pauses == [4, 8]
+    # What an earlier answer gave is kept when a later request fails; the rest stays pending with the problem.
+    reasons, pending, problem, requests = merge_reads(ONE, http(502, "Bad Gateway"))
+    assert (reasons, pending, requests) == ({840: [], 841: UNKNOWN}, [841], 5) and problem.endswith("502: Bad Gateway")
+    # A refusal ends the asking at once, and leaves nothing that a second build soon after would find.
+    for refusal in (http(403, "Forbidden"), http(429, "Too Many Requests")):
+        fake_time.pauses.clear()
+        reasons, pending, problem, requests = merge_reads(refusal, BOTH)
+        assert (reasons, pending, requests, fake_time.pauses) == ({840: UNKNOWN, 841: UNKNOWN}, [], 1, [])
+        assert str(refusal.code) in problem
+    # GraphQL can also refuse in an answer without data.
+    github = rm.GitHub("token", opener=lambda request, timeout: FakeResponse(
+        {"data": None, "errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]}))
+    assert rm.read_merge_states(github, [open_pull(840, SHA840)]) == (
+        {}, [], f"POST {rm.API}/graphql gave no data: RATE_LIMITED")
+    # The page says that GitHub gave no answer, and the rest of the map is still built.
+    source = rm.read_fixture(FIXTURE)
+    source["merge_states"], source["merge_problem"] = {}, problem
+    data = build(source)
+    assert data["source"]["notes"] == [f"GitHub did not say of every open pull request what stops its merge: {problem}."]
+    assert data["counts"]["mapped"]["waiting_for_owner"] == 0 and data["owner"]["ready"] == []
+
+
+def test_a_field_that_github_refused_is_not_read_as_none(fake_time):
+    # GraphQL answers null for a field that the token may not read, and says so beside the data.
+    def refused(index, *path):
+        return {"type": "FORBIDDEN", "path": ["nodes", index, *path],
+                "message": "Resource not accessible by integration"}
+
+    unread = {840: ["not every check was read"], 841: ["conflicts with dev", "not every thread was read"]}
+    errors = [refused(0, "statusCheckRollup", "contexts", "nodes", 0), refused(1, "reviewThreads")]
+    assert merge_reads((BOTH, errors)) == (unread, [], "", 1)
+    assert rm.merge_view(merge_answer(840, SHA840, checks=[]) | {"unread": ["statusCheckRollup"]}, SHA840, "dev") == {
+        "state": "unknown", "reasons": ["not every check was read"],
+        "threads": {"read": True, "total": 0, "open": 0, "complete": True}}
+    assert rm.merge_view(merge_answer(840, SHA840, checks=[None]), SHA840, "dev")["reasons"] == unread[840]
+    # Nor do checks past the page of 100.
+    cut = merge_answer(840, SHA840)
+    cut["statusCheckRollup"]["contexts"]["totalCount"] = 101
+    assert rm.merge_view(cut, SHA840, "dev")["reasons"] == unread[840]
+    # Without the workflow of a check its re-runs cannot be told apart, so every check counts: one that failed, and a
+    # check of the same name that passed later, perhaps in another workflow.
+    twice = [head_check("tests", conclusion="FAILURE", started="2026-12-26T08:00:00Z"),
+             head_check("tests", started="2026-12-26T09:00:00Z")]
+    rerun = merge_answer(840, SHA840, checks=twice)
+    assert rm.merge_view(rerun, SHA840, "dev")["reasons"] == []
+    path = ("statusCheckRollup", "contexts", "nodes", 0, "checkSuite", "workflowRun")
+    answers, *_ = rm.read_merge_states(rm.GitHub("token", opener=lambda request, timeout: graphql_answer(
+        request, lambda number: rerun, [refused(0, *path)])), [open_pull(840, SHA840)])
+    assert rm.merge_view(answers["840"], SHA840, "dev")["reasons"] == ["checks failed: tests"]
+    # One pull request that GitHub refuses whole is an answer too: the build neither waits nor builds twice for it.
+    fake_time.pauses.clear()
+    gone = rm.GitHub("token", opener=lambda request, timeout: graphql_answer(
+        request, lambda number: None, [{"type": "NOT_FOUND", "path": ["nodes", 0]}]))
+    answers, pending, _ = rm.read_merge_states(gone, [open_pull(840, SHA840)])
+    assert (pending, gone.requests, fake_time.pauses) == ([], 1, [])
+    assert rm.merge_view(answers["840"], SHA840, "dev")["reasons"] == ["GitHub gave no answer for it"]
+    # Asking again gets the same refusal of the merge itself, so the map does not wait for it.
+    assert merge_reads((NEITHER, [refused(0, "mergeable"), refused(1, "mergeable")])) == (
+        {840: UNKNOWN, 841: UNKNOWN}, [], "", 1) and fake_time.pauses == []
+
+
+def test_a_note_names_what_github_left_out_of_its_answers():
+    source = rm.read_fixture(FIXTURE)
+    source["merge_states"]["835"]["unread"] = ["workflowRun"]
+    source["merge_states"]["873"] = {"number": 873, "refused": True}
+    assert build(source)["source"]["notes"][-1:] == [
+        "GitHub left out a part of its answer for 2 open pull requests: the pull request itself, workflowRun."]
+
+
+def test_the_query_asks_for_every_field_that_the_tests_answer_with():
+    # GitHub sends no field that the query leaves out, so a reason read from one would never appear.
+    def names(value):
+        if isinstance(value, dict):
+            return set(value).union(*map(names, value.values()))
+        return set().union(*map(names, value)) if isinstance(value, list) else set()
+
+    asked = set(re.findall(r"\w+", rm.MERGE_QUERY))
+    assert names(merge_answer(840, SHA840, unresolved=1)) - asked == set()
+
+
+def test_a_review_that_asks_for_changes_stops_a_merge_and_a_missing_approval_does_not():
+    answer = merge_answer(840, SHA840)
+    assert rm.merge_view(answer | {"reviewDecision": "REVIEW_REQUIRED"}, SHA840, "dev")["reasons"] == []
+    changes = rm.merge_view(answer | {"reviewDecision": "CHANGES_REQUESTED"}, SHA840, "dev")
+    assert (changes["state"], changes["reasons"]) == ("blocked", ["a review asks for changes"])
+
+
+def test_a_draft_does_not_wait_for_the_owner_though_its_pipeline_is_done():
+    link = {"number": 7, "kind": "closes", "state": "open", "draft": True, "owner_review": "its review is complete",
+            "owner_review_url": None, "stacked_on": None, "merge_reasons": []}
+    stage, rule = rm.derive_stage({"number": 1, "state": "open", "labels": []}, [link])
+    assert stage == "blocked" and rule["blocked"] == {"pull": 7, "reasons": ["it is a draft"]}
+    assert rm.derive_stage({"number": 1, "state": "open", "labels": []}, [link | {"draft": False}])[0] == "waiting_for_owner"
+
+
+def test_a_check_name_reaches_the_page_without_mentions_or_steering_characters():
+    # Anyone who opens a pull request names the checks of its workflows.
+    named = merge_answer(840, SHA840, checks=[head_check("te\u202est\u200b @octocat\x07 run", conclusion="FAILURE")])
+    assert rm.merge_view(named, SHA840, "dev")["reasons"] == ["checks failed: test run"]
+
+
+def test_the_map_does_not_wait_for_a_pull_request_that_is_no_longer_open(fake_time):
+    # Of a merged or closed pull request GitHub says UNKNOWN for good.
+    def opener(request, timeout):
+        return graphql_answer(request, lambda number: merge_answer(number, SHA840, "UNKNOWN") | {"state": "MERGED"})
+
+    answers, pending, _ = rm.read_merge_states(rm.GitHub("token", opener=opener), [open_pull(840, SHA840)])
+    assert (pending, fake_time.pauses) == ([], []) and rm.merge_known(answers["840"])
+    # Without a pull request to ask about there is no request at all.
+    assert rm.read_merge_states(rm.GitHub("token", opener=None), []) == ({}, [], "")
+
+
+def test_the_map_names_the_cut_when_one_query_cannot_ask_about_every_open_pull_request():
+    # 101 of them into dev, drafts, so that no other request is spent on one.
+    pulls = [open_pull(1000 + index, f"{index + 1:040x}", draft=True) for index in range(rm.MERGE_ASKED + 1)]
+    heads, asked = {pull["number"]: pull["head"]["sha"] for pull in pulls}, []
+
+    def opener(request, timeout):
+        if request.full_url == f"{rm.API}/repos/{REPO}":
+            return FakeResponse(PUBLIC)
+        if request.full_url == f"{rm.API}/graphql":
+            asked.append(len(json.loads(request.data)["variables"]["ids"]))
+            return graphql_answer(request, lambda number: merge_answer(number, heads[number]))
+        return FakeResponse(pulls if "/pulls?" in request.full_url and "state=open" in request.full_url else [])
+
+    source = rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
+    assert (asked, source["truncated"], source["merge_pending"]) == ([100], ["merge states"], [])
+    data = rm.build_data(rm.parse_roadmap(ROADMAP), source, REPO, NOW, "live")
+    # The one left out, the last on the list, reads as not known.
+    states = {pull["number"]: pull["merge"]["reasons"] for pull in data["owner_pulls"]}
+    assert len(states) == 101 and {number for number, reasons in states.items() if reasons} == {1100}
+    assert states[1100] == UNKNOWN
+
+
+# One pull request of each kind that rule 4 picks, each with an issue of W1 that the fixture leaves out.
+KINDS = {"clean": {}, "conflicting": {"mergeable": "CONFLICTING"}, "threaded": {"resolved": 1, "unresolved": 2},
+         "red": {"checks": [head_check("documentation"), head_check("tests (macos-latest)", "FAILURE")]},
+         "running": {"checks": [head_check("tests (macos-latest)", None)]}, "unknown": {"mergeable": "UNKNOWN"}}
+KIND_REASONS = {"clean": [], "conflicting": ["conflicts with dev"], "threaded": ["2 threads open"],
+                "red": ["checks failed: tests (macos-latest)"], "running": ["checks running"], "unknown": UNKNOWN}
+
+
+def six_pulls():
+    """The live answers for six pull requests whose pipeline says that the review is complete, one per kind, and the
+    issue each closes."""
+    source = rm.read_fixture(FIXTURE)
+    taken = {item["number"] for item in source["open_issues"] + source["closed_issues"]}
+    wave = next(wave for wave in rm.parse_roadmap(ROADMAP)["waves"] if wave["id"] == "W1")
+    free = [number for number in wave["issues"] if number not in taken][:len(KINDS)]
+    issues, pulls, answers, comments = dict(zip(KINDS, free)), [], {}, {"open_pulls": [], "comments": []}
+    for index, (kind, number) in enumerate(issues.items()):
+        sha = f"{index + 1:040x}"
+        pull = open_pull(850 + index, sha, body=f"Closes #{number}", user=PIPELINE, labels=[{"name": "autodev"}],
+                         head={"ref": f"claude/autodev-{number}-{kind}", "repo": {"full_name": REPO}, "sha": sha})
+        pulls.append(pull)
+        comments["open_pulls"].append(pull)
+        with_state(comments, pull["number"], comment_id=9900 + index, review_status="complete")
+        answers[pull["number"]] = merge_answer(pull["number"], sha, **KINDS[kind])
+
+    def opener(request, timeout):
+        url = request.full_url
+        if url == f"{rm.API}/repos/{REPO}":
+            return FakeResponse(PUBLIC)
+        if url == f"{rm.API}/graphql":
+            return graphql_answer(request, answers.get)
+        if "/check-runs?" in url:
+            return FakeResponse(green_runs(url.split("/commits/")[1].split("/")[0]))
+        if "/pulls?" in url and "state=open" in url:
+            return FakeResponse(pulls)
+        return FakeResponse(comments["comments"] if "/issues/comments?" in url else [])
+
+    source = rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
+    return issues, rm.build_data(rm.parse_roadmap(ROADMAP), source, REPO, NOW, "live")
+
+
+def test_a_live_build_reads_each_kind_and_only_the_clean_pull_request_waits_for_the_owner(fake_time):
+    issues, data = six_pulls()
+    found = {kind: data["issues"][str(number)] for kind, number in issues.items()}
+    assert {kind: issue["stage"] for kind, issue in found.items()} == {
+        kind: "waiting_for_owner" if kind == "clean" else "blocked" for kind in KINDS}
+    assert {kind: issue["rule"].get("blocked", {}).get("reasons", []) for kind, issue in found.items()} == KIND_REASONS
+    counts = data["counts"]["mapped"]
+    assert (counts["waiting_for_owner"], counts["blocked"]) == (1, 5)
+    # GitHub never worked the unknown one out: the build waited its limit out and names it.
+    assert fake_time.pauses == [4, 8, 15, 30] and data["source"]["merge_pending"] == [855]
+
+
+# Enough of a browser to run the whole page, its load included, on a data.json given to it.
+PAGE_DOM = """
+class FakeNode {
+  constructor(tag) { Object.assign(this, { tagName: tag, nodes: [], dataset: {}, className: "", words: "",
+    attributes: {}, classList: { add() {}, toggle() {} } }); }
+  get children() { return this.nodes; }
+  get textContent() { return this.words + this.nodes.map((node) => node.textContent).join(" "); }
+  set textContent(value) { this.nodes = []; this.words = String(value); }
+  appendChild(node) { this.nodes.push(node); return node; }
+  replaceChildren() { this.nodes = []; this.words = ""; }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  removeAttribute(name) { delete this.attributes[name]; }
+  querySelector() { return null; }
+  addEventListener() {}
+  *all() { for (const node of this.nodes) { yield node; yield* node.all(); } }
+}
+const byId = {};
+Object.assign(globalThis, { Node: FakeNode, setInterval: () => 0, location: { hash: "" },
+  window: { matchMedia: () => ({ addEventListener() {} }), addEventListener() {} },
+  document: { getElementById: (id) => byId[id] || (byId[id] = new FakeNode(id)), querySelector: () => null,
+    querySelectorAll: () => [], createElement: (tag) => new FakeNode(tag), addEventListener() {},
+    createElementNS: (ns, tag) => new FakeNode(tag), documentElement: new FakeNode("html"),
+    createTextNode: (value) => { const node = new FakeNode("#text"); node.words = String(value); return node; } } });
+"""
+
+
+def draw(data, *hashes):
+    """The page at each hash, drawn by the whole script: the words of its tiles, slots, cards, panel and view."""
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    run = PAGE_DOM + f"""
+const data = {json.dumps(data)}, script = {json.dumps(script)}, drawn = [];
+globalThis.fetch = async () => ({{ ok: true, json: async () => data }});
+const tidy = (node) => node.textContent.replace(/\\s+/g, " ").trim();
+(async () => {{
+  for (const hash of {json.dumps(hashes)}) {{
+    for (const id of Object.keys(byId)) delete byId[id];
+    location.hash = hash;
+    (0, eval)(script);
+    await new Promise((resolve) => setImmediate(resolve));
+    if (byId["workmap-page"].dataset.state !== "ready") throw new Error(byId["rm-error-text"].textContent);
+    const view = [...byId["rm-view"].all()];
+    drawn.push({{ tiles: byId["wm-tiles"].nodes.map(tidy), progress: tidy(byId["wm-progress-text"]),
+      slots: Object.fromEntries(byId["wm-lists"].nodes.map((slot) => [slot.dataset.list,
+        {{ chips: slot.nodes.slice(1).map(tidy), span: slot.dataset.span === "" }}])),
+      cards: Object.fromEntries(view.filter((node) => node.className === "wm-node").map((node) => [node.href,
+        {{ words: tidy(node), title: node.title,
+          stops: [...node.all()].filter((part) => part.className === "rm-stop").map(tidy) }}])),
+      panel: view.filter((node) => node.className === "wm-detail").map(tidy)[0] || "", view: tidy(byId["rm-view"]) }});
+  }}
+  // As ASCII, since Python reads the output in the platform's own encoding.
+  process.stdout.write(JSON.stringify(drawn).replace(/[^\\x00-\\x7f]/g,
+    (letter) => "\\\\u" + letter.charCodeAt(0).toString(16).padStart(4, "0")));
+}})();"""
+    return _node(run)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own script")
+def test_the_card_the_dialog_and_the_summary_say_what_stops_each_merge():
+    issues, data = six_pulls()
+    board, *panels = draw(data, "#wave/W1", *(f"#issue/{number}" for number in issues.values()))
+    for (kind, number), page in zip(issues.items(), panels):
+        reasons, card = KIND_REASONS[kind], board["cards"][f"#issue/{number}"]
+        assert card["stops"] == reasons and all(reason in card["title"] for reason in reasons)
+        assert ("you" in card["words"].split()) is (kind == "clean")
+        if reasons:
+            assert f"but it is not ready to merge: {reasons[0]}." in page["panel"]
+            assert f"Stopped before it can wait for you: {reasons[0]}." in page["panel"]
+            assert "waiting for you" not in page["panel"] and "labelled autodev:blocked" not in page["panel"]
+        else:
+            assert "waiting for you" in page["panel"] and "not ready to merge" not in page["panel"]
+    # The summary's Blocked slot names every one of them with its reason, more than the four a slot cuts at, in a row
+    # of its own; Waiting for you names the clean one alone.
+    slots = draw(data, "#map")[0]["slots"]
+    waiting = next(number for kind, number in issues.items() if kind == "clean")
+    assert slots["you"]["chips"][1:] == [f"#{waiting}"] and slots["you"]["span"] is False
+    assert slots["attn"] == {"span": True, "chips": sorted(
+        (f"#{number} {KIND_REASONS[kind][0]}" for kind, number in issues.items() if kind != "clean"),
+        key=lambda words: int(words[1:].split()[0]))}
+    css = (TEMPLATES / "map.css").read_text(encoding="utf-8")
+    assert ".wm-list[data-span] { flex-wrap: wrap; overflow: visible; }" in css[css.index("   ROADMAP MAP"):]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own script")
+def test_an_issue_blocked_by_its_label_follows_the_ones_whose_merge_is_stopped():
+    # #539 gets the label, so that a lower number than #548's would come first by number alone.
+    source = rm.read_fixture(FIXTURE)
+    next(item for item in source["open_issues"] if item["number"] == 539)["labels"] = [{"name": "autodev:blocked"}]
+    page, owner, stack = draw(build(source), "#map", "#owner", "#stack")
+    reasons = "4 threads open; checks failed: tests (windows-latest)"
+    assert page["slots"]["attn"] == {"span": True, "chips": [f"#548 {reasons}", "#539", "#802"]}
+    # With nothing to say about a merge the slot keeps its place in the row, as before.
+    assert draw(build(nothing_stops(rm.read_fixture(FIXTURE), 870)), "#map")[0]["slots"]["attn"] == {
+        "span": False, "chips": ["#802"]}
+    # The other levels say it of each open pull request, also of one whose issue is in review.
+    assert "blocked for you 4 threads open checks failed: tests (windows-latest)" in owner["view"]
+    assert "conflicts with #871 1 thread open checks running" in stack["view"]
+    assert "no conflict, open thread or failed check" in stack["view"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own script")
+def test_the_tiles_count_the_unplaced_issues_that_the_lists_name():
+    # The tiles counted the issues of the waves alone while the lists below them named the unplaced ones too: 1 in
+    # review against 12, 4 in dev against 21 (#1131).
+    data = build()
+    mapped, unplaced = data["counts"]["mapped"], data["counts"]["unplaced"]
+    assert (unplaced["in_review"], unplaced["ready"], unplaced["queued"]) == (1, 1, 1)
+    page, server = draw(data, "#map", "#server")
+    counts = {words: int(count) for count, words in (tile.split(" ", 1) for tile in page["tiles"])}
+    assert counts == {"waiting for you": 1, "in work": 2, "in review": 6, "ready or next": 7, "in dev": 2, "done": 2,
+                      "blocked": 2, "dropped": 1, "queued": mapped["queued"] + 1}
+    # Every issue the page knows is in one tile, and the progress beside them counts the same issues.
+    total = len(data["issues"]) + len(data["unplaced"])
+    assert sum(counts.values()) == total == sum(mapped.values()) + sum(unplaced.values())
+    assert page["progress"] == f"2 of {total} done · 2 in dev" and server["tiles"] == page["tiles"]
+
+
 # --- the workflow ---------------------------------------------------------------------------------
 
 def load_workflow(path=WORKFLOW):
@@ -1577,6 +2117,8 @@ def test_the_workflow_is_read_only_outside_its_deploy_job():
     assert jobs["build"]["permissions"] == {"checks": "read", "contents": "read", "issues": "read",
                                             "pull-requests": "read"}
     assert jobs["deploy"]["permissions"] == {"pages": "write", "id-token": "write"}
+    assert set(jobs) == {"build", "deploy", "build-again", "deploy-again"}
+    assert jobs["build-again"]["permissions"] == jobs["build"]["permissions"]
     assert jobs["deploy"]["environment"]["name"] == "github-pages" and jobs["deploy"]["needs"] == "build"
     assert jobs["deploy"]["if"] == "github.ref == 'refs/heads/main'"
     assert workflow["concurrency"]["cancel-in-progress"] == "false"
@@ -1594,8 +2136,14 @@ def test_the_workflow_names_the_request_budget_the_builder_enforces():
     assert f"a budget of {rm.MAX_REQUESTS} requests" in text
     # The count at every bound, and its share for the repository and the lists, as the bounds give them.
     lists = 2 + sum(rm.PAGE_BOUNDS.values())
-    count = lists + 3 * rm.CHECKED_PULLS + 1
+    asks = 1 + len(rm.MERGE_PAUSES)
+    count = lists + 3 * rm.CHECKED_PULLS + asks
     assert f"at every bound it makes {count}: {lists} for the repository and the lists" in text
+    assert f"The other {rm.MAX_REQUESTS - count} stay spare for redirects" in text
+    # The timer's own figures: the pauses, the most requests they make, and the limit.
+    pauses = ", ".join(map(str, rm.MERGE_PAUSES[:-1])) + f" and {rm.MERGE_PAUSES[-1]}"
+    assert f"asks again after {pauses} seconds" in text and f"at most {asks} requests" in text
+    assert f"no pause that would end more than {rm.MERGE_LIMIT} seconds after the first request" in text
 
 
 def test_the_site_is_built_from_dev():
@@ -1616,7 +2164,8 @@ def test_the_map_rebuilds_on_the_events_that_change_it():
     # deleted: a deleted issue leaves the lists, and a deleted pipeline comment can change the state shown.
     assert triggers["issues"]["types"] == ["opened", "edited", "deleted", "closed", "reopened", "labeled", "unlabeled"]
     assert triggers["issue_comment"]["types"] == ["created", "edited", "deleted"]
-    assert triggers["workflow_run"] == {"workflows": ["Documentation"], "types": ["completed"]}
+    # Full suite: its jobs are the last checks of a pull request to end, so what stops its merge changes with them.
+    assert triggers["workflow_run"] == {"workflows": ["Documentation", "Full suite"], "types": ["completed"]}
     # CodeRabbit's check run often finishes last before a pull request waits for the owner. GitHub starts
     # no workflow for a check run that Actions created, so this never fires on the map's own jobs.
     assert triggers["check_run"] == {"types": ["completed"]}
@@ -1624,6 +2173,38 @@ def test_the_map_rebuilds_on_the_events_that_change_it():
     documentation = load_workflow(ROOT / ".github" / "workflows" / "documentation-quality.yml")
     assert documentation["name"] == "Documentation"
     assert documentation["on"]["pull_request"] == "" and {"dev", "main"} <= set(documentation["on"]["push"]["branches"])
+    suite = load_workflow(ROOT / ".github" / "workflows" / "full-suite.yml")
+    assert suite["name"] == "Full suite" and suite["on"]["pull_request"] == ""
+
+
+def test_a_run_that_leaves_a_merge_state_unknown_builds_and_publishes_once_more(tmp_path, monkeypatch):
+    # GitHub's schedule started 8 of the 144 slots of two days, so a state still unknown when the script stops asking
+    # is asked for again by the same run, once, whatever the second build finds.
+    jobs = load_workflow()["jobs"]
+    build_job, deploy, again, last = (jobs[name] for name in ("build", "deploy", "build-again", "deploy-again"))
+    assert build_job["outputs"] == {"merge_pending": "${{ steps.site.outputs.merge_pending }}"}
+    [site] = [step for step in build_job["steps"] if step.get("id") == "site"]
+    assert "scripts/roadmap_map.py" in site["run"]
+    # An empty output, as an older script leaves it, is no number above 0, so nothing is built again.
+    assert (again["needs"], again["if"]) == (["build", "deploy"], "needs.build.outputs.merge_pending > 0")
+    assert again["steps"] == build_job["steps"] and "outputs" not in again
+    assert last == deploy | {"needs": "build-again"}
+    # One run cannot hold two artifacts of one name: each build uploads its own, and each deploy job takes the one of
+    # the build before it.
+    [upload] = [step for step in build_job["steps"] if "upload-pages-artifact@" in step.get("uses", "")]
+    [publish] = [step for step in deploy["steps"] if "deploy-pages@" in step.get("uses", "")]
+    assert upload["with"]["name"] == "github-pages-${{ github.job }}"
+    assert publish["with"]["artifact_name"] == (
+        "github-pages-${{ github.job == 'deploy-again' && 'build-again' || 'build' }}")
+    # The script tells the workflow how many are pending, and nobody else: without a run's output file it writes none.
+    output = tmp_path / "output"
+    output.write_text("earlier=1\n", encoding="utf-8")
+    pending = rm.read_fixture(FIXTURE) | {"merge_pending": [823, 870]}
+    monkeypatch.setattr(rm, "read_fixture", lambda path: copy.deepcopy(pending))
+    arguments = ["--fixture", str(FIXTURE), "--out", str(tmp_path / "site")]
+    assert rm.main(arguments) == 0 and output.read_text(encoding="utf-8") == "earlier=1\n"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    assert rm.main(arguments) == 0 and output.read_text(encoding="utf-8") == "earlier=1\nmerge_pending=2\n"
 
 
 def test_only_a_pipeline_comment_builds_and_a_skipped_run_never_takes_the_pages_group():
@@ -1743,19 +2324,19 @@ process.stdout.write(JSON.stringify([
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
 def test_each_page_draws_only_the_data_schema_it_was_written_for():
-    # In schema 2 owner_pulls lists every pull request of the owner's with its ready flag; schema 1 listed only
+    # From schema 2 on owner_pulls lists every pull request of the owner's with its ready flag; schema 1 listed only
     # the ready ones. A page of schema 1 still open would take every listed one as ready, and this page every one
     # of a schema 1 build as not ready, so each refuses the other's data and keeps its last view (CodeRabbit on
     # #960).
     data = build()
-    assert data["schema"] == rm.SCHEMA == 2 and {pull["ready"] for pull in data["owner_pulls"]} == {True, False}
+    assert data["schema"] == rm.SCHEMA == 3 and {pull["ready"] for pull in data["owner_pulls"]} == {True, False}
     older = copy.deepcopy(data)
     older["schema"] = 1
     older["owner_pulls"] = [{key: pull[key] for key in ("number", "title", "head", "why", "url")}
                             for pull in data["owner_pulls"] if pull["ready"]]
     page = _page_functions("stageCounts", "usable")
     # The page of schema 1 that this one replaces read the same shape under the number 1.
-    older_page = page.replace("data.schema === 2", "data.schema === 1")
+    older_page = page.replace("data.schema === 3", "data.schema === 1")
     assert older_page != page
     run = f"""
 const newer = {json.dumps(data)}, older = {json.dumps(older)};
@@ -1768,7 +2349,7 @@ process.stdout.write(JSON.stringify(results));"""
     results = json.loads(subprocess.run(["node", "-"], input=run, capture_output=True, text=True, check=True).stdout)
     assert results == [True, False, False, True]
     script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
-    assert 'does not have the shape this page reads (schema 2)' in script
+    assert 'does not have the shape this page reads (schema 3)' in script
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
@@ -2347,16 +2928,21 @@ def test_the_gate_and_the_map_recognise_the_same_copilot_refusal():
         rm.COPILOT_REVIEWER, rm.COPILOT_REFUSAL.pattern, rm.COPILOT_REFUSAL.flags)
 
 
-def test_every_read_is_a_get_and_the_closed_issues_reach_back_over_the_widest_window():
-    calls = []
+def test_every_read_changes_nothing_and_the_closed_issues_reach_back_over_the_widest_window():
+    calls, queries = [], []
 
     def opener(request, timeout):
         calls.append((request.get_method(), request.full_url))
+        if request.data is not None:
+            queries.append(json.loads(request.data)["query"])
         return endless(request, timeout)
 
     data = rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
-    # The two levels add no request: the run keeps the budget the documentation states.
-    assert {method for method, _ in calls} == {"GET"} and data["requests"] == len(calls) <= rm.MAX_REQUESTS
+    # The two levels add no request: the run keeps the budget the documentation states. GraphQL answers no GET, so
+    # the merge states are asked for with a POST, of a query and never a mutation.
+    assert {url for method, url in calls if method != "GET"} == {f"{rm.API}/graphql"}
+    assert set(queries) == {rm.MERGE_QUERY} and re.match(r"query\(\$ids: \[ID!\]!\) \{", rm.MERGE_QUERY)
+    assert "mutation" not in rm.MERGE_QUERY and data["requests"] == len(calls) <= rm.MAX_REQUESTS
     since = [urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("since") for _, url in calls
              if "/issues?" in url and "state=closed" in url]
     # The snapshot is two days old here, so the read reaches back seven days, as the Changes level needs.

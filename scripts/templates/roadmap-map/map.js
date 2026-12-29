@@ -49,7 +49,8 @@
     ["ready", "Ready or next", "labelled autodev:ready or autodev:next"],
     ["in_progress", "In work", "a draft pull request, or autodev:in-progress"],
     ["in_review", "In review", "a pull request is open for review"],
-    ["waiting_for_owner", "Waiting for you", "the pipeline's review is complete, or it holds the pull request for you"],
+    ["waiting_for_owner", "Waiting for you",
+      "the pipeline's review is complete, or it holds the pull request for you, and nothing stops the merge"],
     ["in_dev", "In dev", "merged into dev; open until a promotion to main or the owner closes it"],
     ["done", "Done", "closed"]];
   const SERVER_STEPS = [["gate", "Gate", "the usage gate decides whether a run may start"],
@@ -198,9 +199,22 @@
     return Object.values(counts).reduce((total, count) => total + count, 0);
   }
 
+  // The issues of the waves and the unplaced ones by stage: a summary's lists name both, so its tiles count both.
+  function allCounts(data) {
+    return Object.fromEntries(Object.keys(STAGES).map((stage) =>
+      [stage, data.counts.mapped[stage] + data.counts.unplaced[stage]]));
+  }
+
   // A list the data may lack, as when a page meets a data.json written before the field existed.
   function asList(value) {
     return Array.isArray(value) ? value : [];
+  }
+
+  // What stops the merge of the pull request that rule 4 picked for an issue, in words: such an issue is blocked
+  // and not waiting for the owner. Empty for every other issue.
+  function mergeReasons(issue) {
+    const blocked = ((issue || {}).rule || {}).blocked;
+    return asList(blocked && blocked.reasons);
   }
 
   // The owner's pull requests that are ready to merge: the Map's Waiting for you slot lists them.
@@ -337,7 +351,8 @@
 
   // A slot of the summary: a label, a lead chip when the slot has one (the For you count), the issues it
   // names, each a chip that opens the issue, then the pull requests it names, each a chip that opens the
-  // pull request on GitHub.
+  // pull request on GitHub. A chip says what stops a merge; a slot that says so takes a row of its own and
+  // names every such issue.
   function renderSlot(parent, key, label, numbers, pulls, lead) {
     const list = el("div", parent, null, "wm-list");
     list.dataset.list = key;
@@ -355,16 +370,21 @@
       if (!lead) el("span", list, "none", "wm-list-none");
       return;
     }
-    for (const number of numbers.slice(0, 4)) {
+    const stopped = numbers.filter((number) => mergeReasons(issueOf(number)).length).length;
+    const shown = Math.max(4, stopped);
+    if (stopped) list.dataset.span = "";
+    for (const number of numbers.slice(0, shown)) {
       const issue = issueOf(number);
       if (!issue) continue;
       const chip = link(list, `#issue/${issue.number}`, null, "wm-jump");
+      const reasons = mergeReasons(issue).join("; ");
       chip.dataset.status = STAGES[issue.stage].status;
       chip.title = `#${issue.number} — ${issue.title} (${STAGE_WORDS[issue.stage]})`;
+      if (reasons) chip.title += `: ${reasons}`;
       disc(STAGES[issue.stage].status, chip);
-      el("span", chip, `#${issue.number}`);
+      el("span", chip, `#${issue.number}${reasons ? ` ${reasons}` : ""}`);
     }
-    if (numbers.length > 4) el("span", list, `and ${numbers.length - 4} more`, "wm-list-more");
+    if (numbers.length > shown) el("span", list, `and ${numbers.length - shown} more`, "wm-list-more");
     const status = STAGES.waiting_for_owner.status;
     for (const pull of pulls) {
       const chip = link(list, pull.url, null, "wm-jump");
@@ -377,11 +397,14 @@
 
   // pulls: the owner's pull requests that no mapped issue names and that are ready to merge
   // (readyPulls); Waiting for you shows them after its issues, and lead, the For you count, before them.
+  // Blocked begins with the issues that would wait for the owner if nothing stopped the merge.
   function slots(numbers, pulls, lead) {
     const by = (stages) => numbers.filter((number) => stages.includes((issueOf(number) || {}).stage));
+    const stops = (number) => mergeReasons(issueOf(number)).length > 0;
+    const blocked = by(["blocked"]);
     return [["you", "Waiting for you", by(["waiting_for_owner"]), Array.isArray(pulls) ? pulls : [], lead || null],
       ["run", "In work", by(["in_progress", "in_review"])], ["next", "Next", by(["next", "ready"])],
-      ["attn", "Blocked", by(["blocked"])]];
+      ["attn", "Blocked", blocked.filter(stops).concat(blocked.filter((number) => !stops(number)))]];
   }
 
   function applyFilter() {
@@ -449,7 +472,6 @@
   function renderMap(view) {
     const data = app.data;
     const roadmap = data.roadmap;
-    const mapped = data.counts.mapped;
     const ids = [`snapshot ${roadmap.snapshot}`];
     if (roadmap.open_at_snapshot) ids.push(`${roadmap.open_at_snapshot} open then`);
     if (roadmap.rate_per_week) ids.push(`planned ${roadmap.rate_per_week} issues a week`);
@@ -457,7 +479,7 @@
     ids.push(`data ${stamp(data.generated_at)}`);
     const allNumbers = Object.keys(data.issues).map(Number);
     renderSummary({ title: roadmap.title, flag: data.mode === "fixture" ? "fixture" : "live",
-      flagClosed: data.mode !== "fixture", ids: ids.join(" · "), counts: mapped,
+      flagClosed: data.mode !== "fixture", ids: ids.join(" · "), counts: allCounts(data),
       lists: slots(allNumbers.concat(data.unplaced.map((item) => item.number)), readyPulls(data), forYouLead(data)) });
 
     const scroll = el("div", view, null, "rm-scroll rm-view");
@@ -551,6 +573,8 @@
     if (stage.you) node.dataset.who = "you";
     if (current) node.setAttribute("aria-current", "true");
     node.title = `#${issue.number} — ${issue.title} (${STAGE_WORDS[issue.stage]})`;
+    const reasons = mergeReasons(issue);
+    if (reasons.length) node.title += `: ${reasons.join("; ")}`;
     disc(stage.status, node);
     const main = el("span", node, null, "wm-main");
     const name = el("span", main, null, "wm-name");
@@ -563,6 +587,7 @@
     if (stage.mark) el("span", meta, stage.mark, "wm-mark").dataset.mark = "ready";
     const pull = issue.prs.find((item) => item.link === "closes") || issue.prs[0];
     if (pull) el("span", meta, `#${pull.number}${pull.released ? " released" : ""}`, "wm-extra");
+    for (const reason of reasons) el("span", meta, reason, "rm-stop");
     if (issue.risks.length) {
       const risk = el("span", meta, null, "wm-risk");
       risk.dataset.risk = "critical";
@@ -571,6 +596,7 @@
     const spoken = [`issue ${issue.number}`, issue.title, STAGE_WORDS[issue.stage]];
     if (issue.lead) spoken.push("lead issue of its wave");
     if (pull) spoken.push(`pull request ${pull.number}${pull.released ? ", released" : ""}`);
+    if (reasons.length) spoken.push(`not ready to merge: ${reasons.join(", ")}`);
     if (issue.risks.length) spoken.push(`risk issue ${issue.risks.map((risk) => risk.number).join(", ")}`);
     el("span", node, spoken.join(", ") + ".", "wm-sr");
     return node;
@@ -708,6 +734,8 @@
     disc(stage.status, chip);
     text(chip, STAGE_WORDS[issue.stage]);
     if (stage.you) el("span", state, "you", "wm-you");
+    const reasons = mergeReasons(issue);
+    for (const reason of reasons) el("span", state, reason, "rm-stop");
     for (const risk of issue.risks) {
       const tag = link(state, risk.url, null, "wm-risk-tag");
       tag.dataset.risk = "critical";
@@ -738,8 +766,9 @@
       el("span", item, meaning);
     });
     if (issue.stage === "blocked" || issue.stage === "dropped") {
-      el("p", pipeline, issue.stage === "blocked" ? "Off the pipeline: labelled autodev:blocked." :
-        "Off the pipeline: closed as not planned.", "wm-quiet");
+      el("p", pipeline, reasons.length ? `Stopped before it can wait for you: ${reasons.join("; ")}.`
+        : issue.stage === "blocked" ? "Off the pipeline: labelled autodev:blocked."
+          : "Off the pipeline: closed as not planned.", "wm-quiet");
     }
 
     const pulls = section(article, "Pull requests");
@@ -755,7 +784,11 @@
         : pull.state === "open" && pull.draft ? "draft" : pull.state;
       el("span", item, words, "chip");
       if (pull.released) el("span", item, "released", "chip");
-      if (pull.owner_review) el("span", item, pull.hold ? "blocked for you" : "waiting for you", "chip warn");
+      const stopped = pull.merge && pull.merge.state !== "clean";
+      if (pull.owner_review && (pull.hold || !stopped)) {
+        el("span", item, pull.hold ? "blocked for you" : "waiting for you", "chip warn");
+      }
+      if (pull.state === "open") mergeChips(item, pull.merge);
       el("small", item, pull.title);
       if (pull.autodev) autodevFacts(pulls, pull.autodev);
       else if (pull.headline) el("p", pulls, `Autodev: ${pull.headline}.`, "wm-quiet");
@@ -807,12 +840,10 @@
     const data = app.data;
     const autodev = data.autodev;
     const labels = autodev.labels || {};
-    const counts = emptyCounts();
-    for (const [stage, count] of Object.entries(data.counts.mapped)) counts[stage] = count;
     renderSummary({ crumbs: [["#map", "Map"], ["#server", "Server"]], title: "Cloud autodev",
       flag: "public comments", ids: `${autodev.trusted_comments} pipeline comments of ${autodev.comments_read} read` +
         (autodev.comments_since ? ` since ${autodev.comments_since.slice(0, 10)}` : "") + ` · data ${stamp(data.generated_at)}`,
-      counts, lists: null });
+      counts: allCounts(data), lists: null });
 
     const scroll = el("div", view, null, "rm-scroll rm-view rm-server");
     el("div", scroll, "The cloud's run list and its private journal are not visible to this page: it reads only " +
@@ -939,32 +970,33 @@
     return [word("CodeRabbit", (bots || {}).coderabbit), word("Copilot", (bots || {}).copilot)];
   }
 
-  function threadWords(threads) {
-    if (!threads || !threads.read) return "threads not read";
-    const words = threads.open ? counted(threads.open, "open thread", "open threads") : "no open thread";
-    return threads.complete ? words : `${words}, more than the page read`;
-  }
-
   function chip(parent, words, tone) {
     const element = el("span", parent, words, "chip");
     if (tone) element.dataset.tone = tone;
     return element;
   }
 
-  // A pull request's state as chips: its base, a draft, its checks, its bots and its threads.
+  // What stops a pull request's merge, a chip per reason; one chip when GitHub says that nothing does.
+  function mergeChips(parent, merge) {
+    if (!merge) return;
+    if (merge.state === "clean") chip(parent, "no conflict, open thread or failed check", "ok");
+    for (const reason of asList(merge.reasons)) chip(parent, reason, "warn");
+  }
+
+  // A pull request's state as chips: its base, a draft, its checks, its bots and what stops its merge.
   function pullChips(parent, pull) {
     const chips = el("span", parent, null, "rm-chips");
     chip(chips, pull.stacked_on ? `on #${pull.stacked_on}, ${pull.base}` : `into ${pull.base}`);
     if (pull.draft) chip(chips, "draft");
-    if (!pull.checked) {
-      chip(chips, "not checked");
-      return chips;
+    if (pull.checked) {
+      chip(chips, ...ciWords(pull.ci));
+      const [rabbit, copilot] = botWords(pull.bots);
+      chip(chips, rabbit, pull.bots && pull.bots.coderabbit ? "ok" : "");
+      chip(chips, copilot, pull.bots && pull.bots.copilot ? "ok" : "");
+    } else {
+      chip(chips, "reviews not read");
     }
-    chip(chips, ...ciWords(pull.ci));
-    const [rabbit, copilot] = botWords(pull.bots);
-    chip(chips, rabbit, pull.bots && pull.bots.coderabbit ? "ok" : "");
-    chip(chips, copilot, pull.bots && pull.bots.copilot ? "ok" : "");
-    chip(chips, threadWords(pull.threads), pull.threads && pull.threads.read && !pull.threads.open ? "ok" : "warn");
+    mergeChips(chips, pull.merge);
     return chips;
   }
 
@@ -1009,6 +1041,7 @@
       const row = el("li", decideList);
       link(row, item.url, `${item.kind === "pull" ? "PR " : ""}#${item.number}`);
       chip(row, item.kind === "pull" ? "blocked for you" : "on hold for you", "warn");
+      for (const reason of asList(item.merge)) chip(row, reason, "warn");
       if (item.kind === "issue" && issueOf(item.number)) link(row, `#issue/${item.number}`, "on the map", "chip");
       for (const number of asList(item.issues)) if (issueOf(number)) link(row, `#issue/${number}`, `#${number}`, "chip");
       el("small", row, item.title);
@@ -1028,8 +1061,9 @@
       el("small", row, `${pull.why}.`, "rm-why");
     }
     el("p", merge, "Ready means every check run concluded success or skipped, CodeRabbit and Copilot reviewed the " +
-      "current head, and no review thread is open on its current lines. GitHub's REST answers do not say whether " +
-      "a thread is resolved, so a thread counts as open until a push outdates it.", "meta");
+      "current head, every review thread is resolved, and GitHub finds no conflict with dev. GitHub works that " +
+      "out only once it is asked: until it has, a pull request reads as merge state not known yet, never as ready.",
+    "meta");
 
     const wait = cardBlock(grid, "Close reports waiting");
     if (!reports.length) el("p", wait, "No close report waits.", "meta");
@@ -1555,11 +1589,12 @@
 
   // --- loading ------------------------------------------------------------------------------------
 
-  // Schema 2: owner_pulls lists every pull request of the owner's with its ready flag, where schema 1 listed only
-  // the ready ones. Each page draws only its own schema, so neither takes the other's list for its own.
+  // Schema 3: a blocked issue may be blocked by what stops its pull request's merge (rule 4), where schema 2 knew
+  // only the label. Schema 2: owner_pulls lists every pull request of the owner's with its ready flag, where schema 1
+  // listed only the ready ones. Each page draws only its own schema, so neither takes the other's list for its own.
   function usable(data) {
     const autodev = data && data.autodev;
-    return Boolean(data && data.schema === 2 && Array.isArray(data.waves) && data.issues && typeof data.issues === "object"
+    return Boolean(data && data.schema === 3 && Array.isArray(data.waves) && data.issues && typeof data.issues === "object"
       && Array.isArray(data.unplaced) && data.counts && stageCounts(data.counts.mapped) && stageCounts(data.counts.unplaced)
       && data.roadmap
       && autodev && Array.isArray(autodev.selections) && Array.isArray(autodev.close_reports)
@@ -1586,7 +1621,7 @@
       const response = await fetch("data.json", { cache: "no-store" });
       if (!response.ok) throw new Error(`data.json answered HTTP ${response.status}`);
       const data = await response.json();
-      if (!usable(data)) throw new Error("data.json does not have the shape this page reads (schema 2)");
+      if (!usable(data)) throw new Error("data.json does not have the shape this page reads (schema 3)");
       if (app.data && !newer(data, app.data)) return;
       const previous = app.data, filter = app.filter;
       app.data = data;
