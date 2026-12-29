@@ -246,7 +246,7 @@ The current source checks are `src/mcp_registry.py`,
 `src/daemon/mcp_proxy/exposure.py`. They establish absolute stdio executable
 paths, nonsecret arguments/environment metadata, exact-revision app consent,
 explicit catalog refresh and reused serialized sessions. The daemon owns shared
-upstreams; the Plata compatibility entry is a forwarding bridge and must not
+upstreams; the compatibility entry is a forwarding bridge and must not
 launch a second native server. Credentials remain in their existing local store,
 and `ENABLE_WRITE_TOOLS=false` remains the documented default. No client
 configuration, service or credential migration was executed for this refresh.

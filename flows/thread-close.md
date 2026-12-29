@@ -590,9 +590,9 @@ in tags, bare as the table writes it (step 4.2). The rows name
 every statically registered Agents-Core tool; a test keeps those names complete.
 The `mcp-proxy` row covers the runtime family, whose installed names must come
 from the client's actual tool exposure.
-The shared-proxy rows use the upstream Blincho and Plata tool names. Match the
+The shared-proxy rows use the upstream servers' own tool names. Match the
 suffix after the configured `<alias>__` prefix, such as `blincho__get_status` or
-`plata__code_search`; a compatibility view may expose the suffix alone. Apply
+`example__code_search`; a compatibility view may expose the suffix alone. Apply
 these rows only to enabled, available upstream tools. A disabled or disconnected
 upstream is `unavailable`, not `missed`; a saved proxy definition or cached
 catalogue does not prove a live connection, and a catalogue entry grants no

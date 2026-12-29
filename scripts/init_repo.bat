@@ -62,6 +62,7 @@ REM Remove trailing backslash
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
 for %%I in ("%SCRIPT_DIR%\..") do set "REPO_ROOT=%%~fI"
 set "VENV_PATH=%REPO_ROOT%\.venv"
+set "VENV_PYTHON=%VENV_PATH%\Scripts\python.exe"
 set "HELPERS=%SCRIPT_DIR%\_helpers"
 
 REM ============== Parse Arguments ==============
@@ -136,28 +137,77 @@ echo %CYAN%===============================%NC%
 echo %BLUE%  Pre-flight Checks%NC%
 echo %CYAN%===============================%NC%
 
+REM The Python versions that setup accepts. onnxruntime, a required package, decides the newest: it has
+REM no source package, so pip fails on a Python it publishes no build for. When it supports the next
+REM one, raise the maximum here, in install.sh and in scripts\_helpers\python_bootstrap.sh.
+set "PYTHON_MIN_VERSION=3.11"
+set "PYTHON_MAX_VERSION=3.14"
+
 set "SELECTED_PYTHON="
 set "PY_VER="
+set "PYTHON_PROBLEM="
 set "PYCHECK=%HELPERS%\check_version.py"
+if not exist "%PYCHECK%" goto :no_helpers
 
-REM Try py launcher (preferred on Windows; `py -3` picks the highest installed 3.x)
-REM Using goto to avoid nested parentheses issues in cmd.exe.
-REM `check_version.py` exits non-zero below the minimum, which makes `for /f`
-REM no-op silently — SELECTED_PYTHON stays undefined and we fall through.
-for /f "delims=" %%A in ('py -3 "%PYCHECK%" 2^>nul') do (set "SELECTED_PYTHON=py -3" & set "PY_VER=%%A")
+REM An activated environment of this installation is no candidate, because setup may have to remove it:
+REM take its Scripts directory off this script's own PATH, so that python is the next one there.
+for %%E in ("!VIRTUAL_ENV!") do for %%O in ("%VENV_PATH%" "%REPO_ROOT%\.venvs\%%~nxE") do if /i "%%~E"=="%%~O" set "PATH=!PATH:%%~E\Scripts;=!"
+REM With one of these set, the py launcher downloads a version that it does not find.
+set "PYLAUNCHER_ALLOW_INSTALL="
+set "PYLAUNCHER_ALWAYS_INSTALL="
+
+echo   %GREEN%^>%NC% Looking for Python %PYTHON_MIN_VERSION% to %PYTHON_MAX_VERSION%...
+REM First the py launcher, from the newest supported version down (:~2 is the part after "3.").
+REM `py -3` alone takes the newest Python there is, supported or not, so it comes after them, where
+REM it can only name a version that does not fit.
+for /l %%V in (%PYTHON_MAX_VERSION:~2%,-1,%PYTHON_MIN_VERSION:~2%) do call :try_python py -3.%%V
+for %%P in ("py -3" python python3) do call :try_python %%~P
+if not defined PYTHON_PROBLEM set "PYTHON_PROBLEM=none was found that runs"
+
+REM The existing environment. FOR /F invokes cmd /c, which strips the outer quote pair: keep another
+REM pair around the complete command so the executable path retains its own quotes. That leaves the
+REM paths unquoted for this parser, so they are expanded late: one with a parenthesis cannot end IN.
+set "VENV_PY_STATE="
+set "VENV_PY_VER=unknown"
+if exist "%VENV_PYTHON%" for /f "tokens=1,2" %%A in ('""!VENV_PYTHON!" "!PYCHECK!" %PYTHON_MIN_VERSION% %PYTHON_MAX_VERSION%" 2^>nul') do (
+    set "VENV_PY_STATE=%%A"
+    set "VENV_PY_VER=%%B"
+)
+
 if defined SELECTED_PYTHON goto :python_found
+if not "%VENV_PY_STATE%"=="ok" goto :no_python
+REM A rerun that keeps a working environment needs no other Python.
+echo   %YELLOW%WARNING:%NC% No other usable Python: %PYTHON_PROBLEM%
+set SELECTED_PYTHON="%VENV_PYTHON%"
+set "PY_VER=%VENV_PY_VER%"
+goto :python_found
 
-REM Try plain python
-for /f "delims=" %%A in ('python "%PYCHECK%" 2^>nul') do (set "SELECTED_PYTHON=python" & set "PY_VER=%%A")
-if defined SELECTED_PYTHON goto :python_found
+:try_python
+REM Selects the command given as arguments if its Python is supported; otherwise keeps the first reason
+REM why none is. A command that is missing or does not run prints nothing.
+if defined SELECTED_PYTHON exit /b 0
+for /f "tokens=1,2" %%A in ('%* "%PYCHECK%" %PYTHON_MIN_VERSION% %PYTHON_MAX_VERSION% 2^>nul') do (
+    if "%%A"=="ok" (
+        set "SELECTED_PYTHON=%*"
+        set "PY_VER=%%B"
+    )
+    if "%%A"=="version" if not defined PYTHON_PROBLEM set "PYTHON_PROBLEM=%* is Python %%B, not %PYTHON_MIN_VERSION% to %PYTHON_MAX_VERSION%"
+)
+exit /b 0
 
-REM Try python3
-for /f "delims=" %%A in ('python3 "%PYCHECK%" 2^>nul') do (set "SELECTED_PYTHON=python3" & set "PY_VER=%%A")
-if defined SELECTED_PYTHON goto :python_found
+:no_helpers
+echo   %RED%x%NC% Setup did not find its own file !PYCHECK!
+echo        If the path of this folder has an exclamation mark, which this script cannot read,
+echo        rename the folder or move it, then rerun setup.
+exit /b 1
 
-echo   %RED%x%NC% No suitable Python version found
-echo        Please install Python 3.11 or newer and ensure `py -3`, `python`,
-echo        or `python3` is on PATH.
+:no_python
+echo   %RED%x%NC% No usable Python: %PYTHON_PROBLEM%
+echo        onnxruntime, a required package, has no build for other versions.
+echo        Install Python %PYTHON_MAX_VERSION%; a Python that is already there can stay:
+echo          winget install --id Python.Python.%PYTHON_MAX_VERSION% --exact
+echo        or download it from https://www.python.org/downloads/windows/
+echo        Then open a new terminal and rerun setup.
 exit /b 1
 
 :python_found
@@ -221,7 +271,7 @@ echo %CYAN%===============================%NC%
 
 set "SKIP_INSTALL=false"
 
-if exist "%VENV_PATH%\Scripts\python.exe" goto :venv_exists
+if exist "%VENV_PYTHON%" goto :venv_exists
 REM Auto-update makes .venv a junction to the active environment in .venvs
 REM (src\environments.py). One whose environment is gone would stop venv:
 REM rmdir without /S removes a junction, never its target, or an empty directory.
@@ -231,43 +281,40 @@ echo   %GREEN%^>%NC% Creating virtual environment using %SELECTED_PYTHON%...
 goto :venv_activate
 
 :venv_exists
-set "VENV_PYTHON=%VENV_PATH%\Scripts\python.exe"
-set "VENV_PY_VER="
-set "VENV_PY_SUPPORTED=true"
-REM FOR /F invokes cmd /c, which strips the outer quote pair. Keep another pair
-REM around the complete command so the executable path retains its own quotes.
-for /f "delims=" %%A in ('""%VENV_PYTHON%" "%PYCHECK%"" 2^>nul') do set "VENV_PY_VER=%%A"
-if defined VENV_PY_VER goto :venv_version_ready
-set "VENV_PY_SUPPORTED=false"
-REM check_version.py failed — get major.minor from "Python X.Y.Z" for display.
-REM Keep the probe outside a command block to avoid cmd's nested quote parsing.
-for /f "tokens=2,3 delims=. " %%A in ('""%VENV_PYTHON%" --version" 2^>nul') do set "VENV_PY_VER=%%A.%%B"
-if not defined VENV_PY_VER set "VENV_PY_VER=unknown"
-echo   %YELLOW%WARNING:%NC% Could not verify existing virtual environment Python version as supported ^(reported: !VENV_PY_VER!^)
-
-:venv_version_ready
-echo   %GREEN%+%NC% Virtual environment exists (!VENV_PY_VER!)
-
-REM Compare venv Python version with selected interpreter
-set "SELECTED_PY_SHORT=%PY_VER%"
-if not "!VENV_PY_VER!"=="!SELECTED_PY_SHORT!" echo   %YELLOW%WARNING:%NC% Venv python version (!VENV_PY_VER!) differs from selected (!SELECTED_PY_SHORT!)
+echo   %GREEN%+%NC% Virtual environment exists (%VENV_PY_VER%)
+if not defined VENV_PY_STATE echo   %YELLOW%WARNING:%NC% Could not verify existing virtual environment Python version
+if "%VENV_PY_STATE%"=="version" echo   %YELLOW%WARNING:%NC% Its Python %VENV_PY_VER% is not %PYTHON_MIN_VERSION% to %PYTHON_MAX_VERSION%
+if "%VENV_PY_STATE%"=="ok" if not "%VENV_PY_VER%"=="%PY_VER%" echo   %YELLOW%WARNING:%NC% Venv python version (%VENV_PY_VER%) differs from selected (%PY_VER%)
 
 echo(
 echo   %YELLOW%WARNING:%NC% Do you want to recreate it and reinstall all packages?
 set "REPLY=N"
 set /p "REPLY=  Reinstall? [y/N]: "
 if /I "!REPLY!"=="y" goto :venv_recreate
-if "!VENV_PY_SUPPORTED!"=="false" goto :venv_unsupported
+if not "%VENV_PY_STATE%"=="ok" goto :venv_unsupported
 echo   %GREEN%^>%NC% Using existing virtual environment
 set "SKIP_INSTALL=true"
 goto :venv_activate
 
 :venv_unsupported
 REM Exit outside a nested block so cmd /c preserves the nonzero process status.
-echo   %RED%x%NC% Existing virtual environment requires Python 3.11 or newer; rerun setup and choose to recreate it
+echo   %RED%x%NC% Existing virtual environment requires Python %PYTHON_MIN_VERSION% to %PYTHON_MAX_VERSION%; rerun setup and choose to recreate it
 exit /b 1
 
 :venv_recreate
+REM The Python that makes the new environment must not be the old one's, which setup takes when no
+REM other fits. Exit code 3 means that it is; any other failure also leaves the environment alone.
+%SELECTED_PYTHON% -c "import os, sys; sys.exit(3 if os.path.samefile(sys.prefix, sys.argv[1]) else 0)" "%VENV_PATH%"
+set "_FATAL_EC=!errorlevel!"
+if "!_FATAL_EC!"=="3" (
+    echo   %YELLOW%WARNING:%NC% The virtual environment stays: it holds the only usable Python
+    goto :no_python
+)
+if not "!_FATAL_EC!"=="0" (
+    set "_FATAL_CTX=Could not check which Python .venv belongs to; nothing was removed"
+    goto :fatal_exit
+)
+set "_FATAL_EC="
 echo   %GREEN%^>%NC% Removing existing venv...
 REM A junction to the active environment goes without /S, keeping its target in .venvs.
 rmdir "%VENV_PATH%" 2>nul
@@ -392,7 +439,7 @@ echo   %GREEN%+%NC% Embedding model: !CURRENT_MODEL!
 :model_selected
 
 echo   %GREEN%^>%NC% Pre-downloading model and indexing skills/implants...
-echo   %GREEN%^>%NC% (this may take a few minutes on first run)
+echo   %GREEN%^>%NC% (the first run downloads about 1.1 GB and then takes several minutes on a slow computer)
 
 set "EMBEDDING_MODEL=!CURRENT_MODEL!"
 set "_TMPIDX=%TEMP%\agents_preindex_%RANDOM%.py"
@@ -405,7 +452,7 @@ set "_TMPIDX=%TEMP%\agents_preindex_%RANDOM%.py"
     echo load_dotenv(os.path.join(os.environ['REPO_ROOT'], '.env'^)^)
     echo.
     echo # 1. Download/cache the embedding model (with corrupt cache recovery^)
-    echo from src.engine.embedder import embed_texts
+    echo from src.engine.embedder import embed_texts, show_progress
     echo MAX_RETRIES = 2
     echo for attempt in range(MAX_RETRIES^):
     echo     try:
@@ -424,11 +471,13 @@ set "_TMPIDX=%TEMP%\agents_preindex_%RANDOM%.py"
     echo.
     echo # 2. Pre-index skills and implants
     echo print('Indexing skills...', flush=True^)
+    echo show_progress('skills'^)
     echo from src.engine.skills import SkillRetriever
     echo sr = SkillRetriever(^)
     echo print(f'Skills indexed: {sr.store.count(^)} entries', flush=True^)
     echo.
     echo print('Indexing implants...', flush=True^)
+    echo show_progress('implants'^)
     echo from src.engine.implants import ImplantRetriever
     echo ir = ImplantRetriever(^)
     echo print(f'Implants indexed: {ir.store.count(^)} entries', flush=True^)

@@ -758,7 +758,8 @@ def test_git_fixture_setup_ignores_foreign_repository_environment(home, monkeypa
 @pytest.mark.parametrize("case", ["published", "active-commit", "inactive-commit", "detached-commit",
                                  "tagged-commit", "reflog-commit", "stash", "no-remotes", "ignored-note",
                                  "ignored-worktree", "venv-lookalike", "installation-assets", "hidden-untracked",
-                                 "versioned-environments", "venvs-personal"])
+                                 "versioned-environments", "venvs-personal", "private-python", "tools-personal", "tools-python-personal",
+                                 "tools-download-personal"])
 def test_selected_checkout_git_state_is_preserved(home, case):
     """Real Git distinguishes published source and install assets from irreplaceable local state."""
     installation = home / "selected-checkout"
@@ -811,14 +812,55 @@ def test_selected_checkout_git_state_is_preserved(home, case):
     elif case == "venvs-personal":
         write(installation / ".venvs/py313-0123456789ab/bin/python", "auto-update environment\n")
         write(installation / ".venvs/personal/notes.txt", "not an environment auto-update made\n")
+    elif case == "private-python":
+        write(installation / ".tools/python/cpython-3.13.18-linux-x86_64-gnu/bin/python3.13", "setup's download\n")
+        try:
+            os.symlink("cpython-3.13.18-linux-x86_64-gnu", installation / ".tools/python/cpython-3.13-linux-x86_64-gnu")
+        except OSError:
+            if os.environ.get("AGENTS_TEST_REQUIRE_SYMLINKS") == "1":
+                raise
+            pytest.skip("symlinks unavailable")
+        for name in (".gitignore", ".lock", ".temp/partial"):
+            write(installation / ".tools/python" / name, "uv's own\n")
+        for name in ("uv.tar.gz", "uv-x86_64-unknown-linux-gnu/uv", "uv-x86_64-unknown-linux-gnu/uvx"):
+            write(installation / ".tools/.download.a1B2c3" / name, "a killed download\n")
+    elif case in {"tools-personal", "tools-python-personal"}:
+        write(installation / ".tools/python/cpython-3.13.18-linux-x86_64-gnu/bin/python3.13", "setup's download\n")
+        write(installation / (".tools" if case == "tools-personal" else ".tools/python") / "my-script.sh",
+              "not something setup downloads\n")
+    elif case == "tools-download-personal":
+        write(installation / ".tools/.download.a1B2c3/notes.txt", "a name like the download's is not enough\n")
     ctx = context(home, "darwin", uninstall.run_command, AGENTS_HOME=str(installation))
     ctx.source_root = installation
     reason = uninstall.local_work(ctx, installation)
-    if case in {"published", "installation-assets", "versioned-environments"}:
+    if case in {"published", "installation-assets", "versioned-environments", "private-python"}:
         assert reason is None
     else:
         assert reason is not None
     assert (installation / "source.txt").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="requires bash on Unix")
+def test_without_a_system_python_the_uninstaller_runs_on_a_copy_of_the_private_one(tmp_path):
+    """The private Python lies in the directory that the uninstaller removes, so a copy outside it
+    runs (#200); the copy goes away and the exit code stays."""
+    installation = tmp_path / "home/.agents-core"
+    write(installation / "scripts/uninstall.sh", (ROOT / "scripts/uninstall.sh").read_text(encoding="utf-8"))
+    python = installation / ".tools/python/cpython-3.13.18-linux-x86_64-gnu/bin/python3"
+    write(python, f'#!/bin/sh\necho "$0|$PYTHONPATH|$*" > "{tmp_path}/ran"\nexit 3\n').chmod(0o755)
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for command in ("bash", "cp", "dirname", "mktemp", "rm"):
+        (tools / command).symlink_to(shutil.which(command))
+    (tmp_path / "tmp").mkdir()
+    result = subprocess.run([shutil.which("bash"), str(installation / "scripts/uninstall.sh"), "--dry-run"],
+                            env={"PATH": str(tools), "HOME": str(tmp_path / "home"), "TMPDIR": str(tmp_path / "tmp")},
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 3, result.stderr
+    ran, code, arguments = (tmp_path / "ran").read_text().strip().split("|")
+    assert Path(ran).is_relative_to(tmp_path / "tmp") and code == str(installation)
+    assert arguments == "-P -m src.uninstall --dry-run"
+    assert list((tmp_path / "tmp").iterdir()) == []
 
 
 def test_updater_environment_names_are_the_ones_src_environments_makes(tmp_path):
