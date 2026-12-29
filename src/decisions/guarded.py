@@ -40,13 +40,41 @@ ASKED_IN = ("default", "acceptEdits", "auto", "dontAsk")
 # How long a path the gate follows, as the call spells it and as it leads to a file, so that no path takes it longer than
 # the client waits; macOS and Linux open none that is longer than the second. And as much of one as a sentence shows.
 SPELLED_MAX, PATH_MAX, SHOWN = 32_768, 4_096, 160
+# Of the states of the gate's table the one that says most.
+ORDER = ("unreadable", "kept", "unasked", "guarded")
 _AROUND = re.compile(r"\A[\s\ufeff]+|[\s\ufeff]+\Z")
 
 
 def rule(tool: str, value: dict, event: dict, directory: Path, folder: str) -> tuple[str, str] | None:
-    """What the gate says about a file tool's call: the state of its table and what the file is, or None for a file it
-    does not stand on. ``directory`` is the service's state directory, and ``folder`` the gate's own in it."""
-    text, start = value.get(FILE_TOOLS[tool]), event.get("cwd")
+    """What the gate says about a call that writes a file on this computer: the state of its table and what the file is,
+    or None for a file it does not stand on. ``directory`` is the service's state directory, and ``folder`` the gate's
+    own in it. Of several files the one it says most about counts."""
+    found = [answer for text in _written(tool, value) if (answer := _rule(text, event, directory, folder))]
+    return min(found, key=lambda answer: ORDER.index(answer[0]), default=None)
+
+
+def _written(tool: str, value: dict) -> list:
+    """The paths a call writes to, as it spells them. The client's own tools for pages and their data save what they read
+    under ``out_dir``: a file under its published path, a document as <collection>/<id>.json. A call that names no
+    document can bring any, so there every file counts that the gate stands on for the folder it lies in."""
+    if tool in FILE_TOOLS:
+        return [value.get(FILE_TOOLS[tool])]
+    out = value.get("out_dir")
+    if tool not in ("Artifact", "ArtifactData") or not isinstance(out, str) or not out:
+        return []
+    if tool == "Artifact":
+        named = [value.get("path"), *(paths if isinstance(paths := value.get("paths"), list) else [])]
+        return [os.path.join(out, name) for name in named if isinstance(name, str)] or [os.path.join(out, "index.html")]
+    inner = value.get("collection") if isinstance(value.get("collection"), str) else ""
+    document = value.get("doc_id")
+    folder = os.path.join(out, inner.strip("/"))
+    names = [f"{document}.json"] if isinstance(document, str) else [*SETTINGS, *STATE, *(
+        name for name in CONFIGURATION if os.path.lexists(os.path.join(os.path.expanduser(folder), name)))]
+    return [os.path.join(folder, name) for name in names]
+
+
+def _rule(text: object, event: dict, directory: Path, folder: str) -> tuple[str, str] | None:
+    start = event.get("cwd")
     if not isinstance(text, str) or not text or "\0" in text:  # no tool opens such a path
         return None
     paths = sorted(_meant(text, start if isinstance(start, str) else os.getcwd())) if len(text) <= SPELLED_MAX else []

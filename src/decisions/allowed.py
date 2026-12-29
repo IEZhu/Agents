@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import unicodedata
 
 from src.client_paths import client_home
 from src.decisions import tools
@@ -58,6 +59,22 @@ def repository(start: Path) -> tuple[Path, Path] | None:
     return None
 
 
+def checkout(folder: Path) -> tuple[Path, Path] | None:
+    """The root of the checkout ``folder`` is in and the directory that holds its index: a worktree's own, and not those
+    of the main checkout. None outside a repository; ValueError where a ``.git`` file names a place that does not name it
+    back, so nobody can tell what is tracked."""
+    for above in (folder, *folder.parents):
+        marker = above / ".git"
+        if os.path.isdir(marker):
+            return above, marker
+        if os.path.isfile(marker):
+            kept = above / _line(marker).removeprefix("gitdir: ")
+            if kept.parent.name == "worktrees" and not os.path.samefile(kept / _line(kept / "gitdir"), marker):
+                raise ValueError("the worktree is not one of that repository")
+            return above, kept
+    return None
+
+
 def _line(path: Path) -> str:
     """The one line of a file git keeps to name a directory, a relative one from where the file stands."""
     with open_plain(path) as handle:
@@ -76,7 +93,7 @@ def permitted(tool: str, event: dict) -> bool:
     found = repository(start)
     # Since 2.1.211 the client keeps the file at the root; it still reads one an earlier version left where it started.
     places = [start, *([found[0]] if found and _at_root(*found) else [])]
-    return any(any(_covers(rule, tool, name) for rule in _rules(folder.joinpath(*LOCAL))) and _humans(folder, found)
+    return any(any(_covers(rule, tool, name) for rule in _rules(folder.joinpath(*LOCAL))) and _humans(folder)
                for folder in dict.fromkeys(places))
 
 
@@ -92,17 +109,19 @@ def _at_root(root: Path, git: Path) -> bool:
         return False
 
 
-def _humans(folder: Path, found: tuple[Path, Path] | None) -> bool:
+def _humans(folder: Path) -> bool:
     """Whether a local settings file is this human's: in their own ``.claude`` directory, which is no link, and not
-    brought by the repository. For one that is tracked the client waits until the folder is trusted."""
+    brought by the repository, by the index of the very checkout it lies in. For one that is tracked the client waits
+    until the folder is trusted."""
     path = folder.joinpath(*LOCAL)
     if os.path.islink(path.parent):
         return False
     try:
         if not _own(path):
             return False
+        found = checkout(folder)
         return found is None or not _tracked(found[1], path.relative_to(found[0]).as_posix())
-    except (OSError, ValueError):  # a file in a worktree itself, which the main checkout's index does not tell about
+    except (OSError, ValueError):  # nobody can tell whether the repository brought it
         return False
 
 
@@ -117,7 +136,18 @@ def _tracked(git: Path, name: str) -> bool:
     if raw[:4] != b"DIRC" or raw[4:8] not in (b"\0\0\0\2", b"\0\0\0\3") or len(raw) > INDEX_MAX_BYTES or any(
             git.glob("sharedindex.*")):
         return True
-    return name.lower().encode() + b"\0" in raw.lower()
+    # A whole entry: the two bytes before a name, or before two bytes more in version 3, hold its length. So a file whose
+    # path only ends like this one is another file.
+    names = raw.lower()
+    for form in ("NFC", "NFD"):  # git may keep a name in the other form of Unicode than the file system
+        wanted = unicodedata.normalize(form, name).encode().lower()
+        at = names.find(wanted + b"\0")
+        while at >= 0:
+            if any(int.from_bytes(raw[at - back:at - back + 2], "big") & 0xFFF == min(len(wanted), 0xFFF)
+                   for back in (2, 4)):
+                return True
+            at = names.find(wanted + b"\0", at + 1)
+    return False
 
 
 def _rules(path: Path) -> list:

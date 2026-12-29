@@ -224,7 +224,7 @@ def _mark(directory: Path, name: str) -> dict | None:
         return None
     if not (all(isinstance(mark.get(field), str) for field in ("key", "root", "tool", "question"))
             and all(isinstance(mark.get(field), (int, float)) for field in ("at", "last"))
-            and isinstance(mark.get("fields"), dict)):
+            and isinstance(mark.get("fields"), dict) and isinstance(mark.get("stands"), bool)):
         raise StateFileError(f"{name}.json is not one the gate wrote")
     return {**mark, "name": name}
 
@@ -312,11 +312,18 @@ def update(store, ops: object, *, memory=None, now: float | None = None) -> dict
         first = _mark(directory, name)
     except (OSError, ValueError):
         first = None
-    _write(directory, "asked", name, {
-        "key": key, "root": str(store.root), "tool": tool, "at": first["at"] if first else now, "last": now,
-        "question": _hash(plain["question"]), "fields": _fields(value)})
-    result = store.apply([plain if index == named[0] else item for index, item in enumerate(ops)], origin="agent",
-                         memory=memory)
+    mark = {"key": key, "root": str(store.root), "tool": tool, "at": first["at"] if first else now, "last": now,
+            "question": _hash(plain["question"]), "fields": _fields(value), "stands": False}
+    _write(directory, "asked", name, mark)
+    try:
+        result = store.apply([plain if index == named[0] else item for index, item in enumerate(ops)], origin="agent",
+                             memory=memory)
+    except Exception:
+        if first is not None:  # what the queue took before still stands
+            _write(directory, "asked", name, {field: item for field, item in first.items() if field != "name"})
+        raise
+    # Only now: no answer to what else stands under this key, such as a question in the agent's own words, counts for it.
+    _write(directory, "asked", name, {**mark, "stands": True})
     told = {"key": key, "sign": "button" if _passkey(directory) == "none" else "passkey",
             "held": _saw(directory, digest, now)}
     told["next"] = " ".join((
@@ -388,8 +395,10 @@ def decide(event: dict, now: float, directory: Path) -> Verdict:
     tool, value = event.get("tool_name"), event.get("tool_input")
     if not isinstance(tool, str) or not isinstance(value, dict):
         return Verdict("unreadable", why="it names no tool with an input")
-    if tool in tools.FILE_TOOLS:
-        state, why = guarded.rule(tool, value, event, directory, FOLDER) or ("quiet", "")
+    with _in_time() if tool in tools.FILE_TOOLS or "out_dir" in value else contextlib.nullcontext():
+        written = guarded.rule(tool, value, event, directory, FOLDER)
+    if written is not None or tool in tools.FILE_TOOLS:
+        state, why = written or ("quiet", "")
         return Verdict(state, why=why)
     if not tools.seen(tool):
         return Verdict("quiet")
@@ -423,7 +432,8 @@ def decide(event: dict, now: float, directory: Path) -> Verdict:
 
 @contextlib.contextmanager
 def _in_time():
-    """While something is held, a check that hangs or takes too long ends the process with a refusal."""
+    """While something is held, or a file is about to be written, a check that hangs or takes too long ends the process
+    with a refusal."""
     def refuse():
         print("The gate for decisions about people refuses this call, because checking it took too long.", file=sys.stderr,
               flush=True)
@@ -463,8 +473,8 @@ def _beside(names: list[str], directory: Path, tool: str, mine: dict, does: str,
 def _likeness(mark: dict, tool: str, mine: dict, does: str) -> tuple[str, str, bool] | None:
     """How an unmarked call is like a marked action: the state it puts the call in, why, and whether it carries the
     action's message. ``other``: it carries the message or another text of the action, or it is the same call but for its
-    texts and flags. ``similar``: it only goes to the same place, a prose name of it with another tool. Of a call that
-    reads or prepares a draft only the message counts."""
+    texts and flags. ``similar``: it only goes to the same place, with another tool one that both calls name as whom it
+    goes to, or a prose name of it. Of a call that reads or prepares a draft only the message counts."""
     theirs, same, nothing = mark["fields"], mark["tool"] == tool, ["", 0, "flag"]
     pairs = {path: (mine.get(path, nothing), theirs.get(path, nothing)) for path in sorted({*mine, *theirs})}
     differs = {path: {one[2], two[2]} for path, (one, two) in pairs.items() if one[0] != two[0]}
@@ -477,10 +487,19 @@ def _likeness(mark: dict, tool: str, mine: dict, does: str) -> tuple[str, str, b
             same and all("text" in holds or holds == {"flag"} for holds in differs.values())):
         return "other", ("another tool" if not same else f"it differs in {_quoted(differs)}" if differs
                          else "it differs in case, spacing or an empty field"), message
-    senders = {field[0] for field in (*mine.values(), *theirs.values()) if field[2] == "from"}
-    places = [path for path, field in shared.items() if field[2] == "to" and field[0] not in senders
-              and (same or field[1] == 2)]
+    # What stands in every call of one account is no likeness: its sender, and the copy that the sender of the marked
+    # action gets. Whom the unmarked call names as its own sender says nothing, since that may be the very addressee.
+    senders = {field[0] for field in theirs.values() if field[2] == "from"}
+    reached = {field[0] for path, field in mine.items() if field[2] == "to" and not (field[0] in senders and _copy(path))}
+    held = {field[0] for field in mine.values() if field[2] not in ("from", "to")}
+    places = [path for path, field in shared.items() if field[2] == "to"
+              and (field[0] in reached or (field[0] in held and (same or field[1] == 2)))]
     return ("similar", _quoted(places), False) if places else None
+
+
+def _copy(path: str) -> bool:
+    """Whether a field says who gets a copy."""
+    return [word for word in action.words(path) if not word.isdigit()][-1:] in (["cc"], ["bcc"])
 
 
 def _quoted(paths) -> str:
@@ -491,13 +510,15 @@ def _quoted(paths) -> str:
 
 
 def _held(marks: list[dict], message: bool, directory: Path, now: float, logs: dict) -> str | None:
-    """The key of the decision for which an action still holds back a call like it, or None. An open question and the last
-    answer hold what goes to the same place for a day, and the ``message`` itself for as long as it has not gone out and
-    the question was not withdrawn. When that cannot be told, it is held."""
+    """The key of the decision for which an action still holds back a call like it, or None. An open question and the
+    human's last answer hold what goes to the same place for a day, and the ``message`` itself for as long as it has not
+    gone out and the question was not withdrawn. An answer without the human's signature is none, so its question counts
+    as open. When that cannot be told, it is held."""
     try:
         found = [(mark, _standing(mark, _log(mark["root"], directory, logs), None, directory, now)) for mark in marks]
-        answered = [item for item in found if item[1].at is not None]
-        counts = [item for item in reversed(found) if item[1].at is None] + ([max(answered, key=_when)] if answered else [])
+        answered = [item for item in found if item[1].at is not None and item[1].state != "unsigned"]
+        counts = [item for item in reversed(found) if item not in answered] + (
+            [max(answered, key=_when)] if answered else [])
     except Exception:  # noqa: BLE001 - a queue that cannot be read frees nothing
         return marks[-1]["key"]
     return next((mark["key"] for mark, standing in counts if standing.state not in FREE
@@ -620,46 +641,58 @@ def _standing(mark: dict, state, event: dict | None, directory: Path, now: float
     from src.decisions.signers import SignerBook
     if isinstance(state, Standing):
         return state
-    decision = state.get(mark["key"])
+    decision = state.get(mark["key"]) if mark["stands"] else None
     if decision is None:
         return Standing("missing")
     if state.needs_newer_reader or decision.id in state.newer:
         return Standing("broken", "the decision needs a newer version of Agents-Core")
-    if decision.status == "withdrawn":
-        return Standing("withdrawn")
     book, old = SignerBook(directory), not -CLOCK_SECONDS <= now - mark["at"] <= HOLD_SECONDS
     passkey = book.enrolled()
+    if decision.status == "withdrawn":
+        # The agent may withdraw a question the queue still calls open. A No that was pressed under it stands.
+        press = _button(mark, decision.fields["question"], None, directory, now)
+        return replace(press, fields=decision.fields) if press and press.state == "rejected" else Standing("withdrawn")
     if passkey:
         book.signers()  # raises for a file that cannot be read, which then counts for nothing
-    found = _answered(state, decision, passkey, directory, now) if decision.status == "answered" else None
+    # An answer counts for the question this mark stands for, and for none that took its place under the same key.
+    mine = decision.status == "answered" and _hash(decision.fields["question"]) == mark["question"]
+    found = _answered(state, decision, passkey, directory, now) if mine else None
     if found is None and passkey:
         found = Standing("waiting", WAITING_PASSKEY, old=old)
     elif found is None:
         found = _button(mark, decision.fields["question"], event, directory, now) or Standing(
             "waiting", WAITING_BUTTON, old=old)
+        if found.state in ("pressed", "expired") and "outcome" in _after(decision):
+            found = replace(found, state="used", why="", approval="")
     return replace(found, fields=decision.fields)
 
 
+def _after(decision) -> list[str]:
+    """What was recorded after the last answer to a decision."""
+    place = max((entry["seq"] for entry in decision.history if entry["kind"] == "answer"), default=None)
+    return [] if place is None else [entry["kind"] for entry in decision.history if entry["seq"] > place]
+
+
 def _answered(state, decision, passkey: bool, directory: Path, now: float) -> Standing | None:
-    """Where an answered decision stands; None when the answer is an approval that only a button can carry here."""
+    """Where an answered decision stands; None when the answer is an approval that only a button can carry here. Who gave
+    the answer comes first: an outcome, which the agent records, ends only what the human approved."""
     from src.decisions import validation as v
-    answer = decision.answer
+    answer, after = decision.answer, _after(decision)
     place = max(entry["seq"] for entry in decision.history if entry["kind"] == "answer")
-    after = [entry["kind"] for entry in decision.history if entry["seq"] > place]
     at = v.seconds(answer["at"])
     given = Standing("rejected", at=at, old=not -CLOCK_SECONDS <= now - at <= HOLD_SECONDS)
     # Named after the challenge the passkey signed, which no rewriting of the log around it changes.
     approval = f"signature {next(event.challenge for event in state.events if event.seq == place)}"
     if answer["option"] == action.REJECT:
         return given
-    if "outcome" in after or _taken(directory, approval):
-        return replace(given, state="used")
     if passkey and (answer["by"] != "ui" or answer["signer_enrolled"] is not True):
         return replace(given, state="unsigned", why="it was given in the chat" if answer["by"] != "ui" else
                        "it carries no signature" if answer["signer"] is None else "another key signed it")
+    if passkey and ("outcome" in after or _taken(directory, approval)):
+        return replace(given, state="used")
     if (answer["option"], answer["text"]) != (action.APPROVE, ""):
         return replace(given, state="corrected", why="they wrote words of their own")
-    if set(after) - {"reveal", "publish"}:
+    if set(after) - {"reveal", "publish", "outcome"}:
         return replace(given, state="corrected", why="they wrote a comment after it")
     if not passkey:
         return None

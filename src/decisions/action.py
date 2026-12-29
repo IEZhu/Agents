@@ -60,6 +60,7 @@ _LOCAL_PATH = re.compile(r"(?:file:|~?[/\\]|\.\.?[/\\]|[A-Za-z]:[/\\])", re.IGNO
 _WEB = re.compile(r"(?!file:)[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 # How much of an ordinary send its prompt shows.
 SUMMARY_FIELDS, SUMMARY_CHARS = 5, 120
+MAIL_TO = (["to"], ["cc"], ["bcc"])  # the addressees a prompt names first, however many others a call holds
 
 
 class Unreadable(ValueError):
@@ -227,19 +228,30 @@ def cut(text: str, limit: int) -> str:
 
 
 def summary(tool: str, value: dict) -> str:
-    """What an ordinary send is about to do, for the client's prompt: the tool, whom it goes to and how its text begins.
-    The values stand in quotes, which none of them can close, because they are the agent's words or somebody else's."""
+    """What an ordinary send is about to do, for the client's prompt: the tool, whom it goes to, one text of it at least
+    and how many of both are left out. The values stand in quotes, which none of them can close, because they are the
+    agent's words or somebody else's."""
     server, _, name = tool.removeprefix("mcp__").partition("__")
     lines = [f"The AI wants to reach other people with {f'{name} of {server}' if name else tool}:"]
     shown = [(path, role(names), leaf) for path, names, leaf in leaves(value) if leaf not in (None, "", {}, [])]
-    ranks = {"to": 0, "text": 1}
-    rows = sorted(shown, key=lambda item: ranks.get(item[1], 2))[:SUMMARY_FIELDS]
+    # Whom a mail goes to stands before every other addressee, and the longest text, the message, always has a line.
+    message = max((item for item in shown if item[1] == "text"), key=lambda item: len(str(item[2])), default=None)
+
+    def rank(item):
+        last = [word for word in words(item[0]) if not word.isdigit()][-1:]
+        return (item != message, item[1] != "to" or last not in MAIL_TO, {"to": 0, "text": 1}.get(item[1], 2))
+
+    rows = sorted(shown, key=rank)[:SUMMARY_FIELDS]
     for path, _, leaf in sorted(rows, key=shown.index):
         first, more, _ = str(leaf).strip().partition("\n") if isinstance(leaf, str) else (json.dumps(leaf), "", "")
         text = cut(printable(first[:SUMMARY_CHARS + 1]), SUMMARY_CHARS).replace('"', "'") + (" \u2026" if more else "")
         lines.append(f'  {cut(printable(path), INLINE_MAX)}: ' + (f'"{text}"' if isinstance(leaf, str) else text))
-    if len(shown) > len(rows):
-        lines.append(f"  and {len(shown) - len(rows)} more field{'s' if len(shown) - len(rows) != 1 else ''}")
+    left = [item[1] for item in shown if item not in rows]
+    if left:
+        which = [f"{left.count(kind)} {name}" for kind, name in (("to", "saying who gets it"), ("text", "with text"))
+                 if left.count(kind)]
+        lines.append(f"  and {len(left)} more field{'s' if len(left) != 1 else ''}"
+                     + (f", {' and '.join(which)}" if which else ""))
     if not any(kind == "to" for _, kind, _ in shown):
         lines.append("  The call does not say who gets it.")
     return "\n".join(lines)

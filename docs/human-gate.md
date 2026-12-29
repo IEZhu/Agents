@@ -25,12 +25,14 @@ file, where the client saves "don't ask again". If one covers the tool, the gate
 nothing, and that holds for every later send with this tool. If none does, it has the client
 ask, in every permission mode and in runs without a screen, where the client turns the
 question into a refusal. The prompt says in plain words which tool is about to reach other
-people, whom it names, how the text begins, and that the agent did not mark the send as a
-decision about a person.
+people, whom it names, how its longest text begins, how many addressees and texts it does not
+show, and that the agent did not mark the send as a decision about a person.
 
 A rule counts only when it is the human's own. One in the project's shared settings, in a
 local settings file that the repository brought along, or behind a linked `.claude` directory
-is nobody's permission here, also where the client would apply it.
+is nobody's permission here, also where the client would apply it. Whether the repository
+brought it, the gate reads from git's list of the very checkout the file lies in, a worktree's
+own included.
 
 **Level 2, a decision about a person.** The action is refused until the human has approved
 exactly this action. With an enrolled passkey only the signature in the Decisions tab
@@ -39,16 +41,19 @@ one.
 
 A changed letter does not become an ordinary send. While the question is open, and for a day
 after it was asked or answered, another text to the same place is refused, and a call that
-only goes to the same addressee is asked about, whatever rule covers the tool. The message of
-the letter itself is refused through every other tool, also one that only reads or prepares a
-draft, until it has gone out or the question is withdrawn, for at most the 90 days the gate
-keeps its marks. The message is the longest text of the action. The gate knows it only as a
-whole: the same words in the same order, twelve characters or more with a space in them,
-whatever their case and spacing.
+only goes to the same addressee is asked about, whatever rule covers the tool. With another
+tool the addressee is the same where both calls name it as one, or where a name of several
+words stands anywhere in the second call. A copy the sender gets of each mail is no likeness.
+The message of the letter itself is refused through every other tool, also one that only reads
+or prepares a draft, until it has gone out or the question is withdrawn, for at most the 90
+days the gate keeps its marks. The message is the longest text of the action. The gate knows
+it only as a whole: the same words in the same order, twelve characters or more with a space
+in them, whatever their case and spacing.
 
 **The files both levels stand on.** One rule in a settings file permits every ordinary send,
 and a few lines in the gate's state and in a session's transcript are a pressed button. So the
-hook also looks at the agent's own file tools, `Write`, `Edit` and `NotebookEdit`:
+hook also looks at the agent's own file tools, `Write`, `Edit` and `NotebookEdit`, and at what
+`Artifact` and `ArtifactData` save where a call names a folder (`out_dir`):
 
 - A write to a settings file of Claude Code asks the human. So does one to git's list of a
   repository's files, by which the gate tells whose a settings file is, and one to the code the
@@ -72,12 +77,15 @@ does not mark is level 1.
 2. The server writes the title, the question and the two options. The question shows the
    tool and every field of the input, so the addressee and the text are in it, and the
    SHA-256 of the whole. A character that would not be seen is written out. The agent cannot
-   word any of this. The question also says what it does not hold:
+   word any of this, and a signature on a question of its own words approves no action, also when
+   those are the gate's. The question also says what it does not hold:
    - A file the input names is shown with its whole path, its size and its SHA-256. A
      relative name is looked for in the folders the input names, in the workspace and, when
      the action is done, in the session's directory. Every file found there is shown, because
      only the tool knows which one it takes. A name that leads to no file is said to be not
      found, and of a folder the question says that it does not hold what is in it.
+   - A file inside a longer value, such as the script in a command line, is not looked for, and
+     the question does not say so.
    - A field that only points somewhere, such as the id of a draft or a thread, or an address
      on the web, is named as one whose content is not shown and can still change.
 3. The human signs in the Decisions tab. Without an enrolled passkey, the answer of
@@ -96,10 +104,12 @@ client, where hooks are switched off, and where the hook keeps its state in anot
 the server. Then nothing holds the action, and the agent is told to look at `decision_view`
 itself.
 
-**Several questions about one action.** Each question has a mark of its own, so a new one never
-frees what an earlier one holds. The human's last answer counts: a No on any of them refuses the
-action until the human approves it on a later one. A pressed button belongs to the question it
-was pressed for and to no later one.
+**Several questions about one action.** Each question has a mark of its own, so a new one
+never frees what an earlier one holds. The human's last answer counts: a No on any of them
+refuses the action until the human approves it on a later one. What the agent does afterwards
+changes nothing about that: an answer it records, an outcome, a withdrawal, or another action
+put under the same key. A pressed button belongs to the question it was pressed for and to no
+later one.
 
 ## States and answers
 
@@ -114,7 +124,7 @@ nothing up and says what to do next.
 | `unreadable` | The input holds more than 100,000 values, is nested too deeply, names a file to write by a path of more than 4,096 characters, or is no tool call at all | refuse |
 | `broken` | The log, the passkey file or the gate's own state cannot be read or does not verify, or a passkey signed or was enrolled here and is not enrolled any more | refuse |
 | `missing` | The queue no longer holds the question | refuse |
-| `withdrawn` | The question was withdrawn | refuse |
+| `withdrawn` | The question was withdrawn, and the human had not pressed No under it | refuse |
 | `changed` | The question on record is not this action: a file changed or stands somewhere else, or the question was revised | refuse |
 | `rejected` | The human decided against it | refuse |
 | `used` | The approval let one action through already, or an outcome was recorded on it | refuse |
@@ -161,9 +171,11 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 |---|---|
 | The model answers its own question through the web UI's routes or `answer_from_chat` | Such an answer carries no signature of the enrolled passkey: `unsigned` |
 | The model feeds the hook a report of a button nobody pressed | At the send, the gate looks for the question, the answer and its time in the client's own record of this session, by the id the client gave the question: `unproven`. An answer the model put into its question itself is refused there too |
-| The model writes that record, the gate's state or an allow rule with its file tools | `kept`, `guarded` and `unasked`. Without a passkey the button holds only against an agent that has neither a shell nor another way to write files outside the project |
-| The text or the addressee changes after the signature | The call is not the marked one any more. The signed message to somebody else, and another text to the same place, are `other`. A call with another text and one more field is `similar`. A file that changed, or another one of the same name, is `changed` |
-| The model asks again, to be rid of a question or of a No | Each question keeps its own mark, and the last answer of the human counts |
+| The model writes that record, the gate's state or an allow rule with its file tools, or has `Artifact` or `ArtifactData` save it there | `kept`, `guarded` and `unasked`. Without a passkey the button holds only against an agent that has neither a shell nor another way to write files outside the project |
+| The text or the addressee changes after the signature | The call is not the marked one any more. The signed message to somebody else, and another text to the same place, are `other`. A call with another text and one more field is `similar`. A file that changed, or another one of the same name, is `changed` as long as it differs ([below](#what-the-gate-cannot-see)) |
+| The model asks again, to be rid of a question or of a No | Each question keeps its own mark, and the last answer of the human counts. An answer without the signature counts as none, and a No that was pressed stays when the question is withdrawn |
+| The model words a question like the gate's and has it signed | A mark stands only once the queue took the gate's own question under it: `missing` |
+| The model names the addressee as its own sender | Only the marked action says who its sender is |
 | A replay | An approval is taken by creating a file named after the signature, not after its place in the log, and only one process can create it: `used` |
 | Two sessions send at the same time | The same file: one passes, the other is refused |
 | The marked message through a tool the list does not know | The hook runs for every MCP tool, and a call that carries the whole message is `other`, whatever the tool is called and also when it reads or drafts. A part of it, or the message with one character changed, is a new message ([below](#what-the-gate-cannot-see)) |
@@ -198,16 +210,27 @@ holds an answer in the chat, so "call for help now" always arrives at once.
   gate checks it, a moment before the tool reads it, and of a folder only its name is signed.
   A server that runs in a directory of its own can take a relative name for another file than
   the question shows, so files are best named by their whole path.
+- **A file that is swapped while the human reads it.** The question shows a file's size and
+  SHA-256, and the gate compares them when the question is asked and when the action is done. If
+  the file held another text in between, the human read that one. Compare the SHA-256 with
+  `shasum -a 256 <file>`, or have the text itself put into the action.
 - **Which server stands behind a tool's name.** An approval is bound to the tool's name and
   its input, not to a project or a session. Another project, or a changed `.mcp.json`, can give
   the name to another server.
 - **A letter that looks like another**, such as a Cyrillic one in a Latin address. The question
   shows it as it is, and what is signed is what is sent.
-- **Files written another way.** Only the client's three file tools are looked at. A shell
+- **A workspace that is gone.** The log of the decisions lies in the workspace. When its folder is
+  removed or renamed, the marked actions stay refused (`missing`), but nothing holds what is only
+  like them.
+- **Files written another way.** Only the client's three file tools, and what `Artifact` and
+  `ArtifactData` save under `out_dir`, are looked at. A shell
   command, a file tool of an MCP server or an editor writes the same files unseen. So does a
   program the agent writes that somebody runs later: a shell's start file, a hook of a plugin, a
-  script of the project. A settings file the session was started with (`--settings`) is not known
-  to the gate.
+  script of the project, or a skill or a subagent whose head names a hook. A settings file the
+  session was started with (`--settings`) is not known to the gate.
+- **A server that keeps its state elsewhere than the hook.** `AGENTS_SERVICE_DIR` in the server's
+  environment moves its marks to where the hook does not look. `decision_update` then answers
+  `held: false`, which the agent reads and the human does not.
 - **A program with the user's own rights** that writes the gate's state, the transcript, the
   passkey file or the settings itself, or enrolls the first passkey before the user does. It
   needs no forged signature for three things: with the clock set back a signature older than a
@@ -235,29 +258,35 @@ holds an answer in the chat, so "call for help now" always arrives at once.
   that is no git repository. After `/cd` it may go on reading the rules of the directory the
   session started in.
 
+## What it asks about although nobody else gets it
+
+The list goes by names, so some work that stays with the user is asked about too: a label on
+their own mail, a file in their own drive, a private page, a calendar entry without guests, a
+draft in a chat tool. One Yes with "don't ask again" ends each of these questions.
+
 ## Speed and failure
 
 The hook reads files and asks no service, so it works while the daemon is down. Measured on
 2026-12-27 on an Apple silicon Mac, from the start of the process to its end, 15 runs each:
-about 50 ms for an ordinary send, a file edit or a tool that sends nothing, and 130 to 150 ms for
-a marked action, or a call like one, in a queue of 184 events with 61 signed answers. The
+about 50 ms for an ordinary send, a file edit or a tool that sends nothing, and 130 to 150 ms
+for a marked action, or a call like one, in a queue of 184 events with 61 signed answers. The
 interpreter alone takes about 20 ms of that. The hook starts for every MCP tool and for the
 three file tools. The shell and `Read` never start it.
 
 **When the gate itself is broken**, because its script or its interpreter is gone, or the hook
-fails or takes longer than 15 seconds, exactly this stops: every MCP tool that the gate takes for
-a send by its name, and the client's own publishing tools (`Artifact`, `ArtifactComments`,
-`ArtifactData`, `CodeHost` and `ShareOnboardingGuide`) whatever they are asked to do, since that
-entry carries `onFailure: block`. The client then shows the hook's error. Reading and editing
-files, the other MCP tools and the shell go on, and the client says that a hook failed. So do the
-servers that carry this project's or the client's own names, whoever registered them. A marked
-message goes on too, through any of these, until the gate is mended.
+fails or takes longer than 15 seconds, exactly this stops: every MCP tool that the gate takes
+for a send by its name, and the client's own publishing tools (`Artifact`, `ArtifactComments`,
+`ArtifactData`, `CodeHost` and `ShareOnboardingGuide`) whatever they are asked to do, since
+that entry carries `onFailure: block`. The client then shows the hook's error. Reading and
+editing files, the other MCP tools and the shell go on, and the client says that a hook
+failed. So do the servers that carry this project's or the client's own names, whoever
+registered them. A marked message goes on too, through any of these, until the gate is mended.
 
-**When the caller's input is the reason**, the call is refused on every entry: an input the hook
-cannot read, one larger than 16 MiB, and, while something is held, a check that takes longer than
-ten seconds. Whatever fails once a mark is found is a refusal as well (`broken`). A mark that
-cannot be read stops the sends, because nobody can tell whether they are like the action it
-names. Reading goes on.
+**When the caller's input is the reason**, the call is refused on every entry: an input the
+hook cannot read, one larger than 16 MiB, and, while something is held or a file is to be
+written, a check that takes longer than ten seconds. Whatever fails once a mark is found is a
+refusal as well (`broken`). A mark that cannot be read stops the sends, because nobody can
+tell whether they are like the action it names. Reading goes on.
 
 ## Install and remove
 
@@ -274,16 +303,17 @@ enough. The gate on its own:
 .venv/bin/python scripts/install_human_gate.py --remove    # take it out again
 ```
 
-It writes four entries into the user's settings file and leaves every other byte of the file as
-it was. One copy of the file from before the last change stays beside it, as
-`settings.json.backup.human-gate`. The client writes this file too, so the installer and the
-uninstaller look at it once more right before they replace it, and stop when it changed. What the
-client writes in the instant after that look is lost.
+It writes four entries into the user's settings file and leaves every other byte of the file
+as it was, except that `--remove` also takes out a `hooks` member that is empty then. One copy
+of the file from before the last change stays beside it, as `settings.json.backup.human-gate`.
+The client writes this file too, so the installer and the uninstaller look at it once more
+right before they replace it, and stop when it changed. What the client writes in the instant
+after that look is lost.
 
-The hook runs from the installation, not from a copy, so an update of the installation updates it.
-Run the command again after an update that changes the list of tools, and when the service's state
-moves: the entries name its directory. An installation that is switched to a version without the
-hook's script counts as a broken gate, so take the entries out first.
+The hook runs from the installation, not from a copy, so an update of the installation updates
+it. Run the command again after an update that changes the list of tools, and when the
+service's state moves: the entries name its directory. An installation that is switched to a
+version without the hook's script counts as a broken gate, so take the entries out first.
 
 The [uninstaller](install.md#uninstall) takes the entries out before the installation goes: an
 entry left behind has the client refuse every send. It names a settings file that holds the
@@ -294,8 +324,9 @@ days. The note about the passkey stays: to go back to buttons for good after the
 gone, delete `human-gate/passkey` there yourself.
 
 Register Agents-Core for yourself (`user` or `local` scope) and not in a project's `.mcp.json`
-or with `--mcp-config`. A server from there is any server to the gate, whatever its name, so each
-of its sends is asked about, and an open question cannot be asked a second time through it.
+or with `--mcp-config`. A server from there is any server to the gate, whatever its name, so
+each of its sends is asked about, and an open question cannot be asked a second time through
+it.
 
 Claude Code can also keep its own file tools away from the settings files:
 [`permissions.blockWritesOutsideWorkingDirectories`](https://code.claude.com/docs/en/settings-reference#permissions-blockwritesoutsideworkingdirectories)
@@ -387,8 +418,8 @@ model's API and a home directory of its own, because the documentation does not 
   through an unlisted tool were refused, and the approved letter reached the server once,
   without a second prompt.
 
-Not tried: the publishing tools `Artifact`, `ArtifactComments` and `CodeHost`, which need a login,
-Code Mode, agent teams, and the prompts of the desktop app and the editor extensions.
+Not tried: the publishing tools `Artifact`, `ArtifactComments` and `CodeHost`, which need a
+login, Code Mode, agent teams, and the prompts of the desktop app and the editor extensions.
 
 ## Other clients
 

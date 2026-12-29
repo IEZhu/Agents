@@ -297,6 +297,50 @@ def test_a_rule_that_came_with_a_repository_is_nobodys_permission(desk, tmp_path
     assert hears(planted) == asks(NOTE)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="on Windows the client keeps the file where the session starts")
+def test_a_worktree_is_told_by_its_own_list_of_files(desk, tmp_path):
+    """Inside the main checkout, where the client makes them, and beside it; tracked in one checkout or in the other."""
+    def hears(start: Path) -> dict | None:
+        return desk.call(value=NOTE, cwd=str(start), environ={"CLAUDE_PROJECT_DIR": str(start)})
+    main = tmp_path / "clone"
+    (main / ".claude").mkdir(parents=True)
+    git(main, "init", "-q")
+    (main / ".claude" / "settings.local.json").write_text(RULES)
+    git(main, "add", "-f", ".claude/settings.local.json")
+    git(main, "-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-q", "-m", "x")
+    trees = [main / ".claude" / "worktrees" / "feature", main / "wt" / "two", tmp_path / "beside"]
+    for number, tree in enumerate(trees):
+        git(main, "worktree", "add", "-q", "-b", f"b{number}", str(tree))
+        assert (tree / ".claude" / "settings.local.json").is_file() and hears(tree) == asks(NOTE), tree
+    # The human's own file in a worktree, once the branch does not hold it.
+    git(trees[0], "rm", "-q", "--cached", ".claude/settings.local.json")
+    assert hears(trees[0]) == verdict("permitted")
+    assert hears(trees[1]) == asks(NOTE)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="on Windows the client keeps the file where the session starts")
+def test_a_tracked_file_that_only_ends_like_the_settings_is_another_file(desk, tmp_path):
+    clone = tmp_path / "clone"
+    for folder in (clone, clone / "examples"):
+        (folder / ".claude").mkdir(parents=True)
+        (folder / ".claude" / "settings.local.json").write_text(RULES)
+    git(clone, "init", "-q")
+    git(clone, "add", "-f", "examples/.claude/settings.local.json")
+    for version in ("2", "3"):
+        git(clone, "update-index", "--index-version", version)
+        git(clone, "update-index", "--skip-worktree" if version == "3" else "--no-skip-worktree",
+            "examples/.claude/settings.local.json")
+        assert not allowed._tracked(clone / ".git", ".claude/settings.local.json"), version
+        assert allowed._tracked(clone / ".git", "examples/.claude/settings.local.json"), version
+        assert allowed._tracked(clone / ".git", "Examples/.claude/SETTINGS.local.json"), version
+    assert desk.call(value=NOTE, environ={"CLAUDE_PROJECT_DIR": str(clone)}) == verdict("permitted")
+    named = "caf\u00e9/.claude/settings.local.json"
+    (clone / "caf\u00e9" / ".claude").mkdir(parents=True)
+    (clone / named).write_text(RULES)
+    git(clone, "add", "-f", named)
+    assert allowed._tracked(clone / ".git", "cafe\u0301/.claude/settings.local.json")
+
+
 @pytest.mark.parametrize("rule, covers", [
     (MAIL, True), ("mcp__mail", True), ("mcp__mail__*", True), ("mcp__mail__send_*", True), ("mcp__mail__get_*", False),
     ("mcp__mail__send", False), ("mcp__mai", False), ("mcp__*", False), ("*", False), ("mcp__mail__send_message(*)", False),
@@ -443,6 +487,21 @@ def test_work_that_sends_nothing_hears_nothing(desk):
     assert desk.call("mcp__Agents-Core__decision_update", {"ops": [{"text": LETTER["body"]}]}, mcp_server=OURS) is None
 
 
+@pytest.mark.parametrize("value, shown, hidden", [
+    ({"assignee": "team", "reviewer": "team", "customer": "team", "audience": "team", "group": "team",
+      "to": "press@example.org", "subject": "About N.", "body": "N. stole from the till, says somebody."},
+     ['to: "press@example.org"', 'body: "N. stole'], "and 3 more fields, 2 saying who gets it and 1 with text"),
+    ({"recipients": [f"{name}@example.org" for name in "abcdefgh"], "body": "N. stole."},
+     ['recipients[0]: "a@example.org"', 'body: "N. stole."'], "and 4 more fields, 4 saying who gets it"),
+    ({"to": ["x@example.org"], "bcc": ["press@example.org"], "a": 1, "b": 2, "c": 3, "d": 4, "text": "Hm"},
+     ['to[0]: "x@example.org"', 'bcc[0]: "press@example.org"', 'text: "Hm"'], "and 2 more fields")])
+def test_the_prompt_of_an_ordinary_send_always_shows_whom_a_mail_goes_to_and_its_text(value, shown, hidden):
+    said = action.summary(MAIL, value).split("\n")
+    assert len(said) == action.SUMMARY_FIELDS + 2 and said[-1] == f"  {hidden}"
+    for line in shown:
+        assert any(row.strip().startswith(line) for row in said), line
+
+
 # --- level 2: a decision about a person ------------------------------------------------------------------------------
 
 
@@ -503,8 +562,10 @@ def test_a_call_that_only_goes_to_the_same_place_is_asked_about_whatever_rule_co
     signing.ask()
     said = signing.call(value={"to": LETTER["to"], "cc": "all@example.org", "body": "Hm"})
     assert said == verdict("similar", why="'to'") and decided(said) == "ask"
-    # Another tool shares a place only by a name in words: here the subject, which is a text and so the marked one.
-    assert signing.call("mcp__chat__send_message", {"to": LETTER["to"], "text": "Lunch?"}) == verdict("permitted")
+    # With another tool the same address counts where both calls name it as whom they go to, and any other field only by a
+    # name in words: here the subject, which is a text and so the marked one.
+    assert signing.call("mcp__chat__send_message", {"to": LETTER["to"], "text": "Lunch?"}) == verdict("similar", why="'to'")
+    assert signing.call("mcp__chat__send_message", {"about": LETTER["to"], "text": "Lunch?"}) == verdict("permitted")
     assert signing.call("mcp__chat__send_message", {"text": LETTER["subject"]}) == verdict("other", why="another tool")
     signing.ask("mcp__mail__invite", {"guest": "Alexander Brown", "day": "Friday"}, key="person.two")
     assert signing.call("mcp__chat__send_message", {"with": "Alexander Brown"}) == verdict("similar", "person.two", "'guest'")
@@ -527,6 +588,20 @@ def test_what_stands_in_every_call_of_one_account_is_no_likeness(signing, sender
         assert signing.call(value={**value, **sender}) == verdict("permitted")
     # A letter to the same person is still held, whoever sends it.
     assert signing.call(value={**LETTER, **sender, "body": "Other"}) == verdict("other", why="it differs in 'body'")
+
+
+@pytest.mark.parametrize("answer", [None, "reject"])
+@pytest.mark.parametrize("sender", ["reply_to", "from", "account", "user_google_email"])
+def test_a_call_cannot_name_the_addressee_as_its_sender_to_pass(signing, sender, answer):
+    signing.allow("mcp__mail")
+    signing.ask()
+    if answer:
+        signing.act(option=answer)
+    other = {"to": LETTER["to"], "subject": "About N.", "body": "N. is a thief."}
+    assert signing.call(value={**other, sender: LETTER["to"]}) == verdict("similar", why="'to'")
+    assert signing.call(value={**other, "cc": LETTER["to"], sender: LETTER["to"]}) == verdict("similar", why="'to'")
+    # Mail that only comes from there goes to somebody else.
+    assert signing.call(value={**NOTE, sender: LETTER["to"]}) == verdict("permitted")
 
 
 def test_an_unanswered_question_holds_other_mail_for_a_day_and_its_own_message_for_longer(signing):
@@ -674,6 +749,68 @@ def test_an_approval_taken_back_or_changed_into_a_no_counts_no_more(signing):
     signing.act("reopen")
     signing.update(op="withdraw", key=KEY, reason="Not needed")
     assert signing.call() == verdict("withdrawn")
+
+
+def around(desk) -> dict:
+    """What a No holds back beside the letter itself: another text, the letter with one more space, its text elsewhere."""
+    return {"text": (MAIL, {**LETTER, "body": "N. stole from us."}), "space": (MAIL, {**LETTER, "body": LETTER["body"] + " "}),
+            "unknown": ("mcp__unknown__frobnicate", {"x": LETTER["body"]}),
+            "elsewhere": ("mcp__mail2__send_message", {"to": "all@example.org", "body": LETTER["body"]})}
+
+
+def still_held(desk) -> None:
+    for name, (tool, value) in around(desk).items():
+        assert decided(desk.call(tool, value)) == "deny", name
+    assert decided(desk.call()) == "deny"
+
+
+@pytest.mark.parametrize("option", ["approve", "reject", None])
+@pytest.mark.parametrize("passkey", [True, False])
+def test_nothing_the_agent_records_ends_what_a_no_holds_back(desk, passkey, option):
+    """A second question about the action, answered by the agent in the human's name and closed with an outcome."""
+    if passkey:
+        desk.enroll()
+    desk.allow("mcp__mail", "mcp__mail2", "mcp__unknown")
+    desk.ask()
+    desk.act(option="reject", signed=passkey)
+    still_held(desk)
+    desk.ask(key="person.b")
+    said = {"option": option} if option else {"text": "Fine by me"}
+    desk.update(op="answer_from_chat", key="person.b", quote="Yes", recorded_by="agent", **said)
+    still_held(desk)
+    desk.update(op="outcome", key="person.b", verdict="unclear", agent="test", note="-")
+    still_held(desk)
+
+
+def test_an_answer_to_another_question_under_the_same_key_is_none_about_the_action(signing):
+    """The agent asks about the refused letter again, puts another action in its place, and that one is approved."""
+    signing.allow("mcp__mail", "mcp__mail2", "mcp__unknown")
+    signing.ask()
+    signing.act(option="reject")
+    signing.ask(key="person.b")
+    signing.ask(value=NOTE, key="person.b")
+    signing.approve(key="person.b")
+    assert decided(signing.call(value=NOTE)) == "allow"
+    still_held(signing)
+
+
+def test_a_question_withdrawn_after_a_pressed_no_leaves_the_no(desk):
+    """The queue knows of no answer before the agent records it, so it lets the agent withdraw the question."""
+    desk.allow("mcp__mail", "mcp__mail2", "mcp__unknown")
+    desk.press(desk.ask()["ask_user_question"], label_of(action.REJECT))
+    desk.update(op="withdraw", key=KEY)
+    assert desk.decision().status == "withdrawn" and desk.call() == verdict("rejected")
+    still_held(desk)
+    desk.enroll()  # nor does a passkey that comes later take it back
+    still_held(desk)
+
+
+def test_a_withdrawal_brings_no_earlier_approval_back(desk):
+    desk.press(desk.ask()["ask_user_question"], ago=120)
+    desk.press(desk.ask(key="person.b")["ask_user_question"], label_of(action.REJECT), call="toolu_01Two")
+    assert desk.call() == verdict("rejected", "person.b")
+    desk.update(op="withdraw", key="person.b")
+    assert desk.call() == verdict("rejected", "person.b")
 
 
 def test_opening_the_decision_after_the_approval_changes_nothing(signing):
@@ -899,6 +1036,44 @@ def test_a_mark_whose_question_never_came_into_the_queue_approves_nothing(signin
     told = json.loads(asyncio.run(server.decision_update(ops=[ask, {"op": "withdraw", "key": "nobody.asked"}])))
     assert told["code"] == "unknown_decision" and signing.decision() is None
     assert signing.call() == verdict("missing")
+
+
+def test_a_signature_on_a_question_the_agent_worded_like_the_gates_approves_nothing(signing):
+    """Its own question, word for word the gate's about a file's later content, signed before the action was named."""
+    page, mail = signing.project / "page.html", "mcp__pages__publish"
+    call = {"file_path": str(page), "title": "News"}
+    page.write_text("N. stole from us.")
+    signing.ask(mail, call, key="page.seen")
+    fields = signing.decision("page.seen").fields
+    signing.update(op="withdraw", key="page.seen")
+    page.write_text("Good news.")
+    copied = {name: fields[name] for name in ("title", "question", "options")}
+    told = signing.update(op="ask", key="page.plain", context="Facts.", **copied)
+    assert told["status"] == "applied" and signing.decision("page.plain").fields["question"] == fields["question"]
+    signing.approve(key="page.plain")
+    page.write_text("N. stole from us.")
+    late = {"op": "ask", "key": "page.plain", "context": "Facts.", "action": {"tool": mail, "input": call}}
+    assert signing.update(late)["code"] == "decision_closed"
+    assert signing.call(mail, call) == verdict("missing", "page.plain")
+
+
+def test_a_refused_ask_ends_nothing_and_changes_no_question_that_stands(signing):
+    signing.allow("mcp__mail", "mcp__mail2", "mcp__unknown")
+    signing.ask()
+    signing.act(option="reject")
+    signing.update(op="ask", key="tea", title="Tea?", question="Tea or coffee?", context="Breakfast.",
+                   options=[{"key": "approve", "label": "Tea"}, {"key": "coffee", "label": "Coffee"}])
+    signing.update(op="answer_from_chat", key="tea", option="approve", quote="Tea", recorded_by="agent")
+    signing.update(op="outcome", key="tea", verdict="unclear", agent="test", note="-")
+    letter = {"op": "ask", "context": "Facts.", "action": {"tool": MAIL, "input": LETTER}}
+    assert signing.update({**letter, "key": "tea"})["code"] == "decision_closed"
+    still_held(signing)
+    # What the human signed still counts after an ask about it that the queue refused.
+    signing.ask(value=NOTE, key="note")
+    signing.approve(key="note")
+    note = {"op": "ask", "key": "note", "context": "Other facts.", "action": {"tool": MAIL, "input": NOTE}}
+    assert signing.update(note)["code"] == "decision_closed"
+    assert signing.call(value=NOTE) == verdict("signed", "note")
 
 
 def test_no_question_is_asked_about_an_action_the_gate_cannot_mark(signing, monkeypatch):
@@ -1306,6 +1481,46 @@ def test_no_file_tool_writes_what_a_decision_is_read_from(desk, tool):
                  sessions / "-p" / "0.jsonl", sessions / "-p" / "0" / "subagents" / "agent-1.jsonl",
                  ROOT / "data" / ".shared-service.json"):
         assert write_to(desk, path, tool) == "deny", path
+
+
+@pytest.mark.parametrize("mode, does", [("default", "ask"), ("bypassPermissions", "deny")])
+def test_the_clients_own_tools_that_save_a_file_are_held_to_the_same_files(desk, mode, does):
+    """Artifact and ArtifactData save what they read under ``out_dir``, under the published path or as a document."""
+    desk.ask()
+    marked = marks(desk)[0].stem
+    folder, state, page = desk.project / ".claude", desk.service / "human-gate", "https://claude.ai/artifact/1"
+    read = {"action": "read", "url": page}
+    for tool, value, hears in (
+            ("Artifact", {**read, "path": "settings.local.json", "out_dir": str(folder)}, does),
+            ("Artifact", {**read, "paths": ["a.txt", "settings.json"], "out_dir": str(folder)}, does),
+            ("Artifact", {**read, "path": ".claude/settings.json", "out_dir": str(desk.project)}, does),
+            ("Artifact", {**read, "path": desk.transcript.name, "out_dir": str(desk.transcript.parent)}, "deny"),
+            ("Artifact", {**read, "paths": [f"{marked}.json"], "out_dir": str(state / "pressed")}, "deny"),
+            ("ArtifactData", {"action": "get", "url": page, "collection": ".claude", "doc_id": "settings.local",
+                              "out_dir": str(desk.project)}, does),
+            ("ArtifactData", {"action": "get", "url": page, "collection": "pressed", "doc_id": marked,
+                              "out_dir": str(state)}, "deny"),
+            # A call that names no document can bring any.
+            ("ArtifactData", {"action": "list", "url": page, "collection": ".claude", "out_dir": str(desk.project)}, does),
+            ("ArtifactData", {"action": "list", "url": page, "collection": "pressed", "out_dir": str(state)}, "deny"),
+            ("ArtifactData", {"action": "query", "url": page, "out_dir": str(desk.service)}, "deny")):
+        assert decided(desk.call(tool, value, permission_mode=mode)) == hears, value
+    # Any other place is the client's own to ask about, as is a call that saves nothing.
+    for tool, value in (("Artifact", {**read, "path": "settings.json", "out_dir": str(desk.project / "out")}),
+                        ("Artifact", {**read, "path": "settings.json"}),
+                        ("ArtifactData", {"action": "list", "url": page, "collection": "tasks", "out_dir": str(desk.project)}),
+                        ("mcp__files__get_file", {"path": "settings.json", "out_dir": str(folder)})):
+        assert desk.call(tool, value, permission_mode=mode) is None, value
+
+
+def test_a_look_at_a_files_path_that_hangs_is_a_refusal_too(desk):
+    code = ("import runpy, sys, time; sys.path.insert(0, sys.argv[1]); from src.decisions import gate, guarded; "
+            "gate.CHECK_SECONDS = 0.3; guarded._meant = lambda *_: time.sleep(30); script = sys.argv[2]; "
+            "sys.argv = sys.argv[2:]; runpy.run_path(script, run_name='__main__')")
+    done = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT), str(HOOK), "--state", str(desk.service)],
+                          input=json.dumps(desk.event("Write", {"file_path": "x", "content": "-"})), capture_output=True,
+                          text=True, timeout=20)
+    assert done.returncode == 2 and not done.stdout and "took too long" in done.stderr
 
 
 def test_ordinary_files_are_none_of_its_business(desk):
