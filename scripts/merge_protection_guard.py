@@ -340,6 +340,7 @@ class Guard:
         # A command may run the file before a later one replaces it, so every version counts.
         self.written = {}
         self.dropped = {}  # path: the commands that wrote the versions past MAX_LOOKUPS
+        self.drained = set()  # the paths of these whose output was looked at in this pass
         self.files, self.opened = {}, 0  # path: text on disk
         self.scripts = set()  # (path, text) already looked at
 
@@ -362,6 +363,7 @@ class Guard:
         script runs again. So all is judged again until the scripts tell nothing new."""
         for _ in range(MAX_PASSES):
             self.scripts.clear()
+            self.drained.clear()
             reason = self.look(text)
             if reason:
                 return reason
@@ -384,8 +386,13 @@ class Guard:
                 reader = Reader(text)
                 reader.read(0, "")
                 commands = self.texts[text] = reader.commands
-            for command in commands:
-                self.remember(command)
+            folders = 0
+            while len(self.folders) > folders:  # in a loop a `cd` starts where the last one ended
+                folders = len(self.folders)
+                for command in commands:
+                    self.remember(command)
+                if self.late():
+                    break
             if not depth:
                 self.told = len(self.known)
             for command in commands:
@@ -411,8 +418,11 @@ class Guard:
         words = self.ran(command.words[start:])
         if words[:1] in (["cd"], ["pushd"]) and len(words) > 1:
             for folder, route in list(self.folders.items()):
+                self.spend()
+                if self.fills > MAX_FILLS:
+                    break
                 folder = self.full(folder, words[1])
-                if command in route or folder in self.folders:
+                if folder in self.folders or (command in route and not self.exists(folder)):
                     continue
                 if len(self.folders) >= MAX_LOOKUPS:
                     self.partial = True
@@ -439,6 +449,12 @@ class Guard:
                 if len(versions) > MAX_LOOKUPS:  # the first stays: no command tells what was there before
                     self.dropped.setdefault(full, []).append(versions.pop(1)[-1])
                     self.partial = True
+
+    def exists(self, folder):
+        """Whether a folder is on disk, or this text writes a file below it."""
+        inside = folder + os.sep
+        return os.path.isdir(folder) or (self.spend(len(self.written))
+                                         and any(path.startswith(inside) for path in self.written))
 
     def expand(self, words, active=()):
         """The words with the variables this text assigns put in; `active` are those being put in."""
@@ -576,8 +592,10 @@ class Guard:
                 self.spend(len(text))
                 if text and (full, text) not in found:
                     found.append((full, text))
-            for command in self.dropped.pop(full, ()):
-                self.texts.setdefault(self.output(command))
+            if full not in self.drained:
+                self.drained.add(full)
+                for command in self.dropped.get(full, ()):
+                    self.texts.setdefault(self.output(command))
             self.written[full] = versions
         return found
 

@@ -211,6 +211,36 @@ def test_everything_a_script_tells_counts_for_a_command_that_runs_again(tmp_path
         assert refusal(command, tmp_path) == reason
 
 
+@pytest.mark.parametrize("command,reason", [
+    ("for i in 1 2; do cd a; bash run.sh; done", A), ("S=$PWD; for i in 1 2; do . \"$S/step.sh\"; bash run.sh; done", A),
+    ("for i in 1 2 3; do bash c/run.sh; cd a; cd ..; cd b; done", A),
+    ("mkdir -p new/new; cp a/a/run.sh new/new/run.sh; for i in 1 2; do cd new; bash run.sh; done", A),
+    # Where no further folder is, or none with a bypass, the text alone does not decide.
+    ("for i in 1 2; do cd b; bash run.sh; done; git commit -m 'no gh pr merge --admin'", None),
+    ("while x; do cd ..; done; git commit -m 'no gh pr merge --admin'", None),
+])
+def test_a_cd_that_runs_again_leads_on(tmp_path, command, reason):
+    for name, text in (("run.sh", "echo ok\n"), ("step.sh", "cd a\n"), ("a/run.sh", "echo ok\n"), ("b/run.sh", "echo ok\n"),
+                       ("a/a/run.sh", "gh pr merge 5 --admin\n"), ("b/b/c/run.sh", "gh pr merge 5 --admin\n")):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert refusal(command, tmp_path) == reason
+
+
+def test_following_every_cd_is_bounded(tmp_path, monkeypatch):
+    (tmp_path / "a/a").mkdir(parents=True)
+    (tmp_path / "a/run.sh").write_text("gh pr merge 5 --admin\n", encoding="utf-8")
+    monkeypatch.setattr(guard, "MAX_SECONDS", 600)
+    judge = guard.Guard(str(tmp_path))
+    judge.deadline -= 900  # late: each `cd` is still followed, but none again
+    assert judge.check("cd a; bash run.sh") == A and len(judge.folders) == 2
+    monkeypatch.setattr(guard, "MAX_FILLS", 100)
+    judge, asked = guard.Guard(str(tmp_path)), []
+    judge.full = lambda folder, path: asked.append(path) or guard.Guard.full(folder, path)
+    assert judge.check("cd x; " * 300) is None
+    assert judge.partial and len(asked) <= 100
+
+
 def test_a_script_with_too_many_variables_is_judged_by_what_it_names(tmp_path):
     many = "".join(f"V{n}=\"{f'$V{n + 1}' * 50}\"; " for n in range(9)) + "V9=1; gh x \"$V0\"\n"
     (tmp_path / "do.sh").write_text(many + "gh pr merge 5 --merge \"$V0\" --admin\n", encoding="utf-8")
@@ -317,11 +347,15 @@ def test_judging_ends_before_the_client_stops_waiting(tmp_path, monkeypatch, spe
     ("bash run.sh", A), ("cat run.sh > new.sh; bash new.sh", A), ("cp run.sh new.sh; bash new.sh", A),
     ("cat run.sh > new.sh; echo ok >> new.sh; bash new.sh", A), ("echo ok > new.sh; cat run.sh >> new.sh; bash new.sh", A),
     ("cat query > new.sh; gh api graphql --input new.sh", P), ("echo 'gh pr merge 5 --admin' > new.sh; bash new.sh", A),
+    # A script tells later what the first of them held.
+    ("for i in 1 2; do cat ok.sh > new.sh; bash new.sh; . copy.sh; done", A),
+    ("for i in 1 2; do cat \"$F\" > new.sh; bash new.sh; . name.sh; done", A),
     ("bash ok.sh; cat ok.sh > new.sh; bash new.sh", None), ("cat run.sh > new.sh", None),
 ])
 def test_a_file_written_too_often_keeps_what_only_the_disk_tells(tmp_path, command, reason):
     """The command does not say what the versions past the limit hold."""
-    for name, text in (("run.sh", "gh pr merge 5 --admin\n"), ("ok.sh", "gh pr merge 5 --auto\n"), ("query", json.dumps({"query": M}))):
+    for name, text in (("run.sh", "gh pr merge 5 --admin\n"), ("ok.sh", "gh pr merge 5 --auto\n"), ("query", json.dumps({"query": M})),
+                       ("copy.sh", "cp run.sh ok.sh\n"), ("name.sh", "F=run.sh\n")):
         (tmp_path / name).write_text(text, encoding="utf-8")
     again = "".join(f"; echo ok > {name}.sh" for name in ("run", "ok", "new") for _ in range(guard.MAX_LOOKUPS + 5))
     assert refusal(command + again, tmp_path) == reason
