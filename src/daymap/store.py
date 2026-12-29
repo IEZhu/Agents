@@ -266,6 +266,19 @@ def _privatized(record: dict, open_repositories, key: bytes) -> dict:
             "prs": [_private(pr, open_repositories, key) for pr in record["prs"]]}
 
 
+def _with_later_status(record: dict, status: str | None, status_at: str | None, start: datetime) -> dict:
+    """``record``, which shows activity of the day that begins at ``start``, with the status of another
+    reading when that status was set in the day and after the record's own.
+
+    A status carried from an earlier day was set before the day, so it never takes the place of one
+    read with the day's activity. Neither does a status without a time, which cannot be told from it."""
+    if status_at is None or moment(status_at) < start:
+        return record
+    if record["status_at"] is not None and moment(record["status_at"]) >= moment(status_at):
+        return record
+    return {**record, "status": status, "status_at": status_at}
+
+
 def merge(day: date, start: datetime, end: datetime, old: dict | None, previous: dict | None, result,
           scanned: datetime, open_repositories, key: bytes) -> dict:
     """The day file after a scan.
@@ -279,7 +292,9 @@ def merge(day: date, start: datetime, end: datetime, old: dict | None, previous:
     A scan that read the transcripts before the saved file's last scan (two scans that overlap) only
     adds the threads the file lacks or holds only as carried (``first`` null), so it never replaces
     newer records of the day's activity, counts or ``scanned``; such a thread takes the scan's record
-    also where the file carries it or it is now carried from ``previous``. The file keeps whole
+    also where the file carries it or it is now carried from ``previous``. Of two readings of one
+    thread, one with its activity and one with only a title from another file, the activity is kept
+    with the status set later in the day, whichever of the two saves first. The file keeps whole
     seconds, so a scan that started in the same second as its last one counts as older: which of the
     two read later cannot be told, and the next scan replaces both."""
     stale = old is not None and moment(old["scanned"]) >= scanned.replace(microsecond=0)
@@ -294,12 +309,16 @@ def merge(day: date, start: datetime, end: datetime, old: dict | None, previous:
         by_thread.update((record["thread"], record) for record in old["records"])
     for thread, (status, status_at) in ({} if stale else result.statuses).items():
         record = by_thread.get(thread)
-        if record is not None and record["first"] is None:
-            by_thread[thread] = {**record, "status": status, "status_at": status_at}
+        if record is None:
+            continue
+        by_thread[thread] = ({**record, "status": status, "status_at": status_at} if record["first"] is None
+                             else _with_later_status(record, status, status_at, start))
     for record in result.threads:
         prior = by_thread.get(record["thread"])
         if record["thread"] in held:  # the file's record of the day's activity is newer; a carry is not
             continue
+        if stale and prior is not None:  # but the carry can hold a status set after this scan read the thread
+            record = _with_later_status(record, prior["status"], prior["status_at"], start)
         if (prior is not None and prior["workspace"] is not None and prior["workspace"]["class"] == "open"
                 and prior["workspace"]["repo"] in open_repositories
                 and (record["workspace"] is None or record["workspace"]["class"] != "open")):
@@ -370,17 +389,19 @@ def _write(days: Path, value: dict, spare: int = 0) -> None:
 
 
 class Saved(list):
-    """The day files a save wrote, oldest first; ``left`` holds the days it left as they were, ``refused``
+    """The day files a save wrote, oldest first; ``left`` holds the days it left as they were, ``beside``
+    the days it did not save because another scan gave the day before them other bounds, ``refused``
     the days whose file would have been too large to read back, now or once ``forget_repository``
     replaced its open repositories by their digests, which it left as they were too, and ``blocked``
     the days a scan would have filled in whose name holds an entry that is not a regular file, which
     kept it from filling in any (``scan``)."""
 
-    def __init__(self, written=(), left=(), blocked=(), refused=()):
+    def __init__(self, written=(), left=(), blocked=(), refused=(), beside=()):
         super().__init__(written)
         self.left = list(left)
         self.blocked = list(blocked)
         self.refused = list(refused)
+        self.beside = list(beside)
 
 
 def save(state: Path, results, spans, scanned: datetime, key: bytes) -> Saved:
@@ -394,7 +415,10 @@ def save(state: Path, results, spans, scanned: datetime, key: bytes) -> Saved:
     A day whose file
     another scan saved meanwhile with other bounds (the time zone changed between the two) is left
     as it is and listed in ``left`` instead: its result was read for another window, and the next
-    scan reads the day with the bounds stored in its file. A day whose merged file would be too
+    scan reads the day with the bounds stored in its file. When the day after it has no file yet and
+    does not start where the stored day ends, the two would overlap or leave time between them in no
+    day: that day is not saved and is listed in ``beside``, and the next scan fills it in from the
+    stored end. A day whose merged file would be too
     large to read back, now or once ``forget_repository`` replaced its open repositories by their
     digests, is not written and is listed in ``refused``, so every saved day can lose those names;
     its file stays as it was, and the later days are still saved, each carrying from the file it
@@ -406,10 +430,15 @@ def save(state: Path, results, spans, scanned: datetime, key: bytes) -> Saved:
             raise SettingsError("the day map was disabled while the transcripts were read; nothing was saved")
         open_repositories = current.open_repositories
         days = _days_folder(folder)
+        ends = {}  # the stored end of each day left as it was
         for result, (day, start, end) in zip(results, spans):
             old = _read(days / f"{day.isoformat()}.json")
             if old is not None and (old["start"], old["end"]) != (records.time_text(start), records.time_text(end)):
                 written.left.append(day)
+                ends[day] = moment(old["end"])
+                continue
+            if old is None and ends.get(day - timedelta(days=1), start) != start:
+                written.beside.append(day)
                 continue
             earlier = [d for d in _saved(days) if d < day]
             # An earlier file that cannot be read is left as it is and carries nothing, so it never
