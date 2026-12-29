@@ -234,6 +234,10 @@ def test_following_every_cd_is_bounded(tmp_path, monkeypatch):
     judge = guard.Guard(str(tmp_path))
     judge.deadline -= 900  # late: each `cd` is still followed, but none again
     assert judge.check("cd a; bash run.sh") == A and len(judge.folders) == 2
+    judge = guard.Guard(str(tmp_path))
+    judge.deadline -= 1300  # past twice the time nothing more is kept, and the text alone decides
+    assert judge.check("cd a; echo ok > new.sh; bash run.sh") is None and judge.partial
+    assert len(judge.folders) == 1 and not judge.written
     monkeypatch.setattr(guard, "MAX_FILLS", 100)
     judge, asked = guard.Guard(str(tmp_path)), []
     judge.full = lambda folder, path: asked.append(path) or guard.Guard.full(folder, path)

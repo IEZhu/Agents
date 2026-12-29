@@ -390,6 +390,8 @@ class Guard:
             while len(self.folders) > folders:  # in a loop a `cd` starts where the last one ended
                 folders = len(self.folders)
                 for command in commands:
+                    if self.late(MAX_SECONDS):
+                        break
                     self.remember(command)
                 if self.late():
                     break
