@@ -914,6 +914,48 @@ class TestIncrementalIndex:
 
         assert [len(batch) for batch in embedded] == [4]
 
+    def test_an_interrupted_refresh_keeps_the_vectors_it_had(self, tmp_path, writer, search, embedded, seeded):
+        """Its marker used to go before the refresh began, so a service stopped while it embedded one
+        new entry embedded the whole history again at the next search."""
+        writer.append_entry("delta", "act", "out")
+        store = HistoryStore(history_path=writer.history_path, data_dir=str(tmp_path / "memory_data"))
+        with pytest.raises(KeyboardInterrupt):
+            store.ensure_index(embed_texts=lambda texts: (_ for _ in ()).throw(KeyboardInterrupt))
+
+        assert len(search("delta")) == 4
+        assert [len(batch) for batch in embedded] == [1]
+
+    @pytest.mark.parametrize("change", ["first build", "new model"])
+    def test_an_interrupted_build_goes_on_from_its_last_save(self, tmp_path, writer, search, embedded, change,
+                                                             monkeypatch):
+        import src.engine.fingerprint as fingerprint_module
+        import src.memory.history as history
+
+        for intent in ("alpha", "beta", "gamma", "delta"):
+            writer.append_entry(intent, "act", "out")
+        if change == "new model":
+            search()
+            embedded.clear()
+            monkeypatch.setattr(fingerprint_module, "fingerprint", lambda model=None: "other-model")
+        monkeypatch.setattr(history, "EMBED_AT_ONCE", 1)
+        monkeypatch.setattr(history, "CHECKPOINT_SECONDS", 0)
+        fake = FakeEmbedder(["alpha", "beta", "gamma", "delta"])
+        done = []
+
+        def interrupted(texts):
+            if len(done) == 3:
+                raise KeyboardInterrupt
+            done.extend(texts)
+            return fake.embed_texts(texts)
+
+        store = HistoryStore(history_path=writer.history_path, data_dir=str(tmp_path / "memory_data"))
+        with pytest.raises(KeyboardInterrupt):
+            store.ensure_index(embed_texts=interrupted)
+
+        assert {entry["intent"] for entry in search()} == {"alpha", "beta", "gamma", "delta"}
+        assert len(embedded) == 1 and embedded[0][0] not in done
+        assert search("delta")[0]["intent"] == "delta" and len(embedded) == 1  # and the index is whole again
+
     def test_tag_edit_reembeds_only_that_entry(self, writer, search, embedded, seeded):
         text = Path(writer.history_path).read_text(encoding="utf-8")
         text = text.replace("**Intent:** beta\n**Action:** act\n**Outcome:** out\n",

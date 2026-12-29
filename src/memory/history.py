@@ -2199,6 +2199,11 @@ class HistoryReader:
 
 # --- Lazy semantic store -----------------------------------------------------
 
+UNFINISHED = "unfinished"  # stands for the content hash in the marker of an index still being refreshed
+CHECKPOINT_SECONDS = 60.0  # how much embedding an interrupted refresh loses at most, and one more part
+EMBED_AT_ONCE = 32  # entries
+
+
 class HistoryStore:
     """Lazy semantic recall over history entries.
 
@@ -2482,22 +2487,33 @@ class HistoryStore:
             # Stored vectors stay valid only for the embedding
             # configuration that produced them.
             reuse = saved is not None and saved.partition(":")[2] == digest.partition(":")[2]
+            # Read the store again: another process may have rewritten it
+            # since it loaded, and the marker describes the stored one.
+            self._store = NumpyVectorStore(name=self.store_name, data_dir=self.data_dir)
+
+            def unfinished():
+                # Vouches for the model of every stored vector and for no
+                # content: a refresh that ends here goes on from them.
+                atomic_private(marker, UNFINISHED + ":" + digest.partition(":")[2])
+
             if reuse:
-                # Reuse the vectors this marker describes: another
-                # process may have rewritten the store since it loaded.
-                self._store = NumpyVectorStore(name=self.store_name, data_dir=self.data_dir)
-            if saved is not None:
+                unfinished()
+            elif saved is not None:
                 # A rebuild that saves the store but dies before the
                 # new marker must not leave the old marker vouching
                 # for vectors from another configuration.
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(marker)
-            self._rebuild(embed_texts=embed_texts, reuse_vectors=reuse, entries=load() if load else None)
+            self._rebuild(embed_texts=embed_texts, reuse_vectors=reuse, entries=load() if load else None,
+                          saved=unfinished)
             atomic_private(marker, digest)
 
     def _rebuild(self, embed_texts=None, reuse_vectors: bool = False,
-                 entries: Optional[List[HistoryEntry]] = None) -> None:
+                 entries: Optional[List[HistoryEntry]] = None, saved: Callable[[], None] = lambda: None) -> None:
         """Replace the index with every current entry.
+
+        A long rebuild stores what it has embedded every ``CHECKPOINT_SECONDS``
+        and calls ``saved`` after it, so an interrupted one does not start over.
 
         ``entries`` defaults to those of ``history.md``; the callers pass the
         entries they hashed. With *reuse_vectors*, an entry
@@ -2529,26 +2545,39 @@ class HistoryStore:
         ids = [e.id for e in entries]
         documents = [self._format_for_embedding(e) for e in entries]
         vectors = self._reusable_vectors(dict(zip(ids, documents))) if reuse_vectors else {}
-        missing = [i for i, id_ in enumerate(ids) if id_ not in vectors]
-        if missing:
-            fresh = list(embed_texts([documents[i] for i in missing]))
-            if len(fresh) != len(missing):
-                raise ValueError(f"Embedder returned {len(fresh)} vectors for {len(missing)} history entries")
-            vectors.update((ids[i], vector) for i, vector in zip(missing, fresh))
-        embeddings = np.stack([np.asarray(vectors[id_], dtype=np.float32) for id_ in ids])
 
-        metadatas = [
-            {
-                "timestamp": e.timestamp,
-                "intent": e.intent,
-                "tags": e.tags,
-                "files": e.files,
-                "machine": e.machine,
-            }
-            for e in entries
-        ]
-        self._store.replace(ids=ids, embeddings=embeddings, documents=documents, metadatas=metadatas)
-        self._store.save()
+        def store() -> None:
+            held = [i for i, id_ in enumerate(ids) if id_ in vectors]
+            self._store.replace(
+                ids=[ids[i] for i in held],
+                embeddings=np.stack([np.asarray(vectors[ids[i]], dtype=np.float32) for i in held]),
+                documents=[documents[i] for i in held],
+                metadatas=[
+                    {
+                        "timestamp": entries[i].timestamp,
+                        "intent": entries[i].intent,
+                        "tags": entries[i].tags,
+                        "files": entries[i].files,
+                        "machine": entries[i].machine,
+                    }
+                    for i in held
+                ])
+            self._store.save()
+
+        # Documents of similar length share a batch, which is padded to its longest one.
+        missing = sorted((i for i, id_ in enumerate(ids) if id_ not in vectors), key=lambda i: len(documents[i]))
+        stored = time.monotonic()
+        for start in range(0, len(missing), EMBED_AT_ONCE):
+            if start and time.monotonic() - stored >= CHECKPOINT_SECONDS:
+                store()
+                saved()
+                stored = time.monotonic()
+            part = missing[start:start + EMBED_AT_ONCE]
+            fresh = list(embed_texts([documents[i] for i in part]))
+            if len(fresh) != len(part):
+                raise ValueError(f"Embedder returned {len(fresh)} vectors for {len(part)} history entries")
+            vectors.update((ids[i], vector) for i, vector in zip(part, fresh))
+        store()
 
     def _reusable_vectors(self, documents: dict[str, str]) -> dict:
         """Map each id whose stored document equals ``documents[id]`` to its stored vector."""
