@@ -39,6 +39,7 @@ import math
 import os
 import re
 import sys
+import time
 
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 SHELL_FILES = {"", ".sh", ".bash", ".zsh", ".ksh", ".command"}
@@ -61,7 +62,8 @@ MAX_READ = 1_000_000  # characters of the texts read as commands, together
 MAX_CHOICES = 32  # combinations of variable values for one command; beyond them one variable at a time
 MAX_WORK = 300_000  # characters judged again for these combinations, in the whole text
 MAX_VALUES = 50  # of one variable, the newest
-MAX_FILLS = 20_000  # variables looked up in words, and commands whose output a file or a pipe holds
+MAX_FILLS = 20_000  # variables looked up, commands whose output a file or a pipe holds, 100 characters of either
+MAX_SECONDS = 2  # the client runs the command when the hook has not answered in 5
 
 # Options of `gh pr merge` and `gh api` that take a value.
 MERGE_VALUES = {"-A", "--author-email", "-b", "--body", "-F", "--body-file", "--match-head-commit",
@@ -327,6 +329,7 @@ class Guard:
         self.values = {"PWD": [cwd], "HOME": [os.path.expanduser("~")]}
         self.chosen = {}  # NAME: the one of its values that the command is judged with
         self.size = self.work = self.fills = 0
+        self.deadline = time.monotonic() + MAX_SECONDS
         # Something is not known: a limit left it out, or a program computes it. Then what all the
         # texts name decides.
         self.partial = False
@@ -338,6 +341,18 @@ class Guard:
         self.written = {}
         self.files, self.opened = {}, 0  # path: text on disk
         self.scripts = set()  # (path, text) already looked at
+
+    def late(self):
+        """Whether the time to answer is over."""
+        over = time.monotonic() >= self.deadline
+        self.partial |= over
+        return over
+
+    def spend(self, size=0):
+        """Whether there is still room for one more lookup that gives so many characters."""
+        self.fills += 1 + size // 100
+        self.partial |= self.fills > MAX_FILLS
+        return self.fills <= MAX_FILLS and not self.late()
 
     def check(self, text):
         """The reason to refuse the command, or None.
@@ -359,7 +374,7 @@ class Guard:
     def look(self, text, depth=0):
         """The reason to refuse this shell text, or None."""
         commands = self.texts.setdefault(text)
-        if depth > MAX_DEPTH or (commands is None and self.size > MAX_READ):
+        if depth > MAX_DEPTH or (depth and commands is None and self.size + len(text) > MAX_READ):
             self.partial = True
             return None
         try:
@@ -436,6 +451,9 @@ class Guard:
                 name = whole.group(2) or whole.group(4)
                 if name in active:  # ARGS=("${ARGS[@]}" --more): its other values are in the list already
                     continue
+                if not self.spend(sum(map(len, self.assigned(name)))):
+                    found.append(word)
+                    continue
                 parts = [part for value in self.assigned(name)
                          for part in (value.split(ITEM)[1:] if value.startswith(ITEM) else value.split())]
                 found += self.expand(parts, (*active, name)) if parts else [word]
@@ -461,11 +479,8 @@ class Guard:
         def value(match):
             name = match.group(2) or match.group(4)
             values = self.assigned(name)
-            self.fills += 1  # also those left as they are: nested values reach millions of them
-            if self.fills > MAX_FILLS:
-                self.partial = True
-                return match.group(0)
-            if not values or name in active:
+            # Also those left as they are: nested values reach millions of them.
+            if not self.spend(len(values[-1]) if values else 0) or not values or name in active:
                 return match.group(0)
             if len(active) > MAX_NESTED:
                 self.partial = True
@@ -477,10 +492,10 @@ class Guard:
         """The ways to choose a value for each variable of a command that has several.
 
         The first way chooses none: `$NAME` then stands for all its values, "$NAME" for the last.
-        It is the only one once MAX_WORK is spent, and for a command that runs nothing."""
+        It is the only one once MAX_WORK or the time is spent, and for a command that runs nothing."""
         yield {}
         start = self.program(command.words)
-        if start == len(command.words) or base(command.words[start]) in READERS:
+        if start == len(command.words) or base(command.words[start]) in READERS or self.late():
             return
         texts, names = [*command.words, *command.reads, *(command.source.words if command.source else [])], []
         size = 200 + sum(10 + len(text) for text in texts)  # a command and a word cost time of their own
@@ -513,9 +528,7 @@ class Guard:
 
     def output(self, command):
         """What a command prints, as far as its words tell."""
-        self.fills += 1
-        if self.fills > MAX_FILLS:
-            self.partial = True
+        if not self.spend():
             return ""
         words = self.ran(command.words)
         name = base(words[0]) if words else ""
@@ -557,6 +570,7 @@ class Guard:
                 if self.fills > MAX_FILLS:  # no command prints any more, and only the first can be the file
                     commands = commands[:1]
                 text = "".join(self.output(command) if command else self.file(full) for command in commands)
+                self.spend(len(text))
                 if text and (full, text) not in found:
                     found.append((full, text))
             self.written[full] = versions

@@ -219,6 +219,7 @@ def test_a_script_with_too_many_variables_is_judged_by_what_it_names(tmp_path):
     assert refusal("bash ok.sh", tmp_path) is None
 
 
+DOUBLING = "X=1; Y=2; " + "bash -c \"X='$X $X $Y'; Y='$Y $X'; gh x $X $Y\"; " * 40
 LONG = "V=1; V=2; gh x \"$V\" " + "x " * 30000 + "; "  # spends the budget for trying values
 
 
@@ -276,11 +277,24 @@ def test_a_shell_construct_around_a_command_changes_nothing(tmp_path, form):
 
 @pytest.mark.parametrize("limit,least", [("MAX_DEPTH", 0), ("MAX_NESTED", 0), ("MAX_LOOKUPS", 1), ("MAX_CHOICES", 1),
                                          ("MAX_WORK", 0), ("MAX_VALUES", 1), ("MAX_FILLS", 0), ("MAX_READ", 0),
-                                         ("MAX_PASSES", 1)])
+                                         ("MAX_PASSES", 1), ("MAX_SECONDS", 0)])
 def test_no_limit_leaves_something_out_in_silence(tmp_path, monkeypatch, limit, least):
     """What a limit leaves out is judged by its text, so the least limit loses no refusal either."""
     monkeypatch.setattr(guard, limit, least)
     assert [command for _, command in DENY + UNREAD if refusal(command, tmp_path) is None] == []
+
+
+def test_the_work_is_bounded_by_characters_and_by_time(tmp_path, monkeypatch):
+    """A client runs the command when its hook takes too long, so the time is a limit like the others."""
+    monkeypatch.setattr(guard, "MAX_SECONDS", 600)
+    judge = guard.Guard(str(tmp_path))
+    assert judge.check(DOUBLING) is None
+    assert judge.fills > guard.MAX_FILLS and judge.size <= guard.MAX_READ + len(DOUBLING)
+    monkeypatch.setattr(guard, "MAX_SECONDS", 0)
+    judge = guard.Guard(str(tmp_path))
+    assert judge.check("X=1; gh x $X") is None and judge.partial
+    monkeypatch.setattr(guard, "MAX_READ", 0)  # the command itself is always read
+    assert refusal("gh pr merge 5 --ad'min'", tmp_path) == A
 
 
 def test_a_continued_powershell_line_is_one_command():
@@ -311,6 +325,8 @@ def test_a_defect_in_the_reader_does_not_open_the_gate(monkeypatch):
                                      "V=1; V=2; gh x \"$V\" " + "x " * 30000 + "; " + "gh api repos/o/r/pulls/5/files\n" * 20000,
                                      # A long script that grows, and runs again after each change.
                                      "".join("cat >> f.sh <<'E'\n" + "gh x 'y' \"$V\" " * 1500 + "\nE\nbash f.sh\n" for n in range(19)) + "bash f.sh\n" * 300,
+                                     # Values that double.
+                                     DOUBLING,
                                      # A long command, or many, with a variable of forty values.
                                      "".join(f"V=a{n}; " for n in range(40)) + "gh x \"$V\" " + "gh x " * 20000,
                                      "".join(f"V=a{n}; " for n in range(40)) + ("echo \"gh x $V " + "word " * 2000 + "\" | bash\n") * 50])
