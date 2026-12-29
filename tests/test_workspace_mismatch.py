@@ -419,6 +419,24 @@ async def test_a_bound_package_for_another_workspace_is_refused_and_writes_nothi
 
 
 @pytest.mark.asyncio
+async def test_known_claims_for_another_workspace_are_refused_and_nothing_is_read_or_written(repositories,
+                                                                                            monkeypatch):
+    registered, other, _inside = repositories
+
+    def unread(*args, **kwargs):
+        raise AssertionError("the claims store was read for another workspace")
+
+    monkeypatch.setattr(server.workmap_binding.facts, "facts_text", unread)
+    refused = (await server.get_subagent_context(
+        agent_name="engineer", task="Map it", acceptance_criteria=["Mapped"], task_id="t",
+        known_claims=["0123456789abcdef"], ctx=http_context(registered),
+        workspace=str(other))).model_dump(mode="json")
+    assert refused["status"] == "error" and refused["errors"][0]["code"] == "workspace_mismatch", refused
+    assert refused["errors"][0]["path"] == "$.workspace"
+    assert not (registered / "data").exists() and not (other / "data").exists()
+
+
+@pytest.mark.asyncio
 async def test_workmap_view_reads_the_registered_map_and_notes_another_workspace(repositories):
     registered, other, _inside = repositories
     ctx = http_context(registered)
