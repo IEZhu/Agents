@@ -3486,7 +3486,7 @@ async def decision_view(
                                                                clean["since"], limit, clean["mode"]))
 
 
-def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, include_resolved, budget) -> dict:
+def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, query, include_resolved, budget) -> dict:
     for name, value in (("depth", depth), ("since", since), ("budget", budget)):
         if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
             raise GraphError("invalid_request", f"{name} is an integer")
@@ -3505,7 +3505,7 @@ def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, include_
     overlay = graph_bridge.build_overlay(graph, store.root) if chosen != "proposals" else None
     eff_budget = budget or (graph_text.NODE_BUDGET if chosen == "node" else graph_text.DEFAULT_BUDGET)
     if chosen == "overview":
-        text = graph_text.render_overview(graph, overlay, budget=eff_budget, since=since)
+        text = graph_text.render_overview(graph, overlay, budget=eff_budget, since=since, query=query)
     elif chosen == "node":
         if not focus:
             raise GraphError("invalid_request", "mode='node' requires focus (node ID)")
@@ -3516,7 +3516,7 @@ def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, include_
         text = graph_text.render_focus(graph, overlay, focus, depth=1 if depth is None else depth,
                                        budget=eff_budget, since=since)
     elif chosen == "frontier":
-        text = graph_text.render_frontier(graph, overlay, budget=eff_budget)
+        text = graph_text.render_frontier(graph, overlay, budget=eff_budget, query=query)
     elif chosen == "impact":
         if not focus:
             raise GraphError("invalid_request", "mode='impact' requires focus (node ID)")
@@ -3594,6 +3594,7 @@ async def graph_view(
     focus: ta.opt_str("Node ID for mode='focus', 'impact' or 'node' (follows merge redirects).") = None,
     depth: ta.unparsed_arg("integer", "Hop depth: 0..3 for focus (default 1), 1..6 for impact (default 4).") = None,
     since: ta.unparsed_arg("integer", "Optional revision: only nodes/edges changed after it.") = None,
+    query: ta.opt_str("Optional filter for overview/frontier: free text and/or key=value predicates (type=, state=, level=, flag=, or attr key such as axis=S3).") = None,
     include_resolved: ta.unparsed_arg("boolean", "With mode='proposals', include accepted and rejected proposals.") = False,
     budget: ta.unparsed_arg("integer", "Character budget 500..8000 (default 3000).") = None,
     ctx: Context | None = None,
@@ -3602,10 +3603,11 @@ async def graph_view(
     """Read domain graphs through budgeted query views instead of dumping the whole graph.
 
     - No graph_id: workspace graphs, newest first (revision, topology, counts, proposals, linked workmaps).
-    - overview: declared schema, tallies, highest-priority nodes, frontier summary and pending proposals.
+    - overview: declared schema, tallies, highest-priority nodes, frontier summary and pending proposals;
+      supports query filtering (text and key=value predicates).
     - focus: k-hop neighborhood around focus with V0..V4 levels, flags and linked workmap stages.
-    - frontier: contradictions, disputed/stale workmap or claim evidence, unverified hubs, open gaps,
-      pending proposals and active linked workmap stages (use to plan next workmap stages).
+    - frontier: balanced view across contradictions, disputed/stale workmap or claim evidence, unverified
+      hubs, open gaps, pending proposals and active linked workmap stages (supports query filtering).
     - impact: downstream nodes undermined if focus is refuted.
     - links: bidirectional bridge to work-map stages (with live status/dispute) and validated claims.
     - proposals: compact diff of staged worker patches for review before accept_proposal.
@@ -3615,10 +3617,10 @@ async def graph_view(
     Returns JSON {status: ok, mode, graph_id?, revision?, view, workspace} or {status: error, code, error}.
     """
     debug_log("graph_view", "req", {"graph": graph_id is not None, "mode": mode, "focus": focus is not None,
-                                    "depth": depth, "since": since})
+                                    "depth": depth, "since": since, "query": query is not None})
     return await _store_call(
         "graph_view", ctx, workspace, writing=False, make_store=GraphStore,
-        work=lambda store: _graph_read(store, graph_id, mode, focus, depth, since, include_resolved, budget))
+        work=lambda store: _graph_read(store, graph_id, mode, focus, depth, since, query, include_resolved, budget))
 
 
 # --- MCP Prompts (slash commands for Claude Desktop) ---

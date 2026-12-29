@@ -15,7 +15,7 @@ each graph declare its own typed ontology that the server enforces on every writ
 | Tool | Purpose |
 |---|---|
 | `graph_update` | Initialize a graph schema, evolve node/edge types, batch up to 50 atomic graph operations, merge duplicate nodes with redirects, link work-map stages, stage worker proposals (`propose=true` or `contract_revision`), and accept or reject proposals |
-| `graph_view` | Read budgeted projections (`list`, `overview`, `focus`, `frontier`, `impact`, `links`, `proposals`, `node`) with live work-map and validated-claim status overlays |
+| `graph_view` | Read budgeted projections (`list`, `overview`, `focus`, `frontier`, `impact`, `links`, `proposals`, `node`) with `query` filtering (`type=`, `state=`, `level=`, `flag=`, attr predicates, text) and live work-map and validated-claim status overlays |
 | `get_subagent_context` (`graph_inputs`) | Pin 1–10 epistemic Markdown neighborhood slices (`<graph_id>/<node_id>[@<1..3>]`) as immutable artifacts for a worker; when combined with `workmap_node`, automatically records an `investigates` link on each targeted graph |
 
 ## Two-layer schema
@@ -65,9 +65,12 @@ write transactions:
 - `open_gap` — an unanswered `question`/`gap` or `risk` node.
 - `active_work` — at least one open work-map stage currently targets the node.
 
-`graph_view(graph_id, mode="frontier")` ranks these signals so an orchestrator can spawn the
-next work-map stages directly from epistemic gaps, and `mode="impact"` traces downstream nodes
-undermined if a `focus` node is refuted.
+`graph_view(graph_id, mode="frontier")` opens with a tally of every non-empty bucket and
+balances budget across all buckets (so pending proposals and active work are never starved by
+a long list of contradictions), while `query` narrows `overview` or `frontier` by free text
+or `key=value` predicates (such as `axis=S3 state=contested`). `mode="impact"` traces
+downstream nodes undermined if a `focus` node is refuted. For a step-by-step agent procedure
+combining both graphs, see [flows/research-graph.md](../flows/research-graph.md).
 
 ## Storage and web view
 
@@ -77,5 +80,7 @@ locking, torn-line isolation, `.gitignore`, 20 MiB cap).
 
 The daemon's web UI (`/ui#graphs`) serves read-only routes under `/ui/api/graphs/`
 (`src/daemon/graphs_ui.py` over `src/graphs/web.py`), reusing the Work map tab's `FoldCache`.
-Clicking a node shows linked work-map stages with links to `/ui#workmap/...`, and the Work
-map node panel lists reverse links back to any domain graphs targeting that stage.
+It groups nodes by type, state, level or shared domain attributes (wrapping tall bands into
+sub-columns), supports live text search, frontier chips, 1-hop focus and an `Only matches`
+toggle. Clicking a node shows linked work-map stages with links to `/ui#workmap/...`, and the
+Work map node panel lists reverse links back to any domain graphs targeting that stage.

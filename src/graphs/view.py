@@ -7,6 +7,7 @@ raw event log or dumps the whole graph on every turn. Every view stays strictly 
 from __future__ import annotations
 
 from collections import deque
+import shlex
 
 from src.graphs.bridge import INACTIVE_STATES, Overlay
 from src.graphs.store import DomainGraph, GraphError
@@ -51,6 +52,67 @@ def _flag_suffix(flags: set[str]) -> str:
     ordered = [f for f in ("contested", "evidence_disputed", "evidence_stale",
                            "unverified_hub", "open_gap", "active_work") if f in flags]
     return " [" + ", ".join(ordered) + "]" if ordered else ""
+
+
+def _parse_query(query: str | None) -> tuple[list[tuple[str, str]], list[str]]:
+    """Split a lightweight filter query into ``(predicates, free_terms)``.
+
+    Supports ``key=value`` tokens (``type=hypothesis``, ``state=contested``, ``level=V1``,
+    ``flag=unverified_hub``, ``attr.axis=S3`` or bare ``axis=S3``) mixed with free text terms.
+    """
+    if not query or not query.strip():
+        return [], []
+    try:
+        tokens = shlex.split(query)
+    except ValueError:
+        tokens = query.split()
+    preds: list[tuple[str, str]] = []
+    terms: list[str] = []
+    for tok in tokens:
+        if "=" in tok and not tok.startswith("=") and not tok.endswith("="):
+            k, v = tok.split("=", 1)
+            preds.append((k.strip().lower(), v.strip().lower()))
+        else:
+            terms.append(tok.lower())
+    return preds, terms
+
+
+def _matches_node(node: dict, overlay: Overlay | None,
+                  preds: list[tuple[str, str]], terms: list[str]) -> bool:
+    flags = overlay.flags_for_node(node["id"]) if overlay else set()
+    for key, val in preds:
+        if key == "type":
+            if node["type"].lower() != val:
+                return False
+        elif key == "state":
+            if node["state"].lower() != val:
+                return False
+        elif key == "level":
+            if node["level"].lower() != val:
+                return False
+        elif key == "flag":
+            if val not in flags:
+                return False
+        else:
+            attr_key = key[5:] if key.startswith("attr.") else key
+            attrs = node.get("attrs") or {}
+            matched_attr = None
+            for ak, av in attrs.items():
+                if ak.lower() == attr_key:
+                    matched_attr = str(av).lower()
+                    break
+            if matched_attr is None or matched_attr != val:
+                return False
+    if terms:
+        haystack = " ".join([
+            node["id"], node["title"], node.get("summary", ""),
+            " ".join(node.get("aliases") or ()),
+            " ".join(f"{k}={v}" for k, v in (node.get("attrs") or {}).items()),
+        ]).lower()
+        for term in terms:
+            if term not in haystack:
+                return False
+    return True
 
 
 def _node_line(graph: DomainGraph, overlay: Overlay | None, node: dict, *, summary: bool = True) -> str:
@@ -98,10 +160,12 @@ def render_list(graphs: list[DomainGraph], *, budget: int = DEFAULT_BUDGET, tota
 
 
 def render_overview(graph: DomainGraph, overlay: Overlay | None = None, *,
-                    budget: int = DEFAULT_BUDGET, since: int | None = None) -> str:
+                    budget: int = DEFAULT_BUDGET, since: int | None = None,
+                    query: str | None = None) -> str:
     budget = _clamp_budget(budget)
     if since is not None:
         since = min(max(since, 0), graph.revision)
+    preds, terms = _parse_query(query)
     header = [
         f"graph {graph.graph_id} · rev {graph.revision} · {graph.topology}"
         + (" · archived" if graph.archived else "")
@@ -111,7 +175,6 @@ def render_overview(graph: DomainGraph, overlay: Overlay | None = None, *,
     ]
     if graph.summary:
         header.append(f"summary: {graph.summary}")
-    # Tallies by type and epistemic state.
     by_type: dict[str, int] = {}
     by_state: dict[str, int] = {}
     for node in graph.nodes.values():
@@ -120,12 +183,15 @@ def render_overview(graph: DomainGraph, overlay: Overlay | None = None, *,
     type_tally = ", ".join(f"{k} {v}" for k, v in sorted(by_type.items())) or "empty"
     state_tally = ", ".join(f"{k} {v}" for k, v in sorted(by_state.items())) or "empty"
     header.append(f"totals: {len(graph.nodes)} nodes ({type_tally}); {len(graph.edges)} edges; states: {state_tally}")
+
+    nodes = list(graph.nodes.values())
     if since is not None:
-        nodes = [n for n in graph.nodes.values() if n["changed"] > since]
+        nodes = [n for n in nodes if n["changed"] > since]
         header.append(f"changed after rev {since}: {len(nodes)} of {len(graph.nodes)} nodes")
-    else:
-        nodes = list(graph.nodes.values())
-    # Rank by priority: flagged first, then highest degree, then newest revision.
+    if preds or terms:
+        nodes = [n for n in nodes if _matches_node(n, overlay, preds, terms)]
+        header.append(f"filter {query!r}: {len(nodes)} matching nodes")
+
     nodes.sort(key=lambda n: (
         0 if (overlay and overlay.flags_for_node(n["id"])) else 1,
         -graph.degree(n["id"]),
@@ -133,7 +199,6 @@ def render_overview(graph: DomainGraph, overlay: Overlay | None = None, *,
         n["id"],
     ))
 
-    # Footer: frontier summary + pending proposals + linked workmaps.
     footer: list[str] = []
     if overlay:
         counts = {name: sum(1 for f in overlay.node_flags.values() if name in f)
@@ -155,7 +220,7 @@ def render_overview(graph: DomainGraph, overlay: Overlay | None = None, *,
     body = [_node_line(graph, overlay, n, summary=True) for n in nodes]
     if len("\n".join(header + body + footer)) > budget:
         body = [_node_line(graph, overlay, n, summary=False) for n in nodes]
-    return _fit_lines(header, body, footer, budget, "more nodes: use mode='focus' or mode='frontier'")
+    return _fit_lines(header, body, footer, budget, "more nodes: narrow with query, mode='focus' or mode='frontier'")
 
 
 def render_node(graph: DomainGraph, overlay: Overlay | None, node_id: str, *, budget: int = NODE_BUDGET) -> str:
@@ -228,6 +293,11 @@ def render_node(graph: DomainGraph, overlay: Overlay | None, node_id: str, *, bu
 
 def render_focus(graph: DomainGraph, overlay: Overlay | None, focus_id: str, *,
                  depth: int = 1, budget: int = DEFAULT_BUDGET, since: int | None = None) -> str:
+    """Ego-graph around ``focus_id`` prioritizing direct incident edges and all neighbors.
+
+    Tries with neighbor summaries first; if over budget drops neighbor summaries and
+    neighbor-to-neighbor cross-edges so high-degree hubs still list their full neighborhood.
+    """
     budget = _clamp_budget(budget)
     depth = max(0, min(depth, 3))
     if depth == 0:
@@ -251,82 +321,169 @@ def render_focus(graph: DomainGraph, overlay: Overlay | None, focus_id: str, *,
                 queue.append(e["from"])
     included = set(dist)
     header = [f"focus {graph.graph_id}/{cid} · depth {depth} · {len(included)} nodes · rev {graph.revision}"]
-    body: list[str] = []
-    # Center node detail compactly first.
     center = graph.nodes[cid]
-    body.append("* " + _node_line(graph, overlay, center, summary=True))
+    center_lines = ["* " + _node_line(graph, overlay, center, summary=True)]
     if overlay and cid in overlay.node_workmap_links:
         wstr = ", ".join(f"{w['task_id']}/{w['workmap_node']}({w['relation']}:{w['status']})"
                          for w in overlay.node_workmap_links[cid][:6])
-        body.append(f"  workmaps: {wstr}")
-    # Edges inside the neighborhood.
-    edges = [e for e in graph.edges.values() if e["from"] in included and e["to"] in included]
+        center_lines.append(f"  workmaps: {wstr}")
+
+    all_edges = [e for e in graph.edges.values() if e["from"] in included and e["to"] in included]
     if since is not None:
-        edges = [e for e in edges if e["changed"] > since]
-    edges.sort(key=lambda e: (min(dist[e["from"]], dist[e["to"]]), e["from"], e["type"], e["to"]))
-    for e in edges:
+        all_edges = [e for e in all_edges if e["changed"] > since]
+    direct_edges = [e for e in all_edges if e["from"] == cid or e["to"] == cid]
+    cross_edges = [e for e in all_edges if e["from"] != cid and e["to"] != cid]
+    direct_edges.sort(key=lambda e: (e["type"], e["from"], e["to"]))
+    cross_edges.sort(key=lambda e: (min(dist[e["from"]], dist[e["to"]]), e["from"], e["type"], e["to"]))
+
+    def _edge_line(e: dict, *, include_summary: bool) -> str:
         espec = graph.edge_types.get(e["type"]) or {}
         arrow = "->" if espec.get("directed", True) else "<->"
         eflags = overlay.flags_for_edge((e["from"], e["to"], e["type"])) if overlay else set()
         fstr = f" [!{','.join(sorted(eflags))}]" if eflags else ""
         line = f"  edge {e['from']} -[{e['type']} {e['level']}{fstr}]{arrow} {e['to']}"
-        if e["summary"]:
+        if include_summary and e["summary"]:
             line += f": {e['summary']}"
-        body.append(line)
-    # Neighbor nodes by hop distance.
+        return line
+
     neighbors = [nid for nid in included if nid != cid]
     if since is not None:
         neighbors = [nid for nid in neighbors if graph.nodes[nid]["changed"] > since]
     neighbors.sort(key=lambda nid: (dist[nid], -graph.degree(nid), nid))
-    for nid in neighbors:
-        body.append(f"hop {dist[nid]}: " + _node_line(graph, overlay, graph.nodes[nid], summary=True))
+
+    # Progressive compaction so direct neighbors are never crowded out by summaries or cross-edges.
+    for neighbor_summaries, include_cross in ((True, True), (False, True), (False, False)):
+        body = list(center_lines)
+        for e in direct_edges:
+            body.append(_edge_line(e, include_summary=neighbor_summaries))
+        for nid in neighbors:
+            body.append(f"hop {dist[nid]}: " + _node_line(graph, overlay, graph.nodes[nid],
+                                                          summary=neighbor_summaries))
+        if include_cross and cross_edges:
+            for e in cross_edges:
+                body.append(_edge_line(e, include_summary=False))
+        elif cross_edges:
+            body.append(f"  ({len(cross_edges)} neighbor-to-neighbor edges omitted to keep neighbors in budget)")
+        if len("\n".join(header + body)) <= budget:
+            return "\n".join(header + body)
+
     return _fit_lines(header, body, [], budget, "more items in focus: narrow depth or inspect node")
 
 
-def render_frontier(graph: DomainGraph, overlay: Overlay, *, budget: int = DEFAULT_BUDGET) -> str:
-    """What needs investigation or verification next: the autonomous research steering view."""
+def render_frontier(graph: DomainGraph, overlay: Overlay, *, budget: int = DEFAULT_BUDGET,
+                    query: str | None = None) -> str:
+    """What needs investigation or verification next: balanced across every frontier bucket.
+
+    Always opens with a 1-line tally of every non-empty bucket so lower buckets (pending
+    proposals, active work, open gaps) are never silently hidden behind a large contested list.
+    """
     budget = _clamp_budget(budget)
+    preds, terms = _parse_query(query)
     header = [f"frontier {graph.graph_id} · rev {graph.revision} · {graph.title}"]
-    sections: list[tuple[str, list[str]]] = []
+    if preds or terms:
+        header.append(f"filter {query!r}")
 
-    def _bucket(flag: str) -> list[str]:
+    def _bucket_nodes(flag: str) -> list[dict]:
         nids = [nid for nid, flags in overlay.node_flags.items() if flag in flags and nid in graph.nodes]
-        nids.sort(key=lambda nid: (-graph.degree(nid), -graph.nodes[nid]["changed"], nid))
-        return [_node_line(graph, overlay, graph.nodes[nid], summary=True) for nid in nids]
+        nodes = [graph.nodes[nid] for nid in nids]
+        if preds or terms:
+            nodes = [n for n in nodes if _matches_node(n, overlay, preds, terms)]
+        nodes.sort(key=lambda n: (-graph.degree(n["id"]), -n["changed"], n["id"]))
+        return nodes
 
-    for label, flag in (
-        ("contested (contradictions)", "contested"),
-        ("evidence disputed (linked workmap/claim disputed)", "evidence_disputed"),
-        ("evidence stale (sha changed or claim decayed)", "evidence_stale"),
-        ("unverified hubs (degree>=2, V0/V1)", "unverified_hub"),
-        ("open gaps / questions", "open_gap"),
-    ):
-        items = _bucket(flag)
-        if items:
-            sections.append((f"## {label} ({len(items)})", items))
+    flag_specs = (
+        ("contested", "contested (contradictions)"),
+        ("evidence_disputed", "evidence disputed (workmap/claim disputed)"),
+        ("evidence_stale", "evidence stale (sha changed or claim decayed)"),
+        ("unverified_hub", "unverified hubs (degree>=2, V0/V1)"),
+        ("open_gap", "open gaps / questions"),
+    )
+    buckets: list[tuple[str, str, list[str], list[str]]] = []  # (key, title, long_lines, short_lines)
+    summary_parts: list[str] = []
+
+    for key, label in flag_specs:
+        nodes = _bucket_nodes(key)
+        if nodes:
+            summary_parts.append(f"{key} {len(nodes)}")
+            buckets.append((
+                key, f"## {label} ({len(nodes)})",
+                [_node_line(graph, overlay, n, summary=True) for n in nodes],
+                [_node_line(graph, overlay, n, summary=False) for n in nodes],
+            ))
 
     pending = [p for p in graph.proposals.values() if p["status"] == "pending"]
     if pending:
+        summary_parts.append(f"pending_proposals {len(pending)}")
         p_lines = [
             f"- {p['id']} [{p.get('workmap_task') or 'direct'}/{p.get('workmap_node') or p['author']}] "
             f"{len(p['ops'])} ops: {p['summary']}"
             + (f" (!{len(p['warnings'])} warnings)" if p.get("warnings") else "")
             for p in pending
         ]
-        sections.append((f"## pending worker proposals ({len(pending)})", p_lines))
+        buckets.append(("pending_proposals", f"## pending worker proposals ({len(pending)})", p_lines, p_lines))
 
-    active_items = _bucket("active_work")
-    if active_items:
-        sections.append((f"## active linked workmap stages ({len(active_items)} nodes)", active_items))
+    active_nodes = _bucket_nodes("active_work")
+    if active_nodes:
+        summary_parts.append(f"active_work {len(active_nodes)}")
+        buckets.append((
+            "active_work", f"## active linked workmap stages ({len(active_nodes)} nodes)",
+            [_node_line(graph, overlay, n, summary=True) for n in active_nodes],
+            [_node_line(graph, overlay, n, summary=False) for n in active_nodes],
+        ))
 
-    if not sections:
+    if not buckets:
         return "\n".join(header + ["frontier is clean: no contradictions, disputed evidence, unverified hubs or open gaps"])
 
-    body: list[str] = []
-    for heading, items in sections:
-        body.append(heading)
-        body.extend(items)
-    return _fit_lines(header, body, [], budget, "more frontier items: inspect by mode='focus' or mode='proposals'")
+    header.append("buckets: " + " · ".join(summary_parts))
+
+    # 1. Try full lines with summaries.
+    full_body: list[str] = []
+    for _, heading, long_lines, _ in buckets:
+        full_body.append(heading)
+        full_body.extend(long_lines)
+    if len("\n".join(header + full_body)) <= budget:
+        return "\n".join(header + full_body)
+
+    # 2. Try compact lines (no summaries) across all buckets.
+    compact_body: list[str] = []
+    for _, heading, _, short_lines in buckets:
+        compact_body.append(heading)
+        compact_body.extend(short_lines)
+    if len("\n".join(header + compact_body)) <= budget:
+        return "\n".join(header + compact_body)
+
+    # 3. Fair round-robin per-bucket cap so EVERY non-empty bucket appears in the budget.
+    shown = [0] * len(buckets)
+    for round_limit in range(1, max(len(b[3]) for b in buckets) + 1):
+        trial = list(shown)
+        progressed = False
+        for i, (_, _, _, short_lines) in enumerate(buckets):
+            if trial[i] < len(short_lines) and trial[i] < round_limit:
+                trial[i] += 1
+                candidate = _render_frontier_buckets(header, buckets, trial)
+                if len(candidate) <= budget:
+                    shown = trial
+                    progressed = True
+                else:
+                    trial[i] -= 1
+        if not progressed:
+            break
+    text = _render_frontier_buckets(header, buckets, shown)
+    if len(text) <= budget:
+        return text
+    return _fit_lines(header, compact_body, [], budget, "more frontier items: narrow with query or inspect proposals")
+
+
+def _render_frontier_buckets(header: list[str], buckets: list[tuple[str, str, list[str], list[str]]],
+                             counts: list[int]) -> str:
+    lines = list(header)
+    for (_, heading, _, short_lines), take in zip(buckets, counts):
+        lines.append(heading)
+        lines.extend(short_lines[:take])
+        rest = len(short_lines) - take
+        if rest > 0:
+            lines.append(f"  … +{rest} more in bucket (filter with query)")
+    return "\n".join(lines)
 
 
 def render_impact(graph: DomainGraph, overlay: Overlay | None, focus_id: str, *,
@@ -337,9 +494,6 @@ def render_impact(graph: DomainGraph, overlay: Overlay | None, focus_id: str, *,
     cid = graph.resolve_id(focus_id)
     if cid not in graph.nodes:
         raise GraphError("unknown_node", f"graph {graph.graph_id} has no node {focus_id}")
-    # Follow edges that propagate support/dependency:
-    # - outgoing positive/causal edges (focus supports/causes/activates X)
-    # - incoming depends_on/assumes edges (X depends_on/assumes focus)
     dist: dict[str, int] = {cid: 0}
     via: dict[str, str] = {}
     queue: deque[str] = deque([cid])

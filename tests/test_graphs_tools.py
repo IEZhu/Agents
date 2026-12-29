@@ -107,6 +107,9 @@ async def test_full_dual_graph_workflow_with_graph_inputs_and_worker_proposal(se
     node_view = json.loads(await server.graph_view(graph_id="cancer-kras", mode="node", focus="trial-1b"))
     assert "cancer-run-1/lit-shp2" in node_view["view"]
 
+    filtered = json.loads(await server.graph_view(graph_id="cancer-kras", mode="overview", query="type=evidence"))
+    assert filtered["status"] == "ok" and "trial-1b" in filtered["view"] and "kras-g12c" not in filtered["view"]
+
     listed = json.loads(await server.graph_view())
     assert listed["mode"] == "list" and listed["total"] == 1 and "cancer-kras" in listed["view"]
 

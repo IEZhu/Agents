@@ -448,7 +448,8 @@ details.persona summary { cursor: pointer; }
   padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-text); background: var(--panel);
 }
 .dg-bar h2 { margin: 0; font-size: 16px; }
-.dg-bar select { max-width: 26rem; }
+.dg-bar select { max-width: 20rem; }
+.dg-bar input[type="search"] { width: 12rem; max-width: 100%; }
 .dg-meta { color: var(--muted); font-size: 12px; }
 .dg-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .dg-chip {
@@ -1479,6 +1480,12 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
   <div class="dg-bar">
     <h2 id="dg-title" tabindex="-1">Domain graphs</h2>
     <select id="dg-select" aria-label="Domain graph"></select>
+    <select id="dg-group" aria-label="Group nodes by">
+      <option value="type">Group: Type</option>
+      <option value="state">Group: State</option>
+      <option value="level">Group: Level</option>
+    </select>
+    <input type="search" id="dg-search" placeholder="Filter nodes…" aria-label="Filter domain graph nodes" autocomplete="off" spellcheck="false">
     <span id="dg-meta" class="dg-meta" aria-live="polite"></span>
     <div class="dg-chips" id="dg-filters" role="group" aria-label="Graph filters">
       <button type="button" class="dg-chip active" data-filter="all">All</button>
@@ -1488,6 +1495,7 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
       <button type="button" class="dg-chip" data-filter="open_gap">Open gaps</button>
       <button type="button" class="dg-chip" data-filter="active_work">Active work</button>
       <button type="button" class="dg-chip" id="dg-focus-toggle" data-mode="focus">Focus 1-hop</button>
+      <button type="button" class="dg-chip" id="dg-only-match">Only matches</button>
       <button type="button" class="dg-chip" id="dg-refresh">Refresh</button>
     </div>
   </div>
@@ -9942,7 +9950,61 @@ window.addEventListener("hashchange", () => {
 });
 
 // --- Domain Graphs: bot-authored research/domain graphs linked to work maps ------------------
-const dg = { list: [], open: null, data: null, selected: null, filter: "all", focusMode: false, poll: null, gen: 0 };
+const dg = { list: [], open: null, data: null, selected: null, filter: "all", focusMode: false,
+             onlyMatches: false, groupBy: "type", search: "", poll: null, gen: 0 };
+
+function dgSyncGroupOptions(data) {
+  const select = $("dg-group");
+  const prev = dg.groupBy;
+  const attrCounts = new Map();
+  for (const n of (data && data.nodes) || []) {
+    for (const k of Object.keys(n.attrs || {})) attrCounts.set(k, (attrCounts.get(k) || 0) + 1);
+  }
+  const commonAttrs = [...attrCounts.entries()].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  select.replaceChildren();
+  const base = [["type", "Group: Type"], ["state", "Group: State"], ["level", "Group: Level"]];
+  for (const [val, label] of base) {
+    const opt = document.createElement("option");
+    opt.value = val; opt.textContent = label;
+    select.appendChild(opt);
+  }
+  for (const [k, c] of commonAttrs.slice(0, 8)) {
+    const opt = document.createElement("option");
+    opt.value = "attr:" + k; opt.textContent = `Group: ${k} (${c})`;
+    select.appendChild(opt);
+  }
+  // Auto-choose an attribute grouping when >70% of nodes share one type and an attr splits them cleanly.
+  if (prev === "type" && data && data.nodes.length >= 24 && commonAttrs.length) {
+    const byType = new Map();
+    for (const n of data.nodes) byType.set(n.type, (byType.get(n.type) || 0) + 1);
+    const maxType = Math.max(...byType.values());
+    if (maxType / data.nodes.length > 0.7 && commonAttrs[0][1] >= data.nodes.length * 0.5) {
+      dg.groupBy = "attr:" + commonAttrs[0][0];
+    }
+  }
+  if ([...select.options].some((o) => o.value === dg.groupBy)) select.value = dg.groupBy;
+  else { dg.groupBy = "type"; select.value = "type"; }
+}
+
+function dgGroupKey(n, data) {
+  if (dg.groupBy === "state") return [n.state, n.state];
+  if (dg.groupBy === "level") return [n.level, n.level];
+  if (dg.groupBy.startsWith("attr:")) {
+    const key = dg.groupBy.slice(5);
+    const raw = n.attrs && n.attrs[key] !== undefined && n.attrs[key] !== null ? String(n.attrs[key]) : "(none)";
+    return [raw, raw];
+  }
+  const label = (data.node_types && data.node_types[n.type] && data.node_types[n.type].label) || n.type;
+  return [n.type, label];
+}
+
+function dgMatchesSearch(n) {
+  const q = (dg.search || "").trim().toLowerCase();
+  if (!q) return true;
+  const hay = [n.id, n.title, n.summary || "", (n.aliases || []).join(" "),
+               Object.entries(n.attrs || {}).map(([k, v]) => `${k}=${v}`).join(" ")].join(" ").toLowerCase();
+  return q.split(/\s+/).every((part) => hay.includes(part));
+}
 
 function graphsLink(hash) {
   const match = /^#graphs(?:\/([^/]*))?(?:\/([^/]*))?$/.exec(hash || "");
@@ -9996,6 +10058,7 @@ function renderDomainGraph() {
     }
   }
   $("dg-focus-toggle").classList.toggle("active", dg.focusMode && Boolean(dg.selected));
+  $("dg-only-match").classList.toggle("active", dg.onlyMatches);
 
   if (!data.nodes.length) {
     svg.hidden = true; emptyBox.hidden = false;
@@ -10005,30 +10068,56 @@ function renderDomainGraph() {
   }
   emptyBox.hidden = true; svg.hidden = false;
 
-  // Group nodes into vertical type bands so cyclic networks always lay out cleanly without hairballs.
-  const typeOrder = Object.keys(data.node_types || {});
-  const byType = new Map();
-  for (const t of typeOrder) byType.set(t, []);
-  for (const n of data.nodes) {
-    if (!byType.has(n.type)) byType.set(n.type, []);
-    byType.get(n.type).push(n);
+  const focusSet = (dg.focusMode && dg.selected && data.nodes.some((n) => n.id === dg.selected))
+    ? dgNeighbors(data, dg.selected) : null;
+  const visibleNode = (n) => {
+    if (focusSet && !focusSet.has(n.id)) return false;
+    if (dg.filter !== "all" && !(n.flags || []).includes(dg.filter)) return false;
+    if (!dgMatchesSearch(n)) return false;
+    return true;
+  };
+  const drawnNodes = dg.onlyMatches ? data.nodes.filter(visibleNode) : data.nodes;
+  if (!drawnNodes.length) {
+    svg.hidden = true; emptyBox.hidden = false;
+    emptyBox.textContent = "No nodes match the active filter.";
+    renderDomainPanel();
+    return;
   }
-  const bands = [...byType.entries()].filter(([, arr]) => arr.length > 0);
+
+  // Group nodes into bands (by type, state, level, or domain attribute) and wrap tall bands
+  // into sub-columns (max 12 rows per sub-column) so 100-node graphs never form a single noodle.
+  const MAX_ROWS = 12;
+  const groups = new Map();
+  const labels = new Map();
+  for (const n of drawnNodes) {
+    const [gk, glabel] = dgGroupKey(n, data);
+    if (!groups.has(gk)) { groups.set(gk, []); labels.set(gk, glabel); }
+    groups.get(gk).push(n);
+  }
+  const bands = [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   for (const [, arr] of bands) arr.sort((a, b) => (b.degree - a.degree) || a.id.localeCompare(b.id));
 
-  const cardW = 196, cardH = 54, colGap = 44, rowGap = 18, padX = 22, padY = 22, bandHead = 26;
+  const cardW = 196, cardH = 54, subGap = 14, colGap = 38, rowGap = 14, padX = 20, padY = 20, bandHead = 26;
   const pos = new Map();
-  let maxH = 240;
-  bands.forEach(([, arr], col) => {
-    const x = padX + col * (cardW + colGap);
-    arr.forEach((n, row) => {
+  const bandRects = [];
+  let cursorX = padX, maxH = 240, colIndex = 0;
+  for (const [gk, arr] of bands) {
+    const subCols = Math.max(1, Math.ceil(arr.length / MAX_ROWS));
+    const rowsInBand = Math.min(MAX_ROWS, arr.length);
+    const bandW = subCols * cardW + (subCols - 1) * subGap + 16;
+    const bandH = bandHead + rowsInBand * (cardH + rowGap) + 6;
+    bandRects.push({ x: cursorX - 8, y: padY - 6, w: bandW, h: bandH, label: `${labels.get(gk)} (${arr.length})` });
+    arr.forEach((n, idx) => {
+      const sc = Math.floor(idx / MAX_ROWS), row = idx % MAX_ROWS;
+      const x = cursorX + sc * (cardW + subGap);
       const y = padY + bandHead + row * (cardH + rowGap);
-      pos.set(n.id, { x, y, cx: x + cardW / 2, cy: y + cardH / 2, col });
+      pos.set(n.id, { x, y, cx: x + cardW / 2, cy: y + cardH / 2, col: colIndex + sc });
     });
-    const colH = padY + bandHead + arr.length * (cardH + rowGap) + padY;
-    if (colH > maxH) maxH = colH;
-  });
-  const totalW = Math.max(640, padX * 2 + bands.length * cardW + Math.max(0, bands.length - 1) * colGap);
+    if (padY + bandH + padY > maxH) maxH = padY + bandH + padY;
+    cursorX += bandW + colGap;
+    colIndex += subCols;
+  }
+  const totalW = Math.max(640, cursorX - colGap + padX);
   svg.setAttribute("viewBox", `0 0 ${totalW} ${maxH}`);
   svg.setAttribute("width", String(totalW));
   svg.setAttribute("height", String(maxH));
@@ -10042,22 +10131,13 @@ function renderDomainGraph() {
   }
   svg.appendChild(defs);
 
-  // Type column bands.
-  bands.forEach(([typeName, arr], col) => {
-    const x = padX + col * (cardW + colGap) - 8;
-    const h = bandHead + arr.length * (cardH + rowGap) + 6;
-    svg.appendChild(dgSvgEl("rect", { class: "dg-band-bg", x, y: padY - 6, width: cardW + 16, height: h }));
-    const label = (data.node_types[typeName] && data.node_types[typeName].label) || typeName;
-    svg.appendChild(dgSvgEl("text", { class: "dg-band-title", x: x + 10, y: padY + 12 }, `${label} (${arr.length})`));
-  });
+  // Band frames.
+  for (const b of bandRects) {
+    svg.appendChild(dgSvgEl("rect", { class: "dg-band-bg", x: b.x, y: b.y, width: b.w, height: b.h }));
+    svg.appendChild(dgSvgEl("text", { class: "dg-band-title", x: b.x + 10, y: b.y + 18 }, b.label));
+  }
 
-  const focusSet = (dg.focusMode && dg.selected && pos.has(dg.selected)) ? dgNeighbors(data, dg.selected) : null;
-  const visibleNode = (n) => {
-    if (focusSet && !focusSet.has(n.id)) return false;
-    if (dg.filter !== "all" && !(n.flags || []).includes(dg.filter)) return false;
-    return true;
-  };
-  const nodeMap = new Map(data.nodes.map((n) => [n.id, n]));
+  const nodeMap = new Map(drawnNodes.map((n) => [n.id, n]));
 
   // Curved edges (supports cycles and same-column arcs).
   const edgeLayer = dgSvgEl("g");
@@ -10097,7 +10177,7 @@ function renderDomainGraph() {
 
   // Node cards.
   const nodeLayer = dgSvgEl("g");
-  for (const n of data.nodes) {
+  for (const n of drawnNodes) {
     const p = pos.get(n.id);
     if (!p) continue;
     const flags = new Set(n.flags || []);
@@ -10240,6 +10320,7 @@ async function openDomainGraph(workspace, graphId, pushHash = true) {
   if (gen !== dg.gen) return;
   dg.open = { workspace: data.workspace, graph: data.graph_id };
   dg.data = data;
+  dgSyncGroupOptions(data);
   if (dg.selected && !data.nodes.some((n) => n.id === dg.selected)) dg.selected = null;
   const val = `${data.workspace}\n${data.graph_id}`;
   if ([...$("dg-select").options].some((o) => o.value === val)) $("dg-select").value = val;
@@ -10274,12 +10355,15 @@ function hideGraphsPage() {
 
 $("dg-select").addEventListener("change", () => {
   const [ws, gid] = ($("dg-select").value || "").split("\n");
-  if (gid) { dg.selected = null; openDomainGraph(ws, gid, true).catch((e) => { $("dg-empty").textContent = e.message; }); }
+  if (gid) { dg.selected = null; dg.groupBy = "type"; openDomainGraph(ws, gid, true).catch((e) => { $("dg-empty").textContent = e.message; }); }
 });
+$("dg-group").addEventListener("change", () => { dg.groupBy = $("dg-group").value || "type"; renderDomainGraph(); });
+$("dg-search").addEventListener("input", (event) => { dg.search = event.target.value || ""; renderDomainGraph(); });
 for (const btn of $("dg-filters").querySelectorAll("[data-filter]")) {
   btn.addEventListener("click", () => { dg.filter = btn.dataset.filter; renderDomainGraph(); });
 }
 $("dg-focus-toggle").addEventListener("click", () => { dg.focusMode = !dg.focusMode; renderDomainGraph(); });
+$("dg-only-match").addEventListener("click", () => { dg.onlyMatches = !dg.onlyMatches; renderDomainGraph(); });
 $("dg-refresh").addEventListener("click", () => {
   if (dg.open) openDomainGraph(dg.open.workspace, dg.open.graph, false).catch(() => {});
   else showGraphsPage().catch(() => {});

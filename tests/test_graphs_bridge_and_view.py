@@ -138,3 +138,45 @@ def test_views_enforce_strict_budget_and_since_delta(tmp_path):
     delta = view.render_overview(g, None, budget=1500, since=41)
     assert "changed after rev 41: 1 of 41 nodes" in delta
     assert "fresh:" in delta and "n-0:" not in delta
+
+
+def test_balanced_frontier_query_filtering_and_high_degree_focus(tmp_path):
+    gs = GraphStore(tmp_path)
+    ops = [{"op": "init", "title": "Large Research", "preset": "research"}]
+    ops.append({"op": "add_node", "id": "hub", "type": "hypothesis", "title": "Central hub",
+                "summary": "Core hypothesis", "level": "V1", "attrs": {"axis": "S1"}})
+    for i in range(20):
+        ops.append({"op": "add_node", "id": f"c-{i:02d}", "type": "hypothesis",
+                    "title": f"Contested card {i} with long title",
+                    "summary": "Detailed summary " * 14,
+                    "state": "contested", "level": "V2",
+                    "attrs": {"axis": "S3" if i % 2 == 0 else "S4"},
+                    "refs": [f"nct:NCT0000{i:04d}"]})
+        ops.append({"op": "add_edge", "from": f"c-{i:02d}", "to": "hub", "type": "correlates"})
+    ops.append({"op": "add_node", "id": "gap-1", "type": "gap", "title": "Missing cohort data",
+                "state": "open", "attrs": {"axis": "S3"}})
+    gs.apply("big-research", ops)
+    gs.apply("big-research", [
+        {"op": "add_node", "id": "prop-1", "type": "evidence", "title": "Fresh trial"},
+    ], propose=True, proposal_meta={"author": "deep_researcher", "summary": "Trial patch"})
+
+    g = gs.load("big-research")
+    ov = bridge.build_overlay(g, tmp_path)
+
+    # Even at a tight budget, frontier balances buckets so pending proposals and open gaps are visible.
+    fr = view.render_frontier(g, ov, budget=1_600)
+    assert len(fr) <= 1_600
+    assert "buckets:" in fr
+    assert "## contested" in fr and "## open gaps" in fr and "## pending worker proposals" in fr
+    assert "Trial patch" in fr
+
+    # Query filtering slices by domain attr, state and free text.
+    s3 = view.render_overview(g, ov, budget=2_500, query="axis=S3 state=contested")
+    assert "filter 'axis=S3 state=contested': 10 matching nodes" in s3
+    text_hit = view.render_overview(g, ov, budget=2_000, query="cohort")
+    assert "gap-1:" in text_hit and "1 matching nodes" in text_hit
+
+    # Focus on 20-neighbor hub compacts neighbor summaries so direct neighbors remain visible.
+    foc = view.render_focus(g, ov, "hub", depth=1, budget=2_500)
+    assert len(foc) <= 2_500
+    assert "hop 1:" in foc and foc.count("hop 1:") >= 10

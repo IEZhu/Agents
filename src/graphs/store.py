@@ -77,7 +77,8 @@ GRAPH_REF = re.compile(
 CLAIM_REF = re.compile(r"^claim:([0-9a-f]{16})$")
 DECISION_REF = re.compile(r"^decision:([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})$")
 PLAIN_REF_PREFIXES = ("workmap:", "claim:", "artifact:", "artifact://", "decision:", "graph:",
-                      "https://", "http://", "doi:", "pmid:", "arxiv:", "commit:", "file:")
+                      "https://", "http://", "doi:", "pmid:", "nct:", "isrctn:", "actrn:",
+                      "arxiv:", "commit:", "file:")
 
 TOPOLOGIES = ("network", "dag", "causal")
 NODE_ROLES = ("concept", "entity", "mechanism", "hypothesis", "evidence", "intervention",
