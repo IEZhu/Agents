@@ -124,10 +124,12 @@ def test_git_failure_is_reported(tmp_path):
 
 
 def test_modules_of_the_installation_environments_are_not_checked(tmp_path):
-    """Since #181 .venv links to an environment under .venvs, where resolved modules then sit."""
+    """Since #181 .venv links to an environment under .venvs, where resolved modules then sit; the
+    standard library of a private Python sits in .tools (#200)."""
     from types import SimpleNamespace
     root = tmp_path / "installation"
     modules = [SimpleNamespace(__file__=str(root / ".venvs/py313-0123456789ab/lib/python3.13/site-packages/x.py")),
                SimpleNamespace(__file__=str(root / ".venv/lib/python3.13/site-packages/y.py")),
+               SimpleNamespace(__file__=str(root / ".tools/python/cpython-3.13.18-test/lib/python3.13/json.py")),
                SimpleNamespace(__file__=str(root / "src/schedules/runner.py"))]
     assert drift.imported_files(root, modules) == ["src/schedules/runner.py"]

@@ -37,6 +37,20 @@ def test_embed_texts_passes_configured_batch_size(monkeypatch):
     assert model.calls == [(["a", "bb", "ccc", "dddd"], {"batch_size": 3})]
 
 
+def test_progress_is_printed_only_after_show_progress(monkeypatch, capsys):
+    """Setup turns it on, since its first index takes minutes; a server embeds silently."""
+    monkeypatch.setattr(embedder, "_get_model", RecordingModel)
+    monkeypatch.setattr(embedder, "_on_progress", None)
+    embedder._embed_texts(["a", "b"])
+    assert capsys.readouterr().out == ""
+
+    clock = iter([0.0, 4.0, 11.0, 12.0, 21.5, 22.0])  # the start, then after each document
+    monkeypatch.setattr(embedder.time, "monotonic", lambda: next(clock))
+    embedder.show_progress("skills")
+    assert embedder._embed_texts(["a", "b", "c", "d", "e"]).shape == (5, 2)
+    assert capsys.readouterr().out == "  skills: 2 of 5, 11 s\n  skills: 4 of 5, 22 s\n  skills: 5 of 5, 22 s\n"
+
+
 def _configured_batch_size(value):
     env = {key: item for key, item in os.environ.items() if key != "EMBEDDING_BATCH_SIZE"}
     if value is not None:

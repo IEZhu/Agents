@@ -24,6 +24,17 @@ for candidate in python3 python; do
     fi
 done
 if [ -z "$PYTHON" ]; then
+    # The private Python that setup downloaded goes away with the installation: run a copy of it.
+    for candidate in "$REPO_ROOT"/.tools/python/cpython-*.*.*-*; do
+        [ -x "$candidate/bin/python3" ] || continue
+        copy="$(mktemp -d "${TMPDIR:-/tmp}/agents-core-uninstall.XXXXXX")"
+        trap 'rm -rf "$copy"' EXIT
+        cp -R "$candidate/." "$copy"
+        PYTHON="$copy/bin/python3"
+        break
+    done
+fi
+if [ -z "$PYTHON" ]; then
     echo "uninstall.sh: Python 3.11 or newer is required." >&2
     exit 1
 fi
@@ -31,4 +42,4 @@ fi
 # Not the installation's virtual environment, which this removes, and not its directory as the
 # working directory: -P keeps the working directory off sys.path, PYTHONPATH names the code.
 cd "$HOME"
-PYTHONPATH="$REPO_ROOT" exec "$PYTHON" -P -m src.uninstall "$@"
+PYTHONPATH="$REPO_ROOT" "$PYTHON" -P -m src.uninstall "$@"

@@ -16,6 +16,10 @@ it is published and executes; a local test result does not set the remote badge.
 | MCP API docs | [Tool index](mcp-tools.md), [checker](../scripts/check_docs.py), [generated SVG](badges/mcp-api-docs.svg) | Registered main-server tools with a row in the maintained reference index divided by registered tools. Derived from this source revision and checked in CI; measures reference discoverability, not semantic completeness, parameter coverage or test coverage |
 | Vulnerability scan | [Workflow](../.github/workflows/vulnerability-scan.yml), [exception check](../.github/scripts/check_scan_exceptions.py), [gate tests](../tests/test_vulnerability_gate.py) | The complete committed `uv.lock` inventory, including declared extras, plus independently resolved universal `requirements.txt` dependencies. The editable root project itself, whose version is read from `VERSION`, is not a dependency and is not audited. Every severity, unfixed advisory, missing package and scanner/resolver error fails the gate; the only exceptions are the entries of [`.trivyignore.yaml`](../.trivyignore.yaml), each with a reason and an expiry from which it fails the gate again, and every run checks that policy before Trivy reads the file. Findings are printed in the job log. Runs on pull requests, merge groups, `main`/`dev` pushes, daily on the default branch and on manual dispatch; [releases](releases.md#release-pipeline) reuse it for their exact merge commit and publish nothing while an exception there has expired. A pass describes known dependency advisories within that inventory, not an application security audit |
 
+The [Clean install workflow](../.github/workflows/clean-install.yml) has no badge. It installs
+Agents-Core in fresh Ubuntu, Debian and Fedora containers when an installer file changes and
+weekly on the default branch ([what it checks](../tests/README.md#clean-installation)).
+
 Badges report workflow status; merge enforcement requires the corresponding
 required checks in repository branch protection or rulesets.
 

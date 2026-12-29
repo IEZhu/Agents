@@ -1,0 +1,74 @@
+name: Clean install
+
+# The README command on systems that have nothing prepared: install.sh runs in fresh
+# containers as an ordinary user, with an old Python, one without venv, one that is too new
+# for onnxruntime, or none (#200). tests/clean_install/run.sh also runs on a developer's
+# machine with Docker and says what it checks.
+#
+# One Linux job with a step per system: the organization runs 20 hosted jobs at once
+# (tests/README.md, "The suite in CI"). It is a workflow of its own because it matters only
+# to changes of the installer, and because of the schedule: a new distribution release or a
+# new package on PyPI can break an installer that nobody touched. GitHub runs the schedule
+# from the default branch, so that arm checks what users get from main.
+
+on:
+  pull_request:
+    paths:
+      - install.sh
+      - requirements.txt
+      - scripts/init_repo.sh
+      - scripts/uninstall.sh
+      - scripts/_helpers/python_bootstrap.sh
+      - src/uninstall.py
+      - tests/clean_install/**
+      - .github/workflows/clean-install.yml
+  push:
+    branches: [main, dev]
+    paths:
+      - install.sh
+      - requirements.txt
+      - scripts/init_repo.sh
+      - scripts/uninstall.sh
+      - scripts/_helpers/python_bootstrap.sh
+      - src/uninstall.py
+      - tests/clean_install/**
+      - .github/workflows/clean-install.yml
+  schedule:
+    - cron: '41 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clean-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Ubuntu 22.04, whose Python 3.10 is too old
+        timeout-minutes: 10
+        run: tests/clean_install/run.sh ubuntu:22.04 private --packages python3 -- --skip-index
+      - name: Debian without Python
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: tests/clean_install/run.sh debian:latest private -- --skip-index
+      # Fedora 45 brings Python 3.15. This step names `system` again once PYTHON_MAX_VERSION covers it.
+      - name: Fedora, whose Python is newer than onnxruntime supports
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: tests/clean_install/run.sh fedora:latest private --packages python3 -- --skip-index
+      - name: Ubuntu 24.04 with python3-venv, where nothing is downloaded
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: tests/clean_install/run.sh ubuntu:24.04 system --packages "python3 python3-venv" -- --skip-index
+      - name: Ubuntu without python3-venv, with the embedding model and the indexes
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: tests/clean_install/run.sh ubuntu:latest private --packages python3

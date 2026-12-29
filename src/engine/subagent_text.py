@@ -70,6 +70,7 @@ _HEADING = re.compile(r"##\s+([A-Za-z_]+)\s*")
 _HEADER = re.compile(r"([a-z_]+):[ \t]*(.*)")
 _EVIDENCE = re.compile(r"\[\^([^\]]*)\]:[ \t]*(.*)")
 _BACKTICK_RUN = re.compile(r"`+")
+_NONE_ITEM = re.compile(r"none\.?", re.IGNORECASE)
 EXCERPT_CHARS = 120  # enough of a line to find it, short enough for a 240-character diagnostic
 
 
@@ -429,6 +430,15 @@ def _items(lines: list[str], path: str, errors: list[TextFormatError]) -> list[s
     return items
 
 
+def _without_none(items: list[str]) -> list[str]:
+    """``items``, or no items when the only one says 'none'.
+
+    The package tells a worker to omit an empty section, and workers still write '- none'
+    there, which read as unfinished work and rejected a completed result.
+    """
+    return [] if len(items) == 1 and _NONE_ITEM.fullmatch(items[0]) else items
+
+
 def dropped_positions(errors: list[TextFormatError]) -> dict[str, list[int]]:
     """The list positions the collected errors removed, by list path.
 
@@ -599,6 +609,8 @@ def parse_result(text: str, expected: TaskContract
     errors: list[TextFormatError] = []
     lists = {name: _items(sections.get(name, []), _list_path(name, payload_key), errors)
              for name in (*LIST_SECTIONS, payload_key)}
+    # Not the payload: 'none' can be the answer a generic result was asked for.
+    lists.update({name: _without_none(lists[name]) for name in LIST_SECTIONS})
     sources = {_list_path(name, payload_key): items for name, items in lists.items()}
     evidence_lines: list[str] = []
     sources["$.result.evidence"] = evidence_lines
