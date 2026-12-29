@@ -62,7 +62,7 @@ MAX_READ = 1_000_000  # characters of the texts read as commands, together
 MAX_CHOICES = 32  # combinations of variable values for one command; beyond them one variable at a time
 MAX_WORK = 300_000  # characters judged again for these combinations, in the whole text
 MAX_VALUES = 50  # of one variable, the newest
-MAX_WORDS = 10_000  # of one command, or of one value put into it
+MAX_WORDS = 10_000  # of one command, with the values put into it
 MAX_FILLS = 20_000  # variables looked up, commands whose output a file or a pipe holds, 100 characters of either
 MAX_SECONDS = 1.5  # for trying values; at twice that reading and judging end: past 5 the client runs the command
 CLOCK_STEP = 10_000  # characters read between two looks at the clock
@@ -473,8 +473,9 @@ class Guard:
     def expand(self, words, active=()):
         """The words with the variables this text assigns put in; `active` are those being put in."""
         found = []
-        self.partial |= len(words) > MAX_WORDS
-        for word in words[:MAX_WORDS]:
+        for word in words:
+            if len(found) > MAX_WORDS:
+                break
             whole = VARIABLE.fullmatch(word)
             if not VARIABLE.search(word):
                 found.append(word)
@@ -493,7 +494,8 @@ class Guard:
                 found += self.expand(parts, (*active, name)) if parts else [word]
             else:
                 found.append(self.fill_in(word, active))
-        return found
+        self.partial |= len(found) > MAX_WORDS
+        return found[:MAX_WORDS]
 
     def assign(self, name, value):
         self.known.add((name, value))
@@ -531,7 +533,8 @@ class Guard:
         start = self.program(command.words)
         if start == len(command.words) or base(command.words[start]) in READERS or self.late():
             return
-        texts, names = [*command.words, *command.reads, *(command.source.words if command.source else [])], []
+        source = command.source.words if command.source else []
+        texts, names = [*command.words[:MAX_WORDS], *command.reads, *source[:MAX_WORDS]], []
         size = 200 + sum(10 + len(text) for text in texts)  # a command and a word cost time of their own
         for text in texts:  # grows by the values of the variables found
             for match in VARIABLE.finditer(text):

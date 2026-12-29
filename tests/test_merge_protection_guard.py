@@ -366,6 +366,18 @@ def test_the_words_past_the_limit_are_judged_by_what_they_name(tmp_path):
     assert judge.expand(["x"] * (guard.MAX_WORDS + 5)) == ["x"] * guard.MAX_WORDS and judge.partial
 
 
+def test_a_short_command_that_unfolds_into_many_words_is_judged_by_what_it_names(tmp_path):
+    arrays = "A=(" + "a " * 49 + "); B=(" + "\"${A[@]}\" " * 12 + "); " + "gh " * 20 + "\"${B[@]}\" " * 760
+    assert refusal(arrays + "gh pr merge 5 --admin", tmp_path) == A
+    assert refusal(arrays + "gh pr merge 5 --auto", tmp_path) is None
+    judge = guard.Guard(str(tmp_path))
+    judge.assign("A", "a " * 50)
+    assert judge.expand(["$A"] * (guard.MAX_WORDS // 50)) == ["a"] * guard.MAX_WORDS and not judge.partial
+    enough, judge.fills = judge.fills, 0
+    assert judge.expand(["$A"] * 5000) == ["a"] * guard.MAX_WORDS and judge.partial
+    assert judge.fills <= enough + 2  # the rest is not looked up
+
+
 @pytest.mark.parametrize("spent,reason,partial,passes", [(0, None, False, 2), (900, None, True, 1), (1300, None, True, 1),
                                                          (0, A, False, 1), (900, A, True, 1)])
 def test_judging_ends_before_the_client_stops_waiting(tmp_path, monkeypatch, spent, reason, partial, passes):
