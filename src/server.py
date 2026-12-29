@@ -2475,6 +2475,13 @@ def _unsearched_note(oldest: str) -> str:
             "with total 0.")
 
 
+def _not_refreshed_note(reason: str) -> str:
+    """What a search says when it ran on the index as last stored: the newest turns may be missing."""
+    return (f"The index was searched as it was last stored, because the other machines' history could not be "
+            f"listed ({reason}): entries added since may be missing. Repeat the search later, or call without "
+            "query for the newest entries.")
+
+
 def _server_clock() -> tuple[float, dict]:
     """The server's clock, read once per answer, and the ``now`` every answer of ``read_history``,
     ``read_shared_memory`` and ``claim_lookup`` carries, errors included: the time their rows'
@@ -2625,11 +2632,12 @@ async def read_history(
                     entries, unmatched = entry_actuality.evidence(results, reader.search_entries())
                     results = entry_actuality.arrange(results, entry_actuality.replacements(entries),
                                                       turns=entry_actuality.turn_keys(entries), apart=unmatched)
-                unsearched = counts.pop("unsearched_before", None)
+                unsearched, stale = counts.pop("unsearched_before", None), counts.pop("not_refreshed", None)
                 answer = page("semantic", results[offset:offset + limit], **counts)
-                if unsearched is not None:
-                    answer["instruction"] = " ".join(filter(None, (answer.get("instruction"),
-                                                                   _unsearched_note(unsearched))))
+                notes = [answer.get("instruction"), _unsearched_note(unsearched) if unsearched is not None else None,
+                         _not_refreshed_note(stale) if stale else None]
+                if any(notes):
+                    answer["instruction"] = " ".join(filter(None, notes))
                 return answer
             payload = await loop.run_in_executor(None, search)
         else:

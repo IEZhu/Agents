@@ -1062,6 +1062,76 @@ def test_the_index_covers_every_machine_and_embeds_only_new_entries(shared, cloc
     assert {r["intent"] for r in search("alpha", machine="local")} == {"alpha", "approval on a"}
 
 
+@pytest.mark.skipif(not _numpy_available(), reason="numpy unavailable in this env")
+def test_a_failed_listing_leaves_the_index_of_the_merged_history(shared, clock, tmp_path, monkeypatch):
+    """One failed listing used to shrink the index to the local journal, and the next search embedded
+    every other entry again: hours of work for a long history (#582)."""
+    import src.engine.embedder as embedder
+    from tests.test_history import FakeEmbedder
+
+    monkeypatch.setattr(embedder, "_model_fingerprint", None)
+    a, b = shared
+    fake = FakeEmbedder(["alpha", "beta", "gamma", "approval"])
+    embedded = []
+
+    def embed_texts(texts):
+        embedded.extend(texts)
+        return fake.embed_texts(texts)
+
+    def search(text, **options):
+        with a.active():
+            return HistoryStore(str(a.history), str(tmp_path / "index")).search(
+                text, limit=9, embed_query=fake.embed_query, embed_texts=embed_texts, **options)
+
+    a.log("alpha")
+    b.log("beta")
+    b.sync()
+    a.sync()
+    assert len(search("beta")) == 4
+    a.log("gamma")
+    embedded.clear()
+
+    with monkeypatch.context() as failing:
+        def machines(self, history_path):
+            raise executables.GitUnanswered("git config did not answer")
+
+        failing.setattr(history_sync.Integration, "machines", machines)
+        counts = {}
+        found = search("beta", counts=counts)
+        assert found[0]["machine"] == "machine-b" and len(found) == 4 and embedded == []
+        assert counts == {"not_refreshed": "git config did not answer"}  # the answer says what it may lack
+
+    assert len(search("gamma")) == 5
+    assert embedded == ["Intent: gamma\nAction: Agent: software_engineer\nOutcome: done"]
+
+
+@pytest.mark.skipif(not _numpy_available(), reason="numpy unavailable in this env")
+@pytest.mark.parametrize("stored", ["nothing", "another model"])
+def test_without_a_stored_index_a_failed_listing_searches_the_local_journal(
+        shared, clock, tmp_path, monkeypatch, stored):
+    import src.engine.embedder as embedder
+    from tests.test_history import FakeEmbedder
+
+    a, b = shared
+    b.log("beta")
+    b.sync()
+    a.sync()
+    fake = FakeEmbedder(["alpha", "beta", "approval"])
+
+    def search(text):
+        with a.active():
+            return HistoryStore(str(a.history), str(tmp_path / "index")).search(
+                text, embed_query=fake.embed_query, embed_texts=fake.embed_texts)
+
+    if stored == "another model":
+        monkeypatch.setattr(embedder, "_model_fingerprint", "old model")
+        assert len(search("beta")) == 3
+    monkeypatch.setattr(embedder, "_model_fingerprint", "this model")
+    monkeypatch.setattr(history_sync.Integration, "machines", lambda self, path: 1 / 0)
+
+    assert [entry["intent"] for entry in search("approval")] == ["approval on a"]
+
+
 # --- the MCP server ---------------------------------------------------------------------------
 
 

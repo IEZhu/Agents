@@ -433,6 +433,30 @@ async def test_a_search_whose_range_reaches_into_rotated_months_says_what_it_did
     assert "history.md alone" in long["instruction"] and long["total"] == 2
 
 
+@pytest.mark.asyncio
+async def test_a_search_of_an_index_that_could_not_be_refreshed_says_so(client_root, at_noon, fake_model):
+    import src.server as server
+
+    class Sync:
+        def machines(self, path):
+            if len(calls) > 1:
+                raise RuntimeError("git config did not answer")
+            return MachineHistory("this-mac", ())
+
+    calls = [1]
+    journal(client_root, *PROBE[:3])
+    previous = set_sync(Sync())
+    try:
+        assert "instruction" not in json.loads(await server.read_history(query="release plan"))
+        journal(client_root, *PROBE)
+        calls.append(2)
+        stale = json.loads(await server.read_history(query="release plan"))
+    finally:
+        set_sync(previous)
+    assert stale["mode"] == "semantic" and stale["total"] == 3 and "not_refreshed" not in stale
+    assert "(git config did not answer): entries added since may be missing" in stale["instruction"]
+
+
 def test_dated_rows_keep_a_listing_within_its_budget():
     rows = [dated(row, NOON) for row in entries(500)]
     payload = listing("recency", rows, {"now": actuality.utc(NOON), "pid": 1})

@@ -446,12 +446,17 @@ def set_sync(integration):
     return previous
 
 
-def _machine_history(history_path: str) -> Optional[MachineHistory]:
+def _machines(history_path: str) -> Optional[MachineHistory]:
+    """The other machines' history as the sync lists it; None without a sync, or when the repository
+    takes no part in it. A listing that fails raises: that is not the answer None is."""
     integration = _sync
-    if integration is None:
-        return None
+    return integration.machines(history_path) if integration is not None else None
+
+
+def _machine_history(history_path: str) -> Optional[MachineHistory]:
+    """``_machines`` for a reader of the journal, which shows this machine's when the listing fails."""
     try:
-        return integration.machines(history_path)
+        return _machines(history_path)
     except Exception:
         logger.warning("could not list other machines' history for %s", history_path, exc_info=True)
         return None
@@ -2242,6 +2247,9 @@ class HistoryStore:
         archives or a pending rotation this index does not hold: without a
         merged history the index is ``history.md`` alone, and the value is the
         clock reading of its oldest entry, or "" when it holds none.
+        ``counts`` receives ``not_refreshed``, the reason, when the other machines'
+        history could not be listed and the search ran on the index as it was
+        last stored (see ``_ensure``).
         """
         from src.engine.embedder import model_fingerprint
         first, last = range_bounds(since, until)
@@ -2249,7 +2257,10 @@ class HistoryStore:
         if within is not None and counts is not None:
             counts["range_excluded"] = 0  # an empty index excludes nothing
         with self._index_lock:
-            machines = _machine_history(self.history_path)
+            machines = self._listed()
+            if isinstance(machines, Exception):
+                if counts is not None:
+                    counts["not_refreshed"] = str(machines) or type(machines).__name__
             local = within is not None and counts is not None and machines is None
 
             def unsearched(oldest: str) -> None:
@@ -2272,11 +2283,13 @@ class HistoryStore:
             if model_fingerprint() != checked:
                 # Loading the model changed the fingerprint the index was
                 # checked against: check it again for the loaded snapshot.
+                if isinstance(machines, Exception):  # which the stored index may not be of
+                    machines = self._listed()
                 store = self._ensure(machines, embed_texts)
                 if store.count() == 0:
                     unsearched("")
                     return []
-            keep = _machine_filter(machine, machines)
+            keep = _machine_filter(machine, machines if isinstance(machines, MachineHistory) else None)
             tags = _tag_filter(tag)
             result = store.query(vec, n_results=store.count() if keep or tags or within else limit)
             out: List[Dict[str, Any]] = []
@@ -2361,14 +2374,45 @@ class HistoryStore:
         Returns the underlying ``NumpyVectorStore``.
         """
         with self._index_lock:
-            return self._ensure(_machine_history(self.history_path), embed_texts)
+            return self._ensure(self._listed(), embed_texts)
 
     # ------------------------------------------------------------------ helpers
-    def _ensure(self, machines: Optional[MachineHistory], embed_texts=None):
+    def _listed(self) -> "MachineHistory | Exception | None":
+        """The machines whose history the index covers, or the error that kept them from being listed
+        while a stored index can still be searched. Without one, the error leaves the local journal."""
+        try:
+            return _machines(self.history_path)
+        except Exception as error:
+            stored = self._searchable()
+            logger.warning("could not list other machines' history for %s; %s", self.history_path,
+                           "its index stays as it is" if stored else "its index covers this machine's journal",
+                           exc_info=True)
+            return error if stored else None
+
+    def _searchable(self) -> bool:
+        """Whether the stored index holds vectors of the current embedding configuration."""
+        from src.engine.embedder import model_fingerprint
+        try:
+            with open(os.path.join(self.data_dir, ".history_fingerprint")) as stream:
+                saved = stream.read()
+        except FileNotFoundError:
+            return False
+        return (saved.partition(":")[2] == model_fingerprint()
+                and os.path.exists(os.path.join(self.data_dir, f"{self.store_name}.npz")))
+
+    def _ensure(self, machines: "MachineHistory | Exception | None", embed_texts=None):
+        """The index of the history that ``machines`` describes, see ``_listed``.
+
+        An error in place of the machines leaves the stored index alone. Taken for "no other
+        machine", one failed listing replaced the vectors of a merged history with those of the
+        local journal, and the next search embedded thousands of entries again.
+        """
         with self._index_lock:
             from src.engine.vector_store import NumpyVectorStore  # heavy import — defer
             if self._store is None:
                 self._store = NumpyVectorStore(name=self.store_name, data_dir=self.data_dir)
+            if isinstance(machines, Exception):
+                return self._store
             if machines is not None:
                 return self._ensure_merged(machines, embed_texts)
 
