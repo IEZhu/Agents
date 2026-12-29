@@ -3,7 +3,7 @@ import { readFileSync, statSync, lstatSync, realpathSync, openSync, fstatSync, r
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { homedir } from 'node:os';
 import { resolve, dirname } from 'node:path';
@@ -60,6 +60,85 @@ let clientRoots = false;
 let session; // the session's workspace UUID (workspace "auto"), or null
 let signedRequest = 0, boundSignedRequest = 0;
 let requests = 0;
+// A key of this process alone, which a model never sees (#900). The daemon stores its digest with
+// the participants whose cooperation calls this bridge carried, and renews them for this key only.
+const lease = randomBytes(32).toString('base64url');
+const leaseEndpoint = new URL('/cooperation/lease', endpoint);
+// The cooperation calls that bind a participant's lease to this process.
+const LEASE_TOOLS = new Set(['cooperation_register', 'cooperation_apply']);
+const LEASE_INTERVAL_MS = 30_000; // until the daemon's answer names its own
+const LEASE_INTERVAL_MIN = 0.05; // seconds: the shortest interval an answer's renew_after may set
+const LEASE_INTERVAL_MAX = 60; // seconds: the longest
+const LEASE_TIMEOUT_MS = 10_000; // to wait for one renewal's answer
+// How long unanswered renewals go on after the last answer or the last binding call: as long as one
+// can still help, the 3600 seconds the coordinator lets a process carry a participant after its own
+// last call (LEASE_TTL_SECONDS in src/cooperation/service.py). A shorter silence proves nothing,
+// since the start that ends an absence opens a window in which a renewal counts (#901). A daemon
+// that is gone for good costs one local request per LEASE_INTERVAL_MS until then.
+const LEASE_UNANSWERED_MS = 3_600_000;
+const leaving = new AbortController(); // the client closed this bridge: stop vouching at once
+let armed = 0, renewing = false, renewTimer;
+let leaseUntil = 0; // from when an unanswered renewal ends the renewals
+let intervalUntil = 0; // until when unanswered renewals keep the interval an answer named (its renew_for)
+// The model's own calls used to be the only proof of life, and a model makes none while one of its
+// tools runs or waits for an approval. This process lives exactly as long as its client keeps it,
+// so it vouches instead; the daemon bounds how long that counts without a call of the model.
+// A refusal ends the renewals until the next cooperation_register or cooperation_apply, so a
+// session that never coordinates sends none. A renewal without an answer, or answered by a busy,
+// draining or failing daemon, proves nothing about the lease and ends nothing by itself: the
+// coordinator may only be away, and its next start gives the participants a window to reconnect
+// (#901), which a model inside one tool call cannot use and this process can. So the loop goes on
+// until LEASE_UNANSWERED_MS has passed since the last answer or the last binding call.
+// After an answer the interval counts from when its renewal was sent, since the daemon decided it
+// on the way and a slow answer would otherwise push the next renewal past a short deadline.
+function arm() {
+  armed++; // also carries the renewals across a refusal that is already on its way
+  leaseUntil = performance.now() + LEASE_UNANSWERED_MS;
+  if (!renewing) { renewing = true; renew(LEASE_INTERVAL_MS); }
+}
+async function renew(interval) {
+  const seen = armed;
+  const sent = performance.now();
+  let status = 0;
+  try {
+    const response = await fetch(leaseEndpoint, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.any([leaving.signal, AbortSignal.timeout(LEASE_TIMEOUT_MS)]),
+      headers: { Authorization: config.headers.Authorization, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lease }),
+    });
+    status = response.status;
+    if (response.ok) {
+      const answer = await response.json().catch(() => ({}));
+      leaseUntil = performance.now() + LEASE_UNANSWERED_MS;
+      // The daemon names the seconds to the next renewal; anything outside its bounds keeps the last interval.
+      const named = answer?.renew_after;
+      if (typeof named === 'number' && named >= LEASE_INTERVAL_MIN && named <= LEASE_INTERVAL_MAX) interval = named * 1000;
+      const held = answer?.renew_for;
+      const holds = typeof held === 'number' && held >= 0 && held * 1000 <= LEASE_UNANSWERED_MS;
+      intervalUntil = performance.now() + (holds ? held * 1000 : 0);
+    } else {
+      await response.body?.cancel().catch(() => {}); // free the connection: nothing in it is read
+    }
+  } catch {
+    status = 0;
+  }
+  if (leaving.signal.aborted) return;
+  const answered = status >= 200 && status < 300;
+  if ((status >= 400 && status < 500) || (!answered && performance.now() >= leaseUntil)) {
+    // Nothing of this process's is live, or no renewal can help it any more: end here, with no
+    // further wait, so that the next cooperation call starts over at once. One that finished while
+    // a refused renewal was on its way may have bound a participant after the daemon decided, so
+    // then ask again now.
+    if (seen === armed) { renewing = false; return; }
+    return renew(interval);
+  }
+  // Past the time that the answer named for its interval, unanswered renewals go at the default
+  // pace, not at the short one an answer names for a participant near its end.
+  const wait = answered ? Math.max(interval - (performance.now() - sent), 0)
+    : performance.now() >= intervalUntil ? Math.max(interval, LEASE_INTERVAL_MS) : interval;
+  renewTimer = setTimeout(() => renew(interval), wait);
+  renewTimer.unref();
+}
 let output = Promise.resolve();
 function send(value) {
   output = output.then(async () => {
@@ -263,7 +342,7 @@ async function forward(message) {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(120_000),
       headers: { ...config.headers, ...(workspace && { 'X-Agents-Workspace': workspace }),
         ...(claim && { 'X-Agents-Claimed-Workspace': claim }), ...(refused && { 'X-Agents-Workspace-Refused': refused }),
-        'Content-Type': 'application/json',
+        ...(LEASE_TOOLS.has(tool) && { 'X-Agents-Lease': lease }), 'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': protocolVersion },
       body: JSON.stringify(message),
     });
@@ -293,6 +372,8 @@ async function forward(message) {
     } });
     process.stderr.write('Agents-Core bridge: upstream request failed; not replayed.\n');
   }
+  // Also after an uncertain answer: the call may have been accepted.
+  if (LEASE_TOOLS.has(tool)) arm();
 }
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 for await (const line of input) {
@@ -325,4 +406,6 @@ for await (const line of input) {
   task.finally(() => pending.delete(task));
 }
 await Promise.allSettled(pending);
+leaving.abort();
+clearTimeout(renewTimer);
 await output;

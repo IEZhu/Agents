@@ -25,6 +25,9 @@ MAX_JSON_DEPTH = 8
 MAX_ITEMS = 50
 ACKNOWLEDGEMENT_TIMEOUT_SECONDS = 3600
 MAX_ACKNOWLEDGEMENT_TIMEOUT_SECONDS = 86400
+#: The longest interval between a work unit's acquire and its checkpoint, and so
+#: the longest liveness window a call can give (``service._live_until``).
+MAX_CHECKPOINT_INTERVAL_SECONDS = 300
 
 
 def _nonblank(value: str) -> str:
@@ -95,7 +98,7 @@ class Priority(StrictModel):
 
 class CheckpointSpec(StrictModel):
     trigger: Text
-    max_interval_seconds: int = Field(default=300, ge=1, le=300)
+    max_interval_seconds: int = Field(default=MAX_CHECKPOINT_INTERVAL_SECONDS, ge=1, le=MAX_CHECKPOINT_INTERVAL_SECONDS)
 
 
 class TaskBinding(StrictModel):

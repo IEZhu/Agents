@@ -605,9 +605,11 @@ Register those keys in the scope passed to `cooperation_register`, then:
    seconds have passed since the holder's last call that refreshed its
    liveness, and so does an allowance an agreement assigned to a session that
    went quiet, so a crashed session cannot freeze a reviewer for everyone.
-   After a restart of the coordinator it also excludes until the holder's
-   reconnection window closes, at most 120 seconds after the start; the claim's
-   `live` flag in `cooperation_read` says whether it still does.
+   After a restart of the coordinator the claim of a holder that was still
+   active also excludes until the later of two deadlines, 120 seconds after the
+   start and the one the holder already had. The claim's `live` flag says
+   whether it still does, in a `cooperation_read` whose `quota_keys` name the
+   key; a read without them does not carry the flag.
    Before that due time silence alone never lapses the claim, but it lapses at
    that time unless a call that refreshes its liveness arrived in the 120
    seconds before it: an accepted `cooperation_apply` action of its own such as
