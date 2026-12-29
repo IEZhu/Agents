@@ -830,11 +830,16 @@ def _dry_run(sub: str, args: list[str]) -> bool:
     return sub in GIT_DRY_RUN_N and any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", arg) for arg in args)
 
 
-def _git_subcommand_kind(sub: str, args: list[str]) -> str:
+def _after_redirections(args: list[str]) -> list[str]:
+    """``args`` from the first word that is not part of a redirection: `2>/dev/null add ../wt` begins with add."""
     index = 0
     while index < len(args) and _redirection_words(args[index]):
         index += _redirection_words(args[index])
-    first = args[index] if index < len(args) else ""  # `git notes 2>/dev/null` names no subcommand
+    return args[index:]
+
+
+def _git_subcommand_kind(sub: str, args: list[str]) -> str:
+    first = next(iter(_after_redirections(args)), "")  # `git notes 2>/dev/null` names no subcommand
     if sub in GIT_READ_ONLY:
         return "read"
     if sub in GIT_WRITES:
@@ -1100,9 +1105,9 @@ def _git_paths(tokens: list[str], current: str | None, ts, sink: dict) -> None:
         if path:
             sink["directories"].setdefault(path, ts)
             current = path  # git resolves the remaining relative paths from -C
-    target = None
-    if sub == "worktree" and args[:1] == ["add"]:
-        names = _positional(args[1:], {"-b", "-B", "--reason"})
+    target, own = None, _after_redirections(args)
+    if sub == "worktree" and own[:1] == ["add"]:
+        names = _positional(own[1:], {"-b", "-B", "--reason"})
         target = names[0] if names else None
     elif sub == "clone":
         names = _positional(args, GIT_CLONE_VALUES)

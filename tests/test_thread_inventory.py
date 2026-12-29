@@ -527,6 +527,14 @@ def test_cd_alone_goes_home_and_cd_dash_is_unknown():
     assert not [d for d in dirs if d.endswith("/d")]  # `cd -` returns to a directory the helper cannot know
 
 
+@pytest.mark.parametrize("before", ["", "2>/dev/null ", "2> /dev/null ", "2>&1 >log.txt "])
+def test_a_worktree_is_listed_whatever_redirection_stands_before_add(before):
+    """The second review of #1165: the command counted as a write and its new directory was left out."""
+    inv = thread_inventory.inventory(bash(f"cd /work/repo && git worktree {before}add ../wt main", "w"))
+    assert [m["command"] for m in inv["git_mutations"]] == [f"git worktree {before}add ../wt main"]
+    assert "/work/wt" in inv["directories"], inv["directories"]
+
+
 def test_shell_writes_list_redirection_and_tee_targets():
     inv = thread_inventory.inventory(bash(
         "printf x > ~/.config/app && echo y >> notes.md && git log > /tmp/l.txt 2>&1 && ls > /dev/null"
