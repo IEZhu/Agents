@@ -141,7 +141,7 @@ function extractSession(message) {
   delete args._agents_session_id;
   delete args._agents_session_sig;
   if (typeof client !== 'string' || !['claude', 'codex', 'cursor', 'antigravity'].includes(client)) return undefined;
-  if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 128 || /[\x00-\x1f\x7f:]/.test(sessionId)) return undefined;
+  if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 128 || /[^\x20-\x7e]|[:]/.test(sessionId)) return undefined;
   if (typeof sig !== 'string' || !/^[0-9a-fA-F]{64}$/.test(sig.trim())) return undefined;
   const token = (config.headers?.Authorization || '').replace(/^Bearer\s+/i, '').trim();
   const sigBuf = Buffer.from(sig.trim(), 'hex');

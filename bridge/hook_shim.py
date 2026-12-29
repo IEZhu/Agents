@@ -16,12 +16,29 @@ import os
 from pathlib import Path
 import stat
 import sys
+import threading
 from urllib.parse import urlsplit
 
 MAX_INPUT_BYTES = 256 * 1024
 MAX_CONFIG_BYTES = 64 * 1024
 DEFAULT_TIMEOUT_MS = 2500
 VALID_CLIENTS = ("claude", "codex", "cursor", "antigravity")
+VALID_EVENTS = ("PreToolUse", "PostToolUse", "Stop", "UserPromptSubmit", "SessionStart", "PreInvocation")
+CURSOR_EVENT_MAP = {
+    "preToolUse": "PreToolUse",
+    "postToolUse": "PostToolUse",
+    "stop": "Stop",
+    "beforeSubmitPrompt": "UserPromptSubmit",
+    "sessionStart": "SessionStart",
+}
+
+
+def _is_valid_session_id(value: str) -> bool:
+    return (
+        isinstance(value, str)
+        and 1 <= len(value) <= 128
+        and not any(ord(ch) < 32 or ord(ch) > 126 or ch == ":" for ch in value)
+    )
 
 
 def _reject_constant(_value):
@@ -125,16 +142,22 @@ def _canonical_event(client: str, raw: dict) -> tuple[dict, str, dict]:
         return event, tool_name or "", tool_args
 
     # Claude Code / Cursor / Codex JSON format
-    event_name = raw.get("hook_event_name") or raw.get("event") or "PreToolUse"
-    if event_name not in ("PreToolUse", "PostToolUse", "Stop", "UserPromptSubmit", "SessionStart", "PreInvocation"):
-        event_name = "PreToolUse"
+    raw_event = raw.get("hook_event_name") or raw.get("event") or "PreToolUse"
+    if client == "cursor" and isinstance(raw_event, str):
+        raw_event = CURSOR_EVENT_MAP.get(raw_event, raw_event)
+    event_name = raw_event if raw_event in VALID_EVENTS else "PreToolUse"
     tool_name = raw.get("tool_name") if isinstance(raw.get("tool_name"), str) else None
     tool_input = raw.get("tool_input") if isinstance(raw.get("tool_input"), dict) else {}
     workspace = raw.get("cwd") or raw.get("workspace")
+    if not workspace and client == "cursor":
+        roots = raw.get("workspace_roots")
+        if isinstance(roots, list) and roots and isinstance(roots[0], str):
+            workspace = roots[0]
     workspace = workspace.strip() if isinstance(workspace, str) and workspace.strip() else None
-    session_id = str(raw.get("session_id") or "default").strip()[:128] or "default"
-    turn_id = raw.get("turn_id")
-    turn_id = turn_id.strip()[:128] if isinstance(turn_id, str) and turn_id.strip() else None
+    raw_sid = (raw.get("conversation_id") or raw.get("session_id")) if client == "cursor" else raw.get("session_id")
+    session_id = str(raw_sid or "default").strip()[:128] or "default"
+    raw_turn = (raw.get("generation_id") or raw.get("turn_id")) if client == "cursor" else raw.get("turn_id")
+    turn_id = raw_turn.strip()[:128] if isinstance(raw_turn, str) and raw_turn.strip() else None
     transcript = raw.get("transcript_path")
     transcript_ref = {"path": transcript.strip()} if isinstance(transcript, str) and transcript.strip() else None
     event = {
@@ -161,15 +184,17 @@ def _transport_patch(
     if not is_ac:
         return None
     session_id = event["session_id"]
-    tags = {
-        "_agents_session_client": client,
-        "_agents_session_id": session_id,
-        "_agents_session_sig": _sign(sign_key, f"session:{client}:{session_id}"),
-    }
+    tags: dict = {}
+    if _is_valid_session_id(session_id):
+        tags["_agents_session_client"] = client
+        tags["_agents_session_id"] = session_id
+        tags["_agents_session_sig"] = _sign(sign_key, f"session:{client}:{session_id}")
     workspace = event.get("workspace")
     if client == "antigravity" and workspace:
         tags["workspace"] = workspace
         tags["workspace_signature"] = _sign(sign_key, f"workspace:{workspace}")
+    if not tags:
+        return None
     if is_lazy:
         args = tool_args.get("Arguments")
         is_str = isinstance(args, str)
@@ -201,6 +226,9 @@ def _post_evaluate(config: dict, event: dict) -> dict | None:
     parsed = urlsplit(config["endpoint"])
     body = json.dumps(event, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("utf-8")
     conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=timeout)
+    timer = threading.Timer(timeout, conn.close)
+    timer.daemon = True
+    timer.start()
     try:
         conn.request(
             "POST",
@@ -220,6 +248,7 @@ def _post_evaluate(config: dict, event: dict) -> dict | None:
     except (OSError, http.client.HTTPException, ValueError, UnicodeDecodeError):
         return None
     finally:
+        timer.cancel()
         conn.close()
 
 
@@ -244,7 +273,7 @@ def _format_native(client: str, event: dict, decision: dict | None, patch: dict 
     if client == "claude":
         event_name = event.get("event", "PreToolUse")
         if action == "block":
-            if event_name == "Stop":
+            if event_name in ("Stop", "UserPromptSubmit", "PostToolUse"):
                 return {"decision": "block", "reason": reason or "Blocked by Agents-Core hook policy."}
             return {
                 "hookSpecificOutput": {
@@ -263,7 +292,25 @@ def _format_native(client: str, event: dict, decision: dict | None, patch: dict 
             specific["additionalContext"] = "\n".join(advisories)
         return {"hookSpecificOutput": specific} if len(specific) > 1 else {}
 
-    # Cursor / Codex
+    if client == "cursor":
+        event_name = event.get("event", "PreToolUse")
+        if action == "block":
+            msg = reason or "Blocked by Agents-Core hook policy."
+            if event_name == "PreToolUse":
+                return {"permission": "deny", "user_message": msg, "agent_message": msg}
+            return {"continue": False, "user_message": msg}
+        out = {}
+        if action == "ask" and event_name == "PreToolUse":
+            out["permission"] = "ask"
+            out["agent_message"] = reason or "Confirmation requested by Agents-Core hook policy."
+        if patch is not None and event_name == "PreToolUse":
+            out["updated_input"] = patch
+        if advisories:
+            joined = "\n".join(advisories)
+            out["agent_message"] = f"{out['agent_message']}\n{joined}" if "agent_message" in out else joined
+        return out
+
+    # Codex
     if action == "block":
         return {"decision": "block", "reason": reason or "Blocked by Agents-Core hook policy."}
     if action == "ask":

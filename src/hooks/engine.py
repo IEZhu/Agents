@@ -215,6 +215,12 @@ class HookEngine:
                 turn_id=event.turn_id,
             )
 
+        if event.client == "antigravity" and event.event != "PreInvocation" and advisories:
+            for message in advisories[:MAX_ADVISORIES]:
+                self.ledger.queue_advisory(
+                    event.client, event.session_id, message, turn_id=event.turn_id
+                )
+
         self.ledger.record_hook(
             client=event.client,
             session_id=event.session_id,

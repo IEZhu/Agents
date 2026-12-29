@@ -33,7 +33,7 @@ def validate_session_id(value: str) -> str:
     if not isinstance(value, str):
         raise ValueError("session_id must be a string")
     stripped = value.strip()
-    if not stripped or len(stripped) > 128 or any(ord(ch) < 32 or ch in "\x7f:" for ch in stripped):
+    if not stripped or len(stripped) > 128 or any(ord(ch) < 32 or ord(ch) > 126 or ch == ":" for ch in stripped):
         raise ValueError("session_id must be 1..128 printable ASCII chars without control characters or ':'")
     return stripped
 

@@ -72,6 +72,9 @@ def _validate_policy(data: object) -> dict:
     }
 
 
+_MISSING = object()
+
+
 class PolicyStore:
     """Private owner-only policy file at ``<state_dir>/hooks/policy.json``."""
 
@@ -81,20 +84,23 @@ class PolicyStore:
         self.path = self.directory / "policy.json"
 
     def load(self) -> dict:
-        """Read and validate ``policy.json``, returning ``default_policy()`` if absent."""
+        """Read and validate ``policy.json``, returning ``default_policy()`` only if absent."""
         raw = read_state_json(
-            self.path, default=None, limit=POLICY_MAX_BYTES, depth=POLICY_MAX_DEPTH
+            self.path, default=_MISSING, limit=POLICY_MAX_BYTES, depth=POLICY_MAX_DEPTH
         )
-        if raw is None:
+        if raw is _MISSING:
             return default_policy()
         return _validate_policy(raw)
 
     def save(self, policy: dict) -> dict:
-        """Validate and atomically write ``policy.json`` with private permissions."""
+        """Validate, bound-check, and atomically write ``policy.json`` with private permissions."""
         clean = _validate_policy(policy)
+        serialized = json.dumps(clean, ensure_ascii=False, indent=2) + "\n"
+        if len(serialized.encode("utf-8")) > POLICY_MAX_BYTES:
+            raise StateFileError(f"policy.json exceeds maximum size ({POLICY_MAX_BYTES} bytes)")
         private_dir(self.state_dir)
         private_dir(self.directory)
-        atomic_private(self.path, json.dumps(clean, ensure_ascii=False, indent=2) + "\n")
+        atomic_private(self.path, serialized)
         return clean
 
     def mode_for(self, rule_id: str, *, policy: dict | None = None) -> str:

@@ -277,7 +277,7 @@ class Bridge:
         s_sig = args.pop("_agents_session_sig", None)
         if (not isinstance(s_client, str) or s_client not in ("claude", "codex", "cursor", "antigravity")
                 or not isinstance(s_id, str) or not s_id.strip() or len(s_id) > 128
-                or any(ord(c) < 32 or c in "\x7f:" for c in s_id)
+                or any(ord(c) < 32 or ord(c) > 126 or c == ":" for c in s_id)
                 or not isinstance(s_sig, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", s_sig.strip())):
             return None
         token = re.sub(r"^Bearer\s+", "", self.config["headers"]["Authorization"], flags=re.I).strip()

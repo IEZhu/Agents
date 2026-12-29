@@ -382,9 +382,110 @@ def test_hook_shims_antigravity_and_claude_matrix_and_fail_open(tmp_path, shim_k
         ask_out = json.loads(proc5.stdout)["hookSpecificOutput"]
         assert ask_out["permissionDecision"] == "ask"
         assert "Confirm test command." in ask_out["permissionDecisionReason"]
+
+        # 6. Claude UserPromptSubmit block uses top-level decision="block".
+        cc_prompt = {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "cc-prompt",
+            "tool_name": "Bash",
+            "tool_input": {"command": "bad"},
+        }
+        proc6 = subprocess.run(
+            [*shim_cmd, "--client", "claude", str(cfg_path)],
+            input=json.dumps(cc_prompt), text=True, capture_output=True, check=True, timeout=10,
+        )
+        assert json.loads(proc6.stdout) == {"decision": "block", "reason": "Blocked test command."}
+
+        # 7. Cursor native input (conversation_id/generation_id/preToolUse) and output (permission/updated_input).
+        cursor_pre = {
+            "hook_event_name": "preToolUse",
+            "conversation_id": "cur-conv-9",
+            "generation_id": "gen-2",
+            "tool_name": "mcp__Agents-Core__describe_repo",
+            "tool_input": {"workspace": "/tmp/ws"},
+        }
+        proc7 = subprocess.run(
+            [*shim_cmd, "--client", "cursor", str(cfg_path)],
+            input=json.dumps(cursor_pre), text=True, capture_output=True, check=True, timeout=10,
+        )
+        cur_out = json.loads(proc7.stdout)
+        assert cur_out["updated_input"]["_agents_session_id"] == "cur-conv-9"
+        assert seen[-1]["session_id"] == "cur-conv-9" and seen[-1]["turn_id"] == "gen-2"
+        assert seen[-1]["event"] == "PreToolUse"
+
+        cursor_block = {
+            "hook_event_name": "preToolUse",
+            "conversation_id": "cur-conv-9",
+            "tool_name": "Bash",
+            "tool_input": {"command": "bad"},
+        }
+        proc8 = subprocess.run(
+            [*shim_cmd, "--client", "cursor", str(cfg_path)],
+            input=json.dumps(cursor_block), text=True, capture_output=True, check=True, timeout=10,
+        )
+        cur_deny = json.loads(proc8.stdout)
+        assert cur_deny["permission"] == "deny" and "Blocked test command." in cur_deny["agent_message"]
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_coderabbit_hardening_ascii_session_policy_null_oversized_and_antigravity_queue(tmp_path):
+    from pydantic import ValidationError
+    from src.hooks.policy import POLICY_MAX_BYTES
+
+    # Non-ASCII session_id rejected by HookEvent.
+    with pytest.raises(ValidationError):
+        HookEvent(client="claude", event="PreToolUse", session_id="session-\U0001f600")
+
+    # JSON null policy.json must raise StateFileError (distinct from absent file).
+    store = PolicyStore(tmp_path / "null-pol")
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    store.path.write_text("null\n", encoding="utf-8")
+    if os.name != "nt":
+        os.chmod(store.path.parent, 0o700)
+        os.chmod(store.path, 0o600)
+    with pytest.raises(StateFileError):
+        store.load()
+
+    # Oversized policy refused before overwriting existing valid policy.
+    sized = PolicyStore(tmp_path / "big-pol")
+    sized.save({"v": 1, "default_mode": "shadow", "rules": {"r.ok": "enforce"}, "user_rules_consent": {}})
+    huge_rules = {f"r.{'x' * 70}{i:05d}": "advisory" for i in range(4000)}
+    assert len(json.dumps(huge_rules).encode("utf-8")) > POLICY_MAX_BYTES
+    with pytest.raises(StateFileError):
+        sized.save({"v": 1, "default_mode": "shadow", "rules": huge_rules, "user_rules_consent": {}})
+    assert sized.load()["rules"] == {"r.ok": "enforce"}
+
+    # Antigravity PreToolUse advisories queue for the next PreInvocation in the same turn.
+    engine = HookEngine(tmp_path / "ag-adv", MASTER, rules=[])
+    engine.policy.save({"v": 1, "default_mode": "advisory", "rules": {}, "user_rules_consent": {}})
+    engine.register_rule("r.tip", lambda e, _l: RuleFinding("r.tip", "advise", "Check tests.") if e.event == "PreToolUse" else None)
+    d1 = engine.evaluate_sync(HookEvent(client="antigravity", event="PreToolUse", session_id="ag-s", turn_id="t1", tool_name="Bash"))
+    assert d1.action == "advise"
+    d2 = engine.evaluate_sync(HookEvent(client="antigravity", event="PreInvocation", session_id="ag-s", turn_id="t1"))
+    assert d2.action == "advise" and any("Check tests." in a for a in d2.advisories)
+    engine.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_startup_aborted_drain_resume_restores_hook_admission(tmp_path):
+    svc = _make_service(tmp_path)
+    scoped = hook_token(MASTER)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=svc), base_url="http://127.0.0.1") as client:
+            drain = await client.post("/admin/drain", headers={"Authorization": f"Bearer {MASTER}"})
+            assert drain.status_code == 200 and svc.hooks.draining is True
+            resume = await client.post("/admin/resume", headers={"Authorization": f"Bearer {MASTER}"})
+            assert resume.status_code == 200 and svc.hooks.draining is False and svc.state == "starting"
+            ev = await client.post(
+                "/v1/hooks/evaluate",
+                headers={"Authorization": f"Bearer {scoped}"},
+                json={"client": "claude", "event": "PreToolUse", "session_id": "s-resumed"},
+            )
+            assert ev.status_code == 200
+    finally:
+        svc.hooks.shutdown()
 
 
 def test_block_takes_precedence_over_ask_and_boolean_policy_version_rejected(tmp_path):

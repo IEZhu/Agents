@@ -345,12 +345,14 @@ class Service:
             asyncio.get_running_loop().call_soon(signal.raise_signal, signal.SIGTERM)
             return await JSONResponse({"state": "exiting"})(scope, receive, send)
         if path == "/admin/resume" and request.method == "POST":
+            self.hooks.resume()
             if self.transport is not None:
                 self.state = "ready"
                 self.user_sync.resume()
                 self.mcp_proxy.resume()
                 self.local_inference.resume()
-                self.hooks.resume()
+            elif self.state == "draining":
+                self.state = "starting"
             return await JSONResponse(self.health())(scope, receive, send)
         if path.startswith("/admin/user-sync/"):
             response = await self.user_sync.handle(request, path[len("/admin/user-sync/"):])

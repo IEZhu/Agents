@@ -15,6 +15,17 @@ const VALID_CLIENTS = new Set(['claude', 'codex', 'cursor', 'antigravity']);
 const VALID_EVENTS = new Set([
   'PreToolUse', 'PostToolUse', 'Stop', 'UserPromptSubmit', 'SessionStart', 'PreInvocation',
 ]);
+const CURSOR_EVENT_MAP = {
+  preToolUse: 'PreToolUse',
+  postToolUse: 'PostToolUse',
+  stop: 'Stop',
+  beforeSubmitPrompt: 'UserPromptSubmit',
+  sessionStart: 'SessionStart',
+};
+
+function isValidSessionId(value) {
+  return typeof value === 'string' && value.length >= 1 && value.length <= 128 && !/[^\x20-\x7e]|[:]/.test(value);
+}
 
 function loadHookConfig(configPath) {
   if (!configPath || !isAbsolute(configPath)) return null;
@@ -105,14 +116,22 @@ function canonicalEvent(client, raw) {
       toolArgs,
     };
   }
-  const rawEvent = raw.hook_event_name || raw.event || 'PreToolUse';
+  let rawEvent = raw.hook_event_name || raw.event || 'PreToolUse';
+  if (client === 'cursor' && typeof rawEvent === 'string' && Object.hasOwn(CURSOR_EVENT_MAP, rawEvent)) {
+    rawEvent = CURSOR_EVENT_MAP[rawEvent];
+  }
   const eventName = VALID_EVENTS.has(rawEvent) ? rawEvent : 'PreToolUse';
   const toolName = typeof raw.tool_name === 'string' ? raw.tool_name : null;
   const toolInput = raw.tool_input && typeof raw.tool_input === 'object' ? raw.tool_input : {};
-  const rawWs = raw.cwd || raw.workspace;
+  let rawWs = raw.cwd || raw.workspace;
+  if (!rawWs && client === 'cursor' && Array.isArray(raw.workspace_roots) && typeof raw.workspace_roots[0] === 'string') {
+    rawWs = raw.workspace_roots[0];
+  }
   const workspace = typeof rawWs === 'string' && rawWs.trim() ? rawWs.trim() : null;
-  const sessionId = String(raw.session_id || 'default').trim().slice(0, 128) || 'default';
-  const turnId = typeof raw.turn_id === 'string' && raw.turn_id.trim() ? raw.turn_id.trim().slice(0, 128) : null;
+  const rawSid = client === 'cursor' ? (raw.conversation_id || raw.session_id) : raw.session_id;
+  const sessionId = String(rawSid || 'default').trim().slice(0, 128) || 'default';
+  const rawTurn = client === 'cursor' ? (raw.generation_id || raw.turn_id) : raw.turn_id;
+  const turnId = typeof rawTurn === 'string' && rawTurn.trim() ? rawTurn.trim().slice(0, 128) : null;
   const transcriptRef = typeof raw.transcript_path === 'string' && raw.transcript_path.trim()
     ? { path: raw.transcript_path.trim() } : null;
   return {
@@ -136,15 +155,17 @@ function transportPatch(client, event, toolName, toolArgs, signKey) {
   if (!signKey || event.event !== 'PreToolUse' || !toolName) return null;
   const { isAc, isLazy } = isAgentsCoreMcp(client, toolName, toolArgs);
   if (!isAc) return null;
-  const tags = {
-    _agents_session_client: client,
-    _agents_session_id: event.session_id,
-    _agents_session_sig: sign(signKey, `session:${client}:${event.session_id}`),
-  };
+  const tags = {};
+  if (isValidSessionId(event.session_id)) {
+    tags._agents_session_client = client;
+    tags._agents_session_id = event.session_id;
+    tags._agents_session_sig = sign(signKey, `session:${client}:${event.session_id}`);
+  }
   if (client === 'antigravity' && event.workspace) {
     tags.workspace = event.workspace;
     tags.workspace_signature = sign(signKey, `workspace:${event.workspace}`);
   }
+  if (Object.keys(tags).length === 0) return null;
   if (isLazy) {
     let args = toolArgs.Arguments;
     const isStr = typeof args === 'string';
@@ -196,7 +217,9 @@ function formatNative(client, event, decision, patch) {
   if (client === 'claude') {
     const eventName = event.event || 'PreToolUse';
     if (action === 'block') {
-      if (eventName === 'Stop') return { decision: 'block', reason: reason || 'Blocked by Agents-Core hook policy.' };
+      if (eventName === 'Stop' || eventName === 'UserPromptSubmit' || eventName === 'PostToolUse') {
+        return { decision: 'block', reason: reason || 'Blocked by Agents-Core hook policy.' };
+      }
       return {
         hookSpecificOutput: {
           hookEventName: eventName,
@@ -213,6 +236,25 @@ function formatNative(client, event, decision, patch) {
     if (patch) specific.updatedInput = patch;
     if (advisories.length) specific.additionalContext = advisories.join('\n');
     return Object.keys(specific).length > 1 ? { hookSpecificOutput: specific } : {};
+  }
+  if (client === 'cursor') {
+    const eventName = event.event || 'PreToolUse';
+    if (action === 'block') {
+      const msg = reason || 'Blocked by Agents-Core hook policy.';
+      if (eventName === 'PreToolUse') return { permission: 'deny', user_message: msg, agent_message: msg };
+      return { continue: false, user_message: msg };
+    }
+    const out = {};
+    if (action === 'ask' && eventName === 'PreToolUse') {
+      out.permission = 'ask';
+      out.agent_message = reason || 'Confirmation requested by Agents-Core hook policy.';
+    }
+    if (patch && eventName === 'PreToolUse') out.updated_input = patch;
+    if (advisories.length) {
+      const joined = advisories.join('\n');
+      out.agent_message = out.agent_message ? `${out.agent_message}\n${joined}` : joined;
+    }
+    return out;
   }
   if (action === 'block') return { decision: 'block', reason: reason || 'Blocked by Agents-Core hook policy.' };
   if (action === 'ask') {
