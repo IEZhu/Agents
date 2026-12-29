@@ -656,23 +656,29 @@ source "$VENV_PATH/bin/activate"
 print_success "Activated: $(which python)"
 
 # Runs pip in the virtual environment with the arguments after $1 and shows the output lines that
-# match $1. When pip fails, says why and stops: an explicit check, because bash 3.2, which macOS
-# ships, does not run the ERR trap for a pipeline. The log stays in the environment until its
-# packages are complete, so the next setup finishes them even when it keeps the environment.
+# match $1, or every line when $1 is empty: macOS rejects an empty pattern. When pip fails, says why
+# and stops: an explicit check, because bash 3.2, which macOS ships, does not run the ERR trap for a
+# pipeline. The log stays in the environment until its packages are complete, so the next setup
+# finishes them even when it keeps the environment.
 PIP_LOG="$VENV_PATH/pip.log"
 run_pip() {
     local shown="$1" line
     shift
     echo ""
     if pip "$@" 2>&1 | tee "$PIP_LOG" | while IFS= read -r line; do
-        [[ ! "$line" =~ $shown ]] || echo "    $line"
+        if [[ -z "$shown" || "$line" =~ $shown ]]; then echo "    $line"; fi
     done; then
         echo ""
         return 0
     fi
-    print_error "pip could not install the dependencies. It said:"
-    { grep '^ERROR' "$PIP_LOG" || tail -n 5 "$PIP_LOG"; } | tail -n 5 | sed 's/^/      /' >&2
-    print_error "Most often the network (a proxy or a firewall) or a full disk is the cause. The whole output: $PIP_LOG"
+    if [ -s "$PIP_LOG" ]; then
+        print_error "pip could not install the dependencies. It said:"
+        { grep '^ERROR' "$PIP_LOG" || tail -n 5 "$PIP_LOG"; } | tail -n 5 | sed 's/^/      /' >&2
+        print_error "The whole output: $PIP_LOG"
+    else
+        print_error "pip could not install the dependencies, and its output could not be saved to $PIP_LOG"
+    fi
+    print_error "Most often the network (a proxy or a firewall) or a full disk is the cause."
     print_error "Once this is solved, run the same command again; it continues from here."
     exit 1
 }

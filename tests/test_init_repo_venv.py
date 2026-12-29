@@ -113,6 +113,7 @@ echo 3.13"""))
 FAKE_PIP = """#!/bin/sh
 echo "pip $*" >> "{root}/pip-calls"
 echo "Collecting wheel-of-the-day"
+echo "Looking in indexes: for $2"
 [ -z "$PIP_FAILS_ON" ] && exit 0
 case "$*" in *"$PIP_FAILS_ON"*) echo "$PIP_SAYS" >&2; exit 2 ;; esac
 """
@@ -167,11 +168,23 @@ def test_a_pip_that_dies_without_an_error_line_shows_its_last_output(install_pac
     assert result.returncode == 1 and "Killed" in result.stderr
 
 
+def test_a_failed_pip_without_a_log_still_says_what_to_do(install_packages, root):
+    """A full disk, one of the causes setup names, can leave no log to quote."""
+    (root / ".venv").rename(root / "gone")
+    result = install_packages("--upgrade", "ERROR: No space left on device")
+    assert result.returncode == 1 and "FATAL" not in result.stderr
+    assert "ERROR: No space left on device" in result.stdout
+    assert "a full disk is the cause" in result.stderr and "run the same command again" in result.stderr
+
+
 def test_installed_packages_leave_no_log(install_packages, root):
+    """The upgrade of pip shows every line; the requirements only their package lines."""
     result = install_packages()
     assert result.returncode == 0 and "went on" in result.stdout, result.stderr
-    assert "    Collecting wheel-of-the-day" in result.stdout.splitlines()
-    assert not (root / ".venv/pip.log").exists()
+    shown = [line for line in result.stdout.splitlines() if line.startswith("    ")]
+    assert shown == ["    Collecting wheel-of-the-day", "    Looking in indexes: for --upgrade",
+                     "    Collecting wheel-of-the-day"]
+    assert result.stderr == "" and not (root / ".venv/pip.log").exists()
 
 
 @pytest.mark.parametrize("unfinished, skipped", [(True, "false"), (False, "true")])
