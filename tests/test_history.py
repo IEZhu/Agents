@@ -1047,6 +1047,20 @@ class TestRefreshBesideTheSearch:
 
         assert search("alpha", 30) == ["alpha"]
 
+    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+    def test_a_refresh_that_ends_without_a_result_fails_its_search(self, writer, search, model, monkeypatch):
+        """``SystemExit`` ends a thread without a trace, and must not reach the server's event loop either."""
+        def leave(texts):
+            raise SystemExit
+        writer.append_entry("alpha", "a", "o")
+        monkeypatch.setattr(model, "embed_texts", leave)
+
+        with pytest.raises(RuntimeError, match="without a result"):
+            search("alpha", 30)
+        for thread in threading.enumerate():  # its end is reported within this test, where it is expected
+            if thread.name == "history-index":
+                thread.join(30)
+
 
 class TestRotationWithOpenHandle:
     """Windows cannot move an open file: rotation must run after the handle closed."""

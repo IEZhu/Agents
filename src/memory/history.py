@@ -2222,7 +2222,8 @@ class _Refresh:
         self.begun = time.monotonic()
         self.done = threading.Event()
         self.result = None  # what ``HistoryStore._indexed`` returns
-        self.error: Optional[Exception] = None
+        # Holds until there is a result: a thread can also end by something that is no ``Exception``.
+        self.error: Optional[Exception] = RuntimeError("the history index refresh ended without a result")
 
 
 class HistoryStore:
@@ -2451,6 +2452,7 @@ class HistoryStore:
     def _run(self, refresh: _Refresh, embed_texts) -> None:
         try:
             refresh.result = self._indexed(embed_texts)
+            refresh.error = None
         except Exception as error:  # for the searches that wait; one that left finds it in the log
             logger.warning("could not refresh the history index of %s: %s", self.history_path, error)
             refresh.error = error
