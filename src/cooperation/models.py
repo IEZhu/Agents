@@ -10,7 +10,8 @@ import math
 from typing import Annotated, Any, ClassVar, Literal, TypeVar
 
 from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, RootModel,
-                      StringConstraints, TypeAdapter, model_validator)
+                      StringConstraints, TypeAdapter, ValidationError,
+                      model_serializer, model_validator)
 from pydantic.json_schema import models_json_schema
 
 from .quota import MAX_WAIT_SECONDS, canonical_quota_key
@@ -838,6 +839,14 @@ class AcquireSuccess(ApplySuccess):
     action_kinds = frozenset({"acquire"})
     claims: Claims
     execution_admitted: bool
+    guidance: Text | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent_guidance(self, handler):
+        data = handler(self)
+        if data.get("guidance") is None:
+            data.pop("guidance", None)
+        return data
 
 
 class HeartbeatSuccess(ApplySuccess):
@@ -927,6 +936,126 @@ class InvalidRequest(ValueError):
     def __init__(self, message: str, code: str = "invalid_request"):
         super().__init__(message)
         self.code = code
+
+
+MAX_VALIDATION_MESSAGE_CHARS = 150
+
+_ACTION_MODEL_BY_TAG: dict[str, type[StrictModel]] = {}
+for _action_model in ACTION_MODELS:
+    _ACTION_MODEL_BY_TAG[_action_model.__name__] = _action_model
+    _kind_field = _action_model.model_fields["kind"].annotation
+    for _literal_tag in getattr(_kind_field, "__args__", ()):
+        _ACTION_MODEL_BY_TAG[str(_literal_tag)] = _action_model
+
+_OPERATION_MODELS: dict[str, type[StrictModel]] = {
+    "register": RegisterRequest,
+    "read": ReadRequest,
+    "apply": ApplyRequest,
+    "send": SendRequest,
+    "receive": ReceiveRequest,
+    "ack": AckRequest,
+    "request_status": RequestStatusRequest,
+    "request_update": RequestUpdateRequest,
+    "wait": WaitRequest,
+}
+
+
+def _normalize_loc(loc: tuple[Any, ...]) -> list[str | int]:
+    """Strip Pydantic's discriminated-union branch segment directly under ``action``."""
+    parts = list(loc)
+    if len(parts) >= 2 and parts[0] == "action" and isinstance(parts[1], str) and parts[1] in _ACTION_MODEL_BY_TAG:
+        del parts[1]
+    return parts
+
+
+def _format_loc(parts: list[str | int]) -> str:
+    if not parts:
+        return "request"
+    out = ""
+    for part in parts:
+        if isinstance(part, int):
+            out += f"[{part}]"
+        else:
+            out = f"{out}.{part}" if out else str(part)
+    return out
+
+
+def _container_field(parts: list[str | int]) -> str | None:
+    if len(parts) >= 2 and isinstance(parts[-1], int) and isinstance(parts[-2], str):
+        return parts[-2]
+    return None
+
+
+def _format_one_error(item: dict[str, Any], operation: str | None) -> str:
+    raw_loc = tuple(item.get("loc") or ())
+    err_type = str(item.get("type") or "")
+    ctx = item.get("ctx") or {}
+
+    if err_type == "extra_forbidden":
+        # Never echo the unknown key name (it may hold a misplaced secret or prompt text).
+        parent_parts = _normalize_loc(raw_loc[:-1])
+        parent = _format_loc(parent_parts)
+        field = _container_field(parent_parts)
+        if field == "claims":
+            return f"{parent}: unexpected field; expected {{claim_id, expected_revision}}"
+        if field in ("resources", "scope"):
+            return f"{parent}: unexpected field; expected {{resource_type, resource_key, access}}"
+        if parent == "action" and len(raw_loc) >= 2 and isinstance(raw_loc[1], str) and raw_loc[1] in _ACTION_MODEL_BY_TAG:
+            allowed = ", ".join(_ACTION_MODEL_BY_TAG[raw_loc[1]].model_fields)
+            return f"action: unexpected field (allowed: {allowed})"
+        if parent == "request" and operation in _OPERATION_MODELS:
+            allowed = ", ".join(_OPERATION_MODELS[operation].model_fields)
+            return f"request: unexpected field (allowed: {allowed})"
+        return f"{parent}: unexpected field (closed schema)"
+
+    parts = _normalize_loc(raw_loc)
+    path = _format_loc(parts)
+    field = _container_field(parts)
+
+    if err_type == "literal_error":
+        expected = ctx.get("expected")
+        if isinstance(expected, str):
+            compact = expected.replace("'", "").replace(" or ", "|").replace(", ", "|")
+            return f"{path}: expected {compact}"
+        return f"{path}: invalid literal value"
+    if err_type in ("union_tag_invalid", "union_tag_not_found"):
+        expected = ctx.get("expected_tags")
+        target = f"{path}.kind" if path == "action" else path
+        return f"{target}: expected {expected}" if expected else f"{target}: required action kind"
+    if err_type in ("model_type", "dict_type"):
+        if field == "claims":
+            return f"{path}: expected object {{claim_id, expected_revision}}"
+        if field in ("resources", "scope"):
+            return f"{path}: expected object {{resource_type, resource_key, access}}"
+        return f"{path}: expected object"
+    if err_type == "missing":
+        if len(parts) >= 3 and parts[-3] == "claims" and isinstance(parts[-2], int):
+            return f"{path}: required; each claim is {{claim_id, expected_revision}}"
+        return f"{path}: required"
+    if err_type == "value_error":
+        msg = str(item.get("msg") or "invalid value")
+        if msg.startswith("Value error, "):
+            msg = msg[len("Value error, "):]
+        return f"{path}: {msg}"
+    msg = str(item.get("msg") or err_type or "invalid value")
+    return f"{path}: {msg}"
+
+
+def format_validation_error(error: ValidationError, *, operation: str | None = None) -> str:
+    """Format Pydantic validation errors safely: no user values, no unknown key names, bounded length."""
+    parts: list[str] = []
+    for item in error.errors(include_url=False, include_input=False):
+        text = _format_one_error(item, operation)
+        if text not in parts:
+            parts.append(text)
+        if len(parts) >= 2:
+            break
+    if not parts:
+        return "Invalid cooperation request."
+    summary = "; ".join(parts)
+    if len(summary) > MAX_VALIDATION_MESSAGE_CHARS:
+        return summary[:MAX_VALIDATION_MESSAGE_CHARS - 3].rstrip(" ,;:") + "..."
+    return summary
 
 
 def _object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

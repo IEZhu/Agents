@@ -3429,3 +3429,69 @@ def test_a_relaying_parents_allowance_excludes_until_the_relayed_window_closes(h
     h.now = due + 1
     assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
     assert h.acquire(other, allowance)["status"] == "ok"
+
+
+def test_acquire_returns_guidance_on_fresh_and_replay_without_storing_it_in_receipts(h):
+    """Acquire guidance names expected_revision on fresh and replay calls while keeping SQLite receipts clean."""
+    actor = h.register("actor", scope=[resource("a.py"), _allowance(UNKNOWN_REVIEWER)])
+    assert "cooperation_read before acquire" in actor["guidance"]
+
+    op_id = "op-acquire-guided"
+    action = {
+        "kind": "acquire",
+        "resources": [resource("a.py")],
+        "work_unit_id": "unit-guided",
+        "checkpoint": {"trigger": "unit done", "max_interval_seconds": 300},
+    }
+    first = h.apply(actor, action, operation_id=op_id)
+    assert first["status"] == "ok"
+    rev = first["revision"]
+    assert f"expected_revision: {rev}" in first["guidance"]
+    assert "claim_id" in first["guidance"]
+
+    # Replaying the exact same operation_id returns identical response including guidance.
+    replay = h.apply(actor, action, operation_id=op_id, expected_revision=rev - 1)
+    assert replay == first
+
+    # The persisted SQLite receipt stays rollback-compatible (no guidance column/key stored).
+    with h.service.store.transaction() as db:
+        row = db.execute(
+            "SELECT body FROM receipts WHERE repository_id=? AND participant_id=? AND operation_id=?",
+            (h.identity.repository_id, actor["participant_id"], op_id),
+        ).fetchone()
+    assert row is not None and "guidance" not in json.loads(row[0])
+
+
+def test_claim_conflict_names_owner_and_next_step(h):
+    """claim_conflict names the holder and next action across file, quota and committed-agreement conflicts."""
+    owner = h.register("owner", scope=[resource("a.py"), _allowance(UNKNOWN_REVIEWER)])
+    other = h.register("other", scope=[resource("a.py"), _allowance(UNKNOWN_REVIEWER)])
+    assert h.acquire(owner, resource("a.py"))["status"] == "ok"
+    file_conflict = h.acquire(other, resource("a.py"))
+    assert file_conflict["error"] == "claim_conflict"
+    assert file_conflict["owner"] == owner["participant_id"]
+    assert owner["participant_id"] in file_conflict["message"]
+    assert "propose" in file_conflict["message"]
+
+    assert h.checkpoint(owner)["status"] == "ok"
+    assert _release(h, owner)["status"] == "ok"
+    assert h.acquire(owner, _allowance(UNKNOWN_REVIEWER))["status"] == "ok"
+    quota_conflict = h.acquire(other, _allowance(UNKNOWN_REVIEWER))
+    assert quota_conflict["error"] == "claim_conflict"
+    assert quota_conflict["owner"] == owner["participant_id"]
+    assert owner["participant_id"] in quota_conflict["message"]
+    assert "next_free_at" in quota_conflict["message"]
+
+    # Committed agreement conflict populates owner while preserving its exact message.
+    assert h.checkpoint(owner, checkpoint_id="cp-2")["status"] == "ok"
+    assert _release(h, owner)["status"] == "ok"
+    agreement = h.apply(owner, h.proposal([owner, other], resources=[{**resource("a.py"), "owner": owner["participant_id"]}]))
+    h.ack(owner, agreement["agreement"])
+    assert h.ack(other, agreement["agreement"])["agreement"]["state"] == "committed"
+    third = h.register("third", scope=[resource("a.py")])
+    agreed_conflict = h.acquire(third, resource("a.py"))
+    assert (agreed_conflict["error"], agreed_conflict["message"]) == (
+        "claim_conflict", "Resource assigned by a committed agreement"
+    )
+    assert agreed_conflict["owner"] == owner["participant_id"]
+
