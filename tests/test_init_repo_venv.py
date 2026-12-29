@@ -42,7 +42,7 @@ def run_step(root, *, assume_yes, answer=""):
         "print_error() { echo \"$*\" >&2; }",
         "get_python_version() { echo 3.13; }",
         "version_gte() { return 0; }",
-        'PYTHON_MIN_VERSION="3.11"',
+        'PYTHON_MIN_VERSION="3.11"; PYTHON_MAX_VERSION="3.14"',
         f'VENV_PATH="{root}/.venv"',
         f'SELECTED_PYTHON="{fake}"',
         f"ASSUME_YES={'true' if assume_yes else 'false'}",
@@ -86,3 +86,25 @@ def test_recreating_removes_only_the_link(root):
     assert result.returncode == 0, result.stderr
     assert not (root / ".venv").is_symlink() and (root / ".venv/created").read_text() == "fresh\n"
     assert (root / ".venvs" / ENVIRONMENT / "pyvenv.cfg").read_text() == "version = 3.13.1\n"
+
+
+def test_an_environment_without_pip_is_made_again(root):
+    """`python -m venv` without ensurepip leaves such a .venv behind (#200): its Python runs, but pip is missing."""
+    python = root / ".venvs" / ENVIRONMENT / "bin/python"
+    python.write_text(FAKE_PYTHON.replace("echo 3.13", 'case "$2" in "import pip"|ensurepip) exit 1; esac\necho 3.13'))
+    result = run_step(root, assume_yes=True)
+    assert result.returncode == 0, result.stderr
+    assert not (root / ".venv").is_symlink() and (root / ".venv/created").read_text() == "fresh\n"
+
+
+def test_an_environment_that_can_install_pip_keeps_its_packages(root):
+    """`uv venv` makes environments without pip; what was installed there stays."""
+    python = root / ".venvs" / ENVIRONMENT / "bin/python"
+    python.write_text(FAKE_PYTHON.replace("echo 3.13", f"""case "$2" in
+    "import pip") exit 1 ;;
+    ensurepip) echo "$*" > "{root}/ensured"; exit 0 ;;
+esac
+echo 3.13"""))
+    result = run_step(root, assume_yes=True)
+    assert result.returncode == 0, result.stderr
+    assert (root / ".venv").is_symlink() and (root / "ensured").read_text() == "-m ensurepip --default-pip\n"
