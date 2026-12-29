@@ -175,6 +175,8 @@ def render_list(graphs: list[DomainGraph], *, budget: int = DEFAULT_BUDGET, tota
         parts = [f"{g.graph_id} · rev {g.revision} · {g.topology}"]
         if g.archived:
             parts.append("archived")
+        if g.git_tracked and g.location:
+            parts.append(f"[{g.location.rsplit('/', 1)[0]}]")
         parts.append(g.title or "untitled")
         parts.append(f"{len(g.nodes)}n/{len(g.edges)}e")
         if pending:
@@ -201,9 +203,11 @@ def render_overview(graph: DomainGraph, overlay: Overlay | None = None, *,
     if since is not None:
         since = min(max(since, 0), graph.revision)
     preds, terms = _parse_query(query)
+    loc_tag = f" · [{graph.location.rsplit('/', 1)[0]}]" if graph.git_tracked and graph.location else ""
     header = [
         f"graph {graph.graph_id} · rev {graph.revision} · {graph.topology}"
         + (" · archived" if graph.archived else "")
+        + loc_tag
         + f" · {graph.title}",
         f"schema nodes: {', '.join(graph.active_node_types()) or 'none'} | "
         f"edges: {', '.join(graph.active_edge_types()) or 'none'}",

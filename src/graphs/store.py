@@ -33,7 +33,7 @@ import unicodedata
 import uuid
 from typing import Callable
 
-from src import safe_store
+from src import graph_storage, safe_store
 from src.safe_store import StoreError
 
 FORMAT_VERSION = 1
@@ -477,6 +477,8 @@ class DomainGraph:
     proposals: dict[str, dict] = field(default_factory=dict)
     workmap_links: list[dict] = field(default_factory=list)
     last_touched: list[str] = field(default_factory=list)
+    location: str = ""
+    git_tracked: bool = False
     _out: dict[str, list[tuple[str, str, str]]] = field(default_factory=dict, init=False, repr=False, compare=False)
     _in: dict[str, list[tuple[str, str, str]]] = field(default_factory=dict, init=False, repr=False, compare=False)
     _edge_count: int = field(default=-1, init=False, repr=False, compare=False)
@@ -1269,13 +1271,22 @@ def _replay_event(graph: DomainGraph, event: dict) -> None:
     rev = event.get("rev", graph.revision)
     at = event.get("at", "")
     if kind == "init":
-        graph.initialized = True
-        graph.title = event["title"]
-        graph.summary = event.get("summary", "")
-        graph.preset = event.get("preset")
-        graph.topology = event.get("topology", "network")
-        graph.node_types = copy.deepcopy(event["node_types"])
-        graph.edge_types = copy.deepcopy(event["edge_types"])
+        if not graph.initialized:
+            graph.initialized = True
+            graph.title = event["title"]
+            graph.summary = event.get("summary", "")
+            graph.preset = event.get("preset")
+            graph.topology = event.get("topology", "network")
+            graph.node_types = copy.deepcopy(event["node_types"])
+            graph.edge_types = copy.deepcopy(event["edge_types"])
+        else:
+            # Concurrent init merged via git merge=union: absorb novel types without clobbering.
+            for tname, tspec in (event.get("node_types") or {}).items():
+                if tname not in graph.node_types and len(graph.active_node_types()) < MAX_NODE_TYPES:
+                    graph.node_types[tname] = copy.deepcopy(tspec)
+            for tname, tspec in (event.get("edge_types") or {}).items():
+                if tname not in graph.edge_types and len(graph.active_edge_types()) < MAX_EDGE_TYPES:
+                    graph.edge_types[tname] = copy.deepcopy(tspec)
     elif kind == "define_node_type":
         spec = copy.deepcopy(event["spec"])
         graph.node_types[spec["name"]] = spec
@@ -1284,7 +1295,32 @@ def _replay_event(graph: DomainGraph, event: dict) -> None:
         graph.edge_types[spec["name"]] = spec
     elif kind == "add_node":
         node = copy.deepcopy(event["node"])
-        graph.nodes[node["id"]] = node
+        nid = graph.resolve_id(node["id"])
+        if nid in graph.nodes:
+            # Concurrent merge adding the same node ID on two branches: merge non-destructively.
+            cur = graph.nodes[nid]
+            for alias in node.get("aliases") or ():
+                if alias not in cur["aliases"] and len(cur["aliases"]) < ALIASES_MAX:
+                    cur["aliases"].append(alias)
+            for ref in node.get("refs") or ():
+                if ref not in cur["refs"] and len(cur["refs"]) < REFS_MAX:
+                    cur["refs"].append(ref)
+            for ak, av in (node.get("attrs") or {}).items():
+                if ak not in cur["attrs"] and len(cur["attrs"]) < ATTRS_MAX:
+                    cur["attrs"][ak] = av
+            if not cur.get("summary") and node.get("summary"):
+                cur["summary"] = node["summary"]
+            if not cur.get("claim_key") and node.get("claim_key"):
+                cur["claim_key"] = node["claim_key"]
+            if node.get("level") in LEVELS and LEVELS.index(node["level"]) > LEVELS.index(cur["level"]):
+                cur["level"] = node["level"]
+            if node.get("state") == "contested" or {cur["state"], node.get("state")} == {"supported", "refuted"}:
+                cur["state"] = "contested"
+            cur["changed"] = rev
+            cur["updated"] = at
+        else:
+            node["changed"] = rev
+            graph.nodes[node["id"]] = node
     elif kind == "update_node":
         nid = graph.resolve_id(event["id"])
         if nid in graph.nodes:
@@ -1292,13 +1328,42 @@ def _replay_event(graph: DomainGraph, event: dict) -> None:
             graph.nodes[nid]["changed"] = rev
             graph.nodes[nid]["updated"] = at
     elif kind == "merge_nodes":
-        _apply_one(graph, {"op": "merge_nodes", "source": event["source"],
-                           "target": event["target"], "reason": event.get("reason", "")},
-                   where="replay", rev=rev, at=at, touched=[])
+        src = graph.resolve_id(event["source"])
+        dst = graph.resolve_id(event["target"])
+        if src != dst and src in graph.nodes and dst in graph.nodes:
+            _apply_one(graph, {"op": "merge_nodes", "source": src,
+                               "target": dst, "reason": event.get("reason", "")},
+                       where="replay", rev=rev, at=at, touched=[])
     elif kind == "add_edge":
         edge = copy.deepcopy(event["edge"])
-        graph.edges[(edge["from"], edge["to"], edge["type"])] = edge
-        graph.invalidate_index()
+        efrom = graph.resolve_id(edge["from"])
+        eto = graph.resolve_id(edge["to"])
+        etype = edge["type"]
+        if not (graph.edge_types.get(etype) or {}).get("directed", True) and efrom > eto:
+            efrom, eto = eto, efrom
+        edge["from"], edge["to"] = efrom, eto
+        key = (efrom, eto, etype)
+        if key in graph.edges:
+            cur = graph.edges[key]
+            for ref in edge.get("refs") or ():
+                if ref not in cur["refs"] and len(cur["refs"]) < REFS_MAX:
+                    cur["refs"].append(ref)
+            if edge.get("level") in LEVELS and LEVELS.index(edge["level"]) > LEVELS.index(cur["level"]):
+                cur["level"] = edge["level"]
+            if not cur.get("summary") and edge.get("summary"):
+                cur["summary"] = edge["summary"]
+            if not cur.get("claim_key") and edge.get("claim_key"):
+                cur["claim_key"] = edge["claim_key"]
+            if cur.get("weight") is None and edge.get("weight") is not None:
+                cur["weight"] = edge["weight"]
+            if edge.get("state") == "contested" or {cur["state"], edge.get("state")} == {"supported", "refuted"}:
+                cur["state"] = "contested"
+            cur["changed"] = rev
+            cur["updated"] = at
+        else:
+            edge["changed"] = rev
+            graph.edges[key] = edge
+            graph.invalidate_index()
     elif kind == "update_edge":
         key = (event["from"], event["to"], event["type"])
         if key in graph.edges:
@@ -1364,7 +1429,11 @@ def _replay_event(graph: DomainGraph, event: dict) -> None:
 
 
 def fold_records(graph_id: str, records: list[dict]) -> DomainGraph | None:
-    """Fold raw parsed JSONL records into a ``DomainGraph``, dropping incomplete commits."""
+    """Fold raw parsed JSONL records into a ``DomainGraph``.
+
+    Drops torn/incomplete commits while replaying complete concurrent commits merged via Git
+    ``merge=union`` (identified by ``base`` + ``batch``) with monotonically rebased revisions.
+    """
     if not records:
         return None
     first = records[0]
@@ -1372,11 +1441,8 @@ def fold_records(graph_id: str, records: list[dict]) -> DomainGraph | None:
     if stored_id != graph_id:
         raise GraphError("key_collision", f"graph key for {graph_id} already belongs to {stored_id}")
     graph = DomainGraph(graph_id=graph_id)
-    # Group records into atomic batches and apply only complete contiguous commits.
-    # A torn batch can leave complete JSON lines that share ``commit`` with a retried batch;
-    # requiring both matching ``batch`` id (when present) and strictly contiguous revisions
-    # starting at ``committed_rev + 1`` ensures abandoned lines are never merged into a retry.
     committed_rev = 0
+    seen_batches: set[str] = set()
     by_commit: list[tuple[int, list[dict]]] = []
     cur_commit: int | None = None
     cur_batch_id: object = None
@@ -1384,12 +1450,31 @@ def fold_records(graph_id: str, records: list[dict]) -> DomainGraph | None:
 
     def _flush_batch() -> None:
         nonlocal committed_rev, cur_commit, cur_batch_id, cur_batch
-        if (cur_batch and cur_commit is not None
-                and cur_batch[0]["rev"] == committed_rev + 1
-                and cur_batch[-1]["rev"] == cur_commit
-                and all(cur_batch[i]["rev"] == committed_rev + 1 + i for i in range(len(cur_batch)))):
-            by_commit.append((cur_commit, cur_batch))
-            committed_rev = cur_commit
+        if cur_batch and cur_commit is not None:
+            is_dup = isinstance(cur_batch_id, str) and cur_batch_id in seen_batches
+            start_rev = cur_batch[0]["rev"]
+            end_rev = cur_batch[-1]["rev"]
+            contiguous = (end_rev == cur_commit
+                          and all(cur_batch[i]["rev"] == start_rev + i for i in range(len(cur_batch))))
+            base = cur_batch[0].get("base")
+            has_base = isinstance(base, int) and not isinstance(base, bool)
+            if not is_dup and contiguous:
+                if start_rev == committed_rev + 1 and (not has_base or base == committed_rev):
+                    by_commit.append((cur_commit, cur_batch))
+                    committed_rev = cur_commit
+                    if isinstance(cur_batch_id, str):
+                        seen_batches.add(cur_batch_id)
+                elif (has_base and isinstance(cur_batch_id, str)
+                      and start_rev == base + 1 and 0 <= base <= committed_rev):
+                    # Complete concurrent branch batch from git merge=union: rebase logical revisions.
+                    new_commit = committed_rev + len(cur_batch)
+                    rebased = [
+                        {**ev, "rev": committed_rev + 1 + i, "commit": new_commit}
+                        for i, ev in enumerate(cur_batch)
+                    ]
+                    by_commit.append((new_commit, rebased))
+                    committed_rev = new_commit
+                    seen_batches.add(cur_batch_id)
         cur_commit = None
         cur_batch_id = None
         cur_batch = []
@@ -1460,67 +1545,90 @@ class GraphStore:
         return f"{graph_key(graph_id)}.jsonl"
 
     def _file_path(self, graph_id: str) -> Path:
+        found = graph_storage.find_existing(self.root, "domain", graph_key(graph_id))
+        if found is not None:
+            loc, name = found
+            return self.root.joinpath(*loc.parts, name)
         return self.directory / self._file_name(graph_id)
 
-    def load(self, graph_id: str) -> DomainGraph | None:
+    def load(self, graph_id: str, *, project_dir: object = None) -> DomainGraph | None:
         graph_id = _graph_id(graph_id)
-        name = self._file_name(graph_id)
-        with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
+        found = graph_storage.resolve_target(
+            self.root, "domain", graph_id, graph_key(graph_id), project_dir=project_dir, create=False)
+        if found is None:
+            return None
+        loc, name = found
+        path = self.root.joinpath(*loc.parts, name)
+        with safe_store.store_directory(self.root, loc.parts, create=False, private=False) as directory:
             if directory is None:
                 return None
             with safe_store.store_file(directory, name, os.O_RDONLY, "rb", private=False) as handle:
                 if handle is None:
                     return None
                 raw = handle.read(MAX_STORE_BYTES + 1)
-        records = safe_store.read_records(raw, MAX_STORE_BYTES, self._file_path(graph_id),
-                                          keep=lambda r: isinstance(r, dict))
-        return fold_records(graph_id, records)
+        records = safe_store.read_records(raw, MAX_STORE_BYTES, path, keep=lambda r: isinstance(r, dict))
+        folded = fold_records(graph_id, records)
+        if folded is not None:
+            folded.location = f"{loc.rel_dir}/{name}"
+            folded.git_tracked = loc.tracked
+        return folded
 
-    def list_graphs(self, *, limit: int = LIST_LIMIT) -> tuple[list[DomainGraph], int]:
-        """Return ``(graphs, total)``, newest modified first."""
-        with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
-            if directory is None:
-                return [], 0
-            entries: list[tuple[float, str]] = []
-            try:
-                names = os.listdir(directory)
-            except OSError:
-                return [], 0
-            for name in names:
-                if not GRAPH_FILE.fullmatch(name):
+    def list_graphs(self, *, limit: int = LIST_LIMIT, project_dir: object = None) -> tuple[list[DomainGraph], int]:
+        """Return ``(graphs, total)``, newest modified first across all configured locations."""
+        entries: list[tuple[float, graph_storage.StoreLocation, str]] = []
+        seen_keys: set[str] = set()
+        for loc in graph_storage.locations(self.root, "domain", project_dir=project_dir):
+            with safe_store.store_directory(self.root, loc.parts, create=False, private=False) as directory:
+                if directory is None:
                     continue
                 try:
-                    info = _stat_entry(directory, name)
+                    names = os.listdir(directory)
                 except OSError:
                     continue
-                if not stat.S_ISREG(info.st_mode):
-                    continue
-                entries.append((info.st_mtime, name))
-            entries.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
-            total = len(entries)
-            graphs: list[DomainGraph] = []
-            for _, name in entries[:limit]:
-                try:
+                for name in names:
+                    key = graph_storage.extract_key(name)
+                    if key is None or key in seen_keys:
+                        continue
+                    try:
+                        info = _stat_entry(directory, name)
+                    except OSError:
+                        continue
+                    if not stat.S_ISREG(info.st_mode):
+                        continue
+                    seen_keys.add(key)
+                    entries.append((info.st_mtime, loc, name))
+        entries.sort(key=lambda item: (item[0], item[2]), reverse=True)
+        total = len(entries)
+        graphs: list[DomainGraph] = []
+        for _, loc, name in entries[:limit]:
+            try:
+                path = self.root.joinpath(*loc.parts, name)
+                with safe_store.store_directory(self.root, loc.parts, create=False, private=False) as directory:
+                    if directory is None:
+                        continue
                     with safe_store.store_file(directory, name, os.O_RDONLY, "rb", private=False) as handle:
                         if handle is None:
                             continue
                         raw = handle.read(MAX_STORE_BYTES + 1)
-                    records = safe_store.read_records(raw, MAX_STORE_BYTES, self.directory / name,
-                                                      keep=lambda r: isinstance(r, dict))
-                    if not records:
-                        continue
-                    gid = records[0].get("graph_id")
-                    if not isinstance(gid, str) or not GRAPH_ID.fullmatch(gid) or f"{graph_key(gid)}.jsonl" != name:
-                        continue
-                    folded = fold_records(gid, records)
-                    if folded is not None:
-                        graphs.append(folded)
-                except (StoreError, OSError):
+                records = safe_store.read_records(raw, MAX_STORE_BYTES, path, keep=lambda r: isinstance(r, dict))
+                if not records:
                     continue
-            return graphs, total
+                gid = records[0].get("graph_id")
+                if (not isinstance(gid, str) or not GRAPH_ID.fullmatch(gid)
+                        or graph_storage.extract_key(name) != graph_key(gid)):
+                    continue
+                folded = fold_records(gid, records)
+                if folded is not None:
+                    folded.location = f"{loc.rel_dir}/{name}"
+                    folded.git_tracked = loc.tracked
+                    graphs.append(folded)
+            except (StoreError, OSError):
+                continue
+        return graphs, total
 
     def apply(self, graph_id: str, ops: object, expected_revision: int | None = None, *,
-              propose: bool = False, proposal_meta: dict | None = None) -> dict:
+              propose: bool = False, proposal_meta: dict | None = None,
+              project_dir: object = None) -> dict:
         """Apply 1..50 operations atomically, or stage them as a proposal."""
         graph_id = _graph_id(graph_id)
         if not isinstance(ops, list) or not (1 <= len(ops) <= MAX_OPS):
@@ -1528,11 +1636,30 @@ class GraphStore:
         if expected_revision is not None and (isinstance(expected_revision, bool) or not isinstance(expected_revision, int)
                                               or expected_revision < 0):
             raise GraphError("invalid_request", "expected_revision must be a non-negative integer")
-        name = self._file_name(graph_id)
-        path = self._file_path(graph_id)
-        with safe_store.store_directory(self.root, DIRECTORY, create=True, private=True) as directory, \
+        resolved = graph_storage.resolve_target(
+            self.root, "domain", graph_id, graph_key(graph_id), project_dir=project_dir, create=True)
+        assert resolved is not None
+        loc, name = resolved
+        if loc.tracked and graph_storage.find_existing(
+                self.root, "domain", graph_key(graph_id), extra_project_dir=project_dir) is None:
+            # Validate before creating tracked directories or updating .agents-graphs.json.
+            if expected_revision is not None and expected_revision != 0:
+                raise GraphError("revision_conflict", f"graph {graph_id} is at revision 0, not {expected_revision}")
+            if propose or proposal_meta is not None:
+                raise GraphError("not_initialized", f"graph {graph_id} must be initialized before staging proposals")
+            trial = DomainGraph(graph_id=graph_id)
+            trial_now = _iso(self.clock())
+            for idx, op in enumerate(ops):
+                _apply_one(trial, op, where=f"ops[{idx}]", rev=idx + 1, at=trial_now, touched=[])
+        if loc.tracked:
+            graph_storage.prepare_tracked_bundle(self.root, loc.base_parts, track_results=loc.track_results)
+        path = self.root.joinpath(*loc.parts, name)
+        private = not loc.tracked
+        git_ignore = None if loc.tracked else safe_store.IGNORE_TEXT
+        with safe_store.store_directory(self.root, loc.parts, create=True, private=private,
+                                        git_ignore=git_ignore) as directory, \
                 safe_store.store_file(directory, name, os.O_RDWR | os.O_CREAT | os.O_APPEND, "r+b",
-                                      private=True) as handle, \
+                                      private=private) as handle, \
                 safe_store.exclusive(handle, path):
             handle.seek(0)
             raw = handle.read(MAX_STORE_BYTES + 1)
@@ -1543,8 +1670,12 @@ class GraphStore:
                                                       f"not {expected_revision}")
             now = _iso(self.clock())
             if propose or proposal_meta is not None:
-                return self._stage_proposal(handle, path, current, ops, now, proposal_meta or {})
-            return self._apply_canonical(handle, path, current, ops, now)
+                res = self._stage_proposal(handle, path, current, ops, now, proposal_meta or {})
+            else:
+                res = self._apply_canonical(handle, path, current, ops, now)
+        res["location"] = f"{loc.rel_dir}/{name}"
+        res["git_tracked"] = loc.tracked
+        return res
 
     def _apply_canonical(self, handle, path: Path, current: DomainGraph, ops: list[dict], now: str) -> dict:
         working = copy.deepcopy(current)
@@ -1560,7 +1691,7 @@ class GraphStore:
         lines = []
         for idx, payload in enumerate(events):
             record = {"v": FORMAT_VERSION, "graph_id": current.graph_id, "rev": base_rev + idx + 1,
-                      "commit": commit_rev, "batch": batch_id, "at": now, **payload}
+                      "base": base_rev, "commit": commit_rev, "batch": batch_id, "at": now, **payload}
             lines.append(json.dumps(record, ensure_ascii=False, sort_keys=True))
         blob = ("\n".join(lines) + "\n").encode("utf-8")
         safe_store.append_line(handle, blob, MAX_STORE_BYTES, path)
@@ -1606,7 +1737,8 @@ class GraphStore:
             _apply_one(working, op, where=f"ops[{idx}]", rev=working.revision + idx + 1, at=now,
                        touched=touched, allow_proposal_ops=False)
         pid = f"p-{uuid.uuid4().hex[:10]}"
-        rev = current.revision + 1
+        base_rev = current.revision
+        rev = base_rev + 1
         proposal = {
             "id": pid,
             "status": "pending",
@@ -1625,8 +1757,9 @@ class GraphStore:
             "reason": None,
             "revision": rev,
         }
-        record = {"v": FORMAT_VERSION, "graph_id": current.graph_id, "rev": rev, "commit": rev,
-                  "batch": uuid.uuid4().hex[:12], "at": now, "op": "stage_proposal", "proposal": proposal}
+        record = {"v": FORMAT_VERSION, "graph_id": current.graph_id, "rev": rev, "base": base_rev,
+                  "commit": rev, "batch": uuid.uuid4().hex[:12], "at": now,
+                  "op": "stage_proposal", "proposal": proposal}
         blob = (json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
         safe_store.append_line(handle, blob, MAX_STORE_BYTES, path)
         return {

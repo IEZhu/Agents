@@ -75,14 +75,15 @@ from src.memory.history_results import dated, listing, to_json
 from src.memory import shared as shared_memory
 from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as claim_history_view,
                                view as claim_view)
+from src import graph_storage
 from src.workmap import binding as workmap_binding
 from src.workmap import view as workmap_text
 from src.workmap import stalls as workmap_stalls
-from src.workmap.store import WorkmapError, WorkmapStore
+from src.workmap.store import WorkmapError, WorkmapStore, map_key
 from src.graphs import binding as graph_binding
 from src.graphs import bridge as graph_bridge
 from src.graphs import view as graph_text
-from src.graphs.store import GraphError, GraphStore
+from src.graphs.store import GraphError, GraphStore, graph_key
 from src.decisions import fold as decisions_fold
 from src.decisions import validation as decisions_validation
 from src.decisions.heads import HeadBook
@@ -1575,7 +1576,7 @@ async def get_subagent_context(
         try:
             graph_root, graph_task_id, graph_manifest, graph_targets, created_new = await graph_binding.prepare_inputs(
                 ctx, arguments.get("task_id"), graph_inputs, artifact_manifest,
-                base_manifest=inputs_manifest, workmap_node=workmap_node,
+                base_manifest=inputs_manifest, workmap_node=workmap_node, workmap_root=workmap_root,
                 attempt_id=arguments.get("attempt_id"), workspace=workspace)
         except (GraphError, ArtifactError) as error:
             return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
@@ -2991,10 +2992,54 @@ async def claim_lookup(
         debug_log("claim_lookup", "error", payload)
         return json.dumps(payload, ensure_ascii=False)
 
+PROJECT_DIR_DESC = (
+    "Optional repo-relative directory (e.g. 'studies/cancer' or '.') to store or read "
+    "Git-tracked graphs under <project_dir>/.graphs/{workmap,domain}/ instead of gitignored data/."
+)
+
+
+async def _graph_store_call(tool: str, ctx: Context | None, workspace: Optional[str], *,
+                            kind: str, writing: bool, make_store, work,
+                            item_key: str | None = None, project_dir: object = None,
+                            pass_client: bool = False) -> str:
+    """Run ``work`` against the workspace's WorkmapStore or GraphStore, routing tracked
+    ``project_dir`` / ``.agents-graphs.json`` checkouts to the active linked worktree."""
+    try:
+        client = await resolve_client_context(ctx, workspace)
+        base_root = client.require_root()
+        if writing:
+            client.require_workspace_match()
+        physical = client.report_root() if client.mismatch is None else base_root
+        root = graph_storage.resolve_workspace_root(
+            base_root, physical, kind, item_key=item_key, project_dir=project_dir)
+        store = make_store(root)
+        result = await asyncio.get_running_loop().run_in_executor(
+            None, (lambda: work(store, client)) if pass_client else (lambda: work(store)))
+        result.update(_workspace_report(client, root))
+        debug_log(tool, "res", {key: result[key] for key in ("status", "mode", "revision") if key in result})
+        return to_json(result)
+    except StoreError as error:
+        payload = {"status": "error", "code": error.code, "error": str(error)}
+        debug_log(tool, "error", payload)
+        return to_json(payload)
+    except WorkspaceError as error:
+        payload = {"status": "error", "code": "workspace", "error": str(error),
+                   **_workspace_error_details(workspace_inputs(ctx), error)}
+        debug_log(tool, "error", payload)
+        return json.dumps(payload, ensure_ascii=False)
+    except Exception as error:
+        logger.error("%s failed: %s", tool, error, exc_info=True)
+        payload = {"status": "error", "code": "internal", "error": str(error)}
+        debug_log(tool, "error", payload)
+        return json.dumps(payload, ensure_ascii=False)
+
+
 async def _workmap_call(tool: str, ctx: Context | None, workspace: Optional[str], *, writing: bool,
-                        work) -> str:
+                        work, item_key: str | None = None, project_dir: object = None) -> str:
     """Run ``work(store)`` in the registered workspace's work-map store and answer as JSON."""
-    return await _store_call(tool, ctx, workspace, writing=writing, make_store=WorkmapStore, work=work)
+    return await _graph_store_call(
+        tool, ctx, workspace, kind="workmap", writing=writing, make_store=WorkmapStore,
+        work=work, item_key=item_key, project_dir=project_dir)
 
 
 async def _store_call(tool: str, ctx: Context | None, workspace: Optional[str], *, writing: bool,
@@ -3033,6 +3078,7 @@ async def workmap_update(
     ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all. update_node's failure_class tags why a node's work failed (it needs attention, is disputed or stalled, or you refute or block it): specification_violation, step_repetition, context_loss, no_clarification, task_drift, reasoning_action_mismatch, premature_stop, no_verification, wrong_verification or infrastructure, defined in docs/workmap-plan.md#failure-classes. It is triage for a frequency report, never a gate. Set it before the node's next package, which clears it, as acceptance and done do; an accepted or done node takes none (invalid_transition).",
                          items={"type": "object"}),
     expected_revision: ta.unparsed_arg("integer", "Optional revision the map must be at.") = None,
+    project_dir: ta.opt_str(PROJECT_DIR_DESC) = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> str:
@@ -3056,17 +3102,21 @@ async def workmap_update(
 
     update_node also takes failure_class (see ops): triage, never a gate.
 
-    The map is append-only in data/workmap/ of this workspace. A workspace argument outside
-    the registered root is refused with workspace_mismatch, and nothing is written.
+    The map is append-only in data/workmap/ or Git-tracked via project_dir. A workspace
+    argument outside the registered root is refused with workspace_mismatch, and nothing is written.
 
     Returns JSON: {status: applied, task_id, revision, changed, workspace}. Errors: {status:
     error, code (invalid_request, unknown_node, status_reserved, invalid_transition, cycle,
     revision_conflict, map_closed, key_collision, store_full, unsafe_store,
     update_in_progress, workspace), error}.
     """
-    debug_log("workmap_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
-    return await _workmap_call("workmap_update", ctx, workspace, writing=True,
-                               work=lambda store: store.apply(task_id, ops, expected_revision))
+    debug_log("workmap_update", "req", {"ops": len(ops) if isinstance(ops, list) else None,
+                                        "project_dir": project_dir is not None})
+    key = map_key(task_id) if isinstance(task_id, str) and task_id else None
+    return await _workmap_call("workmap_update", ctx, workspace, writing=True, item_key=key,
+                               project_dir=project_dir,
+                               work=lambda store: store.apply(task_id, ops, expected_revision,
+                                                              project_dir=project_dir))
 
 
 # What _workmap_call adds to a result after _workmap_read measured it: the workspace report,
@@ -3074,24 +3124,26 @@ async def workmap_update(
 _WORKSPACE_REPORT_ROOM = 16 * 1024
 
 
-def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget) -> dict:
+def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget, project_dir=None) -> dict:
     if task_id is None:
         if node is not None or detail is not None:
             raise WorkmapError("invalid_request", "node and detail need task_id")
-        maps, total = store.list_maps()
+        maps, total = store.list_maps(project_dir=project_dir)
         return {"status": "ok", "mode": "list", "total": total,
                 "view": workmap_text.render_list(maps, total=total)}
-    history = store.history(task_id)  # one read for the map and for what its events say of each node
+    history = store.history(task_id, project_dir=project_dir)
     current = history.workmap
     if current is None:
         raise WorkmapError("unknown_map", f"no work map for task {task_id}")
+    tracked_meta = {"location": current.location, "git_tracked": True} if current.git_tracked else {}
     if detail is not None:
         if detail != "result" or node is None:
             raise WorkmapError("invalid_request", 'detail is "result", together with node')
-        text = store.result_text(task_id, node)
+        text = store.result_text(task_id, node, project_dir=project_dir)
         if text is None:
             raise WorkmapError("no_result", f"node {node} has no stored result")
-        payload = {"status": "ok", "mode": "result", "revision": current.revision, "node": node, "result": text}
+        payload = {"status": "ok", "mode": "result", "revision": current.revision, "node": node, "result": text,
+                   **tracked_meta}
         shown = shown_size(to_json(payload)) + _WORKSPACE_REPORT_ROOM
         if shown > RESULT_SIZE_CEILING:
             # Claude Code would save a larger result to a file and hand the model a preview of it.
@@ -3104,13 +3156,14 @@ def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget) -> 
         return payload
     if node is not None:
         return {"status": "ok", "mode": "node", "revision": current.revision,
-                "view": workmap_text.render_node(current, node)}
+                "view": workmap_text.render_node(current, node), **tracked_meta}
     for name, value in (("since", since), ("budget", budget)):
         if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
             raise WorkmapError("invalid_request", f"{name} is an integer")
     return {"status": "ok", "mode": "map", "revision": current.revision,
             "view": workmap_text.render_map(current, budget=budget or workmap_text.DEFAULT_BUDGET, since=since,
-                                            stalls=workmap_stalls.signals(history, store.clock()))}
+                                            stalls=workmap_stalls.signals(history, store.clock())),
+            **tracked_meta}
 
 
 @protocol_tool("workmap_view", meta=WORKMAP_VIEW_META)
@@ -3120,6 +3173,7 @@ async def workmap_view(
     since: ta.unparsed_arg("integer", "Optional revision: only the nodes changed after it.") = None,
     detail: ta.opt_str('Optional "result", with node: the stored result in full.') = None,
     budget: ta.unparsed_arg("integer", "Characters for the map, 500 to 8000; default 3000.") = None,
+    project_dir: ta.opt_str(PROJECT_DIR_DESC) = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> str:
@@ -3147,9 +3201,12 @@ async def workmap_view(
     result_sha256 and result_chars instead of the text.
     """
     debug_log("workmap_view", "req", {"task": task_id is not None, "node": node is not None,
-                                      "since": since, "detail": detail})
-    return await _workmap_call("workmap_view", ctx, workspace, writing=False,
-                               work=lambda store: _workmap_read(store, task_id, node, since, detail, budget))
+                                      "since": since, "detail": detail, "project_dir": project_dir is not None})
+    key = map_key(task_id) if isinstance(task_id, str) and task_id else None
+    return await _workmap_call("workmap_view", ctx, workspace, writing=False, item_key=key,
+                               project_dir=project_dir,
+                               work=lambda store: _workmap_read(store, task_id, node, since, detail,
+                                                                budget, project_dir=project_dir))
 
 
 @mcp.tool(**TOOL_HINTS["decision_update"])
@@ -3500,7 +3557,8 @@ async def decision_view(
                                                                clean["since"], limit, clean["mode"]))
 
 
-def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, query, include_resolved, budget) -> dict:
+def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, query, include_resolved, budget,
+                project_dir=None) -> dict:
     for name, value in (("depth", depth), ("since", since), ("budget", budget)):
         if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
             raise GraphError("invalid_request", f"{name} is an integer")
@@ -3514,10 +3572,10 @@ def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, query, i
     if graph_id is None:
         if focus is not None or mode not in (None, "list"):
             raise GraphError("invalid_request", "focus and modes other than list need graph_id")
-        graphs, total = store.list_graphs()
+        graphs, total = store.list_graphs(project_dir=project_dir)
         return {"status": "ok", "mode": "list", "total": total,
                 "view": graph_text.render_list(graphs, budget=budget or graph_text.DEFAULT_BUDGET, total=total)}
-    graph = store.load(graph_id)
+    graph = store.load(graph_id, project_dir=project_dir)
     if graph is None or not graph.initialized:
         raise GraphError("unknown_graph", f"no domain graph {graph_id}")
     chosen = (mode or ("focus" if focus is not None else "overview")).strip().lower()
@@ -3547,7 +3605,9 @@ def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, query, i
         text = graph_text.render_links(graph, overlay, budget=eff_budget)
     else:  # proposals
         text = graph_text.render_proposals(graph, budget=eff_budget, include_resolved=include_resolved)
-    return {"status": "ok", "mode": chosen, "graph_id": graph.graph_id, "revision": graph.revision, "view": text}
+    tracked_meta = {"location": graph.location, "git_tracked": True} if graph.git_tracked else {}
+    return {"status": "ok", "mode": chosen, "graph_id": graph.graph_id, "revision": graph.revision,
+            "view": text, **tracked_meta}
 
 
 @mcp.tool(**TOOL_HINTS["graph_update"])
@@ -3559,6 +3619,7 @@ async def graph_update(
     propose: ta.unparsed_arg("boolean", "Stage ops as a reviewable proposal instead of mutating canonical state.") = False,
     proposal_summary: ta.opt_str("Optional <=300 char summary for a staged proposal.") = None,
     contract_revision: ta.opt_str("Optional 64-hex stored worker contract_revision: stages a proposal stamped with the worker's workmap provenance.") = None,
+    project_dir: ta.opt_str(PROJECT_DIR_DESC) = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> str:
@@ -3574,26 +3635,35 @@ async def graph_update(
     reviews compact diffs in graph_view(mode="proposals") and promotes with accept_proposal.
     Use link_workmap or workmap:/claim: refs to connect nodes to work-map stages and claims.
 
-    Append-only in data/graphs/ of this workspace; a workspace outside the registered root is
-    refused with workspace_mismatch. Returns JSON {status (applied|proposed), graph_id,
-    revision, changed|proposal_id, workspace} or {status: error, code, error}.
+    Append-only in data/graphs/ or Git-tracked via project_dir (.agents-graphs.json); a
+    workspace outside the registered root is refused with workspace_mismatch. Returns JSON
+    {status (applied|proposed), graph_id, revision, changed|proposal_id, workspace} or
+    {status: error, code, error}.
     """
     debug_log("graph_update", "req", {"ops": len(ops) if isinstance(ops, list) else None,
-                                      "propose": propose, "contract": contract_revision is not None})
+                                      "propose": propose, "contract": contract_revision is not None,
+                                      "project_dir": project_dir is not None})
     if not isinstance(propose, bool):
         return to_json({"status": "error", "code": "invalid_request", "error": "propose must be a boolean"})
+    key = graph_key(graph_id) if isinstance(graph_id, str) and graph_id else None
     if contract_revision is not None:
-        def _stage_contract(store: GraphStore) -> dict:
-            _, meta = graph_binding.resolve_proposal_contract(contract_revision, registered_root=store.root)
+        def _stage_contract(store: GraphStore, client) -> dict:
+            roots = (client.root, *client.cooperation_roots) if client.root is not None else ()
+            _, meta = graph_binding.resolve_proposal_contract(
+                contract_revision, registered_root=client.root or store.root, authorized_roots=roots)
             if proposal_summary is not None:
                 meta["summary"] = proposal_summary
-            return store.apply(graph_id, ops, expected_revision, propose=True, proposal_meta=meta)
-        return await _store_call(
-            "graph_update", ctx, workspace, writing=True, make_store=GraphStore, work=_stage_contract)
+            return store.apply(graph_id, ops, expected_revision, propose=True, proposal_meta=meta,
+                               project_dir=project_dir)
+        return await _graph_store_call(
+            "graph_update", ctx, workspace, kind="domain", writing=True, make_store=GraphStore,
+            work=_stage_contract, item_key=key, project_dir=project_dir, pass_client=True)
     meta = {"author": "parent", "summary": proposal_summary} if propose else None
-    return await _store_call(
-        "graph_update", ctx, workspace, writing=True, make_store=GraphStore,
-        work=lambda store: store.apply(graph_id, ops, expected_revision, propose=bool(propose), proposal_meta=meta))
+    return await _graph_store_call(
+        "graph_update", ctx, workspace, kind="domain", writing=True, make_store=GraphStore,
+        item_key=key, project_dir=project_dir,
+        work=lambda store: store.apply(graph_id, ops, expected_revision, propose=bool(propose),
+                                       proposal_meta=meta, project_dir=project_dir))
 
 
 @mcp.tool(**TOOL_HINTS["graph_view"])
@@ -3606,6 +3676,7 @@ async def graph_view(
     query: ta.opt_str("Optional filter for overview/frontier: free text and/or key=value predicates (type=, state=, level=, flag=, or attr key such as axis=S3).") = None,
     include_resolved: ta.unparsed_arg("boolean", "With mode='proposals', include accepted and rejected proposals.") = False,
     budget: ta.unparsed_arg("integer", "Character budget 500..8000 (default 3000).") = None,
+    project_dir: ta.opt_str(PROJECT_DIR_DESC) = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> str:
@@ -3626,10 +3697,14 @@ async def graph_view(
     Returns JSON {status: ok, mode, graph_id?, revision?, view, workspace} or {status: error, code, error}.
     """
     debug_log("graph_view", "req", {"graph": graph_id is not None, "mode": mode, "focus": focus is not None,
-                                    "depth": depth, "since": since, "query": query is not None})
-    return await _store_call(
-        "graph_view", ctx, workspace, writing=False, make_store=GraphStore,
-        work=lambda store: _graph_read(store, graph_id, mode, focus, depth, since, query, include_resolved, budget))
+                                    "depth": depth, "since": since, "query": query is not None,
+                                    "project_dir": project_dir is not None})
+    key = graph_key(graph_id) if isinstance(graph_id, str) and graph_id else None
+    return await _graph_store_call(
+        "graph_view", ctx, workspace, kind="domain", writing=False, make_store=GraphStore,
+        item_key=key, project_dir=project_dir,
+        work=lambda store: _graph_read(store, graph_id, mode, focus, depth, since, query,
+                                       include_resolved, budget, project_dir=project_dir))
 
 
 # --- MCP Prompts (slash commands for Claude Desktop) ---

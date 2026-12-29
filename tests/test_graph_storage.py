@@ -1,0 +1,515 @@
+"""Project-relative, Git-tracked storage and merge-safe JSONL folding for Work maps and Domain Graphs."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import httpx
+import pytest
+import pytest_asyncio
+
+from src import graph_storage
+import src.server as server
+from src.artifacts.service import ArtifactService
+from src.daemon.app import create_app
+from src.daemon.workspaces import ClientContext, WorkspaceRegistry
+from src.engine import config as engine_config
+from src.engine import subagent_exchange
+from src.graphs import bridge as graph_bridge
+from src.graphs import web as graphs_web
+from src.graphs.store import GraphError, GraphStore, graph_key
+from src.safe_store import StoreError, UnsafeStore
+from src.workmap import failure_report
+from src.workmap import web as workmap_web
+from src.workmap.store import WorkmapError, WorkmapStore, map_key
+
+TOKEN = "t" * 48
+UI = {"X-Agents-UI": "1", "Origin": "http://127.0.0.1:8765"}
+
+
+def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test Bot",
+        "GIT_AUTHOR_EMAIL": "bot@example.test",
+        "GIT_COMMITTER_NAME": "Test Bot",
+        "GIT_COMMITTER_EMAIL": "bot@example.test",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    return subprocess.run(
+        ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", check=check
+    )
+
+
+@pytest.fixture
+def served(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTS_CLIENT_REPO_ROOT", str(tmp_path))
+    monkeypatch.delenv("AGENTS_TRANSPORT", raising=False)
+    engine_config._reset_client_repo_root_cache()
+    exchange = tmp_path / "_exchange"
+    exchange.mkdir()
+    monkeypatch.setattr(subagent_exchange, "exchange_dir", lambda: exchange)
+    yield tmp_path
+    engine_config._reset_client_repo_root_cache()
+
+
+def test_default_storage_stays_local_and_gitignored(tmp_path):
+    wm = WorkmapStore(tmp_path)
+    dg = GraphStore(tmp_path)
+    w_res = wm.apply("local-task", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "Local"}])
+    g_res = dg.apply("local-graph", [
+        {"op": "init", "title": "Local", "preset": "research"},
+        {"op": "add_node", "id": "n1", "type": "entity", "title": "Entity"},
+    ])
+    assert w_res == {"status": "applied", "task_id": "local-task", "revision": 2, "changed": ["goal"]}
+    assert g_res["git_tracked"] is False and g_res["location"] == f"data/graphs/{graph_key('local-graph')}.jsonl"
+    assert not (tmp_path / graph_storage.CONFIG_FILE).exists()
+    assert (tmp_path / "data" / "workmap" / ".gitignore").read_text(encoding="utf-8") == "*\n"
+    assert (tmp_path / "data" / "graphs" / ".gitignore").read_text(encoding="utf-8") == "*\n"
+
+
+@pytest.mark.asyncio
+async def test_project_dir_tracks_both_graphs_and_ignores_results_in_real_git(served):
+    if shutil.which("git") is None:
+        pytest.skip("git not available")
+    _git(served, "init", "-b", "main")
+
+    w_res = json.loads(await server.workmap_update(
+        task_id="cancer-wave-1",
+        project_dir="studies/cancer",
+        expected_revision=0,
+        ops=[
+            {"op": "add_node", "id": "goal", "kind": "goal", "title": "KRAS combo screen"},
+            {"op": "add_node", "id": "lit-shp2", "title": "Check SHP2 trials"},
+            {"op": "update_node", "id": "lit-shp2", "failure_class": "context_loss"},
+        ],
+    ))
+    assert w_res["status"] == "applied" and w_res["git_tracked"] is True
+    assert w_res["location"] == f"studies/cancer/.graphs/workmap/cancer-wave-1--{map_key('cancer-wave-1')}.jsonl"
+
+    g_res = json.loads(await server.graph_update(
+        graph_id="cancer-kras",
+        project_dir="studies/cancer",
+        expected_revision=0,
+        ops=[
+            {"op": "init", "title": "KRAS G12C", "preset": "research"},
+            {"op": "add_node", "id": "kras", "type": "entity", "title": "KRAS G12C", "level": "V2"},
+            {"op": "link_workmap", "task_id": "cancer-wave-1", "workmap_node": "lit-shp2",
+             "targets": ["kras"], "relation": "investigates"},
+        ],
+    ))
+    assert g_res["status"] == "applied" and g_res["git_tracked"] is True
+    assert g_res["location"] == f"studies/cancer/.graphs/domain/cancer-kras--{graph_key('cancer-kras')}.jsonl"
+
+    bundle = served / "studies" / "cancer" / ".graphs"
+    assert (bundle / ".gitignore").read_text(encoding="utf-8") == "*.results.jsonl\n*.lock\n"
+    assert (bundle / ".gitattributes").read_text(encoding="utf-8") == "*.jsonl merge=union text eol=lf\n"
+    cfg = json.loads((served / graph_storage.CONFIG_FILE).read_text(encoding="utf-8"))
+    assert cfg == {
+        "version": 1, "git_tracked": False, "root_dir": ".graphs", "track_results": False,
+        "directories": ["studies/cancer/.graphs"],
+    }
+
+    # Record a worker result beside the tracked map -> companion *.results.jsonl must stay gitignored!
+    wm = WorkmapStore(served)
+    result_text = "Full raw worker report with evidence"
+    sha = hashlib.sha256(result_text.encode("utf-8")).hexdigest()
+    wm.record_prepared("cancer-wave-1", "lit-shp2", contract_revision="a" * 64, attempt_id="1", complexity="standard")
+    wm.record_result(
+        "cancer-wave-1", "lit-shp2", contract_revision="a" * 64, attempt_id="1",
+        text=result_text, sha256=sha, handback="line",
+        outcome={"status": "validated", "level": "V2", "summary": "SHP2 done",
+                 "checks": {"passed": 1, "failed": 0, "not_run": 0}, "findings": None, "limitations": 0},
+    )
+    results_file = bundle / "workmap" / f"cancer-wave-1--{map_key('cancer-wave-1')}.results.jsonl"
+    assert results_file.exists()
+
+    # Real git check: both graph logs + config + attributes are tracked; *.results.jsonl is ignored.
+    status_out = _git(served, "status", "--porcelain", "-uall").stdout
+    assert f"studies/cancer/.graphs/workmap/cancer-wave-1--{map_key('cancer-wave-1')}.jsonl" in status_out
+    assert f"studies/cancer/.graphs/domain/cancer-kras--{graph_key('cancer-kras')}.jsonl" in status_out
+    assert ".agents-graphs.json" in status_out
+    assert ".results.jsonl" not in status_out
+    ignored = _git(served, "check-ignore", str(results_file.relative_to(served)), check=False)
+    assert ignored.returncode == 0
+
+    # Discovery WITHOUT passing project_dir works across views, overlays, web modules, and failure_report!
+    w_list = json.loads(await server.workmap_view())
+    assert w_list["total"] == 1 and "[studies/cancer/.graphs/workmap]" in w_list["view"]
+    w_view = json.loads(await server.workmap_view(task_id="cancer-wave-1"))
+    assert w_view["git_tracked"] is True and "[studies/cancer/.graphs/workmap]" in w_view["view"]
+    w_result = json.loads(await server.workmap_view(task_id="cancer-wave-1", node="lit-shp2", detail="result"))
+    assert w_result["result"] == result_text
+
+    g_list = json.loads(await server.graph_view())
+    assert g_list["total"] == 1 and "[studies/cancer/.graphs/domain]" in g_list["view"]
+    g_view = json.loads(await server.graph_view(graph_id="cancer-kras"))
+    assert g_view["git_tracked"] is True and "[studies/cancer/.graphs/domain]" in g_view["view"]
+    g_links = json.loads(await server.graph_view(graph_id="cancer-kras", mode="links"))
+    assert "cancer-wave-1" in g_links["view"] and "validated V2" in g_links["view"]
+
+    loaded_graph = GraphStore(served).load("cancer-kras")
+    overlay = graph_bridge.build_overlay(loaded_graph, served)
+    assert "cancer-wave-1" in overlay.workmaps and overlay.workmaps["cancer-wave-1"] is not None
+
+    wm_listed = workmap_web.list_maps(wm, workmap_web.FoldCache())
+    assert wm_listed["total"] == 1 and wm_listed["maps"][0]["git_tracked"] is True
+    dg_listed = graphs_web.list_graphs(GraphStore(served), graphs_web.GraphFoldCache())
+    assert dg_listed["total"] == 1 and dg_listed["graphs"][0]["git_tracked"] is True
+
+    failures, maps_read, unreadable = failure_report.read_failures(served)
+    assert maps_read == 1 and unreadable == [] and len(failures) == 1 and failures[0].failure_class == "context_loss"
+
+
+def test_repo_wide_git_tracked_config_and_custom_root_dir_and_track_results(tmp_path):
+    (tmp_path / graph_storage.CONFIG_FILE).write_text(json.dumps({
+        "version": 1,
+        "git_tracked": True,
+        "root_dir": "research/graphs",
+        "track_results": True,
+        "directories": [],
+    }), encoding="utf-8")
+    wm = WorkmapStore(tmp_path)
+    dg = GraphStore(tmp_path)
+    w_res = wm.apply("auto-task", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "Auto"}])
+    g_res = dg.apply("auto-graph", [
+        {"op": "init", "title": "Auto", "preset": "research"},
+        {"op": "add_node", "id": "n1", "type": "entity", "title": "Node"},
+    ])
+    assert w_res["git_tracked"] is True
+    assert w_res["location"].startswith("research/graphs/workmap/auto-task--")
+    assert g_res["git_tracked"] is True
+    assert g_res["location"].startswith("research/graphs/domain/auto-graph--")
+    assert (tmp_path / "research" / "graphs" / ".gitignore").read_text(encoding="utf-8") == "*.lock\n"
+
+
+def test_project_dir_validation_location_conflict_and_clean_failure(tmp_path):
+    for bad in ("", "  ", "../escape", "/abs/path", "C:/win", ".git/sub", "a/.git/b",
+                "data/workmap", "data/graphs", "studies/con", "studies/nul", "studies/bad.", "studies/bad "):
+        with pytest.raises(StoreError) as exc:
+            graph_storage.normalize_project_dir(bad)
+        assert exc.value.code == "invalid_request", bad
+
+    assert graph_storage.normalize_project_dir(".") == (".graphs",)
+    assert graph_storage.normalize_project_dir("studies/cancer") == ("studies", "cancer", ".graphs")
+    assert graph_storage.normalize_project_dir("studies/cancer/.graphs") == ("studies", "cancer", ".graphs")
+    assert graph_storage.normalize_project_dir("studies/cancer/graphs") == ("studies", "cancer", "graphs")
+
+    # A failed first write on a new project_dir must NOT create empty folders or .agents-graphs.json!
+    wm = WorkmapStore(tmp_path)
+    dg = GraphStore(tmp_path)
+    with pytest.raises(WorkmapError) as w_err:
+        wm.apply("bad-task", [{"op": "add_node", "id": "x", "title": "X"}], expected_revision=5,
+                 project_dir="studies/never-created")
+    assert w_err.value.code == "revision_conflict"
+    assert not (tmp_path / "studies").exists() and not (tmp_path / graph_storage.CONFIG_FILE).exists()
+
+    with pytest.raises(GraphError) as g_err:
+        dg.apply("bad-graph", [{"op": "add_node", "id": "x", "type": "entity", "title": "X"}],
+                 project_dir="studies/never-created")
+    assert g_err.value.code == "not_initialized"
+    assert not (tmp_path / "studies").exists() and not (tmp_path / graph_storage.CONFIG_FILE).exists()
+
+    # Create in studies/cancer -> updating with same or omitted project_dir works; different dir raises location_conflict!
+    wm.apply("t1", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "G"}], project_dir="studies/cancer")
+    wm.apply("t1", [{"op": "add_node", "id": "s1", "title": "S1"}], project_dir="studies/cancer")
+    wm.apply("t1", [{"op": "add_node", "id": "s2", "title": "S2"}])
+    assert set(wm.load("t1").nodes) == {"goal", "s1", "s2"}
+    with pytest.raises(StoreError) as conf_w:
+        wm.apply("t1", [{"op": "add_node", "id": "s3", "title": "S3"}], project_dir="studies/other")
+    assert conf_w.value.code == "location_conflict"
+
+    dg.apply("g1", [{"op": "init", "title": "G1", "preset": "research"}], project_dir="studies/cancer")
+    dg.apply("g1", [{"op": "add_node", "id": "n1", "type": "entity", "title": "N1"}])
+    with pytest.raises(StoreError) as conf_g:
+        dg.apply("g1", [{"op": "add_node", "id": "n2", "type": "entity", "title": "N2"}], project_dir="studies/other")
+    assert conf_g.value.code == "location_conflict"
+
+    # Symlink refusal on .agents-graphs.json.
+    if os.name != "nt":
+        target = tmp_path / "outside.json"
+        target.write_text('{"version": 1, "git_tracked": true}', encoding="utf-8")
+        (tmp_path / graph_storage.CONFIG_FILE).unlink()
+        os.symlink(target, tmp_path / graph_storage.CONFIG_FILE)
+        with pytest.raises(UnsafeStore):
+            graph_storage.load_config(tmp_path)
+
+
+def test_real_git_merge_concurrent_edits_to_both_domain_graph_and_workmap(tmp_path):
+    if shutil.which("git") is None:
+        pytest.skip("git not available")
+
+    bare = tmp_path / "origin.git"
+    clone_a = tmp_path / "machine-a"
+    clone_b = tmp_path / "machine-b"
+    bare.mkdir()
+    _git(bare, "init", "--bare", "-b", "main")
+    _git(tmp_path, "clone", str(bare), str(clone_a))
+    _git(clone_a, "checkout", "-b", "main")
+
+    # Machine A initializes both a tracked Domain Graph and a tracked Work map in studies/cancer.
+    dg_a = GraphStore(clone_a)
+    wm_a = WorkmapStore(clone_a)
+    dg_a.apply("cancer-kras", [
+        {"op": "init", "title": "KRAS Resistance", "preset": "research"},
+        {"op": "add_node", "id": "kras", "type": "entity", "title": "KRAS G12C", "level": "V2"},
+        {"op": "add_node", "id": "hyp1", "type": "hypothesis", "title": "SHP2 synergy", "level": "V1"},
+    ], project_dir="studies/cancer")
+    wm_a.apply("cancer-wave-1", [
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Evaluate KRAS combos"},
+        {"op": "add_node", "id": "seed", "title": "Seed literature"},
+    ], project_dir="studies/cancer")
+
+    _git(clone_a, "add", ".")
+    _git(clone_a, "commit", "-m", "Initialize cancer graphs")
+    _git(clone_a, "push", "-u", "origin", "main")
+
+    # Machine B clones the shared repository.
+    _git(tmp_path, "clone", str(bare), str(clone_b))
+    dg_b = GraphStore(clone_b)
+    wm_b = WorkmapStore(clone_b)
+    assert set(dg_b.load("cancer-kras").nodes) == {"kras", "hyp1"}
+    assert set(wm_b.load("cancer-wave-1").nodes) == {"goal", "seed"}
+
+    # CONCURRENT EDITS: Machine A adds 2 commits to both graphs and pushes.
+    dg_a.apply("cancer-kras", [
+        {"op": "add_node", "id": "path-a", "type": "evidence", "title": "Trial A"},
+        {"op": "add_edge", "from": "path-a", "to": "hyp1", "type": "supports"},
+    ])
+    dg_a.apply("cancer-kras", [
+        {"op": "add_node", "id": "path-a2", "type": "evidence", "title": "Follow-up A2"},
+    ])
+    wm_a.apply("cancer-wave-1", [{"op": "add_node", "id": "stage-a", "title": "Run arm A"}])
+    _git(clone_a, "add", ".")
+    _git(clone_a, "commit", "-m", "Machine A updates")
+    _git(clone_a, "push", "origin", "main")
+
+    # Meanwhile Machine B (still on old HEAD!) adds 2 commits to BOTH the same domain graph and work map.
+    dg_b.apply("cancer-kras", [
+        {"op": "add_node", "id": "path-b", "type": "evidence", "title": "Trial B"},
+        {"op": "add_edge", "from": "path-b", "to": "hyp1", "type": "refutes"},
+    ])
+    dg_b.apply("cancer-kras", [
+        {"op": "update_node", "id": "path-b", "level": "V2", "summary": "Confirmed GI tox"},
+    ])
+    wm_b.apply("cancer-wave-1", [{"op": "add_node", "id": "stage-b", "title": "Run arm B"}])
+    wm_b.apply("cancer-wave-1", [{"op": "update_node", "id": "stage-b", "summary": "Updated arm B plan"}])
+    _git(clone_b, "add", ".")
+    _git(clone_b, "commit", "-m", "Machine B concurrent updates")
+
+    # Real Git merge via .gitattributes merge=union!
+    pull = _git(clone_b, "pull", "--no-rebase", "origin", "main", check=False)
+    assert pull.returncode == 0, f"git merge failed:\nstdout={pull.stdout}\nstderr={pull.stderr}"
+
+    merged_dg = dg_b.load("cancer-kras")
+    assert set(merged_dg.nodes) == {"kras", "hyp1", "path-a", "path-a2", "path-b"}
+    assert merged_dg.nodes["path-b"]["level"] == "V2"
+    assert ("path-a", "hyp1", "supports") in merged_dg.edges
+    assert ("path-b", "hyp1", "refutes") in merged_dg.edges
+    assert merged_dg.revision == 9  # 3 base + 2 + 1 (A) + 2 + 1 (B)
+
+    merged_wm = wm_b.load("cancer-wave-1")
+    assert set(merged_wm.nodes) == {"goal", "seed", "stage-a", "stage-b"}
+    assert merged_wm.nodes["stage-b"]["summary"] == "Updated arm B plan"
+    assert merged_wm.revision == 6  # 3 base (open+goal+seed) + 1 (A) + 1 + 1 (B)
+
+    # Subsequent appends on Machine B continue monotonically from merged revisions and sync back to Machine A!
+    dg_next = dg_b.apply("cancer-kras", [{"op": "add_node", "id": "synth", "type": "observation", "title": "Synthesis"}],
+                         expected_revision=merged_dg.revision)
+    assert dg_next["revision"] == merged_dg.revision + 1
+    wm_next = wm_b.apply("cancer-wave-1", [{"op": "add_node", "id": "synth-stage", "title": "Synthesize"}],
+                         expected_revision=merged_wm.revision)
+    assert wm_next["revision"] == merged_wm.revision + 1
+
+    _git(clone_b, "add", ".")
+    _git(clone_b, "commit", "-m", "Post-merge synthesis")
+    _git(clone_b, "push", "origin", "main")
+    _git(clone_a, "pull", "--no-rebase", "origin", "main")
+
+    assert set(dg_a.load("cancer-kras").nodes) == {"kras", "hyp1", "path-a", "path-a2", "path-b", "synth"}
+    assert set(wm_a.load("cancer-wave-1").nodes) == {"goal", "seed", "stage-a", "stage-b", "synth-stage"}
+
+    # Verify torn-first-line and torn-last-line writes are STILL rejected even with base/batch fields!
+    dg_path = clone_a / merged_dg.location
+    with dg_path.open("a", encoding="utf-8") as fh:
+        # Torn first line: base=10, commit=12, only rev=12 present (missing rev=11).
+        fh.write(json.dumps({
+            "v": 1, "graph_id": "cancer-kras", "rev": 12, "base": 10, "commit": 12, "batch": "torn1",
+            "at": "2026-12-29T10:00:00Z", "op": "add_node",
+            "node": {"id": "ghost-dg", "type": "observation", "title": "Ghost", "summary": "", "state": "open",
+                     "level": "V0", "aliases": [], "attrs": {}, "refs": [], "claim_key": None,
+                     "created": "2026-12-29T10:00:00Z", "updated": "2026-12-29T10:00:00Z", "changed": 12},
+        }) + "\n")
+    assert "ghost-dg" not in dg_a.load("cancer-kras").nodes
+
+    wm_path = clone_a / merged_wm.location
+    with wm_path.open("a", encoding="utf-8") as fh:
+        # Torn first line on workmap: base=7, commit=9, only rev=9 present.
+        fh.write(json.dumps({
+            "v": 1, "op": "add_node", "by": "parent", "id": "ghost-wm", "kind": "stage",
+            "title": "Ghost", "summary": "", "risk": "routine", "rev": 9, "base": 7, "commit": 9,
+            "batch": "tornw", "at": "2026-12-29T10:00:00Z",
+        }) + "\n")
+    assert "ghost-wm" not in wm_a.load("cancer-wave-1").nodes
+
+
+@pytest.mark.asyncio
+async def test_linked_worktree_writes_tracked_graphs_in_worktree_and_keeps_main_clean(tmp_path, monkeypatch):
+    main_repo = tmp_path / "main-checkout"
+    worktree = tmp_path / "linked-worktree"
+    other_wt = tmp_path / "legacy-worktree"
+    exchange = tmp_path / "exchange"
+    for p in (main_repo, worktree, other_wt, exchange):
+        p.mkdir()
+    monkeypatch.setattr(subagent_exchange, "exchange_dir", lambda: exchange)
+
+    artifacts = ArtifactService(tmp_path / "artifacts")
+
+    def _http_ctx(root: Path, grants: tuple[Path, ...]):
+        return SimpleNamespace(request_context=SimpleNamespace(request=SimpleNamespace(
+            state=SimpleNamespace(
+                client_context=ClientContext(
+                    "req", "http", workspace_id="ws-1", root=root.resolve(),
+                    cooperation_roots=tuple(g.resolve() for g in grants),
+                ),
+                artifact_service=artifacts,
+            ))))
+
+    try:
+        ctx_tracked = _http_ctx(main_repo, (worktree,))
+
+        # 1. Tracked project_dir writes land in linked worktree; main_checkout stays completely clean!
+        w_res = json.loads(await server.workmap_update(
+            task_id="wt-task", project_dir="studies/cancer", ctx=ctx_tracked, workspace=str(worktree),
+            ops=[
+                {"op": "add_node", "id": "goal", "kind": "goal", "title": "Worktree goal"},
+                {"op": "add_node", "id": "s1", "title": "Stage 1"},
+            ],
+        ))
+        assert w_res["status"] == "applied" and w_res["git_tracked"] is True
+        assert (worktree / w_res["location"]).exists()
+        assert not (main_repo / "studies").exists() and not (main_repo / graph_storage.CONFIG_FILE).exists()
+
+        g_res = json.loads(await server.graph_update(
+            graph_id="wt-graph", project_dir="studies/cancer", ctx=ctx_tracked, workspace=str(worktree),
+            ops=[
+                {"op": "init", "title": "WT Graph", "preset": "research"},
+                {"op": "add_node", "id": "h1", "type": "hypothesis", "title": "H1"},
+            ],
+        ))
+        assert g_res["status"] == "applied" and g_res["git_tracked"] is True
+        assert (worktree / g_res["location"]).exists()
+        assert not (main_repo / "studies").exists()
+
+        # 2. Prepare a worker bound to the tracked workmap + domain graph in the worktree, then stage a proposal!
+        prep = (await server.get_subagent_context(
+            agent_name="deep_researcher", task="Check H1", acceptance_criteria=["Cite evidence"],
+            task_id="wt-task", workmap_node="s1", graph_inputs=["wt-graph/h1@1"],
+            result_type="research", ctx=ctx_tracked, workspace=str(worktree),
+        )).model_dump(mode="json")
+        assert prep["status"] == "prepared", prep
+        assert WorkmapStore(worktree).load("wt-task").nodes["s1"]["status"] == "prepared"
+        assert len(GraphStore(worktree).load("wt-graph").workmap_links) == 1
+
+        prop = json.loads(await server.graph_update(
+            graph_id="wt-graph", contract_revision=prep["contract_revision"],
+            ctx=ctx_tracked, workspace=str(worktree),
+            ops=[{"op": "add_node", "id": "ev1", "type": "evidence", "title": "Evidence from worktree"}],
+        ))
+        assert prop["status"] == "proposed", prop
+
+        # 3. Legacy untracked workmap (no project_dir, no .agents-graphs.json) still goes to main_repo!
+        ctx_legacy = _http_ctx(main_repo, (other_wt,))
+        leg = json.loads(await server.workmap_update(
+            task_id="legacy-wt-task", ctx=ctx_legacy, workspace=str(other_wt),
+            ops=[{"op": "add_node", "id": "goal", "kind": "goal", "title": "Legacy"}],
+        ))
+        assert leg["status"] == "applied" and "git_tracked" not in leg
+        assert (main_repo / "data" / "workmap" / f"{map_key('legacy-wt-task')}.jsonl").exists()
+        assert not (other_wt / "data").exists()
+    finally:
+        await artifacts.close()
+
+
+@pytest_asyncio.fixture
+async def tracked_daemon(tmp_path):
+    project = tmp_path / "cancer-repo"
+    project.mkdir()
+    wm = WorkmapStore(project, clock=lambda: 1_764_000_000.0)
+    dg = GraphStore(project, clock=lambda: 1_764_000_000.0)
+    wm.apply("cancer-wave-1", [
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Screen KRAS"},
+        {"op": "add_node", "id": "s1", "title": "Lit review"},
+    ], project_dir="studies/cancer")
+    text = "task: cancer-wave-1\nstatus: completed\n\n## summary\nFound trial\n"
+    sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    wm.record_prepared("cancer-wave-1", "s1", contract_revision="b" * 64, attempt_id="1", complexity=None)
+    wm.record_result(
+        "cancer-wave-1", "s1", contract_revision="b" * 64, attempt_id="1",
+        text=text, sha256=sha, handback="line",
+        outcome={"status": "validated", "level": "V2", "summary": "Found trial",
+                 "checks": {"passed": 1, "failed": 0, "not_run": 0}, "findings": None, "limitations": 0},
+    )
+    dg.apply("cancer-kras", [
+        {"op": "init", "title": "KRAS", "preset": "research"},
+        {"op": "add_node", "id": "kras", "type": "entity", "title": "KRAS G12C", "level": "V2"},
+        {"op": "link_workmap", "task_id": "cancer-wave-1", "workmap_node": "s1",
+         "targets": ["kras"], "relation": "produces", "sha256": sha[:16]},
+    ], project_dir="studies/cancer")
+
+    registry = WorkspaceRegistry(tmp_path / "service")
+    ws_id = registry.register(project)
+
+    def runtime(port):
+        from mcp.server.fastmcp import FastMCP
+        return FastMCP("test", stateless_http=True, json_response=True), None
+
+    app = create_app(registry.directory, TOKEN, runtime_loader=runtime)
+    async with app.router.lifespan_context(app):
+        for _ in range(100):
+            if app.state.service.state != "starting":
+                break
+            await asyncio.sleep(0.01)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
+                                     base_url="http://127.0.0.1:8765") as http:
+            code = (await http.post("/admin/ui/code", headers={"Authorization": "Bearer " + TOKEN})).json()["code"]
+            assert (await http.post("/ui/api/session", json={"code": code}, headers=UI)).status_code == 200
+            yield http, ws_id
+
+
+@pytest.mark.asyncio
+async def test_web_ui_http_serves_tracked_graphs_and_workmaps_with_git_metadata(tracked_daemon):
+    http, ws_id = tracked_daemon
+
+    wm_list = (await http.get("/ui/api/workmap/maps", headers=UI)).json()
+    assert len(wm_list["workspaces"]) == 1
+    wm_item = wm_list["workspaces"][0]["maps"][0]
+    assert wm_item["task_id"] == "cancer-wave-1" and wm_item["git_tracked"] is True
+    assert wm_item["location"].startswith("studies/cancer/.graphs/workmap/cancer-wave-1--")
+
+    wm_map = (await http.get(f"/ui/api/workmap/map?workspace={ws_id}&task_id=cancer-wave-1", headers=UI)).json()
+    assert wm_map["git_tracked"] is True and wm_map["location"].startswith("studies/cancer/.graphs/workmap/")
+
+    wm_node = (await http.get(f"/ui/api/workmap/node?workspace={ws_id}&task_id=cancer-wave-1&node=s1",
+                              headers=UI)).json()
+    assert len(wm_node["domain_graphs"]) == 1 and wm_node["domain_graphs"][0]["graph_id"] == "cancer-kras"
+
+    wm_res = (await http.get(f"/ui/api/workmap/result?workspace={ws_id}&task_id=cancer-wave-1&node=s1",
+                             headers=UI)).json()
+    assert "Found trial" in wm_res["text"]
+
+    dg_list = (await http.get("/ui/api/graphs/list", headers=UI)).json()
+    assert len(dg_list["workspaces"]) == 1
+    dg_item = dg_list["workspaces"][0]["graphs"][0]
+    assert dg_item["graph_id"] == "cancer-kras" and dg_item["git_tracked"] is True
+    assert dg_item["location"].startswith("studies/cancer/.graphs/domain/cancer-kras--")
+
+    dg_graph = (await http.get(f"/ui/api/graphs/graph?workspace={ws_id}&graph_id=cancer-kras", headers=UI)).json()
+    assert dg_graph["git_tracked"] is True and dg_graph["location"].startswith("studies/cancer/.graphs/domain/")
+    assert dg_graph["workmaps"][0]["task_id"] == "cancer-wave-1" and dg_graph["workmaps"][0]["exists"] is True

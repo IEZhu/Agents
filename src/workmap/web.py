@@ -20,6 +20,7 @@ import re
 import threading
 import time
 
+from src import graph_storage
 from src.safe_store import StoreError
 from src.workmap.store import (NODE_ID, EdgeIndex, History, WorkMap, WorkmapError, WorkmapStore, _task_id,
                                is_ready, is_stale, map_key, required_level, settled)
@@ -71,11 +72,13 @@ def _counts(workmap: WorkMap) -> dict[str, int]:
 def summary(workmap: WorkMap, now: float | None = None) -> dict:
     """One map's line in the list. ``goal`` is the first goal created, as the text views name it."""
     goals = [node["title"] for node in workmap.nodes.values() if node["kind"] == "goal"]
+    tracked = {"location": workmap.location, "git_tracked": True} if workmap.git_tracked and workmap.location else {}
     return {"task_id": workmap.task_id, "revision": workmap.revision, "closed": workmap.closed,
             "updated": _time(workmap.updated, time.time() if now is None else now),
             "goal": goals[0] if goals else None, "nodes": len(workmap.nodes), "edges": len(workmap.edges),
             "counts": _counts(workmap),
-            "running": [node["id"] for node in workmap.nodes.values() if node["status"] == "prepared"]}
+            "running": [node["id"] for node in workmap.nodes.values() if node["status"] == "prepared"],
+            **tracked}
 
 
 def _node(workmap: WorkMap, node: dict, edges: EdgeIndex, steps: list[dict]) -> dict:
@@ -273,7 +276,11 @@ class FoldCache:
 
     def history(self, store: WorkmapStore, task_id: object) -> History:
         task_id = _task_id(task_id)
-        history = self.fold(store, f"{map_key(task_id)}.jsonl")
+        found = graph_storage.resolve_target(store.root, "workmap", task_id, map_key(task_id), create=False)
+        if found is None:
+            return History()
+        loc, fname = found
+        history = self.fold(store, store._ref_for(loc, fname))
         if history.workmap is not None and history.workmap.task_id != task_id:
             raise WorkmapError("key_collision", "another task's map holds this file; choose another task_id")
         return history
@@ -321,7 +328,8 @@ def list_maps(store: WorkmapStore, cache: FoldCache, now: float | None = None) -
             continue
         workmap = history.workmap
         # A file holds the map of the task id it is named after; a foreign log is not listed under it.
-        if workmap is not None and f"{map_key(workmap.task_id)}.jsonl" == name:
+        fname = name.rsplit("/", 1)[-1]
+        if workmap is not None and graph_storage.extract_key(fname) == map_key(workmap.task_id):
             maps.append(summary(workmap, now))
     maps.sort(key=lambda item: (item["updated"] or "", item["task_id"]), reverse=True)
     return {"total": total, "maps": maps, "skipped": unreadable, "too_large": too_large}

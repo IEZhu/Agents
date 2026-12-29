@@ -13,9 +13,9 @@ import stat
 import threading
 import time
 
-from src import safe_store
+from src import graph_storage, safe_store
 from src.graphs import bridge
-from src.graphs.store import (DIRECTORY, GRAPH_FILE, GRAPH_ID, LIST_LIMIT, DomainGraph, GraphError,
+from src.graphs.store import (GRAPH_ID, LIST_LIMIT, DomainGraph, GraphError,
                               GraphStore, _graph_id, _stat_entry, fold_records, graph_key, parse_workmap_ref)
 from src.safe_store import StoreError
 from src.workmap import web as workmap_web
@@ -27,17 +27,18 @@ WEB_MAX_BYTES = 2 * 1024 * 1024
 class GraphFoldCache:
     """Stat-keyed fold cache for Domain Graph event logs (thread-safe, bounded).
 
-    Keyed by ``(workspace_root, filename)`` so both listing and direct graph reads open each
-    file once and reuse cached folds without re-reading header lines.
+    Keyed by ``(workspace_root, rel_dir, filename)`` so both listing and direct graph reads open
+    each file once across legacy and Git-tracked project directories.
     """
 
     def __init__(self, limit: int = 64):
         self.limit = limit
-        self._entries: OrderedDict[tuple[str, str], tuple[tuple, DomainGraph]] = OrderedDict()
+        self._entries: OrderedDict[tuple[str, str, str], tuple[tuple, DomainGraph]] = OrderedDict()
         self._lock = threading.Lock()
 
-    def load_file(self, store: GraphStore, directory, name: str) -> DomainGraph | None:
-        cache_key = (str(store.root), name)
+    def load_file(self, store: GraphStore, loc: graph_storage.StoreLocation,
+                  directory, name: str) -> DomainGraph | None:
+        cache_key = (str(store.root), loc.rel_dir, name)
         with safe_store.store_file(directory, name, os.O_RDONLY, "rb", private=False) as handle:
             if handle is None:
                 return None
@@ -52,17 +53,19 @@ class GraphFoldCache:
                     self._entries.move_to_end(cache_key)
                     return cached[1]
             raw = handle.read(WEB_MAX_BYTES + 1)
-        records = safe_store.read_records(raw, WEB_MAX_BYTES, store.directory / name,
-                                          keep=lambda r: isinstance(r, dict))
+        path = store.root.joinpath(*loc.parts, name)
+        records = safe_store.read_records(raw, WEB_MAX_BYTES, path, keep=lambda r: isinstance(r, dict))
         if not records:
             return None
         gid = next((r.get("graph_id") for r in records
                     if isinstance(r.get("graph_id"), str) and GRAPH_ID.fullmatch(r["graph_id"])), None)
-        if gid is None or f"{graph_key(gid)}.jsonl" != name:
+        if gid is None or graph_storage.extract_key(name) != graph_key(gid):
             return None
         folded = fold_records(gid, records)
         if folded is None:
             return None
+        folded.location = f"{loc.rel_dir}/{name}"
+        folded.git_tracked = loc.tracked
         folded._ensure_index()
         with self._lock:
             self._entries[cache_key] = (stamp, folded)
@@ -73,11 +76,14 @@ class GraphFoldCache:
 
     def load(self, store: GraphStore, graph_id: str) -> DomainGraph | None:
         graph_id = _graph_id(graph_id)
-        name = f"{graph_key(graph_id)}.jsonl"
-        with safe_store.store_directory(store.root, DIRECTORY, create=False, private=False) as directory:
+        found = graph_storage.resolve_target(store.root, "domain", graph_id, graph_key(graph_id), create=False)
+        if found is None:
+            return None
+        loc, name = found
+        with safe_store.store_directory(store.root, loc.parts, create=False, private=False) as directory:
             if directory is None:
                 return None
-            folded = self.load_file(store, directory, name)
+            folded = self.load_file(store, loc, directory, name)
         if folded is None:
             return None
         if folded.graph_id != graph_id:
@@ -91,6 +97,7 @@ def summary(graph: DomainGraph) -> dict:
     by_state: dict[str, int] = {}
     for node in graph.nodes.values():
         by_state[node["state"]] = by_state.get(node["state"], 0) + 1
+    tracked = {"location": graph.location, "git_tracked": True} if graph.git_tracked and graph.location else {}
     return {
         "graph_id": graph.graph_id,
         "title": graph.title,
@@ -105,44 +112,59 @@ def summary(graph: DomainGraph) -> dict:
         "pending_proposals": pending,
         "linked_workmaps": wmaps,
         "states": dict(sorted(by_state.items())),
+        **tracked,
     }
 
 
 def _iter_cached_graphs(store: GraphStore, cache: GraphFoldCache, *,
                         limit: int = LIST_LIMIT) -> tuple[list[DomainGraph], int, int]:
-    """Load up to ``limit`` newest graphs through ``cache`` using anchored stats and key checks."""
-    with safe_store.store_directory(store.root, DIRECTORY, create=False, private=False) as directory:
-        if directory is None:
-            return [], 0, 0
-        try:
-            names = os.listdir(directory)
-        except OSError:
-            return [], 0, 0
-        entries: list[tuple[float, str]] = []
-        for name in names:
-            if not GRAPH_FILE.fullmatch(name):
+    """Load up to ``limit`` newest graphs through ``cache`` across all configured locations."""
+    entries: list[tuple[float, graph_storage.StoreLocation, str]] = []
+    seen_keys: set[str] = set()
+    for loc in graph_storage.locations(store.root, "domain"):
+        with safe_store.store_directory(store.root, loc.parts, create=False, private=False) as directory:
+            if directory is None:
                 continue
             try:
-                info = _stat_entry(directory, name)
+                names = os.listdir(directory)
             except OSError:
                 continue
-            if not stat.S_ISREG(info.st_mode):
+            for name in names:
+                key = graph_storage.extract_key(name)
+                if key is None or key in seen_keys:
+                    continue
+                try:
+                    info = _stat_entry(directory, name)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                seen_keys.add(key)
+                entries.append((info.st_mtime, loc, name))
+    entries.sort(key=lambda item: (item[0], item[2]), reverse=True)
+    total = len(entries)
+    selected = entries[:limit]
+    by_loc: dict[tuple[str, ...], list[tuple[int, graph_storage.StoreLocation, str]]] = {}
+    for idx, (_, loc, name) in enumerate(selected):
+        by_loc.setdefault(loc.parts, []).append((idx, loc, name))
+    skipped = 0
+    loaded_by_idx: dict[int, DomainGraph] = {}
+    for parts, items in by_loc.items():
+        with safe_store.store_directory(store.root, parts, create=False, private=False) as directory:
+            if directory is None:
+                skipped += len(items)
                 continue
-            entries.append((info.st_mtime, name))
-        entries.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
-        total = len(entries)
-        skipped = 0
-        graphs: list[DomainGraph] = []
-        for _, name in entries[:limit]:
-            try:
-                folded = cache.load_file(store, directory, name)
-                if folded is not None and folded.initialized:
-                    graphs.append(folded)
-                else:
+            for idx, loc, name in items:
+                try:
+                    folded = cache.load_file(store, loc, directory, name)
+                    if folded is not None and folded.initialized:
+                        loaded_by_idx[idx] = folded
+                    else:
+                        skipped += 1
+                except (StoreError, OSError, ValueError):
                     skipped += 1
-            except (StoreError, OSError, ValueError):
-                skipped += 1
-        return graphs, total, skipped
+    graphs = [loaded_by_idx[i] for i in range(len(selected)) if i in loaded_by_idx]
+    return graphs, total, skipped
 
 
 def list_graphs(store: GraphStore, cache: GraphFoldCache) -> dict:

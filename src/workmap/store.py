@@ -23,8 +23,9 @@ import re
 import time
 from typing import Callable
 from urllib.parse import urlsplit
+import uuid
 
-from src import safe_store
+from src import graph_storage, safe_store
 from src.safe_store import StoreError
 
 FORMAT_VERSION = 1
@@ -167,6 +168,8 @@ class WorkMap:
     # The contracts that have a result: neither a second result nor an invalid count follows one.
     resulted: set[str] = field(default_factory=set)
     updated: str = ""  # when the last applied event was written, as the store stamps it
+    location: str = ""
+    git_tracked: bool = False
     # The index of ``edges``: the set, targets by (source, type) and sources by (target, type), each in
     # edge order. ``_indexed`` is how many edges it covers; a map built with an edge list rebuilds it.
     _set: set = field(default_factory=set, init=False, repr=False, compare=False)
@@ -726,7 +729,10 @@ def _commits(events: list):
         if not isinstance(event, dict) or not _revision(event.get("rev")):
             continue
         last = event.get("commit", event["rev"])
-        if run and (last != run[-1].get("commit", run[-1]["rev"]) or event["rev"] != run[-1]["rev"] + 1):
+        batch = event.get("batch")
+        if run and (last != run[-1].get("commit", run[-1]["rev"])
+                    or batch != run[-1].get("batch")
+                    or event["rev"] != run[-1]["rev"] + 1):
             run = []
         run.append(event)
         if event["rev"] == last:
@@ -829,23 +835,48 @@ def _applied(events: list, observe: Callable[[WorkMap, dict], None] | None = Non
     goes to ``_apply_commit``, so it also sees the events of commits that do not apply.
     """
     workmap = None
+    seen_batches: set[str] = set()
     for commit in _commits(events):
+        head = commit[0]
+        batch = head.get("batch")
+        if isinstance(batch, str) and batch in seen_batches:
+            continue
         if workmap is None:
-            head = commit[0]
             # A map opens at revision 1 with a task id of TASK_ID's form, as apply writes it.
             if head.get("op") != "open" or head.get("rev") != 1 or not _is_identifier(head.get("task_id")):
                 continue
             opened = WorkMap(task_id=head["task_id"], revision=head["rev"])
             opened.updated = head["at"] if _is_stamp(head.get("at")) else ""
             trial = _apply_commit(opened, commit[1:], observe)
-        elif commit[0]["rev"] != workmap.revision + 1:
-            continue
+            applied_commit = commit
         else:
-            trial = _apply_commit(workmap, commit, observe)
+            base = head.get("base")
+            has_base = isinstance(base, int) and not isinstance(base, bool)
+            if head["rev"] == workmap.revision + 1 and (not has_base or base == workmap.revision):
+                applied_commit = commit
+            elif (has_base and isinstance(batch, str)
+                  and head["rev"] == base + 1 and 0 <= base <= workmap.revision):
+                # Complete concurrent commit merged via git merge=union: rebase revisions.
+                raw_ops = (commit[1:]
+                           if base == 0 and head.get("op") == "open" and head.get("task_id") == workmap.task_id
+                           else commit)
+                if not raw_ops:
+                    seen_batches.add(batch)
+                    continue
+                new_commit = workmap.revision + len(raw_ops)
+                applied_commit = [
+                    {**ev, "rev": workmap.revision + 1 + i, "commit": new_commit}
+                    for i, ev in enumerate(raw_ops)
+                ]
+            else:
+                continue
+            trial = _apply_commit(workmap, applied_commit, observe)
         if trial is None:
             continue
         workmap = trial
-        yield workmap, commit
+        if isinstance(batch, str):
+            seen_batches.add(batch)
+        yield workmap, applied_commit
 
 
 def fold(events: list) -> WorkMap | None:
@@ -1066,151 +1097,201 @@ class WorkmapStore:
 
     # --- files ---------------------------------------------------------------------
 
-    def _read(self, name: str) -> list:
-        with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
+    def _parse_ref(self, ref: str) -> tuple[graph_storage.StoreLocation, str]:
+        """Resolve a bare legacy filename or ``<rel_dir>/<filename>`` to ``(StoreLocation, filename)``."""
+        if not isinstance(ref, str) or not ref:
+            raise WorkmapError("invalid_request", f"{ref!r} is not a work map file")
+        if "/" not in ref:
+            if not graph_storage.GRAPH_LOG_FILE.fullmatch(ref):
+                raise WorkmapError("invalid_request", f"{ref!r} is not a work map file")
+            return graph_storage.legacy_location("workmap"), ref
+        rel_dir, fname = ref.rsplit("/", 1)
+        if not graph_storage.GRAPH_LOG_FILE.fullmatch(fname):
+            raise WorkmapError("invalid_request", f"{ref!r} is not a work map file")
+        return graph_storage.location_for_rel_dir(self.root, "workmap", rel_dir), fname
+
+    @staticmethod
+    def _ref_for(loc: graph_storage.StoreLocation, fname: str) -> str:
+        return fname if not loc.tracked else f"{loc.rel_dir}/{fname}"
+
+    def _read_at(self, loc: graph_storage.StoreLocation, name: str) -> list:
+        path = self.root.joinpath(*loc.parts, name)
+        with safe_store.store_directory(self.root, loc.parts, create=False, private=False) as directory:
             if directory is None:
                 return []
             with safe_store.store_file(directory, name, os.O_RDONLY, "rb", private=False) as handle:
                 if handle is None:
                     return []
-                return safe_store.read_records(handle.read(MAX_STORE_BYTES + 1), MAX_STORE_BYTES,
-                                               self.directory / name)
+                return safe_store.read_records(handle.read(MAX_STORE_BYTES + 1), MAX_STORE_BYTES, path)
+
+    def _read(self, name: str) -> list:
+        return self._read_at(graph_storage.legacy_location("workmap"), name)
 
     @contextlib.contextmanager
-    def _locked(self, name: str):
+    def _locked_at(self, loc: graph_storage.StoreLocation, name: str):
         """The open file under its exclusive lock."""
-        with safe_store.store_directory(self.root, DIRECTORY, create=True, private=True) as directory, \
+        if loc.tracked:
+            graph_storage.prepare_tracked_bundle(self.root, loc.base_parts, track_results=loc.track_results)
+        path = self.root.joinpath(*loc.parts, name)
+        private = not loc.tracked
+        git_ignore = None if loc.tracked else safe_store.IGNORE_TEXT
+        with safe_store.store_directory(self.root, loc.parts, create=True, private=private,
+                                        git_ignore=git_ignore) as directory, \
                 safe_store.store_file(directory, name, os.O_RDWR | os.O_CREAT | os.O_APPEND, "r+b",
-                                      private=True) as handle, \
-                safe_store.exclusive(handle, self.directory / name):
-            yield handle
+                                      private=private) as handle, \
+                safe_store.exclusive(handle, path):
+            yield handle, path
+
+    @contextlib.contextmanager
+    def _writing_at(self, loc: graph_storage.StoreLocation, name: str):
+        """The open file under its exclusive lock, and the records it held when the lock was taken."""
+        with self._locked_at(loc, name) as (handle, path):
+            handle.seek(0)
+            yield handle, path, safe_store.read_records(handle.read(MAX_STORE_BYTES + 1), MAX_STORE_BYTES, path)
 
     @contextlib.contextmanager
     def _writing(self, name: str):
-        """The open file under its exclusive lock, and the records it held when the lock was taken."""
-        with self._locked(name) as handle:
-            handle.seek(0)
-            yield handle, safe_store.read_records(handle.read(MAX_STORE_BYTES + 1), MAX_STORE_BYTES,
-                                                  self.directory / name)
+        """Legacy helper for direct tests writing a map file in ``data/workmap/``."""
+        with self._writing_at(graph_storage.legacy_location("workmap"), name) as (handle, _path, records):
+            yield handle, records
+
+    def _resolve_existing(self, task_id: str, *, project_dir: object = None) -> tuple[graph_storage.StoreLocation, str]:
+        found = graph_storage.resolve_target(
+            self.root, "workmap", task_id, map_key(task_id), project_dir=project_dir, create=False)
+        if found is None:
+            raise WorkmapError("unknown_map", f"no work map for task {task_id}; create it with workmap_update")
+        return found
 
     @staticmethod
     def _encode(records: list[dict]) -> bytes:
         return "".join(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
                        for record in records).encode("utf-8")
 
-    def _append(self, handle, name: str, records: list[dict]) -> None:
-        safe_store.append_line(handle, self._encode(records), MAX_STORE_BYTES, self.directory / name)
+    def _append_path(self, handle, path: Path, records: list[dict]) -> None:
+        safe_store.append_line(handle, self._encode(records), MAX_STORE_BYTES, path)
 
-    def _commit(self, handle, name: str, events: list[dict], *, first: Callable[[], None] | None = None) -> int:
+    def _commit(self, handle, path: Path | str, events: list[dict], *,
+                first: Callable[[], None] | None = None) -> int:
         """Stamp numbered events and append them in one write; returns the last revision.
 
         ``first`` runs once the map is known to have room for the events, so what it writes
         elsewhere is never left without the events that refer to it.
         """
+        target = self.directory / path if isinstance(path, str) else path
         now = _iso(self.clock())
+        base_rev = events[0]["rev"] - 1
+        batch_id = uuid.uuid4().hex[:12]
         for event in events:
-            event.update(v=FORMAT_VERSION, at=now, commit=events[-1]["rev"])
+            event.update(v=FORMAT_VERSION, at=now, base=base_rev, commit=events[-1]["rev"], batch=batch_id)
         data = self._encode(events)
         if first is not None:
-            safe_store.require_room(handle, len(data), MAX_STORE_BYTES, self.directory / name)
+            safe_store.require_room(handle, len(data), MAX_STORE_BYTES, target)
             first()
-        safe_store.append_line(handle, data, MAX_STORE_BYTES, self.directory / name)
+        safe_store.append_line(handle, data, MAX_STORE_BYTES, target)
         return events[-1]["rev"]
 
     @staticmethod
-    def _state(records: list, task_id: str) -> WorkMap | None:
+    def _state(records: list, task_id: str, *, loc: graph_storage.StoreLocation | None = None,
+               fname: str | None = None) -> WorkMap | None:
         workmap = fold(records)
         if workmap is not None and workmap.task_id != task_id:
             raise WorkmapError("key_collision", "another task's map holds this file; choose another task_id")
+        if workmap is not None and loc is not None and fname is not None:
+            workmap.location = f"{loc.rel_dir}/{fname}"
+            workmap.git_tracked = loc.tracked
         return workmap
 
-    def _existing_map(self, records: list, task_id: str) -> WorkMap:
-        workmap = self._state(records, task_id)
+    def _existing_map(self, records: list, task_id: str, *, loc: graph_storage.StoreLocation | None = None,
+                      fname: str | None = None) -> WorkMap:
+        workmap = self._state(records, task_id, loc=loc, fname=fname)
         if workmap is None:
             raise WorkmapError("unknown_map", f"no work map for task {task_id}; create it with workmap_update")
         return workmap
 
     # --- reading -------------------------------------------------------------------
 
-    def load(self, task_id: object) -> WorkMap | None:
+    def load(self, task_id: object, *, project_dir: object = None) -> WorkMap | None:
         task_id = _task_id(task_id)
-        return self._state(self._read(f"{map_key(task_id)}.jsonl"), task_id)
+        found = graph_storage.resolve_target(
+            self.root, "workmap", task_id, map_key(task_id), project_dir=project_dir, create=False)
+        if found is None:
+            return None
+        loc, fname = found
+        return self._state(self._read_at(loc, fname), task_id, loc=loc, fname=fname)
 
     def _stat(self, directory, name: str) -> os.stat_result:
         if isinstance(directory, int):
             return os.stat(name, dir_fd=directory, follow_symlinks=False)
         return os.lstat(Path(directory) / name)
 
-    def newest(self, limit: int = LIST_LIMIT) -> tuple[list[str], int]:
-        """The names of the ``limit`` most recently written map files, newest first, and how many
-        map files there are."""
-        with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
-            if directory is None:
-                return [], 0
-            names = [name for name in os.listdir(directory) if MAP_FILE.fullmatch(name)]
-
-            def written(name: str) -> float:
+    def _newest_locations(self, limit: int = LIST_LIMIT, *,
+                          project_dir: object = None) -> tuple[list[tuple[graph_storage.StoreLocation, str]], int]:
+        entries: list[tuple[float, graph_storage.StoreLocation, str]] = []
+        seen_keys: set[str] = set()
+        for loc in graph_storage.locations(self.root, "workmap", project_dir=project_dir):
+            with safe_store.store_directory(self.root, loc.parts, create=False, private=False) as directory:
+                if directory is None:
+                    continue
                 try:
-                    return self._stat(directory, name).st_mtime
+                    names = os.listdir(directory)
                 except OSError:
-                    return 0.0
-            return sorted(names, key=lambda name: (written(name), name), reverse=True)[:limit], len(names)
+                    continue
+                for name in names:
+                    key = graph_storage.extract_key(name)
+                    if key is None or key in seen_keys:
+                        continue
+                    try:
+                        mtime = self._stat(directory, name).st_mtime
+                    except OSError:
+                        mtime = 0.0
+                    seen_keys.add(key)
+                    entries.append((mtime, loc, name))
+        entries.sort(key=lambda item: (item[0], self._ref_for(item[1], item[2])), reverse=True)
+        return [(loc, name) for _, loc, name in entries[:limit]], len(entries)
+
+    def newest(self, limit: int = LIST_LIMIT, *, project_dir: object = None) -> tuple[list[str], int]:
+        """The refs of the ``limit`` most recently written map files, newest first, and total count."""
+        pairs, total = self._newest_locations(limit, project_dir=project_dir)
+        return [self._ref_for(loc, name) for loc, name in pairs], total
 
     def stamp(self, name: str) -> tuple[int, int, int, int] | None:
         """What tells one state of a map file from another without reading it: device, inode, size
         and modification time, the file itself and not what a link names; None when it does not
         exist. The writers only append, so every write changes the size."""
-        if not MAP_FILE.fullmatch(name):
-            raise WorkmapError("invalid_request", f"{name!r} is not a work map file")
-        with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
+        loc, fname = self._parse_ref(name)
+        with safe_store.store_directory(self.root, loc.parts, create=False, private=False) as directory:
             if directory is None:
                 return None
             try:
-                info = self._stat(directory, name)
+                info = self._stat(directory, fname)
             except FileNotFoundError:
                 return None
             return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
-    def list_maps(self, limit: int = LIST_LIMIT) -> tuple[list[WorkMap], int]:
-        """The ``limit`` most recently written maps, folded, and how many map files there are.
-
-        Each log may hold up to the store's size cap and closed maps stay, so the list reads only
-        the newest files instead of folding every log of the workspace for a few lines of view."""
-        newest, total = self.newest(limit)
-        folded = [(name, fold(self._read(name))) for name in newest]
-        # A file holds the map of the task id it is named after; a foreign log is not listed under it.
-        return [workmap for name, workmap in folded
-                if workmap is not None and f"{map_key(workmap.task_id)}.jsonl" == name], total
+    def list_maps(self, limit: int = LIST_LIMIT, *, project_dir: object = None) -> tuple[list[WorkMap], int]:
+        """The ``limit`` most recently written maps, folded, and how many map files there are."""
+        pairs, total = self._newest_locations(limit, project_dir=project_dir)
+        out: list[WorkMap] = []
+        for loc, fname in pairs:
+            workmap = fold(self._read_at(loc, fname))
+            if workmap is not None and graph_storage.extract_key(fname) == map_key(workmap.task_id):
+                workmap.location = f"{loc.rel_dir}/{fname}"
+                workmap.git_tracked = loc.tracked
+                out.append(workmap)
+        return out, total
 
     def fold_file(self, name: str) -> History:
         """One map file folded for the views: the map, each node's committed changes of status or
         level, the nodes its last commit touched, the verdicts of each verifier's current attempt, and
         each node's invalid submissions and the verdicts given on it.
-
-        A change is {rev, at, op, by, status, level}: the revision and time of the event that made
-        it and the node's status and level right after that event, even when the same commit
-        changes the node again, as the fold applied it, so a skipped or torn commit shows no step
-        either; ``at`` and
-        ``by`` only in the form the writers give them, else None. A ``prepared`` event is a step even
-        when it leaves a prepared node prepared, since it starts a new attempt, so the prepared steps
-        outside ``reissued`` count the attempts and date the current one; the same package issued
-        again under the contract the node already runs is no new attempt and no step. Issued again
-        after a change of status, as when the parent set the node back to ``planned``, it is a step,
-        since the status changed, but still no new attempt, and ``reissued`` holds its revision.
-        A verdict counts while its verifier still
-        runs the attempt that gave it: {verdict: clean or found, result_sha256: the result it judged}.
-        An invalid submission is (contract revision, codes) and a verdict on a node (result_sha256,
-        status), every one the fold applied, in order, also when its verifier was prepared again.
-        A file whose map is another task's is folded all the same; ``history`` refuses it.
         """
-        if not MAP_FILE.fullmatch(name):
-            raise WorkmapError("invalid_request", f"{name!r} is not a work map file")
+        loc, fname = self._parse_ref(name)
+        return self._fold_location(loc, fname)
+
+    def _fold_location(self, loc: graph_storage.StoreLocation, fname: str) -> History:
         history = History()
         running: dict[str, object] = {}  # per node, the contract of its last prepared step
         verdicts: dict[tuple[str, str], dict] = {}
-        # Each event's node as that event left it, not as its whole commit did: one workmap_update
-        # can change a node more than once. A commit that does not apply leaves its observations
-        # here too, so a commit reads only the observations of its own events.
         after: list[tuple[dict, str, str]] = []
 
         def observe(workmap: WorkMap, event: dict) -> None:
@@ -1219,7 +1300,7 @@ class WorkmapStore:
             if node is not None:
                 after.append((event, node["status"], node["level"]))
 
-        for workmap, commit in _applied(self._read(name), observe):
+        for workmap, commit in _applied(self._read_at(loc, fname), observe):
             mine = {id(event) for event in commit}
             states = {id(event): (status, level) for event, status, level in after if id(event) in mine}
             after.clear()
@@ -1259,15 +1340,22 @@ class WorkmapStore:
                               "status": status, "level": level})
             history.touched = touched
         if history.workmap is not None:
+            history.workmap.location = f"{loc.rel_dir}/{fname}"
+            history.workmap.git_tracked = loc.tracked
             nodes = history.workmap.nodes
             history.verdicts = {pair: verdict for pair, verdict in verdicts.items()
                                 if nodes[pair[0]]["refs"].get("contract_revision") == verdict["contract"]}
         return history
 
-    def history(self, task_id: object) -> History:
+    def history(self, task_id: object, *, project_dir: object = None) -> History:
         """``fold_file`` for the map of ``task_id``."""
         task_id = _task_id(task_id)
-        history = self.fold_file(f"{map_key(task_id)}.jsonl")
+        found = graph_storage.resolve_target(
+            self.root, "workmap", task_id, map_key(task_id), project_dir=project_dir, create=False)
+        if found is None:
+            return History()
+        loc, fname = found
+        history = self._fold_location(loc, fname)
         if history.workmap is not None and history.workmap.task_id != task_id:
             raise WorkmapError("key_collision", "another task's map holds this file; choose another task_id")
         return history
@@ -1276,10 +1364,9 @@ class WorkmapStore:
         """One map file's task id and the commits that applied, oldest first, each as its events;
         ``(None, [])`` for a file that holds no map. A report over the log reads these: a commit
         the fold skips is in none of them, as it is in no view."""
-        if not MAP_FILE.fullmatch(name):
-            raise WorkmapError("invalid_request", f"{name!r} is not a work map file")
+        loc, fname = self._parse_ref(name)
         task_id, commits = None, []
-        for workmap, commit in _applied(self._read(name)):
+        for workmap, commit in _applied(self._read_at(loc, fname)):
             task_id = workmap.task_id
             commits.append(commit)
         return task_id, commits
@@ -1288,24 +1375,34 @@ class WorkmapStore:
         """The stored text of the result ``node`` holds, from a map already read."""
         return self._result(_task_id(task_id), node)
 
-    def _result(self, task_id: str, node: dict) -> str | None:
+    def _result_at(self, loc: graph_storage.StoreLocation, log_fname: str, node: dict) -> str | None:
         sha256 = node["refs"].get("result_sha256")
         if sha256 is None:
             return None
-        for record in reversed(self._read(f"{map_key(task_id)}.results.jsonl")):
+        res_fname = graph_storage.results_filename(log_fname)
+        for record in reversed(self._read_at(loc, res_fname)):
             if (isinstance(record, dict) and record.get("sha256") == sha256
                     and record.get("node") == node["id"] and _text_sha256(record.get("text")) == sha256):
                 return record["text"]  # only a text that still hashes to what the map recorded
         return None
 
-    def result_text(self, task_id: object, node_id: object) -> str | None:
+    def _result(self, task_id: str, node: dict) -> str | None:
+        found = graph_storage.find_existing(self.root, "workmap", map_key(task_id))
+        if found is None:
+            return None
+        loc, fname = found
+        return self._result_at(loc, fname, node)
+
+    def result_text(self, task_id: object, node_id: object, *, project_dir: object = None) -> str | None:
         task_id = _task_id(task_id)
-        workmap = self._existing_map(self._read(f"{map_key(task_id)}.jsonl"), task_id)
-        return self._result(task_id, _existing(workmap, node_id, "node"))
+        loc, fname = self._resolve_existing(task_id, project_dir=project_dir)
+        workmap = self._existing_map(self._read_at(loc, fname), task_id, loc=loc, fname=fname)
+        return self._result_at(loc, fname, _existing(workmap, node_id, "node"))
 
     # --- parent writes -------------------------------------------------------------
 
-    def apply(self, task_id: object, ops: object, expected_revision: object = None) -> dict:
+    def apply(self, task_id: object, ops: object, expected_revision: object = None, *,
+              project_dir: object = None) -> dict:
         """Apply parent operations together, or none of them; the first call creates the map."""
         task_id = _task_id(task_id)
         if not isinstance(ops, list) or not 1 <= len(ops) <= MAX_OPS:
@@ -1313,9 +1410,26 @@ class WorkmapStore:
         if expected_revision is not None and (isinstance(expected_revision, bool)
                                               or not isinstance(expected_revision, int)):
             raise WorkmapError("invalid_request", "expected_revision is an integer")
-        name = f"{map_key(task_id)}.jsonl"
-        with self._writing(name) as (handle, records):
-            current = self._state(records, task_id)
+        resolved = graph_storage.resolve_target(
+            self.root, "workmap", task_id, map_key(task_id), project_dir=project_dir, create=True)
+        assert resolved is not None
+        loc, fname = resolved
+        if loc.tracked and graph_storage.find_existing(
+                self.root, "workmap", map_key(task_id), extra_project_dir=project_dir) is None:
+            # Validate before creating tracked directories or updating .agents-graphs.json.
+            if expected_revision is not None and expected_revision != 0:
+                raise WorkmapError("revision_conflict", f"the map is at revision 0, not {expected_revision}")
+            trial = WorkMap(task_id=task_id)
+            trial_rev = 1
+            for index, op in enumerate(ops):
+                event = _parent_event(trial, op, f"ops[{index}]")
+                if event.get("status") == "done":
+                    _refuse_done_during_update(f"ops[{index}]")
+                trial_rev += 1
+                event["rev"] = trial_rev
+                _apply_event(trial, event)
+        with self._writing_at(loc, fname) as (handle, path, records):
+            current = self._state(records, task_id, loc=loc, fname=fname)
             revision = current.revision if current is not None else 0
             if expected_revision is not None and expected_revision != revision:
                 raise WorkmapError("revision_conflict", f"the map is at revision {revision}, not {expected_revision}")
@@ -1332,20 +1446,19 @@ class WorkmapStore:
                 event["rev"] = revision
                 _apply_event(draft, event)
                 events.append(event)
-            self._commit(handle, name, events)
+            self._commit(handle, path, events)
         changed = sorted({value for event in events for key in ("id", "from", "to")
                           if isinstance(value := event.get(key), str)})
-        return {"status": "applied", "task_id": task_id, "revision": revision, "changed": changed}
+        result = {"status": "applied", "task_id": task_id, "revision": revision, "changed": changed}
+        if loc.tracked:
+            result["location"] = f"{loc.rel_dir}/{fname}"
+            result["git_tracked"] = True
+        return result
 
     # --- server writes -------------------------------------------------------------
 
     @staticmethod
     def _refuse_spent(workmap: WorkMap, records: list, node: dict, contract_revision: str | None) -> None:
-        """A contract that has a result, or reached the invalid limit, is not prepared again.
-
-        An identical request yields the same revision, so re-preparing it would reopen a finished
-        attempt; the worker's next submission would then be taken or refused as the first one was.
-        """
         if contract_revision is None:
             return
         spent = (workmap.invalid.get(contract_revision, 0) >= INVALID_LIMIT
@@ -1358,15 +1471,10 @@ class WorkmapStore:
     def check_preparable(self, task_id: object, node_id: object, inputs: list, *,
                          contract_revision: str | None = None,
                          result_type: str | None = None) -> list[tuple[str, str]]:
-        """Refuse a node that cannot take a package; return the stored text of each input node.
-
-        With the contract's revision, also refuse one that was already used up: the server knows
-        the revision only once the package is assembled, so record_prepared checks it again. With the
-        request's result_type, also refuse a node that verifies others unless it is a review.
-        """
         task_id = _task_id(task_id)
-        records = self._read(f"{map_key(task_id)}.jsonl")
-        workmap = self._existing_map(records, task_id)
+        loc, fname = self._resolve_existing(task_id)
+        records = self._read_at(loc, fname)
+        workmap = self._existing_map(records, task_id, loc=loc, fname=fname)
         if workmap.closed:
             raise WorkmapError("map_closed", "the map is closed")
         node = _existing(workmap, node_id, "workmap_node")
@@ -1381,7 +1489,7 @@ class WorkmapStore:
         texts = []
         for index, input_id in enumerate(inputs):
             source = _existing(workmap, input_id, f"workmap_inputs[{index}]")
-            text = self._result(task_id, source) if source["status"] in INPUT_STATUSES else None
+            text = self._result_at(loc, fname, source) if source["status"] in INPUT_STATUSES else None
             if text is None and source["status"] == "done":
                 raise WorkmapError("input_not_ready", f"node {source['id']} was done outside the map and holds no "
                                                       f"result to pass on; name its ref ({source['ref']}) in the "
@@ -1398,9 +1506,9 @@ class WorkmapStore:
         problem = _package_problem(contract_revision, attempt_id, inputs or None)
         if problem is not None:  # the fold would skip such an event, so it is never written
             raise WorkmapError("invalid_request", problem)
-        name = f"{map_key(task_id)}.jsonl"
-        with self._writing(name) as (handle, records):
-            workmap = self._existing_map(records, task_id)
+        loc, fname = self._resolve_existing(task_id)
+        with self._writing_at(loc, fname) as (handle, path, records):
+            workmap = self._existing_map(records, task_id, loc=loc, fname=fname)
             node = _existing(workmap, node_id, "workmap_node")
             if workmap.closed or node["kind"] == "goal" or node["status"] not in PREPARABLE:
                 raise WorkmapError("node_not_preparable", f"node {node['id']} no longer takes a package")
@@ -1416,27 +1524,20 @@ class WorkmapStore:
             if inputs:
                 event["inputs"] = dict(inputs)
             _would_apply(workmap, [event])
-            return self._commit(handle, name, [event])
+            return self._commit(handle, path, [event])
 
-    def _keep_text(self, task_id: str, node_id: str, contract_revision: str, sha256: str, text: str) -> None:
-        name = f"{map_key(task_id)}.results.jsonl"
-        with self._locked(name) as handle:  # appending needs no parse of what the file holds
-            self._append(handle, name, [{"v": FORMAT_VERSION, "task_id": task_id, "node": node_id,
-                                         "contract_revision": contract_revision, "sha256": sha256,
-                                         "text": text}])
-            # On disk before the map's event names it: a crash between the two writes must not
-            # leave a result event whose text was still only in the page cache.
+    def _keep_text_at(self, loc: graph_storage.StoreLocation, log_fname: str,
+                      task_id: str, node_id: str, contract_revision: str, sha256: str, text: str) -> None:
+        res_fname = graph_storage.results_filename(log_fname)
+        with self._locked_at(loc, res_fname) as (handle, path):  # appending needs no parse
+            self._append_path(handle, path, [{"v": FORMAT_VERSION, "task_id": task_id, "node": node_id,
+                                              "contract_revision": contract_revision, "sha256": sha256,
+                                              "text": text}])
             os.fsync(handle.fileno())
 
     def record_result(self, task_id: object, node_id: object, *, contract_revision: str, attempt_id: str,
                       text: str, sha256: str, outcome: dict, handback: str) -> dict:
-        """Keep a valid result and record it on its node; the first result of a contract is final.
-
-        Only a prepared node takes a result, or one sent to needs_attention by this contract's own
-        invalid results: a worker may still submit a valid one after them.
-        """
         task_id = _task_id(task_id)
-        # The fold would skip such an event, so it is never written.
         if (outcome.get("status"), outcome.get("level")) not in _RESULT_OUTCOMES:
             raise WorkmapError("invalid_request", "a result is validated at V1 or V2, or needs_attention at V0")
         problem = _result_fields(outcome.get("summary"), outcome.get("question"), handback,
@@ -1445,21 +1546,18 @@ class WorkmapStore:
         if problem is None and not _is_revision(sha256):
             problem = "a result hash is 64 lowercase hex digits"
         if problem is None and _text_sha256(text) != sha256:
-            # The text is served only under its own hash, so a node validated under another hash
-            # would hold a result that neither workmap_view nor a dependant's inputs could read.
             problem = "a result hash is the SHA-256 of the result text's UTF-8 bytes"
         if problem is None and isinstance(findings, dict) and any(key not in SEVERITIES for key in findings):
             problem = f"findings count the severities {', '.join(SEVERITIES)}"
         if problem is not None:
             raise WorkmapError("invalid_request", problem)
-        name = f"{map_key(task_id)}.jsonl"
-        with self._writing(name) as (handle, records):
-            workmap = self._existing_map(records, task_id)
+        loc, fname = self._resolve_existing(task_id)
+        with self._writing_at(loc, fname) as (handle, path, records):
+            workmap = self._existing_map(records, task_id, loc=loc, fname=fname)
             node = _existing(workmap, node_id, "workmap.node")
             earlier = _result_of(records, contract_revision)
             if earlier is not None:
                 if node["refs"].get("contract_revision") != contract_revision:
-                    # The node was prepared again: the old contract's result, even repeated, is stale.
                     raise WorkmapError("stale_contract", f"node {node['id']} was prepared again; this "
                                                          "contract is no longer its current attempt")
                 if earlier.get("result_sha256") != sha256:
@@ -1478,14 +1576,8 @@ class WorkmapStore:
                                                           "limitations", "result_status", "question",
                                                           "escalation")}}
             events = [event]
-            # Only a review gives a verdict: its outcome carries findings, {} when it found none. Any
-            # other result's findings are None, even when a verifies edge was added after its node
-            # was prepared.
             if event["status"] == "validated" and event["findings"] is not None:
                 severe = sum(event["findings"].get(level, 0) for level in ("critical", "high"))
-                # A verdict certifies the text the verifier was given: only a target that still holds
-                # the result pinned in the verifier's own prepared event takes one, and accepted
-                # (the user's V4 decision), needs_attention and planned targets never do.
                 pinned = node["refs"].get("inputs") or {}
                 for target in workmap.targets(node["id"], "verifies"):
                     held = workmap.nodes[target]
@@ -1496,43 +1588,32 @@ class WorkmapStore:
                                    "rev": events[-1]["rev"] + 1, "result_sha256": pinned[target],
                                    "status": "disputed" if severe else "verified",
                                    "level": None if severe else "V3"})
-            _would_apply(workmap, events)  # before the text is kept: a refused write leaves no orphan
-            # The text is kept first, so the event never names a missing text, and only once the
-            # map has room for the events, so a full map leaves no orphan text either.
-            revision = self._commit(handle, name, events, first=lambda: self._keep_text(
-                task_id, node["id"], contract_revision, sha256, text))
+            _would_apply(workmap, events)
+            revision = self._commit(handle, path, events, first=lambda: self._keep_text_at(
+                loc, fname, task_id, node["id"], contract_revision, sha256, text))
         return {"task_id": task_id, "node": node["id"], "status": event["status"], "level": event["level"],
                 "revision": revision, "duplicate": False}
 
     def record_invalid(self, task_id: object, node_id: object, *, contract_revision: str,
                        codes: list[str], escalation: dict | None = None) -> int:
-        """Count an invalid submission; the limit sends the node's current attempt to needs_attention.
-
-        Only a submission the node could still take is counted: once the contract has a result, or
-        the node was prepared again, settled or set aside, an invalid one (such as the worker's own
-        one-line hand-back, validated by mistake) is refused and the map is left alone.
-        """
         task_id = _task_id(task_id)
-        if not _escalation_ok(escalation):  # the fold would skip such an event, so it is never written
+        if not _escalation_ok(escalation):
             raise WorkmapError("invalid_request", f"an escalation has only {', '.join(ESCALATION_KEYS)}, each one line")
-        name = f"{map_key(task_id)}.jsonl"
-        with self._writing(name) as (handle, records):
-            workmap = self._existing_map(records, task_id)
+        loc, fname = self._resolve_existing(task_id)
+        with self._writing_at(loc, fname) as (handle, path, records):
+            workmap = self._existing_map(records, task_id, loc=loc, fname=fname)
             node = _existing(workmap, node_id, "workmap.node")
             if _result_of(records, contract_revision) is not None:
                 raise WorkmapError("already_submitted", "this contract already has a result; an invalid "
                                                         "submission is not counted")
             _require_open(workmap, node, contract_revision)
             count = workmap.invalid.get(contract_revision, 0) + 1
-            # Each code as one line of at most CODE_MAX characters, which is what the fold accepts.
             kept = [" ".join(code.split())[:CODE_MAX].rstrip() for code in codes if isinstance(code, str)]
             kept = [code for code in kept if _is_line(code, CODE_MAX)][:CODES_KEPT]
-            # At the limit a prepared node goes to needs_attention; a later invalid submission only
-            # counts, with no status, and the fold leaves the node's status as it is.
             event = {"op": "invalid", "by": "server", "id": node["id"], "rev": workmap.revision + 1,
                      "contract_revision": contract_revision, "codes": kept, "escalation": escalation,
                      "status": "needs_attention" if node["status"] == "prepared" and count >= INVALID_LIMIT
                      else None}
             _would_apply(workmap, [event])
-            self._commit(handle, name, [event])
+            self._commit(handle, path, [event])
         return count

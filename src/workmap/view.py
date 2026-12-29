@@ -201,7 +201,8 @@ def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | N
     edges = EdgeIndex(workmap)
     everything = ordered(workmap, edges)
     nodes = everything if since is None else [node for node in everything if node["changed"] > since]
-    header = [f"map {workmap.task_id} · revision {workmap.revision}" + (" · closed" if workmap.closed else "")]
+    loc_tag = f" · [{workmap.location.rsplit('/', 1)[0]}]" if workmap.git_tracked and workmap.location else ""
+    header = [f"map {workmap.task_id} · revision {workmap.revision}" + (" · closed" if workmap.closed else "") + loc_tag]
     if since is not None:
         header.append(f"changed after revision {since}: {len(nodes)} of {len(everything)} nodes")
     ready = [node["id"] for node in everything if is_ready(workmap, node, edges)]
@@ -313,8 +314,9 @@ def render_list(maps: list[WorkMap], *, budget: int = DEFAULT_BUDGET, total: int
         for node in workmap.nodes.values():
             counts[word(node["status"])] = counts.get(word(node["status"]), 0) + 1
         tally = ", ".join(f"{status} {count}" for status, count in sorted(counts.items())) or "empty"
+        loc_tag = f" · [{workmap.location.rsplit('/', 1)[0]}]" if workmap.git_tracked and workmap.location else ""
         lines.append(f"{workmap.task_id} · revision {workmap.revision}" + (" · closed" if workmap.closed else "")
-                     + f" · {goals[0] if goals else 'no goal'} · {tally}")
+                     + loc_tag + f" · {goals[0] if goals else 'no goal'} · {tally}")
     total = len(lines) if total is None else max(total, len(lines))
     if total == len(lines) and len("\n".join(lines)) <= budget:
         return "\n".join(lines)

@@ -15,6 +15,9 @@ from the work map and the domain graph's budgeted views.
 - The research question, scope and constraints.
 - A long-lived `graph_id` for the subject graph (reused across waves and sessions).
 - A unique `task_id` for the current execution wave's work map.
+- Optional `project_dir` (e.g. `studies/<topic>` or `.`) when both graphs should be stored
+  in a relevant project folder (`<project_dir>/.graphs/{domain,workmap}/`) and synced with
+  Git instead of local gitignored `data/`.
 - Optional schema preset (`research` default, `causal`, `argument` or `architecture`)
   plus any custom domain node/edge types (at most 12 active of each).
 
@@ -22,14 +25,16 @@ from the work map and the domain graph's budgeted views.
 
 1. **Load or initialize the domain graph.** Call `graph_view(graph_id)` first. If the
    graph does not exist yet, initialize it with `graph_update(graph_id, expected_revision=0,
-   ops=[{"op": "init", "title": ..., "preset": "research", ...}])`, declaring any extra
-   domain `node_types` and `edge_types` upfront (or later with `define_node_type` /
-   `define_edge_type`). Never invent ad-hoc type names on writes: the server enforces the
-   graph's declared schema.
+   project_dir=..., ops=[{"op": "init", "title": ..., "preset": "research", ...}])`,
+   declaring any extra domain `node_types` and `edge_types` upfront (or later with
+   `define_node_type` / `define_edge_type`). Never invent ad-hoc type names on writes: the
+   server enforces the graph's declared schema.
 2. **Seed the subject and open a work-map wave.** Add known starting entities, baseline
    hypotheses and open gaps at `V0`/`V1` in one batched `graph_update` call (up to 50 ops).
-   Open a work map for the current wave with `workmap_update(task_id, expected_revision=0, ...)`
-   following [orchestrate.md](orchestrate.md).
+   Open a work map for the current wave with `workmap_update(task_id, expected_revision=0,
+   project_dir=..., ...)` (passing the same `project_dir` so both graphs live together under
+   `<project_dir>/.graphs/` and sync via Git, while raw `*.results.jsonl` stay gitignored by
+   default) following [orchestrate.md](orchestrate.md).
 3. **Plan stages from the epistemic frontier.** Call `graph_view(graph_id, mode="frontier")`
    to inspect contradictions (`contested`), disputed or stale work-map/claim evidence
    (`evidence_disputed`, `evidence_stale`), high-degree unverified nodes (`unverified_hub`),

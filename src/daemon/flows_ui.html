@@ -8726,7 +8726,8 @@ function renderWorkmapSummary(view) {
   const ids = $("wm-ids");
   ids.replaceChildren();
   const where = [data.task_id, data.name].filter(Boolean).join(" in ");
-  ids.appendChild(document.createTextNode(`${where} · revision ${data.revision}`));
+  const trackedDir = data.git_tracked && data.location ? ` · git: ${data.location.split("/").slice(0, -1).join("/")}` : "";
+  ids.appendChild(document.createTextNode(`${where} · revision ${data.revision}${trackedDir}`));
   if (data.updated) {
     ids.appendChild(document.createTextNode(` · last change ${workmapClock(data.updated)} (`));
     wmAgeSpan(ids, data.updated, "", (iso) => workmapAge(iso) + " ago");
@@ -10070,8 +10071,9 @@ function renderDomainGraph() {
     return;
   }
   const pending = (data.proposals || []).filter((p) => p.status === "pending").length;
+  const trackedDir = data.git_tracked && data.location ? ` · git: ${data.location.split("/").slice(0, -1).join("/")}` : "";
   $("dg-meta").textContent = `rev ${data.revision} · ${data.topology} · ${data.nodes.length} nodes · ${data.edges.length} edges`
-    + (pending ? ` · ${pending} proposals` : "") + (data.archived ? " · archived" : "");
+    + (pending ? ` · ${pending} proposals` : "") + (data.archived ? " · archived" : "") + trackedDir;
 
   // Update filter counts.
   for (const btn of $("dg-filters").querySelectorAll("[data-filter]")) {
@@ -10308,6 +10310,7 @@ function renderDomainPanel() {
   // Overview panel: schema, linked work maps, pending worker proposals.
   node("h3", panel, data.title || data.graph_id);
   if (data.summary) node("p", panel, data.summary);
+  if (data.git_tracked && data.location) node("p", panel, `Git-tracked: ${data.location}`, "dg-meta");
   node("h4", panel, "Declared schema");
   node("p", panel, "Nodes: " + Object.keys(data.node_types || {}).join(", "));
   node("p", panel, "Edges: " + Object.keys(data.edge_types || {}).join(", "));

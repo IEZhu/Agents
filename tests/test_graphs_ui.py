@@ -405,7 +405,7 @@ vm.runInContext(script, sandbox);
 })().catch((err) => { console.error(err); process.exit(1); });
 """
     completed = subprocess.run([node, "--input-type=module", "-e", driver, str(page)],
-                               capture_output=True, text=True, timeout=30)
+                               capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert completed.returncode == 0, completed.stderr
     res = json.loads(completed.stdout)
     assert res["svgHiddenInitially"] is True and res["errorHiddenInitially"] is True

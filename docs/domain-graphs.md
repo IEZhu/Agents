@@ -72,14 +72,38 @@ or `key=value` predicates (such as `axis=S3 state=contested`). `mode="impact"` t
 downstream nodes undermined if a `focus` node is refuted. For a step-by-step agent procedure
 combining both graphs, see [flows/research-graph.md](../flows/research-graph.md).
 
-## Storage and web view
+## Storage, Git sync and web view
 
-Logs live in `<workspace>/data/graphs/<key>.jsonl` (where `<key>` is the first 16 hex chars
-of `SHA-256(graph_id)`), sharing `src/safe_store.py` (0700/0600, symlink refusal, exclusive
+By default (no `.agents-graphs.json` and no `project_dir`), logs stay local and gitignored in
+`<workspace>/data/graphs/<key>.jsonl` (where `<key>` is the first 16 hex chars of
+`SHA-256(graph_id)`), sharing `src/safe_store.py` (0700/0600, symlink refusal, exclusive
 locking, torn-line isolation, `.gitignore`, 20 MiB cap).
 
+To store both domain graphs and work maps inside a project directory and sync them through
+Git (managed by `src/graph_storage.py`):
+
+- Pass `project_dir` (for example `project_dir="studies/cancer"` or `project_dir="."`) when
+  creating a graph with `graph_update` or a work map with `workmap_update`, **or** add
+  `<workspace>/.agents-graphs.json` with `{"version": 1, "git_tracked": true, "root_dir":
+  ".graphs", "track_results": false, "directories": []}`.
+- Both graph types live together under `<project_dir>/.graphs/{domain,workmap}/<slug>--<key>.jsonl`
+  (or directly under `<project_dir>/{domain,workmap}/` when `project_dir` already ends with
+  `.graphs` or `graphs`), keeping human-readable, collision-free filenames and normal `0755`/`0644`
+  permissions.
+- Each tracked bundle directory gets a one-time `.gitignore` (`*.results.jsonl` and `*.lock`,
+  so raw worker result logs stay out of Git unless `"track_results": true`) and
+  `.gitattributes` (`*.jsonl merge=union text eol=lf`).
+- Every write stamps `base` (the revision before the commit) and a `batch` ID, so concurrent
+  appends merged across branches or machines by Git `merge=union` fold monotonically without
+  conflict markers while torn/incomplete writes are still rejected.
+- `<workspace>/.agents-graphs.json` records discovered bundle `directories` so fresh clones,
+  subsequent reads without `project_dir`, cross-graph bridges and the Web UI find every topic
+  folder automatically. In linked worktrees, tracked `project_dir` / `.agents-graphs.json`
+  writes target the active worktree checkout instead of dirtying the main checkout.
+
 The daemon's web UI (`/ui#graphs`) serves read-only routes under `/ui/api/graphs/`
-(`src/daemon/graphs_ui.py` over `src/graphs/web.py`), reusing the Work map tab's `FoldCache`.
+(`src/daemon/graphs_ui.py` over `src/graphs/web.py`), discovering both legacy and
+Git-tracked graphs and reusing the Work map tab's `FoldCache`.
 It groups nodes by type, state, level or shared domain attributes (wrapping tall bands into
 sub-columns), supports live text search, frontier chips, 1-hop focus and an `Only matches`
 toggle. Clicking a node shows linked work-map stages with links to `/ui#workmap/...`, and the

@@ -10,13 +10,14 @@ import uuid
 
 from pydantic import ValidationError
 
+from src import graph_storage
 from src.artifacts import tools as artifact_tools
 from src.artifacts.store import ArtifactError
 from src.daemon.workspaces import WorkspaceError, WorkspaceMismatch, resolve_client_context
 from src.engine import subagent_exchange
 from src.graphs import bridge
-from src.graphs.store import GraphError, GraphStore
-from src.workmap.store import UNSETTLING, WorkmapStore
+from src.graphs.store import GraphError, GraphStore, graph_key
+from src.workmap.store import UNSETTLING, WorkmapStore, map_key
 
 HEX64 = re.compile(r"[0-9a-f]{64}")
 MAX_GRAPH_INPUTS = 10
@@ -166,6 +167,7 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
                          artifact_manifest: dict | None, *,
                          base_manifest: dict | None = None,
                          workmap_node: str | None = None,
+                         workmap_root: str | Path | None = None,
                          attempt_id: str | None = None,
                          workspace: str | None = None
                          ) -> tuple[str, str, dict, list[tuple[str, str]], bool]:
@@ -180,9 +182,13 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
         raise GraphError("invalid_request", "graph_inputs builds the artifact manifest; "
                                             "do not pass artifact_manifest too")
     client = await resolve_client_context(ctx, workspace)
-    root = client.require_root()
+    base_root = client.require_root()
     client.require_workspace_match()
-    existing_mid = (await asyncio.to_thread(_current_contract_manifest_id, root, task_id, workmap_node)
+    physical = client.report_root()
+    wm_root = (Path(workmap_root) if workmap_root is not None else graph_storage.resolve_workspace_root(
+        base_root, physical, "workmap",
+        item_key=map_key(task_id) if isinstance(task_id, str) else None))
+    existing_mid = (await asyncio.to_thread(_current_contract_manifest_id, wm_root, task_id, workmap_node)
                     if workmap_node and task_id else None)
 
     async def _release_fresh_base(active_service=None) -> None:
@@ -204,6 +210,11 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
     except GraphError:
         await _release_fresh_base()
         raise
+
+    root = base_root
+    if physical != base_root and graph_storage.has_tracked_storage(physical):
+        if any(graph_storage.find_existing(physical, "domain", graph_key(gid)) is not None for gid, _, _ in specs):
+            root = physical
 
     exclude = (task_id, workmap_node) if task_id and workmap_node else None
     try:
@@ -242,7 +253,7 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
         client, service, owned = await artifact_tools.resolve_service(ctx, client)
         if workmap_node is not None and task_id is not None:
             reused = await _reusable_graph_manifest(
-                service, client, root, task_id, workmap_node, attempt_id or "1", expected_sig)
+                service, client, wm_root, task_id, workmap_node, attempt_id or "1", expected_sig)
             if reused is not None:
                 if not isinstance(base_manifest, dict) or base_manifest.get("manifest_id") != reused.get("manifest_id"):
                     await _release_fresh_base(service)
@@ -328,12 +339,14 @@ def record_investigates_links(root: str | Path, task_id: str, workmap_node: str,
 
 
 def resolve_proposal_contract(contract_revision: object, *,
-                              registered_root: Path | None = None) -> tuple[Path | None, dict]:
+                              registered_root: Path | None = None,
+                              authorized_roots: tuple[Path, ...] | list[Path] | None = None) -> tuple[Path | None, dict]:
     """Resolve a stored worker contract for staged graph proposals.
 
-    When ``registered_root`` is provided, checks that any work-map binding's workspace root
-    matches it before reading the bound work map so cross-workspace contracts never probe
-    another workspace's state. Returns ``(bound_workspace_root_or_None, proposal_meta)``.
+    When ``authorized_roots`` or ``registered_root`` is provided, checks that any work-map
+    binding's workspace root matches an authorized root before reading the bound work map so
+    cross-workspace contracts never probe another workspace's state. Returns
+    ``(bound_workspace_root_or_None, proposal_meta)``.
     """
     if not isinstance(contract_revision, str) or not HEX64.fullmatch(contract_revision):
         raise GraphError("invalid_request", "contract_revision must be 64 lowercase hexadecimal characters")
@@ -350,13 +363,20 @@ def resolve_proposal_contract(contract_revision: object, *,
     bound_root: Path | None = None
     if isinstance(binding, dict) and binding.get("root") and binding.get("node"):
         bound_root = Path(binding["root"])
-        if registered_root is not None:
-            try:
-                same = registered_root.samefile(bound_root)
-            except OSError:
-                same = registered_root.resolve() == bound_root.resolve()
-            if not same:
-                raise WorkspaceMismatch(registered_root, str(bound_root))
+        roots = (tuple(authorized_roots) if authorized_roots is not None
+                 else ((registered_root,) if registered_root is not None else ()))
+        if roots:
+            matched = False
+            for candidate in roots:
+                try:
+                    same = candidate.samefile(bound_root)
+                except OSError:
+                    same = candidate.resolve() == bound_root.resolve()
+                if same:
+                    matched = True
+                    break
+            if not matched:
+                raise WorkspaceMismatch(registered_root or roots[0], str(bound_root))
         task_id = contract.get("task_id")
         w_node = binding["node"]
         meta["workmap_task"] = task_id
