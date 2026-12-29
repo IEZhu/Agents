@@ -32,7 +32,9 @@ The guard reads the command as shell text: quotes, heredocs, substitutions, vari
 assigned in the same command, `bash -c`, `eval`, and shell scripts that the command runs.
 A script is judged in every version: as it is before the command runs, and as the command
 writes it. So a command that first removes the flag from a script, or replaces the script, and
-then runs it is refused; edit and run in two steps.
+then runs it is refused; edit and run in two steps. The order does not count for the rest
+either: a variable, a folder or a file that one script sets counts for every other script of
+the same command, because a loop or a second run brings them together.
 
 Some commands do not tell what they run: a program writes the script, a loop or a parameter
 holds the flag, or the text is too long or too deeply nested to try everything. Such a command
@@ -44,7 +46,8 @@ It stops a habit, not an attacker. It does not see:
 - a launcher that takes its command as one string, such as `parallel`, `tmux` or `su`, and
   a script sent to `ssh` on its stdin;
 - a bypass that only a script names which the guard could not read: one that a program writes, one
-  larger than 256 kB, or one past the 20 files or the 20 folders it looks at for a command;
+  larger than 256 kB, or one past the 20 files, the 20 folders or the million characters it
+  looks at for a command;
 - a click in a browser;
 - a client without hooks, or one where the hook is not installed or not trusted.
 

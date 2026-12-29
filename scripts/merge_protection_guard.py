@@ -53,9 +53,11 @@ KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "tim
 WRAPPERS = {"env", "command", "exec", "sudo", "nohup", "timeout", "gtimeout", "nice", "caffeinate"}
 DECLARES = {"export", "local", "declare", "typeset", "readonly"}
 MAX_DEPTH = 5
+MAX_PASSES = 5  # over the whole command, while the scripts it runs still tell something new
 MAX_NESTED = 3  # variables whose value names the next one
 MAX_LOOKUPS = 20  # programs or variables in one command, folders, files, versions of a file
 MAX_FILE = 256_000
+MAX_READ = 1_000_000  # characters of the texts read as commands, together
 MAX_CHOICES = 32  # combinations of variable values for one command; beyond them one variable at a time
 MAX_WORK = 300_000  # characters judged again for these combinations, in the whole text
 MAX_VALUES = 50  # of one variable, the newest
@@ -320,40 +322,63 @@ class Guard:
     """Looks for a bypass in shell text and in what that text runs."""
 
     def __init__(self, cwd):
-        self.folders = [cwd]
+        self.folders = {cwd: ()}  # folder: the `cd` commands that lead there
         # NAME: every value the text assigns to it
         self.values = {"PWD": [cwd], "HOME": [os.path.expanduser("~")]}
         self.chosen = {}  # NAME: the one of its values that the command is judged with
-        self.work = self.fills = 0
+        self.size = self.work = self.fills = 0
         # Something is not known: a limit left it out, or a program computes it. Then what all the
         # texts name decides.
         self.partial = False
-        self.texts = []  # the command, and the text of what it runs
+        self.texts = {}  # the command, and the text of what it runs: the commands in it
+        self.known = set()  # every value, folder and write learnt; told is how many before judging began
+        self.told = 0
         # path: its versions, each the commands of this text that write it; None is what was there before.
         # A command may run the file before a later one replaces it, so every version counts.
         self.written = {}
         self.files, self.opened = {}, 0  # path: text on disk
         self.scripts = set()  # (path, text) already looked at
 
+    def check(self, text):
+        """The reason to refuse the command, or None.
+
+        A script it runs may set what an earlier command uses the next time: in a loop, or when another
+        script runs again. So all is judged again until the scripts tell nothing new."""
+        for _ in range(MAX_PASSES):
+            self.scripts.clear()
+            reason = self.look(text)
+            if reason:
+                return reason
+            if len(self.known) == self.told:
+                break
+        else:
+            self.partial = True
+        # The flag can be in the command and the merge in a script it runs: judge them together.
+        return unread("\n".join(self.texts)) if self.partial else None
+
     def look(self, text, depth=0):
         """The reason to refuse this shell text, or None."""
-        self.texts.append(text)
-        if depth > MAX_DEPTH:
+        commands = self.texts.setdefault(text)
+        if depth > MAX_DEPTH or (commands is None and self.size > MAX_READ):
             self.partial = True
             return None
         try:
-            reader = Reader(text)
-            reader.read(0, "")
-            for command in reader.commands:
+            if commands is None:
+                self.size += len(text)
+                reader = Reader(text)
+                reader.read(0, "")
+                commands = self.texts[text] = reader.commands
+            for command in commands:
                 self.remember(command)
-            for command in reader.commands:
+            if not depth:
+                self.told = len(self.known)
+            for command in commands:
                 reason = self.judge(command, depth)
                 if reason:
                     return reason
         except RecursionError:
             self.partial = True
-        # The flag can be in the command and the merge in a script it runs: judge them together.
-        return unread("\n".join(self.texts)) if self.partial and not depth else None
+        return None
 
     def remember(self, command):
         """Keep what later commands may use: variables, folders, files written."""
@@ -367,10 +392,15 @@ class Guard:
             self.assign(match.group(1), match.group(2))
         words = self.ran(command.words[start:])
         if words[:1] in (["cd"], ["pushd"]) and len(words) > 1:
-            for folder in list(self.folders):
-                folder = os.path.join(folder, os.path.expanduser(shown(words[1])))
-                if folder not in self.folders and len(self.folders) < MAX_LOOKUPS:
-                    self.folders.append(folder)
+            for folder, route in list(self.folders.items()):
+                folder = self.full(folder, words[1])
+                if command in route or folder in self.folders:
+                    continue
+                if len(self.folders) >= MAX_LOOKUPS:
+                    self.partial = True
+                    break
+                self.folders[folder] = (*route, command)
+                self.known.add(folder)
         if words[:1] == ["for"] and words[2:3] == ["in"]:
             for word in words[3:]:
                 self.assign(words[1], word)
@@ -382,12 +412,12 @@ class Guard:
         if words[:1] in (["cp"], ["mv"]):
             targets.append((">", words[-1]))
         for operator, path in targets:
-            for folder in self.folders:
-                versions = self.written.setdefault(self.full(folder, path), [[None]])
-                if operator.endswith(">>"):
-                    versions[-1].append(command)
-                else:
-                    versions.append([command])
+            for full in {self.full(folder, path): None for folder in self.folders}:
+                if (full, command) in self.known:
+                    continue
+                self.known.add((full, command))
+                versions = self.written.setdefault(full, [[None]])
+                versions.append([*(versions[-1] if operator.endswith(">>") else ()), command])
                 if len(versions) > MAX_LOOKUPS:
                     del versions[0]
                     self.partial = True
@@ -414,6 +444,7 @@ class Guard:
         return found
 
     def assign(self, name, value):
+        self.known.add((name, value))
         values = self.values.setdefault(name, [])
         if value in values:
             values.remove(value)
@@ -523,6 +554,8 @@ class Guard:
             full = self.full(folder, path)
             versions = self.written.pop(full, [[None]])  # not there while it is read: `cat a b > a`
             for commands in versions:
+                if self.fills > MAX_FILLS:  # no command prints any more, and only the first can be the file
+                    commands = commands[:1]
                 text = "".join(self.output(command) if command else self.file(full) for command in commands)
                 if text and (full, text) not in found:
                     found.append((full, text))
@@ -642,7 +675,7 @@ class Guard:
                 shell = os.path.splitext(full)[1].lower() in SHELL_FILES
             if shell and len(self.scripts) > MAX_LOOKUPS:
                 self.partial = True
-                self.texts.append(text)
+                self.texts.setdefault(text)
                 continue
             reason = self.look(text, depth + 1) if shell else None
             if reason:
@@ -769,7 +802,7 @@ def refusal(payload):
         command = re.sub(r"`\r?\n", " ", command)  # its line continuation
     cwd = payload.get("cwd")
     try:
-        return Guard(cwd if isinstance(cwd, str) else os.getcwd()).look(command)
+        return Guard(cwd if isinstance(cwd, str) else os.getcwd()).check(command)
     except Exception:  # a defect in the reader must not stop every command, nor open the gate
         return unread(command)
 

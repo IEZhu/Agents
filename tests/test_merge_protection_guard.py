@@ -140,7 +140,7 @@ def test_a_bypass_is_refused(reason, command, tmp_path):
 
 @pytest.mark.parametrize("command", PASS)
 def test_ordinary_commands_and_mentions_pass(command, tmp_path):
-    assert guard.Guard(str(tmp_path)).look(command) is None
+    assert guard.Guard(str(tmp_path)).check(command) is None
 
 
 @pytest.mark.parametrize("command,reason", [
@@ -171,6 +171,9 @@ def test_files_a_command_runs_are_read(tmp_path, command, reason):
 @pytest.mark.parametrize("command,reason", [
     ("cd sub && bash do.sh", A), ("bash do.sh; cd sub; bash do.sh", A), ("cd sub && ./do.sh", A), ("bash do.sh", None),
     ("cd sub && gh api graphql -F query=@q.graphql", P), ("cd sub && cat do.sh | bash", A),
+    # More folders than the guard follows: what the command names decides.
+    ("echo 'gh pr merge 5 --admin' > a/b/c/d/e/do.sh; cd a; cd b; cd c; cd d; cd e; bash do.sh", A),
+    ("cd a; cd b; cd c; cd d; cd e; bash do.sh", None),
 ])
 def test_the_same_file_name_in_two_folders(tmp_path, command, reason):
     (tmp_path / "sub").mkdir()
@@ -178,6 +181,34 @@ def test_the_same_file_name_in_two_folders(tmp_path, command, reason):
                        ("q.graphql", "{ viewer { login } }"), ("sub/q.graphql", M)):
         (tmp_path / name).write_text(text, encoding="utf-8")
     assert refusal(command, tmp_path) == reason
+
+
+@pytest.mark.parametrize("command,reason", [
+    # An append changes the end of a file, and a command before it ran the file as it was.
+    ("bash bare.sh; echo '=false' >> bare.sh", A), ("bash open.sh; echo '--help' >> open.sh", A),
+    ("printf ' --admin' >> plain.sh; bash plain.sh", A), ("echo '=false' >> bare.sh", None),
+    # A script sets what an earlier command uses when that one runs again.
+    ("F=--auto; . run.sh; . set.sh; . run.sh", A), ("F=--auto; for i in 1 2; do . run.sh; . set.sh; done", A),
+    ("F=--auto; for i in 1 2; do gh pr merge 5 \"$F\"; . set.sh; done", A),
+    ("F=--auto; for i in 1 2; do . run.sh; . two.sh; done", A),
+    ("for i in 1 2; do bash do.sh; . folder.sh; done", A), ("for i in 1 2; do bash do.sh; . write.sh; done", A),
+    (". name.sh; cat > \"$OUT\" <<'EOF'\ngh pr merge 5 --admin\nEOF\nbash \"$OUT\"", A),
+    ("F=--auto; . run.sh; . squash.sh; . run.sh", None),
+    # Nothing new is learnt from a script that calls itself or changes its folder.
+    ("bash self.sh; git commit -m 'no gh pr merge --admin'", None),
+])
+def test_everything_a_script_tells_counts_for_a_command_that_runs_again(tmp_path, monkeypatch, command, reason):
+    (tmp_path / "sub").mkdir()
+    for name, text in (("bare.sh", "gh pr merge 5 --admin"), ("open.sh", "gh pr merge 5 --admin \\\n"), ("plain.sh", "gh pr merge 5"),
+                       ("run.sh", "gh pr merge 5 \"$F\"\n"), ("set.sh", "F=--admin\n"), ("two.sh", ". set.sh\n"),
+                       ("squash.sh", "F=--squash\n"), ("do.sh", "echo ok\n"), ("sub/do.sh", "gh pr merge 5 --admin\n"),
+                       ("folder.sh", "cd sub\n"), ("write.sh", "echo 'gh pr merge 5 --admin' > do.sh\n"), ("name.sh", "OUT=do.sh\n"),
+                       ("self.sh", "D=$(dirname \"$0\")\ncd \"$D/..\"\ncd sub\nX=1\necho a > \"$X\"\necho b >> \"$X\"\n. ./self.sh\n")):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert refusal(command, tmp_path) == reason
+    if "run.sh; . set.sh" in command:  # with no pass left the names in what was read decide
+        monkeypatch.setattr(guard, "MAX_PASSES", 1)
+        assert refusal(command, tmp_path) == reason
 
 
 def test_a_script_with_too_many_variables_is_judged_by_what_it_names(tmp_path):
@@ -244,7 +275,8 @@ def test_a_shell_construct_around_a_command_changes_nothing(tmp_path, form):
 
 
 @pytest.mark.parametrize("limit,least", [("MAX_DEPTH", 0), ("MAX_NESTED", 0), ("MAX_LOOKUPS", 1), ("MAX_CHOICES", 1),
-                                         ("MAX_WORK", 0), ("MAX_VALUES", 1), ("MAX_FILLS", 0)])
+                                         ("MAX_WORK", 0), ("MAX_VALUES", 1), ("MAX_FILLS", 0), ("MAX_READ", 0),
+                                         ("MAX_PASSES", 1)])
 def test_no_limit_leaves_something_out_in_silence(tmp_path, monkeypatch, limit, least):
     """What a limit leaves out is judged by its text, so the least limit loses no refusal either."""
     monkeypatch.setattr(guard, limit, least)
@@ -277,6 +309,8 @@ def test_a_defect_in_the_reader_does_not_open_the_gate(monkeypatch):
                                      "echo x >> f.sh; bash f.sh; " * 2000,
                                      "".join(f"cat f{n} >> f{n + 1}; cat f{n} >> f{n + 1}; " for n in range(30)) + "echo x > f0; bash f30.sh; bash f30",
                                      "V=1; V=2; gh x \"$V\" " + "x " * 30000 + "; " + "gh api repos/o/r/pulls/5/files\n" * 20000,
+                                     # A long script that grows, and runs again after each change.
+                                     "".join("cat >> f.sh <<'E'\n" + "gh x 'y' \"$V\" " * 1500 + "\nE\nbash f.sh\n" for n in range(19)) + "bash f.sh\n" * 300,
                                      # A long command, or many, with a variable of forty values.
                                      "".join(f"V=a{n}; " for n in range(40)) + "gh x \"$V\" " + "gh x " * 20000,
                                      "".join(f"V=a{n}; " for n in range(40)) + ("echo \"gh x $V " + "word " * 2000 + "\" | bash\n") * 50])
