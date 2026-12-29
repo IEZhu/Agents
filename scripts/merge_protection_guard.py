@@ -62,8 +62,10 @@ MAX_READ = 1_000_000  # characters of the texts read as commands, together
 MAX_CHOICES = 32  # combinations of variable values for one command; beyond them one variable at a time
 MAX_WORK = 300_000  # characters judged again for these combinations, in the whole text
 MAX_VALUES = 50  # of one variable, the newest
+MAX_WORDS = 10_000  # of one command, or of one value put into it
 MAX_FILLS = 20_000  # variables looked up, commands whose output a file or a pipe holds, 100 characters of either
-MAX_SECONDS = 2  # for trying values; at twice that judging ends: past 5 the client runs the command
+MAX_SECONDS = 1.5  # for trying values; at twice that reading and judging end: past 5 the client runs the command
+CLOCK_STEP = 10_000  # characters read between two looks at the clock
 
 # Options of `gh pr merge` and `gh api` that take a value.
 MERGE_VALUES = {"-A", "--author-email", "-b", "--body", "-F", "--body-file", "--match-head-commit",
@@ -131,8 +133,16 @@ class Command:
 class Reader:
     """Splits shell text into simple commands, those inside substitutions included."""
 
-    def __init__(self, text):
-        self.text, self.commands = text, []
+    def __init__(self, text, late):
+        self.text, self.late, self.commands = text, late, []
+        self.looked = 0  # where the clock was looked at last
+
+    def over(self, i):
+        """Whether reading has to end at i, because the time is over."""
+        if i < self.looked + CLOCK_STEP:
+            return False
+        self.looked = i
+        return self.late()
 
     def read(self, i, stop, into=None):
         """Read commands from i up to an unquoted `stop`; the index after it."""
@@ -163,7 +173,7 @@ class Reader:
                 into.append(command)
                 command = Command(command if piped else None)
 
-        while i < end:
+        while i < end and not self.over(i):
             char = text[i]
             ordinary = ORDINARY.match(text, i)
             if ordinary:
@@ -226,7 +236,7 @@ class Reader:
                     body, i = self.heredoc(i, delimiter)
                     target.stdin += body
                     if not inert:  # the shell runs the substitutions in this body
-                        inner = Reader(body)
+                        inner = Reader(body, self.late)
                         inner.double_quoted(0, "")
                         self.commands += inner.commands
                 pending = []
@@ -246,7 +256,9 @@ class Reader:
         """(content, index after the closing quote) of a double-quoted string."""
         text, parts = self.text, []
         while i < len(text) and text[i] != stop:
-            if text[i] == "\\" and text[i + 1:i + 2] in tuple('"\\$`\n'):
+            if self.over(i):
+                i = len(text)
+            elif text[i] == "\\" and text[i + 1:i + 2] in tuple('"\\$`\n'):
                 parts.append("" if text[i + 1] == "\n" else text[i + 1].replace("$", QUOTED))
                 i += 2
             elif text[i] == "`" or text.startswith(("$(", "${"), i):
@@ -383,7 +395,7 @@ class Guard:
         try:
             if commands is None:
                 self.size += len(text)
-                reader = Reader(text)
+                reader = Reader(text, lambda: self.late(MAX_SECONDS))
                 reader.read(0, "")
                 commands = self.texts[text] = reader.commands
             folders = 0
@@ -461,7 +473,8 @@ class Guard:
     def expand(self, words, active=()):
         """The words with the variables this text assigns put in; `active` are those being put in."""
         found = []
-        for word in words:
+        self.partial |= len(words) > MAX_WORDS
+        for word in words[:MAX_WORDS]:
             whole = VARIABLE.fullmatch(word)
             if not VARIABLE.search(word):
                 found.append(word)
@@ -817,13 +830,19 @@ def named(pattern, start, text):
 
 def unread(command):
     """The reason to refuse a command the guard could not read: what it names is enough."""
-    if re.search(r"\bmerge\b", command) and "--admin" in command:
+    # Millions of characters, when the time is almost over: a pattern runs only if its name is there.
+    if "--admin" in command and re.search(r"\bmerge\b", command):
         return ADMIN_REASON
-    if named(PULL_MERGE, PULLS, command) or MERGE_MUTATION.search(command):
+    if "pulls/" in command and named(PULL_MERGE, PULLS, command):
         return API_REASON
-    writes = re.search(r"(?:\b|X)(?:PUT|PATCH|DELETE|POST)\b", command, re.IGNORECASE)
-    rules = RULESET.search(command) or named(PROTECTION, BRANCHES, command)
-    return RULE_REASON if (writes and rules) or RULE_MUTATION.search(command) else None
+    if "mergePullRequest" in command and MERGE_MUTATION.search(command):
+        return API_REASON
+    rules = ("rulesets/" in command and RULESET.search(command)
+             or "branches/" in command and named(PROTECTION, BRANCHES, command))
+    if rules and re.search(r"(?:\b|X)(?:PUT|PATCH|DELETE|POST)\b", command, re.IGNORECASE):
+        return RULE_REASON
+    mutation = "RepositoryRuleset" in command or "BranchProtectionRule" in command
+    return RULE_REASON if mutation and RULE_MUTATION.search(command) else None
 
 
 def refusal(payload):

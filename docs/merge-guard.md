@@ -47,7 +47,7 @@ It stops a habit, not an attacker. It does not see:
   a script sent to `ssh` on its stdin;
 - a bypass that only a script names which the guard could not read: one that a program writes, one
   larger than 256 kB, or one past the limits for one command: 20 files, 20 folders, a million
-  characters and four seconds;
+  characters and three seconds;
 - a click in a browser;
 - a client without hooks, or one where the hook is not installed or not trusted.
 

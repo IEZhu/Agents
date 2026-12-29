@@ -311,7 +311,7 @@ def test_a_shell_construct_around_a_command_changes_nothing(tmp_path, form):
 
 @pytest.mark.parametrize("limit,least", [("MAX_DEPTH", 0), ("MAX_NESTED", 0), ("MAX_LOOKUPS", 1), ("MAX_CHOICES", 1),
                                          ("MAX_WORK", 0), ("MAX_VALUES", 1), ("MAX_FILLS", 0), ("MAX_READ", 0),
-                                         ("MAX_PASSES", 1), ("MAX_SECONDS", 0)])
+                                         ("MAX_PASSES", 1), ("MAX_SECONDS", 0), ("MAX_WORDS", 0)])
 def test_no_limit_leaves_something_out_in_silence(tmp_path, monkeypatch, limit, least):
     """What a limit leaves out is judged by its text, so the least limit loses no refusal either."""
     monkeypatch.setattr(guard, limit, least)
@@ -330,6 +330,40 @@ def test_the_work_is_bounded_by_characters_and_by_time(tmp_path, monkeypatch):
     monkeypatch.setattr(guard, "MAX_SECONDS", 600)
     monkeypatch.setattr(guard, "MAX_READ", 0)  # the command itself is always read
     assert refusal("gh pr merge 5 --ad'min'", tmp_path) == A
+
+
+@pytest.mark.parametrize("text", ["gh x; " * 20000, "gh x " * 20000, "echo \"" + "a " * 60000 + "\"", "x=$(" + "gh x; " * 20000 + ")",
+                                  "echo \"$(" + "gh x; " * 20000 + ")\"", "cat <<E\n" + "a $(gh x)\n" * 12000 + "E\n"])
+def test_reading_looks_at_the_clock(monkeypatch, text):
+    over, places, looks = guard.Reader.over, [], []
+    monkeypatch.setattr(guard.Reader, "over", lambda self, i: places.append(i) or over(self, i))
+    guard.Reader(text, lambda: bool(looks.append(1))).read(0, "")
+    assert max(places) > len(text) - 100
+    assert -1 <= len(looks) - len(text) // guard.CLOCK_STEP <= 1
+    places.clear()
+    guard.Reader(text, lambda: True).read(0, "")
+    assert max(places) < guard.CLOCK_STEP + 100
+
+
+@pytest.mark.parametrize("text", ["gh x; " * 20000, "gh x " * 20000 + "; "])
+def test_a_text_too_long_to_read_in_time_is_judged_by_what_it_names(tmp_path, monkeypatch, text):
+    monkeypatch.setattr(guard, "MAX_SECONDS", 600)
+    for end, reason in (("gh pr merge 5 --admin", A), ("gh pr merge 5 --auto", None)):
+        judge = guard.Guard(str(tmp_path))
+        judge.deadline -= 1300
+        assert judge.check(text + end) == reason and judge.partial
+        assert sum(len(command.words) for command in judge.texts[text + end]) < 6000
+    judge = guard.Guard(str(tmp_path))
+    judge.deadline -= 900  # the time for trying values is over, not the time for reading
+    assert judge.check(text + "gh pr merge 5 --ad'min'") == A
+
+
+def test_the_words_past_the_limit_are_judged_by_what_they_name(tmp_path):
+    words = "x " * guard.MAX_WORDS
+    assert refusal("xargs " + words + "gh pr merge 5 --admin", tmp_path) == A
+    assert refusal("xargs " + words + "gh pr merge 5 --auto", tmp_path) is None
+    judge = guard.Guard(str(tmp_path))
+    assert judge.expand(["x"] * (guard.MAX_WORDS + 5)) == ["x"] * guard.MAX_WORDS and judge.partial
 
 
 @pytest.mark.parametrize("spent,reason,partial,passes", [(0, None, False, 2), (900, None, True, 1), (1300, None, True, 1),
