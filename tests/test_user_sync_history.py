@@ -18,6 +18,7 @@ import types
 
 import pytest
 
+from src import executables
 from src.file_lock import file_lock
 from src.memory import history as journal
 from src.memory.history import HistoryReader, HistoryStore, HistoryWriter
@@ -1839,3 +1840,93 @@ def test_a_repository_around_the_state_lends_the_fallback_journal_no_origin(tmp_
     (planted / ".agents-core-fallback").write_text(str(planted.resolve()))
     for folder in (copy, planted):
         assert history_sync._workspace(folder, machine).key != history_sync.FALLBACK_KEY
+
+
+# --- a git that does not answer -----------------------------------------------------------------
+
+
+@pytest.fixture
+def silent_git(monkeypatch):
+    """Call it with the git commands that stop answering, as on an overloaded machine; without
+    arguments every one answers again. The checkouts remembered so far are due for a new question."""
+    import subprocess
+
+    real, silent = subprocess.run, set()
+
+    def run(argv, *args, **kwargs):
+        if silent.intersection(argv):
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+        return real(argv, *args, **kwargs)
+
+    def change(*commands):
+        silent.clear()
+        silent.update(commands)
+        for root, remembered in history_sync._WORKSPACES.items():
+            history_sync._WORKSPACES[root] = (remembered[0] - history_sync.WORKSPACE_SECONDS, *remembered[1:])
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return change
+
+
+@pytest.mark.parametrize("source", ["remembered", "registry"])
+@pytest.mark.parametrize("commands", [("config",), ("rev-parse",), ("config", "rev-parse")])
+def test_a_git_that_does_not_answer_takes_no_repository_out_of_sync(shared, clock, silent_git, commands, source):
+    """One slow git call used to turn the merged history into the local journal."""
+    a, b = shared
+    b.log("beta")
+    b.sync()
+    a.sync()
+    view = a.integration().machines(str(a.history))
+    assert view.files
+    silent_git(*commands)
+    if source == "registry":  # as in a process that has not asked git yet
+        history_sync._WORKSPACES.clear()
+
+    assert a.integration().machines(str(a.history)) == view
+    assert "beta" in [entry.intent for entry in a.read()]
+
+
+def test_an_unknown_checkout_is_not_called_local_when_git_does_not_answer(tmp_path, shared, clock, silent_git):
+    a, _ = shared
+    other = Box(tmp_path, "other", a.machine.remote, machine=a.machine)
+    silent_git("rev-parse")
+
+    with pytest.raises(executables.GitUnanswered):
+        history_sync.machine_history(other.repo, state_dir=a.machine.state, library=a.machine.lib)
+
+    assert other.read() == []  # reading the journal goes on without the other machines
+
+
+def test_nothing_is_shared_by_a_remembered_origin(shared, clock, silent_git):
+    """A changed origin may name a repository the owner never approved: sharing waits for git."""
+    a, _ = shared
+    silent_git("config")
+    assert a.integration().machines(str(a.history)) is not None  # a reader has just gone by the remembered one
+    with a.active():
+        a.writer.append_entry("while git is silent", "act", "out")
+        assert history_sync.drain(60)
+    assert history_sync.reconcile(a.repo, state_dir=a.machine.state, library=a.machine.lib) == {
+        "status": "skipped", "reason": "git_unanswered"}
+    assert "while git is silent" not in a.exported()
+
+    silent_git()
+    history_sync.reconcile(a.repo, state_dir=a.machine.state, library=a.machine.lib)
+    assert a.exported()[-1] == "while git is silent"
+
+
+def test_a_deletion_is_recorded_while_git_does_not_answer(shared, clock, silent_git):
+    a, _ = shared
+    entry = a.log("alpha")
+    silent_git("config", "rev-parse")
+
+    assert history_sync.record_deletion(str(a.history), entry["entry_id"], entry["timestamp"],
+                                        state_dir=a.machine.state, library=a.machine.lib)
+    assert history_sync.deletion_recorded(str(a.history), entry["entry_id"], entry["timestamp"],
+                                          state_dir=a.machine.state, library=a.machine.lib)
+
+
+def test_a_history_export_says_that_git_did_not_answer(shared, clock, silent_git):
+    a, _ = shared
+    silent_git("rev-parse")
+    with pytest.raises(engine_module.SyncError, match="run the command again"):
+        a.export(paths=[str(a.repo)])
