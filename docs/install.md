@@ -260,7 +260,9 @@ The interactive script:
   to `.env` when none is set and downloads it, and builds the skill and implant
   indexes. When `.venv/` exists and you
   keep it (the default answer), dependencies are not reinstalled; answer `y` to
-  recreate it, pass `--yes`, or run `.venv/bin/pip install -r requirements.txt`;
+  recreate it, pass `--yes`, or run `.venv/bin/pip install -r requirements.txt`.
+  When pip fails, setup shows its error, stops and leaves the whole output in
+  `.venv/pip.log`; the next run then finishes the dependencies whatever you answer;
 - registers Agents-Core without asking as a standalone stdio server in each
   detected client's user-level configuration (Claude Code `~/.claude.json`, Cursor
   `~/.cursor/mcp.json`, Claude Desktop `claude_desktop_config.json` as

@@ -108,3 +108,76 @@ echo 3.13"""))
     result = run_step(root, assume_yes=True)
     assert result.returncode == 0, result.stderr
     assert (root / ".venv").is_symlink() and (root / "ensured").read_text() == "-m ensurepip --default-pip\n"
+
+
+FAKE_PIP = """#!/bin/sh
+echo "pip $*" >> "{root}/pip-calls"
+echo "Collecting wheel-of-the-day"
+[ -z "$PIP_FAILS_ON" ] && exit 0
+case "$*" in *"$PIP_FAILS_ON"*) echo "$PIP_SAYS" >&2; exit 2 ;; esac
+"""
+
+
+def dependency_step():
+    source = (ROOT / "scripts/init_repo.sh").read_text(encoding="utf-8")
+    start = source.index("# Runs pip in the virtual environment")
+    return source[start:source.index("# An earlier install pinned", start)]
+
+
+@pytest.fixture(params=dict.fromkeys((BASH, "/bin/bash")))
+def install_packages(root, request):
+    """Runs the real dependency step with a fake pip, under the bash on PATH and under the system's:
+    on macOS that is bash 3.2, whose ERR trap ignores a failed pipeline."""
+    if not request.param or not os.path.exists(request.param):
+        pytest.skip("no such bash here")
+    pip = root / "bin/pip"
+    pip.parent.mkdir()
+    pip.write_text(FAKE_PIP.replace("{root}", str(root)))
+    pip.chmod(0o755)
+
+    def run(fails_on="", says=""):
+        script = "\n".join([
+            "set -e; set -o errtrace; set -o pipefail",
+            "trap 'echo FATAL >&2; exit 9' ERR",
+            "print_header() { :; }; print_step() { :; }; print_success() { echo \"$*\"; }",
+            "print_error() { echo \"$*\" >&2; }",
+            f'VENV_PATH="{root}/.venv"; REPO_ROOT="{root}"; SKIP_INSTALL=false',
+            dependency_step(),
+            "echo went on",
+        ])
+        return subprocess.run([request.param, "-c", script], capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "PATH": f"{pip.parent}:{os.environ['PATH']}",
+                                   "PIP_FAILS_ON": fails_on, "PIP_SAYS": says})
+
+    return run
+
+
+@pytest.mark.parametrize("fails_on", ["--upgrade", "-r "])
+def test_a_failed_pip_ends_setup_with_its_own_error(install_packages, root, fails_on):
+    result = install_packages(fails_on, "ERROR: No matching distribution found for onnxruntime")
+    assert result.returncode == 1 and "went on" not in result.stdout and "installed" not in result.stdout
+    assert "ERROR: No matching distribution found for onnxruntime" in result.stderr
+    assert "run the same command again" in result.stderr and "FATAL" not in result.stderr
+    log = root / ".venv/pip.log"
+    assert str(log) in result.stderr and "Collecting wheel-of-the-day" in log.read_text()
+
+
+def test_a_pip_that_dies_without_an_error_line_shows_its_last_output(install_packages):
+    result = install_packages("-r ", "Killed")
+    assert result.returncode == 1 and "Killed" in result.stderr
+
+
+def test_installed_packages_leave_no_log(install_packages, root):
+    result = install_packages()
+    assert result.returncode == 0 and "went on" in result.stdout, result.stderr
+    assert "    Collecting wheel-of-the-day" in result.stdout.splitlines()
+    assert not (root / ".venv/pip.log").exists()
+
+
+@pytest.mark.parametrize("unfinished, skipped", [(True, "false"), (False, "true")])
+def test_keeping_an_environment_still_finishes_its_packages(root, unfinished, skipped):
+    """The default answer keeps the environment; one whose pip failed needs its packages all the same."""
+    if unfinished:
+        (root / ".venv/pip.log").write_text("ERROR: no network\n")
+    result = run_step(root, assume_yes=False, answer="\n")
+    assert result.returncode == 0 and f"SKIP_INSTALL={skipped}" in result.stdout, result.stderr

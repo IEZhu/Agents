@@ -61,7 +61,7 @@
 set -e
 # ERR trap inherited into shell functions/subshells (see _fatal_on_err below).
 set -o errtrace
-# `pip install | while read` pipelines below would otherwise mask pip failures
+# The `pip | tee | while read` pipeline below would otherwise mask pip failures
 # behind the while-loop's zero exit — surface the failing command instead.
 set -o pipefail
 
@@ -641,8 +641,9 @@ if [ -d "$VENV_PATH" ]; then
             exit 1
         fi
         print_step "Using existing virtual environment"
-        # Under --yes (also used by install.sh updates) still refresh dependencies.
-        if [ "$ASSUME_YES" = true ]; then SKIP_INSTALL=false; else SKIP_INSTALL=true; fi
+        # Under --yes (also used by install.sh updates) still refresh dependencies, and finish them
+        # after a setup whose pip stopped halfway: it leaves its log (run_pip below).
+        if [ "$ASSUME_YES" = true ] || [ -e "$VENV_PATH/pip.log" ]; then SKIP_INSTALL=false; else SKIP_INSTALL=true; fi
     fi
 else
     print_step "Creating virtual environment using $SELECTED_PYTHON..."
@@ -654,25 +655,38 @@ print_step "Activating virtual environment..."
 source "$VENV_PATH/bin/activate"
 print_success "Activated: $(which python)"
 
+# Runs pip in the virtual environment with the arguments after $1 and shows the output lines that
+# match $1. When pip fails, says why and stops: an explicit check, because bash 3.2, which macOS
+# ships, does not run the ERR trap for a pipeline. The log stays in the environment until its
+# packages are complete, so the next setup finishes them even when it keeps the environment.
+PIP_LOG="$VENV_PATH/pip.log"
+run_pip() {
+    local shown="$1" line
+    shift
+    echo ""
+    if pip "$@" 2>&1 | tee "$PIP_LOG" | while IFS= read -r line; do
+        [[ ! "$line" =~ $shown ]] || echo "    $line"
+    done; then
+        echo ""
+        return 0
+    fi
+    print_error "pip could not install the dependencies. It said:"
+    { grep '^ERROR' "$PIP_LOG" || tail -n 5 "$PIP_LOG"; } | tail -n 5 | sed 's/^/      /' >&2
+    print_error "Most often the network (a proxy or a firewall) or a full disk is the cause. The whole output: $PIP_LOG"
+    print_error "Once this is solved, run the same command again; it continues from here."
+    exit 1
+}
+
 if [ "$SKIP_INSTALL" = false ]; then
     print_header "📦 Installing Dependencies"
 
     print_step "Upgrading pip..."
-    echo ""
-    pip install --upgrade pip 2>&1 | while IFS= read -r line; do
-        echo "    $line"
-    done
-    echo ""
+    run_pip '' install --upgrade pip
 
     print_step "Installing requirements (this may take a few minutes)..."
-    echo ""
-    pip install -r "$REPO_ROOT/requirements.txt" 2>&1 | while IFS= read -r line; do
-        # Show only package installation lines to avoid clutter
-        if [[ "$line" =~ ^Collecting || "$line" =~ ^Downloading || "$line" =~ ^Installing || "$line" =~ ^Successfully || "$line" =~ ^Requirement ]]; then
-            echo "    $line"
-        fi
-    done
-    echo ""
+    # Only package installation lines, to avoid clutter
+    run_pip '^(Collecting|Downloading|Installing|Successfully|Requirement)' install -r "$REPO_ROOT/requirements.txt"
+    rm -f "$PIP_LOG"
 
     print_success "All dependencies installed"
 else
