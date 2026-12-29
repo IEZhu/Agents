@@ -188,7 +188,87 @@ def test_atomic_rollback_revision_conflict_torn_line_and_symlink_refusal(tmp_pat
     target = tmp_path / "real_dir"
     target.mkdir()
     (other / "data").mkdir()
-    os.symlink(target, other / "data" / "graphs")
+    os.symlink(target, other / "data" / "graphs", target_is_directory=True)
     with pytest.raises(GraphError) as err:
         GraphStore(other).apply("x", [{"op": "init", "title": "X", "preset": "research"}])
     assert err.value.code == "unsafe_store"
+
+
+def test_self_review_regressions_merge_undirected_booleans_and_foreign_files(tmp_path):
+    store = GraphStore(tmp_path)
+    store.apply("g-reg", [
+        {"op": "init", "title": "Regressions", "preset": "research"},
+        {"op": "add_node", "id": "a-node", "type": "entity", "title": "Node A"},
+        {"op": "add_node", "id": "m-node", "type": "entity", "title": "Node M"},
+        {"op": "add_node", "id": "z-node", "type": "entity", "title": "Node Z"},
+        {"op": "add_edge", "from": "a-node", "to": "z-node", "type": "correlates", "summary": "undirected"},
+    ])
+    # Merging z-node into m-node or a-node into z-node must keep undirected edge canonicalized (from < to).
+    store.apply("g-reg", [
+        {"op": "add_node", "id": "b-node", "type": "entity", "title": "Node B"},
+        {"op": "add_edge", "from": "b-node", "to": "z-node", "type": "correlates"},
+        {"op": "merge_nodes", "source": "b-node", "target": "m-node"},
+    ])
+    loaded = store.load("g-reg")
+    assert ("m-node", "z-node", "correlates") in loaded.edges
+    # Now merge a-node into z-node? No, merge z-node into c-node (so m-node > c-node -> must flip to (c-node, m-node)).
+    store.apply("g-reg", [
+        {"op": "add_node", "id": "c-node", "type": "entity", "title": "Node C"},
+        {"op": "merge_nodes", "source": "z-node", "target": "c-node"},
+    ])
+    loaded = store.load("g-reg")
+    assert ("c-node", "m-node", "correlates") in loaded.edges
+    assert ("m-node", "c-node", "correlates") not in loaded.edges
+    # update_edge and remove_edge find the canonicalized undirected edge regardless of arg order.
+    store.apply("g-reg", [
+        {"op": "update_edge", "from": "m-node", "to": "c-node", "type": "correlates", "summary": "updated"},
+        {"op": "remove_edge", "from": "m-node", "to": "c-node", "type": "correlates"},
+    ])
+    assert ("c-node", "m-node", "correlates") not in store.load("g-reg").edges
+
+    # Cannot flip directed on an edge type while edges of that type exist.
+    store.apply("g-reg", [{"op": "add_edge", "from": "a-node", "to": "m-node", "type": "supports"}])
+    with pytest.raises(GraphError) as err:
+        store.apply("g-reg", [{"op": "define_edge_type", "name": "supports", "directed": False}])
+    assert err.value.code == "invalid_transition"
+
+    # Cannot pass both refs and add_refs on update_edge.
+    with pytest.raises(GraphError) as err:
+        store.apply("g-reg", [{"op": "update_edge", "from": "a-node", "to": "m-node", "type": "supports",
+                               "refs": ["doi:10.1/a"], "add_refs": ["doi:10.1/b"]}])
+    assert err.value.code == "invalid_request"
+
+    # Non-boolean schema/op flags are refused instead of coerced.
+    with pytest.raises(GraphError) as err:
+        store.apply("g-reg", [{"op": "define_node_type", "name": "custom", "deprecated": "false"}])
+    assert err.value.code == "invalid_request"
+    with pytest.raises(GraphError) as err:
+        store.apply("g-reg", [{"op": "add_node", "id": "dup", "type": "entity", "title": "Node A",
+                               "allow_similar_title": "false"}])
+    assert err.value.code == "invalid_request"
+
+    # Proposal with full refs refuses rather than silently dropping server provenance.
+    full_refs = [f"doi:10.1/{i}" for i in range(12)]
+    with pytest.raises(GraphError) as err:
+        store.apply("g-reg", [{"op": "add_node", "id": "packed", "type": "entity", "title": "Packed",
+                               "refs": full_refs}],
+                    propose=True, proposal_meta={"workmap_task": "t1", "workmap_node": "s1"})
+    assert err.value.code == "invalid_request"
+
+    # Non-dict JSON lines in the log are skipped cleanly, and foreign-named files are skipped by list_graphs.
+    log_path = store._file_path("g-reg")
+    with open(log_path, "ab") as fh:
+        fh.write(b"[1, 2, 3]\n")
+    assert store.load("g-reg").graph_id == "g-reg"
+    foreign = store.directory / "0000000000000000.jsonl"
+    foreign.write_bytes(log_path.read_bytes())
+    listed, total = store.list_graphs()
+    assert total == 2
+    assert [g.graph_id for g in listed] == ["g-reg"]
+
+    # link_workmap replay preserves node["changed"].
+    res = store.apply("g-reg", [
+        {"op": "link_workmap", "task_id": "t1", "workmap_node": "s1",
+         "targets": ["a-node"], "relation": "produces", "sha256": "a" * 16},
+    ])
+    assert store.load("g-reg").nodes["a-node"]["changed"] == res["revision"]

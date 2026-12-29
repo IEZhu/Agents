@@ -101,3 +101,34 @@ async def test_graphs_ui_list_graph_node_and_workmap_reverse_links(daemon):
     # POST is refused with 405.
     post = await http.post("/ui/api/graphs/list", headers=UI)
     assert post.status_code == 405
+
+
+@pytest.mark.asyncio
+async def test_graphs_ui_lists_graph_with_large_init_record_over_4kb(tmp_path):
+    project = tmp_path / "biginit"
+    project.mkdir()
+    gs = GraphStore(project)
+    node_types = {
+        f"ntype_{i}": {"label": f"Custom Node Type Label {i} " + ("x" * 18), "role": "concept",
+                       "required_attrs": [f"attr_{i}_a", f"attr_{i}_b", f"attr_{i}_c"]}
+        for i in range(12)
+    }
+    edge_types = {
+        f"etype_{i}": {"label": f"Custom Edge Type Label {i} " + ("y" * 18), "polarity": "neutral",
+                       "directed": True, "style": "solid"}
+        for i in range(12)
+    }
+    gs.apply("wide-schema", [
+        {"op": "init", "title": "Wide Schema " + ("Z" * 80), "summary": "S" * 280,
+         "node_types": node_types, "edge_types": edge_types},
+        {"op": "add_node", "id": "item-1", "type": "ntype_0", "title": "First",
+         "attrs": {"attr_0_a": "1", "attr_0_b": "2", "attr_0_c": "3"}},
+    ])
+    log_path = gs._file_path("wide-schema")
+    first_line = log_path.read_bytes().split(b"\n", 1)[0]
+    assert len(first_line) > 4096
+
+    from src.graphs import web as graphs_web
+    listed = graphs_web.list_graphs(gs, graphs_web.GraphFoldCache())
+    assert listed["total"] == 1 and listed["skipped"] == 0
+    assert listed["graphs"][0]["graph_id"] == "wide-schema"

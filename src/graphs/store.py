@@ -27,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import time
 import unicodedata
 import uuid
@@ -277,6 +278,20 @@ def _text(where: str, value: object, limit: int, *, allow_empty: bool = False) -
     return value
 
 
+def _bool_field(where: str, value: object, *, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise GraphError("invalid_request", f"{where} must be a boolean")
+    return value
+
+
+def _stat_entry(directory, name: str) -> os.stat_result:
+    if isinstance(directory, int):
+        return os.stat(name, dir_fd=directory, follow_symlinks=False)
+    return os.lstat(Path(directory) / name)
+
+
 def _choice(where: str, value: object, allowed: tuple[str, ...]) -> str:
     if value not in allowed:
         raise GraphError("invalid_request", f"{where} must be one of {', '.join(allowed)}; got {value!r}")
@@ -393,7 +408,7 @@ def _parse_node_type_spec(where: str, name: str, raw: object) -> dict:
             raise GraphError("invalid_request", f"{where}.required_attrs: invalid key {item!r}")
         if item not in req:
             req.append(item)
-    deprecated = bool(raw.get("deprecated", False))
+    deprecated = _bool_field(f"{where}.deprecated", raw.get("deprecated"), default=False)
     return {"name": name, "label": label, "role": role, "required_attrs": req, "deprecated": deprecated}
 
 
@@ -408,9 +423,9 @@ def _parse_edge_type_spec(where: str, name: str, raw: object) -> dict:
         raise GraphError("invalid_request", f"{where}: unknown edge type fields {', '.join(sorted(extra))}")
     label = _text(f"{where}.label", raw.get("label") or name.replace("_", " ").replace("-", " ").title(), 48)
     polarity = _choice(f"{where}.polarity", raw.get("polarity") or "neutral", POLARITIES)
-    directed = True if "directed" not in raw else bool(raw["directed"])
+    directed = _bool_field(f"{where}.directed", raw.get("directed"), default=True)
     style = _choice(f"{where}.style", raw.get("style") or "solid", EDGE_STYLES)
-    deprecated = bool(raw.get("deprecated", False))
+    deprecated = _bool_field(f"{where}.deprecated", raw.get("deprecated"), default=False)
     return {"name": name, "label": label, "polarity": polarity, "directed": directed,
             "style": style, "deprecated": deprecated}
 
@@ -571,7 +586,10 @@ def _inject_provenance(ops: list[dict], provenance_refs: list[str], default_leve
         if kind in ("add_node", "add_edge"):
             existing = list(op.get("refs") or [])
             for ref in provenance_refs:
-                if ref not in existing and len(existing) < REFS_MAX:
+                if ref not in existing:
+                    if len(existing) >= REFS_MAX:
+                        raise GraphError("invalid_request",
+                                         f"{kind}: too many refs ({len(existing)}) to attach server provenance")
                     existing.append(ref)
             op["refs"] = existing
             if default_level and not op.get("level"):
@@ -581,7 +599,10 @@ def _inject_provenance(ops: list[dict], provenance_refs: list[str], default_leve
         elif kind in ("update_node", "update_edge"):
             existing = list(op.get("add_refs") or [])
             for ref in provenance_refs:
-                if ref not in existing and len(existing) < REFS_MAX:
+                if ref not in existing:
+                    if len(existing) >= REFS_MAX:
+                        raise GraphError("invalid_request",
+                                         f"{kind}: too many add_refs ({len(existing)}) to attach server provenance")
                     existing.append(ref)
             op["add_refs"] = existing
         stamped.append(op)
@@ -683,6 +704,11 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
     if kind == "define_edge_type":
         spec = _parse_edge_type_spec(where, op.get("name"), {k: v for k, v in op.items() if k != "op"})
         is_new = spec["name"] not in graph.edge_types
+        if not is_new and graph.edge_types[spec["name"]].get("directed", True) != spec["directed"]:
+            if any(etype == spec["name"] for _, _, etype in graph.edges):
+                raise GraphError("invalid_transition",
+                                 f"{where}: cannot change directed on edge type {spec['name']!r} while edges of "
+                                 "that type exist")
         active_count = len(graph.active_edge_types())
         if not spec["deprecated"] and (is_new or graph.edge_types[spec["name"]].get("deprecated")):
             if active_count >= MAX_EDGE_TYPES:
@@ -728,7 +754,7 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
             if owner is not None:
                 raise GraphError("duplicate_alias", f"{where}: alias {alias!r} already belongs to node {owner}; "
                                                     "update or merge instead")
-        if not bool(op.get("allow_similar_title", False)):
+        if not _bool_field(f"{where}.allow_similar_title", op.get("allow_similar_title"), default=False):
             norm_title = normalize_token(title)
             if norm_title:
                 similar = graph.find_similar_title(ntype, norm_title)
@@ -837,7 +863,8 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
         merged_aliases = list(dst_node["aliases"])
         for candidate in [src, src_node["title"], *src_node["aliases"]]:
             norm = normalize_token(candidate)
-            if norm and norm not in seen_alias and len(merged_aliases) < ALIASES_MAX:
+            if (norm and norm not in seen_alias and len(merged_aliases) < ALIASES_MAX
+                    and graph.find_alias_owner(norm, exclude=dst) is None):
                 seen_alias.add(norm)
                 merged_aliases.append(candidate[:ALIAS_MAX])
         dst_node["aliases"] = merged_aliases
@@ -862,6 +889,9 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
             nto = dst if eto == src else eto
             if nfrom == nto:
                 continue  # drop self-loop created by merge
+            espec = graph.edge_types.get(etype) or {}
+            if not espec.get("directed", True) and nfrom > nto:
+                nfrom, nto = nto, nfrom
             key = (nfrom, nto, etype)
             if key in new_edges:
                 # Merge refs and keep higher level.
@@ -980,6 +1010,8 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
             else:
                 patch["weight"] = round(float(weight), 4)
         if "refs" in op and op["refs"] is not None:
+            if "add_refs" in op or "remove_refs" in op:
+                raise GraphError("invalid_request", f"{where}: pass either refs or add_refs/remove_refs, not both")
             patch["refs"] = _refs(f"{where}.refs", op["refs"])
         elif "add_refs" in op or "remove_refs" in op:
             patch["refs"] = _merge_refs(edge["refs"], _refs(f"{where}.add_refs", op.get("add_refs")),
@@ -1199,6 +1231,8 @@ def _replay_event(graph: DomainGraph, event: dict) -> None:
                 node = graph.nodes.get(graph.resolve_id(tid))
                 if node is not None and wref not in node["refs"] and len(node["refs"]) < REFS_MAX:
                     node["refs"].append(wref)
+                    node["changed"] = rev
+                    node["updated"] = at
     elif kind == "stage_proposal":
         prop = copy.deepcopy(event["proposal"])
         graph.proposals[prop["id"]] = prop
@@ -1315,7 +1349,8 @@ class GraphStore:
                 if handle is None:
                     return None
                 raw = handle.read(MAX_STORE_BYTES + 1)
-        records = safe_store.read_records(raw, MAX_STORE_BYTES, self._file_path(graph_id))
+        records = safe_store.read_records(raw, MAX_STORE_BYTES, self._file_path(graph_id),
+                                          keep=lambda r: isinstance(r, dict))
         return fold_records(graph_id, records)
 
     def list_graphs(self, *, limit: int = LIST_LIMIT) -> tuple[list[DomainGraph], int]:
@@ -1324,17 +1359,18 @@ class GraphStore:
             if directory is None:
                 return [], 0
             entries: list[tuple[float, str]] = []
-            dir_path = directory if isinstance(directory, Path) else self.directory
             try:
-                names = os.listdir(directory if isinstance(directory, int) else dir_path)
+                names = os.listdir(directory)
             except OSError:
                 return [], 0
             for name in names:
                 if not GRAPH_FILE.fullmatch(name):
                     continue
                 try:
-                    info = os.lstat(self.directory / name)
+                    info = _stat_entry(directory, name)
                 except OSError:
+                    continue
+                if not stat.S_ISREG(info.st_mode):
                     continue
                 entries.append((info.st_mtime, name))
             entries.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
@@ -1346,11 +1382,12 @@ class GraphStore:
                         if handle is None:
                             continue
                         raw = handle.read(MAX_STORE_BYTES + 1)
-                    records = safe_store.read_records(raw, MAX_STORE_BYTES, self.directory / name)
-                    if not records or not isinstance(records[0], dict):
+                    records = safe_store.read_records(raw, MAX_STORE_BYTES, self.directory / name,
+                                                      keep=lambda r: isinstance(r, dict))
+                    if not records:
                         continue
                     gid = records[0].get("graph_id")
-                    if not isinstance(gid, str) or not GRAPH_ID.fullmatch(gid):
+                    if not isinstance(gid, str) or not GRAPH_ID.fullmatch(gid) or f"{graph_key(gid)}.jsonl" != name:
                         continue
                     folded = fold_records(gid, records)
                     if folded is not None:
@@ -1376,7 +1413,7 @@ class GraphStore:
                 safe_store.exclusive(handle, path):
             handle.seek(0)
             raw = handle.read(MAX_STORE_BYTES + 1)
-            records = safe_store.read_records(raw, MAX_STORE_BYTES, path)
+            records = safe_store.read_records(raw, MAX_STORE_BYTES, path, keep=lambda r: isinstance(r, dict))
             current = fold_records(graph_id, records) if records else DomainGraph(graph_id=graph_id)
             if expected_revision is not None and current.revision != expected_revision:
                 raise GraphError("revision_conflict", f"graph {graph_id} is at revision {current.revision}, "

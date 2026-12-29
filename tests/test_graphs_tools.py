@@ -150,3 +150,51 @@ async def test_graph_inputs_and_workmap_inputs_combine_into_one_manifest(served)
     purposes = [e["purpose"] for e in manifest["entries"]]
     assert any("work-map node s1" in p for p in purposes)
     assert any("g-comb/api" in p for p in purposes)
+
+
+@pytest.mark.asyncio
+async def test_proposal_refuses_stale_contract_closed_map_and_bad_booleans(served):
+    await server.graph_update(graph_id="g-sec", ops=[
+        {"op": "init", "title": "Sec", "preset": "research"},
+        {"op": "add_node", "id": "n1", "type": "hypothesis", "title": "H1"},
+    ])
+    await server.workmap_update(task_id="t-sec", ops=[
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Goal"},
+        {"op": "add_node", "id": "s1", "title": "Stage 1"},
+    ])
+    prep1 = (await server.get_subagent_context(
+        agent_name="deep_researcher", task="Attempt 1", acceptance_criteria=["Cite source"],
+        task_id="t-sec", workmap_node="s1", attempt_id="1", result_type="research",
+    )).model_dump(mode="json")
+    assert prep1["status"] == "prepared"
+    c1 = prep1["contract_revision"]
+
+    # Re-prepare s1 with attempt 2 so c1 becomes stale.
+    prep2 = (await server.get_subagent_context(
+        agent_name="deep_researcher", task="Attempt 2", acceptance_criteria=["Cite source"],
+        task_id="t-sec", workmap_node="s1", attempt_id="2", result_type="research",
+    )).model_dump(mode="json")
+    assert prep2["status"] == "prepared"
+    c2 = prep2["contract_revision"]
+
+    stale_res = json.loads(await server.graph_update(
+        graph_id="g-sec", contract_revision=c1,
+        ops=[{"op": "add_node", "id": "n2", "type": "evidence", "title": "Late"}]))
+    assert stale_res["status"] == "error" and stale_res["code"] == "stale_contract"
+
+    # Close the work map; even current contract c2 can no longer stage proposals.
+    await server.workmap_update(task_id="t-sec", ops=[{"op": "close"}])
+    closed_res = json.loads(await server.graph_update(
+        graph_id="g-sec", contract_revision=c2,
+        ops=[{"op": "add_node", "id": "n2", "type": "evidence", "title": "After close"}]))
+    assert closed_res["status"] == "error" and closed_res["code"] == "map_closed"
+
+    # Non-boolean propose/include_resolved and negative since are rejected instead of coerced.
+    bad_propose = json.loads(await server.graph_update(
+        graph_id="g-sec", propose="false",
+        ops=[{"op": "add_node", "id": "n3", "type": "evidence", "title": "E3"}]))
+    assert bad_propose["status"] == "error" and bad_propose["code"] == "invalid_request"
+    bad_inc = json.loads(await server.graph_view(graph_id="g-sec", mode="proposals", include_resolved="false"))
+    assert bad_inc["status"] == "error" and bad_inc["code"] == "invalid_request"
+    bad_since = json.loads(await server.graph_view(graph_id="g-sec", mode="overview", since=-1))
+    assert bad_since["status"] == "error" and bad_since["code"] == "invalid_request"

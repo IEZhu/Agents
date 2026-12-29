@@ -129,6 +129,7 @@ class FlowsUI:
         self.updates = UpdatesUI(service)
         self.workmap = WorkmapUI(service)
         self.graphs = GraphsUI(service, workmap_cache=self.workmap.cache)
+        self.workmap.graphs_cache = self.graphs.cache
         self.decisions = DecisionsUI(service, maps=self.workmap.cache)
 
     # --- access ----------------------------------------------------------------------

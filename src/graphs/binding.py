@@ -180,16 +180,24 @@ def resolve_proposal_contract(contract_revision: object) -> tuple[Path | None, d
         w_node = binding["node"]
         meta["workmap_task"] = task_id
         meta["workmap_node"] = w_node
-        # If the worker already submitted to the workmap, carry its result_sha256 and level.
+        # Verify the bound work map is open and this contract is still the node's current attempt.
         try:
             wm = WorkmapStore(bound_root).load(task_id)
-            node = wm.nodes.get(w_node) if wm is not None else None
-            if node is not None:
-                sha = (node.get("refs") or {}).get("result_sha256")
-                if sha:
-                    meta["result_sha256"] = sha
-                if node.get("level") in ("V1", "V2", "V3", "V4"):
-                    meta["default_level"] = node["level"]
         except Exception:
-            pass
+            raise GraphError("workmap_unavailable", "The bound work map could not be read.") from None
+        if wm is None:
+            raise GraphError("unknown_map", f"bound work map {task_id} no longer exists")
+        if wm.closed:
+            raise GraphError("map_closed", f"bound work map {task_id} is closed; proposals are no longer accepted")
+        node = wm.nodes.get(w_node)
+        if node is None:
+            raise GraphError("unknown_node", f"bound work-map node {w_node} no longer exists")
+        refs = node.get("refs") or {}
+        if refs.get("contract_revision") != contract_revision:
+            raise GraphError("stale_contract", f"node {w_node} was prepared again; this contract is no longer current")
+        sha = refs.get("result_sha256")
+        if sha:
+            meta["result_sha256"] = sha
+        if node.get("level") in ("V1", "V2", "V3", "V4"):
+            meta["default_level"] = node["level"]
     return bound_root, meta

@@ -34,7 +34,8 @@ import time
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from src.graphs import bridge as graph_bridge
+from src.graphs import web as graphs_web
+from src.graphs.store import GraphStore
 from src.safe_store import StoreError
 from src.workmap import web
 from src.workmap.store import WorkmapError, WorkmapStore, _task_id
@@ -72,9 +73,10 @@ class WorkmapUIError(Exception):
 
 
 class WorkmapUI:
-    def __init__(self, service):
+    def __init__(self, service, *, graphs_cache: graphs_web.GraphFoldCache | None = None):
         self.service = service
         self.cache = web.FoldCache()
+        self.graphs_cache = graphs_cache or graphs_web.GraphFoldCache()
 
     async def handle(self, request: Request, path: str):
         if request.method != "GET":
@@ -180,7 +182,8 @@ class WorkmapUI:
     def node(self, workspace: str, task_id: str, node_id: str) -> dict:
         store = self._store(workspace)
         return {"workspace": workspace, **web.node_record(store, task_id, node_id, self.cache),
-                "domain_graphs": graph_bridge.find_workmap_targets(store.root, task_id, node_id)}
+                "domain_graphs": graphs_web.find_workmap_targets(
+                    GraphStore(store.root), self.graphs_cache, task_id, node_id)}
 
     def result(self, workspace: str, task_id: str, node_id: str) -> dict:
         text, sha256 = web.result_text(self._store(workspace), task_id, node_id, self.cache)

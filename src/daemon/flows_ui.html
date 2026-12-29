@@ -9951,11 +9951,10 @@ window.addEventListener("hashchange", () => {
 
 // --- Domain Graphs: bot-authored research/domain graphs linked to work maps ------------------
 const dg = { list: [], open: null, data: null, selected: null, filter: "all", focusMode: false,
-             onlyMatches: false, groupBy: "type", search: "", poll: null, gen: 0 };
+             onlyMatches: false, groupBy: "type", groupByManual: false, search: "", poll: null, gen: 0 };
 
 function dgSyncGroupOptions(data) {
   const select = $("dg-group");
-  const prev = dg.groupBy;
   const attrCounts = new Map();
   for (const n of (data && data.nodes) || []) {
     for (const k of Object.keys(n.attrs || {})) attrCounts.set(k, (attrCounts.get(k) || 0) + 1);
@@ -9973,8 +9972,8 @@ function dgSyncGroupOptions(data) {
     opt.value = "attr:" + k; opt.textContent = `Group: ${k} (${c})`;
     select.appendChild(opt);
   }
-  // Auto-choose an attribute grouping when >70% of nodes share one type and an attr splits them cleanly.
-  if (prev === "type" && data && data.nodes.length >= 24 && commonAttrs.length) {
+  // Auto-choose an attribute grouping once on initial load when >70% of nodes share one type.
+  if (!dg.groupByManual && dg.groupBy === "type" && data && data.nodes.length >= 24 && commonAttrs.length) {
     const byType = new Map();
     for (const n of data.nodes) byType.set(n.type, (byType.get(n.type) || 0) + 1);
     const maxType = Math.max(...byType.values());
@@ -10010,8 +10009,12 @@ function graphsLink(hash) {
   const match = /^#graphs(?:\/([^/]*))?(?:\/([^/]*))?$/.exec(hash || "");
   if (!match) return null;
   if (!match[1]) return { workspace: "", graph: "" };
-  const a = decodeURIComponent(match[1]), b = match[2] ? decodeURIComponent(match[2]) : "";
-  return b ? { workspace: a, graph: b } : { workspace: "", graph: a };
+  try {
+    const a = decodeURIComponent(match[1]), b = match[2] ? decodeURIComponent(match[2]) : "";
+    return b ? { workspace: a, graph: b } : { workspace: "", graph: a };
+  } catch {
+    return null;
+  }
 }
 
 function graphsHref(workspace, graphId) {
@@ -10158,7 +10161,8 @@ function renderDomainGraph() {
       const lift = -28;
       d = `M ${sx} ${sy} C ${mx} ${sy + lift}, ${mx} ${ty + lift}, ${tx} ${ty}`;
     }
-    const dim = (!visibleNode(nodeMap.get(e.from)) && !visibleNode(nodeMap.get(e.to))) ? "1" : "0";
+    const visFrom = visibleNode(nodeMap.get(e.from)), visTo = visibleNode(nodeMap.get(e.to));
+    const dim = (focusSet ? (!visFrom || !visTo) : (!visFrom && !visTo)) ? "1" : "0";
     const marker = e.directed === false ? "" : (e.polarity === "positive" ? "url(#dg-arr-pos)"
       : e.polarity === "negative" ? "url(#dg-arr-neg)" : "url(#dg-arr-neutral)");
     const attrs = {
@@ -10318,6 +10322,8 @@ async function openDomainGraph(workspace, graphId, pushHash = true) {
   if (workspace) params.set("workspace", workspace);
   const data = await api("/ui/api/graphs/graph?" + params.toString());
   if (gen !== dg.gen) return;
+  const switched = !dg.open || dg.open.workspace !== data.workspace || dg.open.graph !== data.graph_id;
+  if (switched) { dg.groupBy = "type"; dg.groupByManual = false; }
   dg.open = { workspace: data.workspace, graph: data.graph_id };
   dg.data = data;
   dgSyncGroupOptions(data);
@@ -10341,6 +10347,7 @@ async function showGraphsPage(link) {
     return;
   }
   await openDomainGraph(target.workspace, target.graph, Boolean(link && link.graph));
+  if (state.tab !== "graphs") return;
   clearInterval(dg.poll);
   dg.poll = setInterval(() => {
     if (state.tab === "graphs" && dg.open) openDomainGraph(dg.open.workspace, dg.open.graph, false).catch(() => {});
@@ -10355,9 +10362,9 @@ function hideGraphsPage() {
 
 $("dg-select").addEventListener("change", () => {
   const [ws, gid] = ($("dg-select").value || "").split("\n");
-  if (gid) { dg.selected = null; dg.groupBy = "type"; openDomainGraph(ws, gid, true).catch((e) => { $("dg-empty").textContent = e.message; }); }
+  if (gid) { dg.selected = null; dg.groupBy = "type"; dg.groupByManual = false; openDomainGraph(ws, gid, true).catch((e) => { $("dg-empty").textContent = e.message; }); }
 });
-$("dg-group").addEventListener("change", () => { dg.groupBy = $("dg-group").value || "type"; renderDomainGraph(); });
+$("dg-group").addEventListener("change", () => { dg.groupBy = $("dg-group").value || "type"; dg.groupByManual = true; renderDomainGraph(); });
 $("dg-search").addEventListener("input", (event) => { dg.search = event.target.value || ""; renderDomainGraph(); });
 for (const btn of $("dg-filters").querySelectorAll("[data-filter]")) {
   btn.addEventListener("click", () => { dg.filter = btn.dataset.filter; renderDomainGraph(); });

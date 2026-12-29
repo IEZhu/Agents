@@ -10,13 +10,14 @@ from collections import OrderedDict
 import json
 import os
 from pathlib import Path
+import stat
 import threading
 import time
 
 from src import safe_store
 from src.graphs import bridge
 from src.graphs.store import (DIRECTORY, GRAPH_FILE, GRAPH_ID, LIST_LIMIT, DomainGraph, GraphError,
-                              GraphStore, _graph_id, fold_records, graph_key)
+                              GraphStore, _graph_id, _stat_entry, fold_records, graph_key, parse_workmap_ref)
 from src.safe_store import StoreError
 from src.workmap import web as workmap_web
 from src.workmap.store import WorkmapStore
@@ -53,7 +54,8 @@ class GraphFoldCache:
                         self._entries.move_to_end(cache_key)
                         return cached[1]
                 raw = handle.read(WEB_MAX_BYTES + 1)
-        records = safe_store.read_records(raw, WEB_MAX_BYTES, store.directory / name)
+        records = safe_store.read_records(raw, WEB_MAX_BYTES, store.directory / name,
+                                          keep=lambda r: isinstance(r, dict))
         folded = fold_records(graph_id, records)
         if folded is None:
             return None
@@ -88,30 +90,53 @@ def summary(graph: DomainGraph) -> dict:
     }
 
 
-def list_graphs(store: GraphStore, cache: GraphFoldCache) -> dict:
-    """List up to ``LIST_LIMIT`` most recently changed graphs in one workspace."""
+def _read_graph_id(handle) -> str | None:
+    """Scan lines of an open graph log (bounded by ``WEB_MAX_BYTES``) for its canonical ``graph_id``."""
+    remaining = WEB_MAX_BYTES
+    while remaining > 0:
+        line = handle.readline(min(65_536, remaining))
+        if not line:
+            return None
+        remaining -= len(line)
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(rec, dict):
+            gid = rec.get("graph_id")
+            if isinstance(gid, str) and GRAPH_ID.fullmatch(gid):
+                return gid
+    return None
+
+
+def _iter_cached_graphs(store: GraphStore, cache: GraphFoldCache, *,
+                        limit: int = LIST_LIMIT) -> tuple[list[DomainGraph], int, int]:
+    """Load up to ``limit`` newest graphs through ``cache`` using anchored stats and key checks."""
     with safe_store.store_directory(store.root, DIRECTORY, create=False, private=False) as directory:
         if directory is None:
-            return {"total": 0, "skipped": 0, "graphs": []}
-        dir_path = directory if isinstance(directory, Path) else store.directory
+            return [], 0, 0
         try:
-            names = os.listdir(directory if isinstance(directory, int) else dir_path)
+            names = os.listdir(directory)
         except OSError:
-            return {"total": 0, "skipped": 0, "graphs": []}
+            return [], 0, 0
         entries: list[tuple[float, str]] = []
         for name in names:
             if not GRAPH_FILE.fullmatch(name):
                 continue
             try:
-                info = os.lstat(store.directory / name)
+                info = _stat_entry(directory, name)
             except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
                 continue
             entries.append((info.st_mtime, name))
         entries.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
         total = len(entries)
         skipped = 0
-        items: list[dict] = []
-        for _, name in entries[:LIST_LIMIT]:
+        graphs: list[DomainGraph] = []
+        for _, name in entries[:limit]:
             try:
                 with safe_store.store_file(directory, name, os.O_RDONLY, "rb", private=False) as handle:
                     if handle is None:
@@ -120,21 +145,63 @@ def list_graphs(store: GraphStore, cache: GraphFoldCache) -> dict:
                     if info.st_size > WEB_MAX_BYTES:
                         skipped += 1
                         continue
-                    first_line = handle.readline(4096)
-                header = first_line.decode("utf-8")
-                first_rec = json.loads(header)
-                gid = first_rec.get("graph_id") if isinstance(first_rec, dict) else None
-                if not isinstance(gid, str) or not GRAPH_ID.fullmatch(gid):
+                    gid = _read_graph_id(handle)
+                if gid is None or f"{graph_key(gid)}.jsonl" != name:
                     skipped += 1
                     continue
                 folded = cache.load(store, gid)
                 if folded is not None and folded.initialized:
-                    items.append(summary(folded))
+                    graphs.append(folded)
                 else:
                     skipped += 1
             except (StoreError, OSError, ValueError):
                 skipped += 1
-        return {"total": total, "skipped": skipped, "graphs": items}
+        return graphs, total, skipped
+
+
+def list_graphs(store: GraphStore, cache: GraphFoldCache) -> dict:
+    """List up to ``LIST_LIMIT`` most recently changed graphs in one workspace."""
+    graphs, total, skipped = _iter_cached_graphs(store, cache, limit=LIST_LIMIT)
+    return {"total": total, "skipped": skipped, "graphs": [summary(g) for g in graphs]}
+
+
+def find_workmap_targets(store: GraphStore, cache: GraphFoldCache, task_id: str,
+                         workmap_node: str | None = None) -> list[dict]:
+    """Stat-cached reverse lookup of Domain Graph nodes linked to a work-map stage."""
+    try:
+        graphs, _, _ = _iter_cached_graphs(store, cache, limit=100)
+    except (StoreError, OSError):
+        return []
+    hits: list[dict] = []
+    for graph in graphs:
+        matched_nodes: dict[str, set[str]] = {}
+        for link in graph.workmap_links:
+            if link["task_id"] != task_id:
+                continue
+            if workmap_node is not None and link["workmap_node"] != workmap_node:
+                continue
+            for raw_target in link["targets"]:
+                nid = graph.resolve_id(raw_target)
+                if nid in graph.nodes:
+                    matched_nodes.setdefault(nid, set()).add(link["relation"])
+        for nid, node in graph.nodes.items():
+            for ref in node["refs"]:
+                parsed = parse_workmap_ref(ref)
+                if parsed and parsed[0] == task_id and (workmap_node is None or parsed[1] == workmap_node):
+                    matched_nodes.setdefault(nid, set()).add("produces")
+        if matched_nodes:
+            hits.append({
+                "graph_id": graph.graph_id,
+                "title": graph.title,
+                "revision": graph.revision,
+                "nodes": [
+                    {"id": nid, "type": graph.nodes[nid]["type"], "title": graph.nodes[nid]["title"],
+                     "state": graph.nodes[nid]["state"], "level": graph.nodes[nid]["level"],
+                     "relations": sorted(rels)}
+                    for nid, rels in sorted(matched_nodes.items())
+                ],
+            })
+    return hits
 
 
 def _workmap_loader(store: GraphStore, workmap_cache: workmap_web.FoldCache | None):

@@ -3490,6 +3490,13 @@ def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, query, i
     for name, value in (("depth", depth), ("since", since), ("budget", budget)):
         if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
             raise GraphError("invalid_request", f"{name} is an integer")
+    if since is not None and since < 0:
+        raise GraphError("invalid_request", "since must be a non-negative integer")
+    if not isinstance(include_resolved, bool):
+        raise GraphError("invalid_request", "include_resolved must be a boolean")
+    for name, value in (("mode", mode), ("focus", focus), ("query", query)):
+        if value is not None and not isinstance(value, str):
+            raise GraphError("invalid_request", f"{name} must be a string")
     if graph_id is None:
         if focus is not None or mode not in (None, "list"):
             raise GraphError("invalid_request", "focus and modes other than list need graph_id")
@@ -3525,7 +3532,7 @@ def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, query, i
     elif chosen == "links":
         text = graph_text.render_links(graph, overlay, budget=eff_budget)
     else:  # proposals
-        text = graph_text.render_proposals(graph, budget=eff_budget, include_resolved=bool(include_resolved))
+        text = graph_text.render_proposals(graph, budget=eff_budget, include_resolved=include_resolved)
     return {"status": "ok", "mode": chosen, "graph_id": graph.graph_id, "revision": graph.revision, "view": text}
 
 
@@ -3558,7 +3565,9 @@ async def graph_update(
     revision, changed|proposal_id, workspace} or {status: error, code, error}.
     """
     debug_log("graph_update", "req", {"ops": len(ops) if isinstance(ops, list) else None,
-                                      "propose": bool(propose), "contract": contract_revision is not None})
+                                      "propose": propose, "contract": contract_revision is not None})
+    if not isinstance(propose, bool):
+        return to_json({"status": "error", "code": "invalid_request", "error": "propose must be a boolean"})
     if contract_revision is not None:
         try:
             bound_root, meta = await asyncio.to_thread(graph_binding.resolve_proposal_contract, contract_revision)
