@@ -263,7 +263,8 @@ def install(client: str, *, dry_run: bool = False) -> dict:
             if backup is not None:
                 kept = release_backup(target, original, backup)
                 if kept is not None:
-                    raise OSError(f"{error} (configuration backup kept at {kept})") from error
+                    kind = OSError if isinstance(error, OSError) else ValueError
+                    raise kind(f"{error} (configuration backup kept at {kept})") from error
             raise
     return {"client": client, "config": str(target), "script": str(next(iter(scripts))),
             "scripts": [str(path) for path in scripts], "delivery": mode,

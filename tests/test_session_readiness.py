@@ -764,6 +764,25 @@ def test_failed_write_after_backup_leaves_no_unnamed_backup(tmp_path, monkeypatc
     assert sorted(path.name for path in tmp_path.iterdir()) == ["hooks", "settings.json"]
 
 
+@pytest.mark.parametrize(("failure", "kind"), [(PermissionError("synthetic write failure"), OSError),
+                                               (ValueError("synthetic refusal"), ValueError)])
+def test_a_backup_is_kept_and_named_when_the_settings_changed_before_the_failure(tmp_path, monkeypatch, failure, kind):
+    monkeypatch.setattr(installer, "client_home", lambda _: tmp_path)
+    target, theirs = tmp_path / "settings.json", b'{"model": "sonnet"}'
+    target.write_bytes(b'{"model": "opus"}')
+
+    def change_and_fail(path, content):
+        target.write_bytes(theirs)  # another program saves the settings while setup writes the runtime
+        raise failure
+
+    monkeypatch.setattr(installer, "atomic_write", change_and_fail)
+    with pytest.raises(kind) as raised:
+        installer.install("claude")
+    [backup] = tmp_path.glob("settings.json.backup.*")
+    assert target.read_bytes() == theirs and backup.read_bytes() == b'{"model": "opus"}'
+    assert str(failure) in str(raised.value) and str(backup) in str(raised.value)
+
+
 def test_git_probe_ignores_inherited_repository_locations(repository, tmp_path, monkeypatch):
     other = tmp_path.with_name(tmp_path.name + "-foreign")
     other.mkdir()
