@@ -2474,15 +2474,19 @@ class HistoryStore:
             return error if stored else None
 
     def _searchable(self) -> bool:
-        """Whether the stored index holds vectors of the current embedding configuration."""
+        """Whether the stored index loads and holds vectors of the current embedding configuration."""
         from src.engine.embedder import model_fingerprint
+        from src.engine.vector_store import NumpyVectorStore
         try:
             with open(os.path.join(self.data_dir, ".history_fingerprint")) as stream:
                 saved = stream.read()
         except FileNotFoundError:
             return False
-        return (saved.partition(":")[2] == model_fingerprint()
-                and os.path.exists(os.path.join(self.data_dir, f"{self.store_name}.npz")))
+        if saved.partition(":")[2] != model_fingerprint():
+            return False
+        if self._store is None or not self._store.count():  # another process may have stored one since
+            self._store = NumpyVectorStore(name=self.store_name, data_dir=self.data_dir)
+        return self._store.count() > 0  # files that do not belong together load as an empty store
 
     def _ensure(self, machines: "MachineHistory | Exception | None", embed_texts=None):
         """The index of the history that ``machines`` describes, see ``_listed``.

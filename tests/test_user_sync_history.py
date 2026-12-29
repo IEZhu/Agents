@@ -1106,7 +1106,7 @@ def test_a_failed_listing_leaves_the_index_of_the_merged_history(shared, clock, 
 
 
 @pytest.mark.skipif(not _numpy_available(), reason="numpy unavailable in this env")
-@pytest.mark.parametrize("stored", ["nothing", "another model"])
+@pytest.mark.parametrize("stored", ["nothing", "another model", "halves of two saves"])
 def test_without_a_stored_index_a_failed_listing_searches_the_local_journal(
         shared, clock, tmp_path, monkeypatch, stored):
     import src.engine.embedder as embedder
@@ -1123,13 +1123,44 @@ def test_without_a_stored_index_a_failed_listing_searches_the_local_journal(
             return HistoryStore(str(a.history), str(tmp_path / "index")).search(
                 text, embed_query=fake.embed_query, embed_texts=fake.embed_texts)
 
-    if stored == "another model":
-        monkeypatch.setattr(embedder, "_model_fingerprint", "old model")
+    if stored != "nothing":
+        monkeypatch.setattr(embedder, "_model_fingerprint",
+                            "old model" if stored == "another model" else "this model")
         assert len(search("beta")) == 3
+    if stored == "halves of two saves":  # a crash between them; read as an empty index, it found nothing
+        meta = next((tmp_path / "index").glob("*.json"))
+        meta.write_text(json.dumps({**json.loads(meta.read_text(encoding="utf-8")), "save_version": "another"}),
+                        encoding="utf-8")
     monkeypatch.setattr(embedder, "_model_fingerprint", "this model")
     monkeypatch.setattr(history_sync.Integration, "machines", lambda self, path: 1 / 0)
 
     assert [entry["intent"] for entry in search("approval")] == ["approval on a"]
+
+
+@pytest.mark.skipif(not _numpy_available(), reason="numpy unavailable in this env")
+def test_a_failed_listing_finds_the_index_another_process_has_stored_since(shared, clock, tmp_path, monkeypatch):
+    import src.engine.embedder as embedder
+    from tests.test_history import FakeEmbedder
+
+    monkeypatch.setattr(embedder, "_model_fingerprint", "this model")
+    a, b = shared
+    b.log("beta")
+    b.sync()
+    a.sync()
+    fake = FakeEmbedder(["alpha", "beta", "approval"])
+    early, late = (HistoryStore(str(a.history), str(tmp_path / "index")) for _ in range(2))
+
+    def search(store):
+        with a.active():
+            return store.search("beta", embed_query=fake.embed_query, embed_texts=fake.embed_texts)
+
+    with monkeypatch.context() as empty:  # nothing to index yet
+        empty.setattr(HistoryReader, "merged_files", lambda self, machines: [])
+        assert search(early) == []
+    assert len(search(late)) == 3
+    monkeypatch.setattr(history_sync.Integration, "machines", lambda self, path: 1 / 0)
+
+    assert len(search(early)) == 3
 
 
 # --- the MCP server ---------------------------------------------------------------------------
