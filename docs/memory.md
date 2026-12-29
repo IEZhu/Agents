@@ -107,7 +107,11 @@ for its rationale.
 `log_interaction` stores the supplied prompt and response by default, after the
 caller has replaced secrets and capability values with safe references and left
 out prohibited personal details; callers can provide curated `intent`, `action`,
-and `outcome` fields. This checkout ignores
+and `outcome` fields. Before persisting to `history.md` or queuing Langfuse
+telemetry, the server also runs `src/memory/turn_redaction.py` on the text fields
+(withholding any field that cannot be verified clean within the redaction budget)
+and reports redactions, glued tool-call XML parameters, or short-note `revises=true`
+preservation (`history.status: kept`) under a separate `write_warnings` key. This checkout ignores
 `history.md` and `history/`. In a client project, check the ignore rules for
 `history.md`, `history/`, `data/memory/`, the hidden lock files
 (`.history.md.lock`, `.CLAUDE.md.lock`, `.agents-description.lock`) and the

@@ -112,9 +112,9 @@ SERVER_NAMES = ("agents-core", "agents-core-desktop")
 # run_flow returns a flow persona's activation nested under persona_activation (#734 review).
 FLOW_TOOL = "run_flow"
 LOG_TOOL = "log_interaction"
-# History statuses of a log_interaction call that wrote the turn, found it written, or, from a
-# daemon older than this hook, accepted it for a later write.
-LOGGED_STATUSES = ("recorded", "duplicate", "queued")
+# History statuses of a log_interaction call that wrote the turn, kept an earlier longer entry,
+# found it written, or, from a daemon older than this hook, accepted it for a later write.
+LOGGED_STATUSES = ("recorded", "kept", "duplicate", "queued")
 # The history status of a call with journal=false, which keeps its turn out of the journal.
 WITHHELD_STATUS = "withheld"
 # What pydantic reads as false for a boolean argument such as journal.

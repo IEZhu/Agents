@@ -74,6 +74,7 @@ from src.memory.describer import (
 )
 from src.memory import entry_actuality
 from src.memory import fallback
+from src.memory import log_safety
 from src.memory import record as turn_record
 from src.memory.history import (ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected, RangeError,
                                 range_bounds)
@@ -2375,6 +2376,24 @@ async def log_interaction(
     # Issued once; shown by the model in the answer and stored in both sinks.
     timestamp = datetime.datetime.now().strftime("%Y.%m.%d %H:%M:%S")
 
+    # Pre-write safety checks run once before both history.md and Langfuse so secrets
+    # never reach either sink; diagnostics stay under write_warnings (separate from
+    # persona attribution warnings).
+    sanitized = await asyncio.to_thread(log_safety.sanitize_log_fields, {
+        "query": query,
+        "response_content": response_content,
+        "reasoning": reasoning,
+        "intent": intent,
+        "action": action,
+        "outcome": outcome,
+    })
+    safe_query = sanitized.values["query"] if isinstance(sanitized.values["query"], str) else ""
+    safe_response = sanitized.values["response_content"] if isinstance(sanitized.values["response_content"], str) else ""
+    safe_reasoning = sanitized.values["reasoning"] if isinstance(sanitized.values["reasoning"], str) else ""
+    safe_intent = sanitized.values["intent"]
+    safe_action = sanitized.values["action"]
+    safe_outcome = sanitized.values["outcome"]
+
     # --- Langfuse trace (best-effort, skipped when keys absent) ---
     def _send_langfuse() -> None:
         if not is_langfuse_configured():
@@ -2393,13 +2412,13 @@ async def log_interaction(
                 with langfuse.start_as_current_observation(
                     as_type="generation",
                     name="response",
-                    input=query[:2000],
+                    input=safe_query[:2000],
                     metadata={
-                        "agent": agent_name, "reasoning": reasoning or "",
+                        "agent": agent_name, "reasoning": safe_reasoning,
                         "answer_timestamp": timestamp, **attribution,
                     },
                 ) as gen:
-                    gen.update(output=response_content[:5000])
+                    gen.update(output=safe_response[:5000])
             langfuse.flush()
         except Exception as e:
             logger.error("Langfuse logging failed: %s", e, exc_info=True)
@@ -2409,8 +2428,8 @@ async def log_interaction(
         history_path = str(root / "history.md")
         try:
             writer = HistoryWriter(history_path, str(root / "history"))
-            eff_intent = (intent or query or "").strip()
-            eff_action = (action or f"Agent: {agent_name}").strip()
+            eff_intent = (safe_intent or safe_query or "").strip()
+            eff_action = (safe_action or f"Agent: {agent_name}").strip()
             dedupe_action = eff_action
             if unresolved is not None:
                 # One fallback journal holds every claim: the same turn in two directories is two
@@ -2418,25 +2437,31 @@ async def log_interaction(
                 dedupe_action = json.dumps([eff_action, unresolved.claimed], ensure_ascii=False)
             if line := persona_history_line(logged, persona_action):
                 eff_action += "\n" + line
-            eff_outcome = (outcome or response_content or "").strip()
+            eff_outcome = (safe_outcome or safe_response or "").strip()
             metadata = {"answer_timestamp": timestamp}
             client_app = getattr(client, "client", None)  # the app named by X-Agents-Client (#187)
             if client_app:
                 metadata["client"] = client_app
             if unresolved is not None:
                 metadata.update(unresolved.metadata())
+            if sanitized.withheld:
+                metadata["redaction"] = {"withheld": list(sanitized.withheld)}
             if stored_record is not None:
                 # Its own key, never merged: the server's keys beside it are trusted on read.
                 metadata[turn_record.RECORD_KEY] = stored_record
             if stored_actuality:
                 # Its own key as well: what the entry says of itself, never the server's word.
                 metadata[entry_actuality.KEY] = stored_actuality
+            supersede = (
+                (lambda earlier: not log_safety.is_destructive_revision(eff_outcome, earlier.outcome)
+                 if isinstance(getattr(earlier, "outcome", None), str) else True)
+                if revises else None
+            )
             result = writer.append_entry(
                 eff_intent, eff_action, eff_outcome, files, tags,
                 metadata, dedupe_action=dedupe_action,
                 idempotency_key=idempotency_key, payload_fingerprint=payload_fingerprint,
-                # The caller declared the revision, so every entry under the key gives way to it.
-                supersede=(lambda earlier: True) if revises else None,
+                supersede=supersede,
             )
             if result.get("status") == "error":
                 logger.error("History append failed: %s", result.get("error"))
@@ -2473,8 +2498,21 @@ async def log_interaction(
         **workspace_report,
         **attribution,
     }
+    write_warnings = list(sanitized.write_warnings)
+    if revises and history_result.get("status") == "kept":
+        write_warnings.append(
+            "revises_kept: preserved the substantially longer earlier entry under this "
+            "idempotency_key instead of replacing it with a much shorter note."
+        )
+    if write_warnings:
+        payload["write_warnings"] = write_warnings
     instructions = []
     written = history_result.get("status")
+    if revises and written == "kept":
+        instructions.append(
+            "The earlier substantive entry under this idempotency_key was kept; resend the full "
+            "revised answer or use a fresh idempotency_key for a separate turn."
+        )
     # An uncertain write is uncertain for what it carries too; a keyed retry settles both.
     carried = ("written" if written == "recorded" else "duplicate" if written == "duplicate"
                else "unknown" if history_result.get("state") == "unknown" else "not_written")
