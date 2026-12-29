@@ -679,7 +679,12 @@ run_pip() {
         print_error "pip could not install the dependencies, and its output could not be saved to $PIP_LOG"
     fi
     print_error "Most often the network (a proxy or a firewall) or a full disk is the cause."
-    print_error "Once this is solved, run the same command again; it continues from here."
+    if [ -e "$PIP_LOG" ]; then
+        print_error "Once this is solved, run the same command again; it continues from here."
+    else
+        # Without the log, a run that asks and keeps the environment would skip the packages.
+        print_error "Once this is solved, run the same command again, with --yes if it had none; it continues from here."
+    fi
     exit 1
 }
 
