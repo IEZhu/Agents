@@ -294,11 +294,79 @@ async def test_r2_graph_inputs_redirects_long_ids_and_contract_guards(served, tm
         ops=[{"op": "add_node", "id": "x-ok", "type": "evidence", "title": "Authorized"}]))
     assert ok_prop["status"] == "proposed"
 
-    # 4. Blocked or unsettled workmap node refuses new proposals with node_not_open.
+    # 4. Blocked or unsettled workmap node refuses new proposals with node_not_open for its own workspace,
+    #    while another workspace STILL receives workspace_mismatch without probing the bound work map.
     await server.workmap_update(task_id="t-guard", ops=[
         {"op": "update_node", "id": "s1", "status": "refuted", "reason": "Bad cohort"},
     ])
+    cross_after_refute = json.loads(await server.graph_update(
+        graph_id=long_gid, contract_revision=crev, ctx=ctx_other,
+        ops=[{"op": "add_node", "id": "x1c", "type": "evidence", "title": "Cross after refute"}]))
+    assert cross_after_refute["status"] == "error" and cross_after_refute["code"] == "workspace_mismatch"
+
     refuted_res = json.loads(await server.graph_update(
         graph_id=long_gid, contract_revision=crev,
         ops=[{"op": "add_node", "id": "x2", "type": "evidence", "title": "After refute"}]))
     assert refuted_res["status"] == "error" and refuted_res["code"] == "node_not_open"
+
+
+@pytest.mark.asyncio
+async def test_r3_prepare_inputs_releases_manifests_on_publish_and_verify_failures(served, monkeypatch):
+    from src.artifacts.store import ArtifactError
+    from src.graphs import binding as graph_binding
+
+    await server.graph_update(graph_id="g-clean", ops=[
+        {"op": "init", "title": "Clean", "preset": "research"},
+        {"op": "add_node", "id": "n1", "type": "entity", "title": "Node 1"},
+    ])
+
+    released: list[str] = []
+
+    class FakeService:
+        def __init__(self, fail_mode: str):
+            self.fail_mode = fail_mode
+
+        async def call(self, tool_name, client, arguments):
+            if tool_name == "artifact_manifest_release":
+                released.append(arguments["manifest_id"])
+                return {"status": "ok", "data": {"released": True}}
+            if tool_name == "artifact_publish":
+                if self.fail_mode == "publish":
+                    raise ArtifactError("store_full", "Artifact store full")
+                return {"status": "ok", "data": {"artifact_id": "art_" + "1" * 64, "sha256": "1" * 64}}
+            if tool_name == "artifact_manifest_create":
+                return {"status": "ok", "data": {"manifest_id": "manifest_" + "b" * 32, "sha256": "2" * 64}}
+            raise AssertionError(tool_name)
+
+        async def verify_snapshot(self, client, created):
+            if self.fail_mode == "verify":
+                raise ArtifactError("verify_failed", "Snapshot verification failed")
+            return created
+
+        async def close(self):
+            pass
+
+    base_manifest = {"manifest_id": "manifest_" + "a" * 32, "sha256": "9" * 64, "entries": []}
+
+    # 1. Failure during artifact_publish must release the fresh base_manifest.
+    async def resolve_pub(ctx, client):
+        return client, FakeService("publish"), True
+
+    monkeypatch.setattr(graph_binding.artifact_tools, "resolve_service", resolve_pub)
+    with pytest.raises(ArtifactError):
+        await graph_binding.prepare_inputs(
+            None, "t-clean", ["g-clean/n1@1"], None, base_manifest=base_manifest)
+    assert base_manifest["manifest_id"] in released
+
+    # 2. Failure during verify_snapshot must release BOTH created and the fresh base_manifest.
+    released.clear()
+
+    async def resolve_ver(ctx, client):
+        return client, FakeService("verify"), True
+
+    monkeypatch.setattr(graph_binding.artifact_tools, "resolve_service", resolve_ver)
+    with pytest.raises(ArtifactError):
+        await graph_binding.prepare_inputs(
+            None, "t-clean", ["g-clean/n1@1"], None, base_manifest=base_manifest)
+    assert ("manifest_" + "b" * 32) in released
+    assert base_manifest["manifest_id"] in released

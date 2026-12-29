@@ -154,9 +154,16 @@ const html = readFileSync(process.argv[1], "utf8");
 const script = html.match(/<script nonce="\{\{NONCE\}\}">([\s\S]*?)<\/script>/)[1];
 
 const markupClasses = new Map();
+const markupAttrs = new Map();
 for (const [tag] of html.replace(/<script[\s\S]*?<\/script>/g, "").matchAll(/<[a-z][^>]*\sid="[^"]+"[^>]*>/g)) {
+  const id = tag.match(/\sid="([^"]+)"/)[1];
   const cls = tag.match(/\sclass="([^"]*)"/);
-  markupClasses.set(tag.match(/\sid="([^"]+)"/)[1], cls ? cls[1].split(/\s+/).filter(Boolean) : []);
+  markupClasses.set(id, cls ? cls[1].split(/\s+/).filter(Boolean) : []);
+  const attrs = {};
+  for (const m of tag.matchAll(/\s([a-zA-Z0-9_-]+)(?:="([^"]*)")?/g)) {
+    if (m[1] !== "id" && m[1] !== "class") attrs[m[1]] = m[2] ?? "";
+  }
+  markupAttrs.set(id, attrs);
 }
 
 const elements = new Map();
@@ -169,7 +176,7 @@ function makeEl(id = "", tag = "", isSvg = false) {
   const classes = new Set(markupClasses.get(id) || []);
   const handlers = {};
   const self = {
-    id, tag, isSvg, attrs: {}, classes, children: [], dataset: {}, style: {}, value: "",
+    id, tag, isSvg, attrs: { ...(markupAttrs.get(id) || {}) }, classes, children: [], dataset: {}, style: {}, value: "",
     textContent: "", className: "", disabled: false, href: "", type: "", handlers, focused: 0,
     classList: {
       add: (...ns) => ns.forEach((n) => classes.add(n)),
@@ -225,6 +232,11 @@ function makeEl(id = "", tag = "", isSvg = false) {
     Object.defineProperty(self, "hidden", {
       get() { throw new Error("SVGElement.hidden must not be read"); },
       set() { throw new Error("SVGElement.hidden must not be set"); },
+    });
+  } else {
+    Object.defineProperty(self, "hidden", {
+      get() { return self.hasAttribute("hidden"); },
+      set(val) { if (val) self.setAttribute("hidden", ""); else self.removeAttribute("hidden"); },
     });
   }
   return self;
@@ -329,10 +341,14 @@ vm.createContext(sandbox);
 vm.runInContext(script, sandbox);
 
 (async () => {
-  // 1. Open Graphs tab -> loads g-alpha; SVG has no hidden attribute and workmap link uses workmapHash.
-  await vm.runInContext('showGraphsPage({ workspace: "ws-1", graph: "g-alpha" })', sandbox);
+  // 1. Both #dg-svg and #dg-error start hidden from HTML markup; showGraphsPage unhides #dg-svg.
   const svg = byId("dg-svg");
+  const errBox = byId("dg-error");
+  const svgHiddenInitially = svg.hasAttribute("hidden");
+  const errorHiddenInitially = errBox.hidden;
+  await vm.runInContext('showGraphsPage({ workspace: "ws-1", graph: "g-alpha" })', sandbox);
   const svgHiddenAfterOpen = svg.hasAttribute("hidden");
+  const errorHiddenAfterOpen = errBox.hidden;
   const overviewLinks = byId("dg-panel").querySelectorAll("a.dg-link").map((a) => a.href);
 
   // 2. Keyboard Enter selects 'hyp' node, updates aria-pressed, restores focus, renders workmapHash link.
@@ -373,16 +389,18 @@ vm.runInContext(script, sandbox);
   vm.runInContext("dg.data = null; renderDomainGraph();", sandbox);
   const svgHiddenWhenEmpty = svg.hasAttribute("hidden");
 
-  // 7. Error banner becomes visible on fetch failure through dgShowError / showGraphsPage.
+  // 7. Error banner transitions from hidden to visible on fetch failure through dgShowError / showGraphsPage.
   failNextGraph = true;
   await vm.runInContext('showGraphsPage({ workspace: "ws-1", graph: "g-beta" })', sandbox);
-  const errorHidden = byId("dg-error").classList.contains("hidden");
-  const errorText = byId("dg-error").textContent;
+  const errorHiddenAfterFail = errBox.hidden;
+  const errorAttrAfterFail = errBox.hasAttribute("hidden");
+  const errorText = errBox.textContent;
 
   process.stdout.write(JSON.stringify({
-    svgHiddenAfterOpen, overviewLinks, enterPrevented, pressedAfterEnter, focusRestored,
-    panelLinks, spacePrevented, pressedAfterSpace, hasStaleChip, staleDimMap,
-    currentBeforeSlow, currentAfterSlow, svgHiddenWhenEmpty, errorHidden, errorText,
+    svgHiddenInitially, errorHiddenInitially, svgHiddenAfterOpen, errorHiddenAfterOpen, overviewLinks,
+    enterPrevented, pressedAfterEnter, focusRestored, panelLinks, spacePrevented, pressedAfterSpace,
+    hasStaleChip, staleDimMap, currentBeforeSlow, currentAfterSlow, svgHiddenWhenEmpty,
+    errorHiddenAfterFail, errorAttrAfterFail, errorText,
   }) + "\n");
 })().catch((err) => { console.error(err); process.exit(1); });
 """
@@ -390,7 +408,8 @@ vm.runInContext(script, sandbox);
                                capture_output=True, text=True, timeout=30)
     assert completed.returncode == 0, completed.stderr
     res = json.loads(completed.stdout)
-    assert res["svgHiddenAfterOpen"] is False
+    assert res["svgHiddenInitially"] is True and res["errorHiddenInitially"] is True
+    assert res["svgHiddenAfterOpen"] is False and res["errorHiddenAfterOpen"] is True
     assert res["overviewLinks"] == ["#workmap/ws-1/cancer-task"]
     assert res["enterPrevented"] is True and res["pressedAfterEnter"] == "true"
     assert res["focusRestored"] == "hyp"
@@ -400,4 +419,5 @@ vm.runInContext(script, sandbox);
     assert res["staleDimMap"] == {"kras": "1", "hyp": "0"}
     assert res["currentBeforeSlow"] == "g-beta" and res["currentAfterSlow"] == "g-beta"
     assert res["svgHiddenWhenEmpty"] is True
-    assert res["errorHidden"] is False and "store offline" in res["errorText"]
+    assert res["errorHiddenAfterFail"] is False and res["errorAttrAfterFail"] is False
+    assert "store offline" in res["errorText"]

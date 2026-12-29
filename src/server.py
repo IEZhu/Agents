@@ -3584,14 +3584,7 @@ async def graph_update(
         return to_json({"status": "error", "code": "invalid_request", "error": "propose must be a boolean"})
     if contract_revision is not None:
         def _stage_contract(store: GraphStore) -> dict:
-            bound_root, meta = graph_binding.resolve_proposal_contract(contract_revision)
-            if bound_root is not None:
-                try:
-                    same = store.root.samefile(bound_root)
-                except OSError:
-                    same = store.root.resolve() == bound_root.resolve()
-                if not same:
-                    raise WorkspaceMismatch(store.root, str(bound_root))
+            _, meta = graph_binding.resolve_proposal_contract(contract_revision, registered_root=store.root)
             if proposal_summary is not None:
                 meta["summary"] = proposal_summary
             return store.apply(graph_id, ops, expected_revision, propose=True, proposal_meta=meta)

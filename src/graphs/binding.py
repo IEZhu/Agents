@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from src.artifacts import tools as artifact_tools
 from src.artifacts.store import ArtifactError
-from src.daemon.workspaces import WorkspaceError, resolve_client_context
+from src.daemon.workspaces import WorkspaceError, WorkspaceMismatch, resolve_client_context
 from src.engine import subagent_exchange
 from src.graphs import bridge
 from src.graphs.store import GraphError, GraphStore
@@ -185,10 +185,19 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
     existing_mid = (await asyncio.to_thread(_current_contract_manifest_id, root, task_id, workmap_node)
                     if workmap_node and task_id else None)
 
-    async def _release_fresh_base() -> None:
+    async def _release_fresh_base(active_service=None) -> None:
         if (isinstance(base_manifest, dict) and base_manifest.get("manifest_id")
                 and base_manifest.get("sha256") and base_manifest["manifest_id"] != existing_mid):
-            await release_manifest(ctx, base_manifest, workspace=workspace)
+            if active_service is not None:
+                try:
+                    await active_service.call("artifact_manifest_release", client, {
+                        "manifest_id": base_manifest["manifest_id"],
+                        "manifest_sha256": base_manifest["sha256"],
+                    })
+                except Exception:
+                    pass
+            else:
+                await release_manifest(ctx, base_manifest, workspace=workspace)
 
     try:
         specs = _validate_specs(graph_inputs)
@@ -235,6 +244,8 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
             reused = await _reusable_graph_manifest(
                 service, client, root, task_id, workmap_node, attempt_id or "1", expected_sig)
             if reused is not None:
+                if not isinstance(base_manifest, dict) or base_manifest.get("manifest_id") != reused.get("manifest_id"):
+                    await _release_fresh_base(service)
                 return str(root), effective_task_id, reused, targets, False
         entries: list[dict] = []
         seen_art_ids: set[str] = set()
@@ -261,23 +272,27 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
             "task_id": effective_task_id,
             "entries": entries,
         }))
-        verified = await service.verify_snapshot(client, created)
+        try:
+            verified = await service.verify_snapshot(client, created)
+        except Exception:
+            if isinstance(created, dict) and created.get("manifest_id") and created.get("sha256"):
+                try:
+                    await service.call("artifact_manifest_release", client, {
+                        "manifest_id": created["manifest_id"],
+                        "manifest_sha256": created["sha256"],
+                    })
+                except Exception:
+                    pass
+            raise
         # Release a freshly created intermediate workmap_inputs manifest now superseded by the combined one.
-        if (isinstance(base_manifest, dict) and base_manifest.get("manifest_id")
-                and base_manifest.get("sha256")
-                and base_manifest["manifest_id"] != verified.get("manifest_id")
-                and base_manifest["manifest_id"] != existing_mid):
-            try:
-                await service.call("artifact_manifest_release", client, {
-                    "manifest_id": base_manifest["manifest_id"],
-                    "manifest_sha256": base_manifest["sha256"],
-                })
-            except Exception:
-                pass
+        if (isinstance(base_manifest, dict) and base_manifest.get("manifest_id") != verified.get("manifest_id")):
+            await _release_fresh_base(service)
         return str(root), effective_task_id, verified, targets, True
     except (ArtifactError, WorkspaceError):
+        await _release_fresh_base(service)
         raise
     except (OSError, ValueError, ValidationError):
+        await _release_fresh_base(service)
         raise ArtifactError("artifact_unavailable", "The artifact store could not pin graph inputs.") from None
     finally:
         if owned and service is not None:
@@ -312,10 +327,13 @@ def record_investigates_links(root: str | Path, task_id: str, workmap_node: str,
             continue
 
 
-def resolve_proposal_contract(contract_revision: object) -> tuple[Path | None, dict]:
+def resolve_proposal_contract(contract_revision: object, *,
+                              registered_root: Path | None = None) -> tuple[Path | None, dict]:
     """Resolve a stored worker contract for staged graph proposals.
 
-    Returns ``(bound_workspace_root_or_None, proposal_meta)``.
+    When ``registered_root`` is provided, checks that any work-map binding's workspace root
+    matches it before reading the bound work map so cross-workspace contracts never probe
+    another workspace's state. Returns ``(bound_workspace_root_or_None, proposal_meta)``.
     """
     if not isinstance(contract_revision, str) or not HEX64.fullmatch(contract_revision):
         raise GraphError("invalid_request", "contract_revision must be 64 lowercase hexadecimal characters")
@@ -332,6 +350,13 @@ def resolve_proposal_contract(contract_revision: object) -> tuple[Path | None, d
     bound_root: Path | None = None
     if isinstance(binding, dict) and binding.get("root") and binding.get("node"):
         bound_root = Path(binding["root"])
+        if registered_root is not None:
+            try:
+                same = registered_root.samefile(bound_root)
+            except OSError:
+                same = registered_root.resolve() == bound_root.resolve()
+            if not same:
+                raise WorkspaceMismatch(registered_root, str(bound_root))
         task_id = contract.get("task_id")
         w_node = binding["node"]
         meta["workmap_task"] = task_id

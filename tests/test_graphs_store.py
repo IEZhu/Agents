@@ -438,3 +438,13 @@ def test_r2_schema_merge_refs_and_merge_nodes_preservation(tmp_path):
     after2 = store.load("g-r2")
     assert after2.nodes["d"]["claim_key"] == "aaaa1111bbbb2222"
     assert after2.edges[("a", "c", "refutes")]["claim_key"] == "cccc3333dddd4444"
+
+    # 5. merge_nodes colliding supported vs refuted edges promotes the merged edge to contested.
+    store.apply("g-r2", [
+        {"op": "add_node", "id": "e1", "type": "entity", "title": "E1"},
+        {"op": "add_node", "id": "e2", "type": "entity", "title": "E2"},
+        {"op": "add_edge", "from": "e1", "to": "d", "type": "causes", "state": "supported"},
+        {"op": "add_edge", "from": "e2", "to": "d", "type": "causes", "state": "refuted"},
+        {"op": "merge_nodes", "source": "e1", "target": "e2"},
+    ])
+    assert store.load("g-r2").edges[("e2", "d", "causes")]["state"] == "contested"

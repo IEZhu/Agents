@@ -993,7 +993,7 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
                     cur["summary"] = edge["summary"]
                 if cur.get("weight") is None and edge.get("weight") is not None:
                     cur["weight"] = edge["weight"]
-                if edge["state"] == "contested":
+                if edge["state"] == "contested" or {cur["state"], edge["state"]} == {"supported", "refuted"}:
                     cur["state"] = "contested"
                 elif cur["state"] in ("proposed", "open") and edge["state"] in ("supported", "refuted"):
                     cur["state"] = edge["state"]
