@@ -85,7 +85,15 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    - **Still `prepared`.** The worker submitted nothing the map took. A worker whose call
      cannot reach the server waits about a minute, tries once more and then hands back its
      full result (step 3); one without the tool hands it back at once. A `submitted` line
-     that the node does not confirm is not a submission.
+     that the node does not confirm is not a submission. A node that a session left
+     `prepared` when it ended gets a new attempt under a new `attempt_id`, once you have
+     established that its worker ended with it: nobody will submit for the old contract.
+     The node's age alone does not establish that.
+   - **Tag a failure.** Before you prepare a failed node again or set it aside, say why its
+     work failed with `update_node` and `failure_class`, one of the ten
+     [failure classes](../docs/workmap-plan.md#failure-classes). Preparing the node clears
+     the tag, and one set after that describes the new attempt. It is triage for the
+     failure report, never a gate: no status, level or readiness depends on it.
    - **Finished by hand.** A stage whose worker you stopped and whose work you then
      finished yourself is set aside (`blocked`) and marked `done` with its `reason` and
      `ref` in one `workmap_update` call; the stopped worker's late submission is then

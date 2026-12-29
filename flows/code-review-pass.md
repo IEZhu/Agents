@@ -32,6 +32,25 @@ the flow is run directly through Agents-Core MCP
 (`run_flow(flow="code-review-pass", request=...)`), the caller applies the
 returned `persona_activation` as a switch first.
 
+### As a work-map reader
+
+In a cloud run on a work map ([autodev-map](autodev-map.md)) the coordinator, the
+session that runs the map, prepares the package for a review node, and the reader
+has no Bash:
+
+- The tree the package names is the code at the head under review, which the
+  coordinator checked out. Read a changed file there: there is no `head/` directory
+  and no copy at `pinned`.
+- The materials are the files in your node directory: `range.diff`, the diff of the
+  reviewed range; `criteria.md`; and from the second review on `open-findings.json`,
+  which holds every earlier finding you check, with its decision. There is no
+  `decisions.json`.
+- A package that calls its review a verification (`verify`, `bots-K-review`,
+  `ci-K-review`, `recheck-K`) has the scope of the last row below and the range it
+  names itself.
+- The result is the text form of your package. Its summary starts with
+  `head <sha>`, the full SHA you reviewed.
+
 ## Inputs
 
 - **The range** `<base>..<head>` and the head SHA. The worker's working

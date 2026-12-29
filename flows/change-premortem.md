@@ -36,6 +36,17 @@ when no file holds it) before the result is used. When the flow is run directly
 through Agents-Core MCP (`run_flow(flow="change-premortem", request=...)`), the
 caller applies the returned `persona_activation` as a switch first.
 
+### As a work-map reader
+
+In a cloud run on a work map ([autodev-map](autodev-map.md)) the reader of the
+`premortem` node has no Bash. The tree its package names is the code at the head;
+`range.diff`, from `pinned` to the head, and `criteria.md` are files in its node
+directory; and the last review is a pinned input in place of `reviews.json` and
+`decisions.json`. The result is the text form of the package, and its summary starts
+with `head <sha>`, the full SHA examined. The coordinator marks the risks, and the
+`risks` node decides them
+([autodev-implement](autodev-implement.md#as-a-work-map-worker)).
+
 ## Inputs
 
 - **The change:** the range from the run's base (`pinned`) to the head, with
