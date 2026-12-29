@@ -339,6 +339,53 @@ def describable_project(path: str | os.PathLike) -> bool:
         return False
 
 
+def needs_summary_instruction(
+    *,
+    repo_hash: str,
+    repo_path: str,
+    workspace_id: Optional[str],
+    write_rejection: Optional[str] = None,
+    is_git: bool = True,
+) -> str:
+    """Actionable next-step instruction for a describe_repo ``needs_summary`` response."""
+    if write_rejection:
+        return (
+            f"{write_rejection} Generate the overview for your answer only, or use a "
+            "separate worktree with repo_path inside the authorized workspace. "
+            "For an external worktree, first set a per-project AGENTS_CLIENT_REPO_ROOT "
+            "to its physical path and reconnect MCP, or register that physical root "
+            "over HTTP. Call describe_repo again to obtain that target's own hash. "
+            "Do not persist a summary in this checkout."
+        )
+    if is_git:
+        precheck = (
+            "Handle needs_summary in this turn before exploring further: first inspect "
+            "CLAUDE.md or AGENTS.md (which may be tracked in git) for local rules on editing it, "
+            "and in a linked worktree or feature branch check whether the repository's "
+            f"integration branch already has a current managed section ({DESCRIBE_MARKER_BEGIN}). "
+        )
+        tail = (
+            " Do not make an unrelated commit for CLAUDE.md; "
+            "if writing is disallowed by local rules, keep the overview in context instead."
+        )
+    else:
+        precheck = (
+            "Handle needs_summary in this turn before exploring further: first inspect "
+            "CLAUDE.md or AGENTS.md for local rules on editing it. "
+        )
+        tail = (
+            " If writing is disallowed by local rules, keep the overview in context instead."
+        )
+    return (
+        f"{precheck}"
+        f"When writing is allowed here, generate a factual {DESCRIBE_WORD_MIN}–{DESCRIBE_WORD_MAX}-word "
+        "overview following the prompt above and call write_repo_summary("
+        f'summary=<your output>, repo_hash="{repo_hash}", '
+        f'repo_path={json.dumps(repo_path)}, workspace_id={json.dumps(workspace_id)}'
+        f") with those values unchanged.{tail}"
+    )
+
+
 @dataclass
 class DescribeDecision:
     """Outcome of ``RepoDescriber.plan()``."""
@@ -604,9 +651,17 @@ class RepoDescriber:
             return "\n".join(full)
         return _fit_tree(capped, max_chars)
 
+    def _repo_name(self) -> str:
+        """Logical repository name: the main checkout's basename for a linked worktree."""
+        try:
+            checkout = _main_checkout(Path(self.repo_path))
+        except OSError:
+            checkout = Path(self.repo_path)
+        return checkout.name or str(checkout)
+
     def build_prompt(self) -> str:
         values = {
-            "REPO_NAME": os.path.basename(self.repo_path) or self.repo_path,
+            "REPO_NAME": self._repo_name(),
             "WORD_MIN": str(DESCRIBE_WORD_MIN),
             "WORD_MAX": str(DESCRIBE_WORD_MAX),
             "CONTEXT_BUNDLE": self.build_context_bundle(),
@@ -704,7 +759,7 @@ class RepoDescriber:
                 "summary_preview": "\n".join(summary.splitlines()[:6]),
             }
 
-        repo_name = os.path.basename(self.repo_path) or self.repo_path
+        repo_name = self._repo_name()
         timestamp = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
         wrapped = self._wrap_summary(summary, repo_name, timestamp, repo_hash)
 
