@@ -3,6 +3,7 @@ from collections import namedtuple
 import hashlib
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -16,19 +17,24 @@ ROOT = Path(__file__).resolve().parents[1]
 VersionInfo = namedtuple("VersionInfo", "major minor micro releaselevel serial")
 
 
-@pytest.mark.parametrize("version", [(3, 10), (3, 11), (3, 12)])
-def test_windows_version_helper(version, monkeypatch, capsys):
-    """Accept supported versions and emit no version for an unsupported Python."""
+@pytest.mark.parametrize("version,state", [((2, 7), "version"), ((3, 10), "version"), ((3, 11), "ok"),
+                                           ((3, 14), "ok"), ((3, 15), "version")])
+def test_windows_version_helper(version, state, monkeypatch, capsys):
+    """It names an unsupported version too: init_repo.bat tells the user why that Python does not fit."""
     with monkeypatch.context() as patch:
         patch.setattr(sys, "version_info", VersionInfo(*version, 0, "final", 0))
-        if version < (3, 11):
-            with pytest.raises(SystemExit) as error:
-                runpy.run_path(str(ROOT / "scripts/_helpers/check_version.py"))
-            assert error.value.code == 1
-        else:
-            runpy.run_path(str(ROOT / "scripts/_helpers/check_version.py"))
-    output = capsys.readouterr()
-    assert output.out == ("" if version < (3, 11) else f"{version[0]}.{version[1]}\n")
+        patch.setattr(sys, "argv", ["check_version.py", "3.11", "3.14"])
+        runpy.run_path(str(ROOT / "scripts/_helpers/check_version.py"))
+    assert capsys.readouterr().out == f"{state} {version[0]}.{version[1]}\n"
+
+
+def test_windows_accepts_the_same_versions():
+    """init_repo.bat cannot source python_bootstrap.sh, so it carries the range itself."""
+    batch = (ROOT / "scripts/init_repo.bat").read_text(encoding="utf-8")
+    helper = (ROOT / "scripts/_helpers/python_bootstrap.sh").read_text(encoding="utf-8")
+    for name in ("PYTHON_MIN_VERSION", "PYTHON_MAX_VERSION"):
+        unix = re.findall(rf'^{name}="(3\.\d+)"$', helper, re.MULTILINE)
+        assert len(unix) == 1 and re.findall(rf'^set "{name}=(.*)"$', batch, re.MULTILINE) == unix
 
 
 # Answers like a Python of version $VERSION, with the modules named in $WITHOUT missing: the
