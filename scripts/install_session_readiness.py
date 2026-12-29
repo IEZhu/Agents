@@ -216,6 +216,21 @@ def configure(document: dict, client: str, script: Path) -> tuple[dict, dict[Pat
     return entry, {script: runtime}, mode
 
 
+def release_backup(target: Path, original: bytes | None, backup: Path) -> Path | None:
+    """Remove a backup when the configuration still holds its original bytes; else return it to name."""
+    try:
+        current = target.read_bytes() if target.is_file() else None
+    except OSError:
+        current = None
+    if current == original:
+        try:
+            backup.unlink(missing_ok=True)
+            return None
+        except OSError:
+            pass
+    return backup
+
+
 def install(client: str, *, dry_run: bool = False) -> dict:
     target, script = client_paths(client)
     if target.is_symlink():
@@ -236,13 +251,20 @@ def install(client: str, *, dry_run: bool = False) -> dict:
         # Back up before changing even an existing runtime; failure preserves the installation.
         if config_changed and original is not None:
             backup = backup_file(target)
-        require_unchanged(target, original)
-        for path, runtime in scripts.items():
-            if not path.exists() or path.read_bytes() != runtime:
-                atomic_write(path, runtime)
-        if config_changed:
+        try:
             require_unchanged(target, original)
-            atomic_write(target, content)
+            for path, runtime in scripts.items():
+                if not path.exists() or path.read_bytes() != runtime:
+                    atomic_write(path, runtime)
+            if config_changed:
+                require_unchanged(target, original)
+                atomic_write(target, content)
+        except (OSError, ValueError) as error:
+            if backup is not None:
+                kept = release_backup(target, original, backup)
+                if kept is not None:
+                    raise OSError(f"{error} (configuration backup kept at {kept})") from error
+            raise
     return {"client": client, "config": str(target), "script": str(next(iter(scripts))),
             "scripts": [str(path) for path in scripts], "delivery": mode,
             "changed": config_changed or script_changed, "dry_run": dry_run,
