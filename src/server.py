@@ -79,6 +79,10 @@ from src.workmap import binding as workmap_binding
 from src.workmap import view as workmap_text
 from src.workmap import stalls as workmap_stalls
 from src.workmap.store import WorkmapError, WorkmapStore
+from src.graphs import binding as graph_binding
+from src.graphs import bridge as graph_bridge
+from src.graphs import view as graph_text
+from src.graphs.store import GraphError, GraphStore
 from src.decisions import fold as decisions_fold
 from src.decisions import validation as decisions_validation
 from src.decisions.heads import HeadBook
@@ -184,6 +188,7 @@ from src.daemon.mcp_proxy.exposure import ProxyToolsMixin
 SINGLE_ENCODED_TOOLS = frozenset({
     "route_and_load", "get_agent_context", "refresh_persona_context", "log_interaction", "describe_repo",
     "workmap_view", "workmap_update", "workmap_submit", "decision_update", "decision_view",
+    "graph_update", "graph_view",
 })
 
 
@@ -300,10 +305,10 @@ class _WorkerInputMCP(ProxyToolsMixin, FastMCP):
         try:
             if name == "get_subagent_context":
                 bounded_object(arguments, max_chars=MAX_REQUEST_CHARS)
-                fields = {*PreparationRequest.model_fields, "delivery", "workspace"}
+                fields = {*PreparationRequest.model_fields, "delivery", "workspace", "graph_inputs"}
                 wrapped = wrapped_arguments(arguments, {
                     **{field_name: field.is_required() for field_name, field in PreparationRequest.model_fields.items()},
-                    "delivery": False, "workspace": False})
+                    "delivery": False, "workspace": False, "graph_inputs": False})
                 if wrapped is not None:
                     response = PreparationError(errors=wrapped).model_dump(mode="json")
                     return [TextContent(type="text", text=json.dumps(response))], response
@@ -693,6 +698,10 @@ TOOL_HINTS = {
     "decision_update": tool_hints("Update the decision queue", read_only=False, destructive=False,
                                   idempotent=False),
     "decision_view": tool_hints("View the decision queue", read_only=True),
+    # Appends events to a workspace domain/research graph; nothing is overwritten or deleted.
+    "graph_update": tool_hints("Update a domain graph", read_only=False, destructive=False,
+                               idempotent=False),
+    "graph_view": tool_hints("View a domain graph", read_only=True),
     "local_inference_status": tool_hints("Read local inference status", read_only=True, idempotent=True),
     "local_context_create": tool_hints("Capture local inference context", read_only=False, destructive=False, idempotent=False),
     "local_context_grant": tool_hints("Grant local context access", read_only=False, destructive=False, idempotent=False),
@@ -1511,6 +1520,7 @@ async def get_subagent_context(
     result_format: ta.unparsed_arg("string", "text (default): plain-text assignment and result. json: JSON contract, result schema and result, for structured-output runners.") = "text",
     workmap_node: ta.unparsed_arg("string", "Optional work-map node this package serves; needs task_id, the map's task ID. The node becomes prepared, and the worker submits its result to the map with workmap_submit. The map is the one in workspace, resolved as workmap_update resolves it.") = None,
     workmap_inputs: ta.unparsed_arg("array", "Optional 1..10 work-map nodes whose stored results the worker needs, pinned as artifacts by the server. Needs workmap_node; not with artifact_manifest.", items={"type": "string"}) = None,
+    graph_inputs: ta.unparsed_arg("array", "Optional 1..10 domain-graph neighborhood specs ('<graph_id>/<node_id>' or '<graph_id>/<node_id>@<1..3>') pinned as epistemic Markdown artifacts (combined with workmap_inputs when both are set; not with artifact_manifest). With workmap_node, records an investigates link on each graph.", items={"type": "string"}) = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> PreparationResponse:
@@ -1542,6 +1552,8 @@ async def get_subagent_context(
     workmap_root = None
     inputs_manifest = None
     pinned_inputs = None
+    graph_root = None
+    graph_targets: list[tuple[str, str]] = []
     if workmap_node is not None or workmap_inputs is not None:
         try:
             workmap_root, inputs_manifest, pinned_inputs = await workmap_binding.prepare(
@@ -1558,6 +1570,22 @@ async def get_subagent_context(
         arguments["workmap_node"] = workmap_node
         if inputs_manifest is not None:
             arguments["artifact_manifest"] = inputs_manifest
+    if graph_inputs is not None:
+        try:
+            graph_root, graph_task_id, graph_manifest, graph_targets = await graph_binding.prepare_inputs(
+                ctx, arguments.get("task_id"), graph_inputs, artifact_manifest,
+                base_manifest=inputs_manifest, workspace=workspace)
+        except (GraphError, ArtifactError) as error:
+            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+                error.code, getattr(error, "message", None) or str(error), "$.graph_inputs"))))
+        except WorkspaceError as error:
+            code = "workspace_mismatch" if isinstance(error, WorkspaceMismatch) else "workspace"
+            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+                code, str(error), "$.workspace"))))
+        inputs_manifest = graph_manifest
+        arguments["artifact_manifest"] = graph_manifest
+        if arguments.get("task_id") is None:
+            arguments["task_id"] = graph_task_id
     if inputs_manifest is None and artifact_manifest is not None:
         try:
             arguments["artifact_manifest"] = await artifact_tools.verify_preparation(ctx, artifact_manifest)
@@ -1594,6 +1622,9 @@ async def get_subagent_context(
         except OSError:
             return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
                 "workmap_unavailable", "The work map could not be written; try again.", "$.workmap_node"))))
+        if graph_targets:
+            await asyncio.to_thread(graph_binding.record_investigates_links,
+                                    graph_root or workmap_root, task_id, workmap_node, graph_targets)
     return PreparationResponse(receipt if delivery == "file" and receipt is not None else result)
 
 
@@ -3453,6 +3484,141 @@ async def decision_view(
     return await _store_call("decision_view", ctx, workspace, writing=False, make_store=_decision_store,
                              work=lambda store: _decision_read(store, clean["key"], clean["status"], clean["group"],
                                                                clean["since"], limit, clean["mode"]))
+
+
+def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, include_resolved, budget) -> dict:
+    for name, value in (("depth", depth), ("since", since), ("budget", budget)):
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+            raise GraphError("invalid_request", f"{name} is an integer")
+    if graph_id is None:
+        if focus is not None or mode not in (None, "list"):
+            raise GraphError("invalid_request", "focus and modes other than list need graph_id")
+        graphs, total = store.list_graphs()
+        return {"status": "ok", "mode": "list", "total": total,
+                "view": graph_text.render_list(graphs, budget=budget or graph_text.DEFAULT_BUDGET, total=total)}
+    graph = store.load(graph_id)
+    if graph is None or not graph.initialized:
+        raise GraphError("unknown_graph", f"no domain graph {graph_id}")
+    chosen = (mode or ("focus" if focus is not None else "overview")).strip().lower()
+    if chosen not in graph_text.MODES or chosen == "list":
+        raise GraphError("invalid_request", "mode must be overview, focus, frontier, impact, links, proposals or node")
+    overlay = graph_bridge.build_overlay(graph, store.root) if chosen != "proposals" else None
+    eff_budget = budget or (graph_text.NODE_BUDGET if chosen == "node" else graph_text.DEFAULT_BUDGET)
+    if chosen == "overview":
+        text = graph_text.render_overview(graph, overlay, budget=eff_budget, since=since)
+    elif chosen == "node":
+        if not focus:
+            raise GraphError("invalid_request", "mode='node' requires focus (node ID)")
+        text = graph_text.render_node(graph, overlay, focus, budget=eff_budget)
+    elif chosen == "focus":
+        if not focus:
+            raise GraphError("invalid_request", "mode='focus' requires focus (node ID)")
+        text = graph_text.render_focus(graph, overlay, focus, depth=1 if depth is None else depth,
+                                       budget=eff_budget, since=since)
+    elif chosen == "frontier":
+        text = graph_text.render_frontier(graph, overlay, budget=eff_budget)
+    elif chosen == "impact":
+        if not focus:
+            raise GraphError("invalid_request", "mode='impact' requires focus (node ID)")
+        text = graph_text.render_impact(graph, overlay, focus, depth=4 if depth is None else depth,
+                                        budget=eff_budget)
+    elif chosen == "links":
+        text = graph_text.render_links(graph, overlay, budget=eff_budget)
+    else:  # proposals
+        text = graph_text.render_proposals(graph, budget=eff_budget, include_resolved=bool(include_resolved))
+    return {"status": "ok", "mode": chosen, "graph_id": graph.graph_id, "revision": graph.revision, "view": text}
+
+
+@mcp.tool(**TOOL_HINTS["graph_update"])
+async def graph_update(
+    graph_id: Annotated[str, Field(description="Domain graph ID, 1..128 chars (letters, digits, '_', '.', ':', '-').")],
+    ops: ta.unparsed_arg("array", "1 to 50 operations applied atomically: init {title, summary?, preset? (research|causal|argument|architecture), topology? (network|dag|causal), node_types?, edge_types?}; define_node_type {name, label?, role?, required_attrs?, deprecated?}; define_edge_type {name, label?, polarity?, directed?, style?, deprecated?}; add_node {id, type, title, summary?, state?, level?, aliases?, attrs?, refs?, claim_key?, allow_similar_title?}; update_node {id, type?, title?, summary?, state?, level?, reason?, add_aliases?, remove_aliases?, attrs?, add_refs?, remove_refs?, claim_key?}; merge_nodes {source, target, reason?}; add_edge {from, to, type, summary?, state?, level?, refs?, claim_key?, weight?}; update_edge; remove_edge; link_workmap {task_id, workmap_node, targets, relation? (investigates|produces|verifies|governs), sha256?}; accept_proposal {proposal_id, note?}; reject_proposal {proposal_id, reason}; archive {reason?}; reopen {}.",
+                         items={"type": "object"}),
+    expected_revision: ta.unparsed_arg("integer", "Optional revision the graph must be at (0 requires a new graph).") = None,
+    propose: ta.unparsed_arg("boolean", "Stage ops as a reviewable proposal instead of mutating canonical state.") = False,
+    proposal_summary: ta.opt_str("Optional <=300 char summary for a staged proposal.") = None,
+    contract_revision: ta.opt_str("Optional 64-hex stored worker contract_revision: stages a proposal stamped with the worker's workmap provenance.") = None,
+    ctx: Context | None = None,
+    workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+) -> str:
+    """Write a bot-authored domain or research graph outside the work map, linked to it by ID.
+
+    Unlike workmap (a finite task DAG), a domain graph models subject matter across tasks and
+    allows cycles (topology network/causal, or dag). Declare its schema with init (preset
+    research, causal, argument, architecture, or custom <=12 node and <=12 edge types); the
+    server enforces that schema on every node and edge.
+
+    Delegated workers pass contract_revision (or propose=true) to stage a validated proposal
+    tagged with workmap:<task>/<node> provenance without mutating canonical nodes; the parent
+    reviews compact diffs in graph_view(mode="proposals") and promotes with accept_proposal.
+    Use link_workmap or workmap:/claim: refs to connect nodes to work-map stages and claims.
+
+    Append-only in data/graphs/ of this workspace; a workspace outside the registered root is
+    refused with workspace_mismatch. Returns JSON {status (applied|proposed), graph_id,
+    revision, changed|proposal_id, workspace} or {status: error, code, error}.
+    """
+    debug_log("graph_update", "req", {"ops": len(ops) if isinstance(ops, list) else None,
+                                      "propose": bool(propose), "contract": contract_revision is not None})
+    if contract_revision is not None:
+        try:
+            bound_root, meta = await asyncio.to_thread(graph_binding.resolve_proposal_contract, contract_revision)
+            if proposal_summary is not None:
+                meta["summary"] = proposal_summary
+            if bound_root is not None:
+                result = await asyncio.to_thread(
+                    GraphStore(bound_root).apply, graph_id, ops, expected_revision,
+                    propose=True, proposal_meta=meta)
+                result["workspace"] = {"root": str(bound_root), "source": "contract"}
+                debug_log("graph_update", "res", {k: result[k] for k in ("status", "revision", "proposal_id") if k in result})
+                return to_json(result)
+            return await _store_call(
+                "graph_update", ctx, workspace, writing=True, make_store=GraphStore,
+                work=lambda store: store.apply(graph_id, ops, expected_revision, propose=True, proposal_meta=meta))
+        except StoreError as error:
+            payload = {"status": "error", "code": error.code, "error": str(error)}
+            debug_log("graph_update", "error", payload)
+            return to_json(payload)
+        except Exception as error:
+            logger.error("graph_update failed: %s", error, exc_info=True)
+            return json.dumps({"status": "error", "code": "internal", "error": str(error)}, ensure_ascii=False)
+    meta = {"author": "parent", "summary": proposal_summary} if propose else None
+    return await _store_call(
+        "graph_update", ctx, workspace, writing=True, make_store=GraphStore,
+        work=lambda store: store.apply(graph_id, ops, expected_revision, propose=bool(propose), proposal_meta=meta))
+
+
+@mcp.tool(**TOOL_HINTS["graph_view"])
+async def graph_view(
+    graph_id: ta.opt_str("Optional domain graph ID; omit to list the workspace's graphs.") = None,
+    mode: ta.opt_str("overview (default), focus (ego-graph), frontier (gaps/conflicts), impact (downstream of refuting focus), links (workmap/claims bridge), proposals (pending worker patches), or node.") = None,
+    focus: ta.opt_str("Node ID for mode='focus', 'impact' or 'node' (follows merge redirects).") = None,
+    depth: ta.unparsed_arg("integer", "Hop depth: 0..3 for focus (default 1), 1..6 for impact (default 4).") = None,
+    since: ta.unparsed_arg("integer", "Optional revision: only nodes/edges changed after it.") = None,
+    include_resolved: ta.unparsed_arg("boolean", "With mode='proposals', include accepted and rejected proposals.") = False,
+    budget: ta.unparsed_arg("integer", "Character budget 500..8000 (default 3000).") = None,
+    ctx: Context | None = None,
+    workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+) -> str:
+    """Read domain graphs through budgeted query views instead of dumping the whole graph.
+
+    - No graph_id: workspace graphs, newest first (revision, topology, counts, proposals, linked workmaps).
+    - overview: declared schema, tallies, highest-priority nodes, frontier summary and pending proposals.
+    - focus: k-hop neighborhood around focus with V0..V4 levels, flags and linked workmap stages.
+    - frontier: contradictions, disputed/stale workmap or claim evidence, unverified hubs, open gaps,
+      pending proposals and active linked workmap stages (use to plan next workmap stages).
+    - impact: downstream nodes undermined if focus is refuted.
+    - links: bidirectional bridge to work-map stages (with live status/dispute) and validated claims.
+    - proposals: compact diff of staged worker patches for review before accept_proposal.
+    - node: detailed single-node card with aliases, attrs, refs, live claim and workmap links.
+
+    Reads the registered workspace; a workspace outside it is ignored (workspace_note).
+    Returns JSON {status: ok, mode, graph_id?, revision?, view, workspace} or {status: error, code, error}.
+    """
+    debug_log("graph_view", "req", {"graph": graph_id is not None, "mode": mode, "focus": focus is not None,
+                                    "depth": depth, "since": since})
+    return await _store_call(
+        "graph_view", ctx, workspace, writing=False, make_store=GraphStore,
+        work=lambda store: _graph_read(store, graph_id, mode, focus, depth, since, include_resolved, budget))
 
 
 # --- MCP Prompts (slash commands for Claude Desktop) ---

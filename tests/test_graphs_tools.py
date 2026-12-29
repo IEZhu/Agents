@@ -1,0 +1,149 @@
+"""End-to-end MCP tool tests for graph_update, graph_view, graph_inputs and contract-bound proposals."""
+from __future__ import annotations
+
+import json
+import sys
+
+import pytest
+
+import src.server as server
+from src.engine import config as engine_config
+from src.engine import subagent_exchange
+from src.graphs.store import GraphStore
+
+
+@pytest.fixture
+def served(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTS_CLIENT_REPO_ROOT", str(tmp_path))
+    monkeypatch.delenv("AGENTS_TRANSPORT", raising=False)
+    engine_config._reset_client_repo_root_cache()
+    exchange = tmp_path / "exchange"
+    exchange.mkdir()
+    monkeypatch.setattr(subagent_exchange, "exchange_dir", lambda: exchange)
+    yield tmp_path
+    engine_config._reset_client_repo_root_cache()
+
+
+@pytest.mark.asyncio
+async def test_graph_tools_hints_encoding_and_description_budgets():
+    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+    for name in ("graph_update", "graph_view"):
+        assert name in tools
+        assert name in server.TOOL_HINTS
+        assert name in server.SINGLE_ENCODED_TOOLS
+        desc = tools[name].description or ""
+        stripped_indent = 4 * desc.count("\n") if sys.version_info >= (3, 13) else 0
+        assert len(desc) + stripped_indent < 2_048, f"{name} description too long"
+    assert tools["graph_view"].annotations.readOnlyHint is True
+    assert tools["graph_update"].annotations.readOnlyHint is False
+    assert tools["graph_update"].annotations.destructiveHint is False
+
+
+@pytest.mark.asyncio
+async def test_full_dual_graph_workflow_with_graph_inputs_and_worker_proposal(served):
+    # 1. Parent initializes Domain Graph (research) and Work map (execution).
+    g_init = json.loads(await server.graph_update(graph_id="cancer-kras", expected_revision=0, ops=[
+        {"op": "init", "title": "KRAS G12C Resistance", "preset": "research"},
+        {"op": "add_node", "id": "kras-g12c", "type": "entity", "title": "KRAS G12C", "level": "V2"},
+        {"op": "add_node", "id": "hyp-shp2", "type": "hypothesis", "title": "SHP2 inhibition delays resistance",
+         "level": "V0"},
+        {"op": "add_edge", "from": "kras-g12c", "to": "hyp-shp2", "type": "depends_on"},
+    ]))
+    assert g_init["status"] == "applied" and g_init["revision"] == 4
+
+    w_init = json.loads(await server.workmap_update(task_id="cancer-run-1", expected_revision=0, ops=[
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Evaluate KRAS resistance combos"},
+        {"op": "add_node", "id": "lit-shp2", "title": "Review SHP2 combo clinical data", "risk": "critical"},
+    ]))
+    assert w_init["status"] == "applied"
+
+    # 2. Parent prepares worker package bound to workmap_node AND graph_inputs.
+    prep = await server.get_subagent_context(
+        agent_name="deep_researcher",
+        task="Check clinical data for KRASi + SHP2i combination toxicity and efficacy.",
+        acceptance_criteria=["Cite trial phase and grade 3+ toxicity rate"],
+        task_id="cancer-run-1",
+        workmap_node="lit-shp2",
+        graph_inputs=["cancer-kras/hyp-shp2@2"],
+        result_type="research",
+    )
+    dumped = prep.model_dump(mode="json")
+    assert dumped["status"] == "prepared", dumped
+    contract_rev = dumped["contract_revision"]
+    # Artifact manifest pins the domain graph slice.
+    contract = subagent_exchange.load_contract(contract_rev)
+    assert contract["artifact_manifest"] is not None
+    assert any("cancer-kras/hyp-shp2" in e["purpose"] for e in contract["artifact_manifest"]["entries"])
+
+    # Domain graph automatically recorded the 'investigates' link and surfaces active_work on frontier.
+    frontier = json.loads(await server.graph_view(graph_id="cancer-kras", mode="frontier"))
+    assert frontier["status"] == "ok" and "active linked workmap stages" in frontier["view"]
+    assert "hyp-shp2" in frontier["view"]
+
+    # 3. Worker stages a graph proposal using its contract_revision (cannot mutate canonical graph directly).
+    proposed = json.loads(await server.graph_update(
+        graph_id="cancer-kras",
+        contract_revision=contract_rev,
+        proposal_summary="Phase 1b SHP2 combo shows GI toxicity",
+        ops=[
+            {"op": "add_node", "id": "trial-1b", "type": "evidence", "title": "TNO155 + sotorasib Phase 1b"},
+            {"op": "add_edge", "from": "trial-1b", "to": "hyp-shp2", "type": "refutes",
+             "summary": "Dose-limiting toxicity in 28%"},
+        ],
+    ))
+    assert proposed["status"] == "proposed"
+    pid = proposed["proposal_id"]
+    assert "trial-1b" not in GraphStore(served).load("cancer-kras").nodes
+
+    # 4. Parent inspects compact proposals diff and promotes it.
+    p_view = json.loads(await server.graph_view(graph_id="cancer-kras", mode="proposals"))
+    assert pid in p_view["view"] and "trial-1b" in p_view["view"] and "cancer-run-1/lit-shp2" in p_view["view"]
+
+    promoted = json.loads(await server.graph_update(graph_id="cancer-kras", ops=[
+        {"op": "accept_proposal", "proposal_id": pid, "note": "Verified against trial table"},
+    ]))
+    assert promoted["status"] == "applied"
+
+    node_view = json.loads(await server.graph_view(graph_id="cancer-kras", mode="node", focus="trial-1b"))
+    assert "cancer-run-1/lit-shp2" in node_view["view"]
+
+    listed = json.loads(await server.graph_view())
+    assert listed["mode"] == "list" and listed["total"] == 1 and "cancer-kras" in listed["view"]
+
+
+@pytest.mark.asyncio
+async def test_graph_inputs_and_workmap_inputs_combine_into_one_manifest(served):
+    await server.graph_update(graph_id="g-comb", ops=[
+        {"op": "init", "title": "Combined", "preset": "architecture"},
+        {"op": "add_node", "id": "api", "type": "component", "title": "API"},
+    ])
+    await server.workmap_update(task_id="t-comb", ops=[
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Ship"},
+        {"op": "add_node", "id": "s1", "title": "Stage 1"},
+        {"op": "add_node", "id": "s2", "title": "Stage 2"},
+    ])
+    # Mark s1 settled with a result.
+    from src.workmap.store import WorkmapStore
+    import hashlib
+    wm = WorkmapStore(served)
+    wm.record_prepared("t-comb", "s1", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    wm.record_result("t-comb", "s1", contract_revision="a" * 64, attempt_id="1", text="stage 1 output",
+                     sha256=hashlib.sha256(b"stage 1 output").hexdigest(),
+                     outcome={"status": "validated", "level": "V2", "summary": "S1 done",
+                              "checks": {"passed": 1, "failed": 0, "not_run": 0},
+                              "findings": None, "limitations": 0}, handback="line")
+    prep = await server.get_subagent_context(
+        agent_name="code_reviewer",
+        task="Review stage 1 against architecture graph",
+        acceptance_criteria=["Check invariant"],
+        task_id="t-comb",
+        workmap_node="s2",
+        workmap_inputs=["s1"],
+        graph_inputs=["g-comb/api"],
+    )
+    dumped = prep.model_dump(mode="json")
+    assert dumped["status"] == "prepared", dumped
+    manifest = subagent_exchange.load_contract(dumped["contract_revision"])["artifact_manifest"]
+    purposes = [e["purpose"] for e in manifest["entries"]]
+    assert any("work-map node s1" in p for p in purposes)
+    assert any("g-comb/api" in p for p in purposes)
