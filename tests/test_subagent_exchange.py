@@ -10,7 +10,7 @@ import pytest
 import src.server as server
 from src.engine import subagent_exchange, subagent_ledger
 from src.engine.subagent import prepare_subagent
-from src.engine.subagent_text import CONTRACT_PREFIX_CHARS, PAYLOAD_KEYS
+from src.engine.subagent_text import CONTRACT_PREFIX_CHARS, LIST_SECTIONS, PAYLOAD_KEYS
 from src.engine.subagent_validation import contract_fingerprint, validate_result
 from src.schemas.subagent import MAX_ERRORS, PreparedPackage, ValidationResponse
 from tests.test_subagent import codes, prepared, request, worker_tree  # noqa: F401
@@ -855,6 +855,52 @@ def test_text_status_rules_still_apply(worker_tree):
     package = prepared()
     text = text_result(package).replace("status: completed", "status: partial")
     assert "remaining_work_required" in codes(validate_result(package.contract.model_dump(mode="json"), text))
+
+
+@pytest.mark.parametrize("placeholder", ["none", "None", "None."])
+@pytest.mark.parametrize("section", LIST_SECTIONS)
+def test_a_shared_list_whose_only_item_is_none_is_empty(worker_tree, section, placeholder):
+    """The package tells a worker to omit an empty section, and workers still write '- none' there."""
+    from src.engine.subagent_text import parse_result
+
+    package = prepared()
+    text = "\n".join([f"task: {package.task_id}", f"attempt: {package.attempt_id}",
+                      f"contract: {package.contract_revision[:CONTRACT_PREFIX_CHARS]}", "status: completed",
+                      "", "## summary", "Checked the log path.", "", PAYLOADS["generic"],
+                      "", f"## {section}", f"- {placeholder}"])
+    response = validate_result(package.contract.model_dump(mode="json"), text)
+    assert response.valid, response.errors
+    assert parse_result(text, package.contract)[0][section] == []
+
+
+@pytest.mark.parametrize("items", [
+    "- Fix the second logger",
+    "- none\n- Fix the second logger",
+    "- none\n  of the callers was updated",
+    "- None of the callers was updated",
+])
+def test_completed_with_real_remaining_work_is_still_rejected(worker_tree, items):
+    package = prepared()
+    text = text_result(package, extra=f"\n\n## remaining_work\n{items}")
+    assert codes(validate_result(package.contract.model_dump(mode="json"), text)) == {"completed_incomplete"}
+
+
+@pytest.mark.parametrize("status, section, code", [
+    ("partial", "remaining_work", "remaining_work_required"),
+    ("failed", "limitations", "failure_reason_required"),
+])
+def test_none_does_not_stand_for_what_a_status_requires(worker_tree, status, section, code):
+    package = prepared()
+    text = text_result(package).replace("status: completed", f"status: {status}") + f"\n\n## {section}\n- none"
+    assert codes(validate_result(package.contract.model_dump(mode="json"), text)) == {code}
+
+
+def test_none_stays_an_answer_in_the_payload(worker_tree):
+    from src.engine.subagent_text import parse_result
+
+    package = prepared()
+    value, errors, _ = parse_result(text_result(package, payload="## items\n- none"), package.contract)
+    assert errors == [] and value["result"]["items"] == ["none"]
 
 
 @pytest.mark.asyncio

@@ -4,24 +4,30 @@
 
 Agents-Core is one local [MCP](https://modelcontextprotocol.io) server for Claude Code, Codex, Cursor, Claude Desktop, Antigravity and other MCP clients. It gives your current model a task-relevant expert persona with skills, shared rules and optional reasoning patterns called cognitive implants, Markdown workflows it executes with its own tools, bounded and validated delegated workers, and a memory of each project. The core server needs no external API key and runs on your machine.
 
+![Recording: a separate reviewer checks a pricing function, the server sends the first report back and stores the corrected one, and the work map moves from planned to closed](docs/media/worker-review.gif)
+
+*A real run on a sample project, shortened from 93 seconds to 30 ([still image](docs/media/worker-review.png), [what it shows](docs/media/README.md)). Claude Code hands a review to a fresh worker, the server checks each report against its contract, sends the first one back and stores the corrected one, and the [work map](docs/workmap-plan.md) shows every stage. The server checks a report's form, not whether a finding is true: here a new test failed before the fix and passes after it.*
+
 **Documentation**: [documentation map](docs/README.md) · [agent guide](docs/agent-guide.md) · [features and client support](docs/features.md) · [install and connect](docs/install.md) · [install in another MCP client](llms-install.md)
 
 [![Full suite (dev)](https://github.com/IEZhu/Agents/actions/workflows/full-suite.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/full-suite.yml?query=branch%3Adev+event%3Apush)
 [![Documentation checks (dev)](https://github.com/IEZhu/Agents/actions/workflows/documentation-quality.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/documentation-quality.yml?query=branch%3Adev+event%3Apush)
 [![MCP API reference coverage](docs/badges/mcp-api-docs.svg)](docs/mcp-tools.md)
 [![Vulnerability scan (dev)](https://github.com/IEZhu/Agents/actions/workflows/vulnerability-scan.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/vulnerability-scan.yml?query=branch%3Adev+event%3Apush)
+[![Agents-Core MCP server on Glama](https://glama.ai/mcp/servers/IEZhu/Agents/badges/score.svg)](https://glama.ai/mcp/servers/IEZhu/Agents)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/IEZhu/Agents/main/install.sh | bash
 ```
 
-One command installs the server on macOS or Linux (Python 3.11+, about 1.1 GB model download), registers it with the clients it finds and writes the protocol section into their instruction files; its defaults also add session hooks and, on macOS, the shared background service with cooperation. [Install and connect](docs/install.md) describes what it changes, Windows, the Claude Code plugin, manual setup, uninstalling and updates.
+One command installs the server on macOS or Linux (needs `git`; downloads a private Python when no usable one is found, and a model of about 1.1 GB), registers it with the clients it finds and writes the protocol section into their instruction files; its defaults also add session hooks and, on macOS, the shared background service with cooperation. [Install and connect](docs/install.md) describes what it changes, Windows, the Claude Code plugin, manual setup, uninstalling and updates.
 
 ## Contents
 
 - [What you get](#-what-you-get) and [supported clients](#-supported-clients)
 - [When to use Agents-Core](#when-to-use-agents-core)
 - [Quick start](#-quick-start)
+- [Try it on Glama](#try-it-on-glama) before installing
 - [First call](#first-call)
 - [How it works](#-how-it-works)
 - [Documentation](#-documentation), [checks](#checks) and [development](#development)
@@ -61,7 +67,7 @@ One command installs the server on macOS or Linux (Python 3.11+, about 1.1 GB mo
 | Context from earlier work on the same project | Repository description and interaction history | `describe_repo` and `read_history` |
 | Shared exact inputs across workers | Persistent artifacts and pinned manifests | [Shared artifacts](docs/shared-artifacts.md) |
 
-The core server needs no external API key. Setup requires Python 3.11+ and downloads a local embedding model (about 1.1 GB with the default configuration). Clients connect through standalone stdio or the shared local service; the Claude Code plugin launches a separately installed server. Native worker execution, file edits and shell commands remain the host client's responsibility. See the [agent guide](docs/agent-guide.md) for selection examples, data handling and limits.
+The core server needs no external API key. Setup uses Python 3.11 to 3.14, or on macOS and Linux downloads a private copy, and downloads a local embedding model (about 1.1 GB with the default configuration). Clients connect through standalone stdio or the shared local service; the Claude Code plugin launches a separately installed server. Native worker execution, file edits and shell commands remain the host client's responsibility. See the [agent guide](docs/agent-guide.md) for selection examples, data handling and limits.
 
 ## 🚀 Quick Start
 
@@ -72,6 +78,15 @@ The one-command installer above covers macOS and Linux. Everything else lives in
 - [Install in another MCP client](llms-install.md): a hand-written stdio entry, including Cline.
 - [Configuration and observability](docs/configuration.md): environment variables, optional integrations and tracing.
 - [User library sync](docs/user-sync.md): your personal flows, components and history on every machine.
+
+## Try it on Glama
+
+[Agents-Core on Glama](https://glama.ai/mcp/servers/IEZhu/Agents) is the project's page in a public directory of MCP servers. Before you install anything, you can:
+
+- browse the server's tools and check its quality score;
+- start a temporary sandbox with **Try in Browser** and call the tools in the [MCP Inspector](https://glama.ai/mcp/inspector).
+
+The sandbox runs on Glama's machines, so send it no private code or data. Project memory, session hooks and the work map page need a [local installation](docs/install.md).
 
 ## First call
 

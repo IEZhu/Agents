@@ -461,6 +461,14 @@ payload (`items`, `conclusions`, `findings` or `changes`), `checks`, `evidence`,
 list item starts with `- `, continuation lines are indented, a finding's recommendation
 follows on a two-space-indented `fix:` line, and `[^id]` cites an evidence entry.
 
+A worker that fills an empty section instead of omitting it does not lose the result:
+`checks`, `artifacts`, `limitations` or `remaining_work` whose only item is `none`, in any
+case and with or without a full stop, is read as empty. So `completed` accepts it, while
+`partial` with such a `remaining_work` and `failed` with such `limitations` are rejected
+like a missing section. Any other wording is an item, `none` next to another item
+included, and so is `none` in the payload, where it can be the answer. A JSON result
+has an empty list for this, so `none` in it stays an item.
+
 The separator between the two parts of a line has one source, `SEPARATORS` in
 `src/engine/subagent_text.py`, and the block below is written from it by
 `src.engine.subagent_contract_text`, so this document states the rule rather than a copy

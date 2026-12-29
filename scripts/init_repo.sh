@@ -13,9 +13,11 @@
 # Flags:
 #   --yes, -y      Accept defaults without prompting (also AGENTS_ASSUME_YES=1).
 #                  Reuses an existing venv and refreshes its dependencies
-#                  (recreating it if its Python version is unknown or older
-#                  than 3.11), accepts the Claude instruction and
-#                  routing-reminder prompts (Codex instructions never ask),
+#                  (recreating it if its Python version is unknown or outside
+#                  3.11 to 3.14, or if pip is missing and cannot be added),
+#                  downloads a private Python when no usable one is found,
+#                  accepts the Claude instruction and routing-reminder prompts
+#                  (Codex instructions never ask),
 #                  accepts lifecycle hooks, shared daemon and cooperation, and does not ask
 #                  about sync between machines.
 #   --skip-env     Skip creating .env from env.example, or adding missing keys
@@ -43,6 +45,11 @@
 #   --help         Show this help message
 #
 # One-command install (macOS/Linux): see install.sh and README "Quick Start".
+#
+# Python: setup takes the first of python3, python3.14 .. python3.11 that is in the
+# supported range and can create a virtual environment. When there is none, it downloads a
+# private Python into .tools/ of this checkout, without administrator rights
+# (scripts/_helpers/python_bootstrap.sh); system Pythons are never changed.
 #
 # AGENTS_BRANCH (install.sh passes the branch it installed): a new .env, or one without
 # AGENTS_AUTO_UPDATE_BRANCH, gets that branch as the update branch; an existing .env that
@@ -78,7 +85,9 @@ NC='\033[0m' # No Color
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 VENV_PATH="$REPO_ROOT/.venv"
-PYTHON_MIN_VERSION="3.11"
+# PYTHON_MIN_VERSION, PYTHON_MAX_VERSION, find_any_python, venv_usable and install_private_python
+# shellcheck source=scripts/_helpers/python_bootstrap.sh
+source "$SCRIPT_DIR/_helpers/python_bootstrap.sh"
 ROUTING_TEMPLATE="$REPO_ROOT/scripts/templates/routing-protocol-core.md"
 
 # Canonical managed-section markers — must match scripts/_helpers/inject_claude_md.py.
@@ -181,8 +190,8 @@ print_success() {
 
 # Fatal error handler — fires on any command failing under `set -e` that we did
 # not explicitly handle (e.g. pip crash, python subprocess traceback). Controlled
-# `exit 1` calls (missing Python, missing pip) bypass ERR intentionally: they
-# already print user-actionable guidance, not a bug to report.
+# `exit 1` calls (no usable Python) bypass ERR intentionally: they already print
+# user-actionable guidance, not a bug to report.
 _fatal_on_err() {
     local exit_code=$?
     # Respect `set +e` regions: the caller has opted out of auto-abort (e.g. the
@@ -210,7 +219,7 @@ _fatal_on_err() {
     # be missing or a different version on distros that expose only python3.x.
     local py_ver
     if [ -n "${SELECTED_PYTHON:-}" ]; then
-        py_ver=$($SELECTED_PYTHON --version 2>&1 || echo "${SELECTED_PYTHON} (version query failed)")
+        py_ver=$("$SELECTED_PYTHON" --version 2>&1 || echo "${SELECTED_PYTHON} (version query failed)")
     else
         py_ver=$(python --version 2>&1 || echo 'not found')
     fi
@@ -265,7 +274,7 @@ check_command() {
 
 get_python_version() {
     # Suppress stderr to avoid pyenv shim noise when a version isn't activated
-    $1 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null
+    "$1" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null
 }
 
 version_gte() {
@@ -441,36 +450,55 @@ fi
 
 SELECTED_PYTHON=""
 
-if ! check_command python3; then
-    print_error "python3 not found — please install Python $PYTHON_MIN_VERSION or newer"
-    exit 1
-fi
+PYTHON_ORIGIN=""
 
-# `|| true` so a failing interpreter (broken pyenv shim, missing python in a
-# shim-but-no-version setup) does not fire the ERR trap and emit the generic
-# "please file an issue" FATAL block — this is a user-environment problem
-# that deserves a clear, actionable message instead.
-VER=$(get_python_version python3 || true)
-if [ -z "$VER" ]; then
-    print_error "python3 was found but failed to report its version"
-    print_error "Check for a broken interpreter or an unconfigured pyenv shim; install Python >= $PYTHON_MIN_VERSION"
-    exit 1
-fi
-if ! version_gte "$VER" "$PYTHON_MIN_VERSION"; then
-    print_error "python3 is version $VER — requires >= $PYTHON_MIN_VERSION"
-    exit 1
-fi
+# Sets SELECTED_PYTHON to a private Python that it downloads, or ends setup with what to do instead.
+download_private_python() {
+    local problem
+    problem="$(private_python_problem)"
+    if [ -n "$PLATFORM_PROBLEM" ]; then
+        print_error "Setup cannot continue: $PLATFORM_PROBLEM"
+        exit 1
+    fi
+    if [ -n "$problem" ]; then
+        print_error "Install Python $PYTHON_MIN_VERSION to $PYTHON_MAX_VERSION and rerun setup ($problem)"
+        exit 1
+    fi
+    if [ "$ASSUME_YES" != true ]; then
+        REPLY=n
+        read -p "  Download a private Python $PRIVATE_PYTHON_VERSION into this directory? [Y/n]: " -r && REPLY="${REPLY:-y}"
+        echo
+        if [[ ! $REPLY =~ ^[Yy] ]]; then
+            print_error "Install Python $PYTHON_MIN_VERSION to $PYTHON_MAX_VERSION and rerun setup"
+            exit 1
+        fi
+    fi
+    print_step "Downloading a private Python $PRIVATE_PYTHON_VERSION into $REPO_ROOT/.tools (about 50 MB; system Pythons stay as they are)..."
+    if ! install_private_python "$REPO_ROOT"; then
+        print_error "The private Python was not installed. Rerun setup to try again, or install Python $PYTHON_MIN_VERSION to $PYTHON_MAX_VERSION yourself first"
+        exit 1
+    fi
+    SELECTED_PYTHON="$FOUND_PYTHON"
+    PYTHON_ORIGIN="downloaded by this setup"
+}
 
-SELECTED_PYTHON="python3"
-print_success "Found suitable Python: $SELECTED_PYTHON ($VER)"
-
-# Check pip
-print_step "Checking pip..."
-if ! check_command pip3; then
-    print_error "pip3 not found. Install with: $SELECTED_PYTHON -m ensurepip"
-    exit 1
+PLATFORM_PROBLEM="$(platform_problem)"
+[ -z "$PLATFORM_PROBLEM" ] || print_warn "$PLATFORM_PROBLEM"
+if find_any_python "$REPO_ROOT"; then
+    SELECTED_PYTHON="$FOUND_PYTHON"
+    PYTHON_ORIGIN="found on this computer"
+    case "$SELECTED_PYTHON" in
+        "$REPO_ROOT"/*) PYTHON_ORIGIN="the private copy from an earlier setup" ;;
+    esac
+elif venv_usable "$REPO_ROOT/.venv"; then
+    print_warn "No other usable Python: $PYTHON_PROBLEM"
+    SELECTED_PYTHON="$REPO_ROOT/.venv/bin/python"
+    PYTHON_ORIGIN="the existing virtual environment"
+else
+    print_warn "No usable Python: $PYTHON_PROBLEM"
+    download_private_python
 fi
-print_success "pip available"
+print_success "Python $(get_python_version "$SELECTED_PYTHON"): $SELECTED_PYTHON ($PYTHON_ORIGIN)"
 
 # Appends each env.example line whose key has no assignment in the .env file,
 # recording the keys in MISSING_KEYS. Any form python-dotenv reads counts as an
@@ -564,19 +592,30 @@ if [ -d "$VENV_PATH" ]; then
     if [[ ! "$VENV_PYTHON_VER" =~ ^[0-9]+\.[0-9]+$ ]]; then
         VENV_PYTHON_VER=unknown
     fi
+    VENV_SUPPORTED=false
+    if [ "$VENV_PYTHON_VER" != "unknown" ] && version_gte "$VENV_PYTHON_VER" "$PYTHON_MIN_VERSION" &&
+            version_gte "$PYTHON_MAX_VERSION" "$VENV_PYTHON_VER"; then
+        VENV_SUPPORTED=true
+    fi
 
     print_success "Virtual environment exists ($VENV_PYTHON_VER)"
 
-    if [ "$VENV_PYTHON_VER" != "unknown" ] && [ "$VENV_PYTHON_VER" != "$(get_python_version $SELECTED_PYTHON)" ]; then
+    if [ "$VENV_PYTHON_VER" != "unknown" ] && [ "$VENV_PYTHON_VER" != "$(get_python_version "$SELECTED_PYTHON")" ]; then
          print_warn "Venv python version ($VENV_PYTHON_VER) differs from selected ($SELECTED_PYTHON)"
     fi
 
     echo ""
     print_warn "Do you want to recreate it and reinstall all packages?"
     if [ "$ASSUME_YES" = true ]; then
-        # Destructive: recreate only when the existing venv is unusable.
+        # Destructive: recreate only when the existing venv is unusable. One without pip is what
+        # a setup leaves that stopped while creating it, or what `uv venv` makes: that one takes pip.
         REPLY=n
-        if [ "$VENV_PYTHON_VER" = "unknown" ] || ! version_gte "$VENV_PYTHON_VER" "$PYTHON_MIN_VERSION"; then
+        if [ "$VENV_SUPPORTED" = false ]; then
+            print_warn "Its Python ($VENV_PYTHON_VER) is not $PYTHON_MIN_VERSION to $PYTHON_MAX_VERSION"
+            REPLY=y
+        elif ! "$VENV_PATH/bin/python" -c 'import pip' 2>/dev/null &&
+                ! "$VENV_PATH/bin/python" -m ensurepip --default-pip >/dev/null 2>&1; then
+            print_warn "It has no pip and cannot install it"
             REPLY=y
         fi
         print_step "--yes: reinstall answer '$REPLY'"
@@ -585,18 +624,20 @@ if [ -d "$VENV_PATH" ]; then
         echo
     fi
     if [[ $REPLY =~ ^[Yy] ]]; then
+        # The Python that makes the new environment must not be the old one's.
+        [ "$SELECTED_PYTHON" != "$VENV_PATH/bin/python" ] || download_private_python
         print_step "Removing existing venv..."
         rm -rf "$VENV_PATH"
         print_step "Creating fresh virtual environment using $SELECTED_PYTHON..."
         "$SELECTED_PYTHON" -m venv "$VENV_PATH"
     else
-        if [ "$VENV_PYTHON_VER" = "unknown" ] || ! version_gte "$VENV_PYTHON_VER" "$PYTHON_MIN_VERSION"; then
+        if [ "$VENV_SUPPORTED" = false ]; then
             if [ "$VENV_PYTHON_VER" = "unknown" ]; then
                 print_error "Could not verify existing virtual environment Python version"
             else
                 print_error "Existing virtual environment uses Python $VENV_PYTHON_VER"
             fi
-            print_error "Existing virtual environment requires Python >= $PYTHON_MIN_VERSION; rerun setup and choose to recreate it"
+            print_error "Existing virtual environment requires Python $PYTHON_MIN_VERSION to $PYTHON_MAX_VERSION; rerun setup and choose to recreate it"
             exit 1
         fi
         print_step "Using existing virtual environment"
@@ -688,7 +729,7 @@ with open(env_path, 'w') as f:
     fi
 
     print_step "Pre-downloading model and indexing skills/implants..."
-    print_step "(this may take a few minutes on first run)"
+    print_step "(the first run downloads about 1.1 GB and then takes several minutes on a slow computer)"
     set +e
     # NixOS: numpy (via embedder) needs libstdc++ at load time. Same rationale as MCP env above.
     LD_LIB_ENV=()
@@ -704,7 +745,7 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.environ['REPO_ROOT'], '.env'))
 
 # 1. Download/cache the embedding model (with corrupt cache recovery)
-from src.engine.embedder import embed_texts
+from src.engine.embedder import embed_texts, show_progress
 MAX_RETRIES = 2
 for attempt in range(MAX_RETRIES):
     try:
@@ -723,11 +764,13 @@ for attempt in range(MAX_RETRIES):
 
 # 2. Pre-index skills and implants
 print('Indexing skills...', flush=True)
+show_progress('skills')
 from src.engine.skills import SkillRetriever
 sr = SkillRetriever()
 print(f'Skills indexed: {sr.store.count()} entries', flush=True)
 
 print('Indexing implants...', flush=True)
+show_progress('implants')
 from src.engine.implants import ImplantRetriever
 ir = ImplantRetriever()
 print(f'Implants indexed: {ir.store.count()} entries', flush=True)
@@ -1076,6 +1119,7 @@ fi
 
 echo ""
 echo -e "  ${GREEN}What was configured:${NC}"
+echo -e "    ${GREEN}✓${NC} Python: $("$PYTHON_ABS" -c 'import platform; print(platform.python_version())') in $VENV_PATH; setup ran with $SELECTED_PYTHON ($PYTHON_ORIGIN)"
 
 if [ "$SKIP_MCP" = false ] && [ ${#CONFIGURED_ENVS[@]} -gt 0 ]; then
     for env in "${CONFIGURED_ENVS[@]}"; do
