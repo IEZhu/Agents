@@ -46,6 +46,7 @@ from src.user_flows import PRIMARY_LIBRARY, FlowLibrary
 from src.version import agents_core_version
 from .autodev_ui import AutodevUI, is_autodev_path
 from .decisions_ui import DecisionsUI, is_decisions_path
+from .graphs_ui import GraphsUI, is_graphs_path
 from .history_ui import HistoryUI, is_history_path
 from .memory_ui import MemoryUI, is_memory_path
 from .peer import loopback_peer_is_owner
@@ -127,6 +128,7 @@ class FlowsUI:
         self.autodev = AutodevUI(service)
         self.updates = UpdatesUI(service)
         self.workmap = WorkmapUI(service)
+        self.graphs = GraphsUI(service, workmap_cache=self.workmap.cache)
         self.decisions = DecisionsUI(service, maps=self.workmap.cache)
 
     # --- access ----------------------------------------------------------------------
@@ -221,7 +223,7 @@ class FlowsUI:
         syncing = is_sync_path(path)
         page_only = (syncing or path in PAGE_READS or is_history_path(path) or is_memory_path(path)
                      or is_autodev_path(path) or is_updates_path(path) or is_workmap_path(path)
-                     or is_decisions_path(path) or path == "/ui/api/mcp")
+                     or is_graphs_path(path) or is_decisions_path(path) or path == "/ui/api/mcp")
         if page_only and request.method == "GET" and not self._page_request(request):
             return await self._json({"error": "origin_not_allowed"}, 403)(scope, receive, send)
         if path == "/ui/api/session" and request.method == "POST":
@@ -239,6 +241,7 @@ class FlowsUI:
         # back an automatic update. Neither are the Decisions tab's reads; its answers are.
         active = not ((syncing and self.sync.passive(request.method, path)) or path in PAGE_READS
                       or (is_updates_path(path) and request.method == "GET") or is_workmap_path(path)
+                      or is_graphs_path(path)
                       or (is_decisions_path(path) and request.method == "GET"))
         if counted:
             self.service.inflight += 1
@@ -356,6 +359,8 @@ class FlowsUI:
             return await self.updates.handle(request, path)
         if is_workmap_path(path):
             return await self.workmap.handle(request, path)
+        if is_graphs_path(path):
+            return await self.graphs.handle(request, path)
         if is_decisions_path(path):
             return await self.decisions.handle(request, path)
         query = request.query_params
