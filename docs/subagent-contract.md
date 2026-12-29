@@ -757,9 +757,12 @@ is a line of the installation's local
 tests, open artifacts, establish authorization or mark the issue complete. The
 parent assesses evidence and acceptance criteria before integrating the work.
 
-The MCP preparation tool's `outputSchema` describes the server-produced receipt,
-package or error. It is distinct from `result_schema`, which describes the later
-worker output; test both through the actual MCP registration/call layer.
+The MCP preparation and validation tools validate their `StrictModel` responses
+server-side, while their listed MCP `outputSchema` is an open object so stateless-HTTP
+clients accept additive optional fields across rolling daemon updates without re-listing
+tools. That listing is distinct from `result_schema`, which remains closed
+(`additionalProperties: false`) for worker output; test both through the actual MCP
+registration/call layer.
 
 ## API limits and examples
 

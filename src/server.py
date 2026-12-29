@@ -223,6 +223,26 @@ def _resource_output_schema(name: str) -> dict:
                            f"agents-core://cooperation/schema/{model}."}
 
 
+# Subagent tools validate their own StrictModel responses before returning them; listing their
+# closed output schemas (additionalProperties: false) breaks stateless-HTTP clients across
+# rolling daemon updates whenever a later release adds an optional additive field (such as
+# instruction, warnings or hints), because connected clients do not re-list tools. Publish an
+# open object schema while keeping server-side model validation and result_schema closed.
+OPEN_OUTPUT_SCHEMA_TOOLS = {
+    "get_subagent_context": "PreparationResponse",
+    "validate_subagent_result": "ValidationResponse",
+}
+
+
+def _open_output_schema(name: str) -> dict:
+    """The listed output schema of a strict-model tool kept open for rolling-upgrade compatibility."""
+    model = OPEN_OUTPUT_SCHEMA_TOOLS[name]
+    return {"type": "object", "title": f"{name}Output",
+            "description": f"The agents-core/subagent/1 {model} JSON object, validated server-side; "
+                           "listed as an open object so stateless-HTTP clients accept additive "
+                           "optional fields across daemon updates."}
+
+
 def _reject_constant(constant: str):
     raise ValueError(f"non-finite JSON number {constant}")
 
@@ -252,6 +272,8 @@ def _listed(tool):
         return tool.model_copy(update={"outputSchema": _object_output_schema(tool.name)})
     if tool.name in SCHEMA_IN_RESOURCE_TOOLS:
         return tool.model_copy(update={"outputSchema": _resource_output_schema(tool.name)})
+    if tool.name in OPEN_OUTPUT_SCHEMA_TOOLS:
+        return tool.model_copy(update={"outputSchema": _open_output_schema(tool.name)})
     return tool
 
 
