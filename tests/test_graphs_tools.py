@@ -230,3 +230,75 @@ async def test_graph_inputs_reuses_manifest_on_same_attempt_retry_and_refuses_ch
     changed = (await server.get_subagent_context(**args)).model_dump(mode="json")
     assert changed["status"] == "error"
     assert any(e["code"] == "attempt_reused" for e in changed["errors"])
+
+
+@pytest.mark.asyncio
+async def test_r2_graph_inputs_redirects_long_ids_and_contract_guards(served, tmp_path_factory):
+    # Long graph_id + merged redirect inputs both prepare cleanly without exceeding 120-char artifact name.
+    long_gid = "g-" + ("long" * 28)  # 114 chars
+    await server.graph_update(graph_id=long_gid, ops=[
+        {"op": "init", "title": "Long ID", "preset": "research"},
+        {"op": "add_node", "id": "old-node", "type": "entity", "title": "Old"},
+        {"op": "add_node", "id": "canonical-target-node-identifier-long", "type": "entity", "title": "Target"},
+        {"op": "merge_nodes", "source": "old-node", "target": "canonical-target-node-identifier-long"},
+    ])
+    prep = (await server.get_subagent_context(
+        agent_name="deep_researcher", task="Inspect merged target", acceptance_criteria=["Summarize"],
+        graph_inputs=[f"{long_gid}/old-node@1", f"{long_gid}/canonical-target-node-identifier-long@2"],
+        result_type="research",
+    )).model_dump(mode="json")
+    assert prep["status"] == "prepared", prep
+    entries = subagent_exchange.load_contract(prep["contract_revision"])["artifact_manifest"]["entries"]
+    assert len(entries) == 1 and len(entries[0]["artifact"]["name"]) <= 120
+
+    # Contract-bound proposal enforces registered workspace grant AND bound_root equality.
+    from types import SimpleNamespace
+    from src.daemon.workspaces import ClientContext
+
+    def _http_ctx(root, identity="ws-a"):
+        return SimpleNamespace(request_context=SimpleNamespace(request=SimpleNamespace(
+            state=SimpleNamespace(client_context=ClientContext("req", "http", workspace_id=identity, root=root)))))
+
+    await server.workmap_update(task_id="t-guard", ops=[
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Goal"},
+        {"op": "add_node", "id": "s1", "title": "Stage 1"},
+    ])
+    prep2 = (await server.get_subagent_context(
+        agent_name="deep_researcher", task="Run s1", acceptance_criteria=["Done"],
+        task_id="t-guard", workmap_node="s1", result_type="research",
+    )).model_dump(mode="json")
+    crev = prep2["contract_revision"]
+    other_ws = tmp_path_factory.mktemp("unrelated-repo")
+
+    # 1. Caller registered to served names unrelated workspace -> refused with workspace_mismatch.
+    ctx_served = _http_ctx(served.resolve(), "ws-served")
+    mismatch_arg = json.loads(await server.graph_update(
+        graph_id=long_gid, contract_revision=crev, ctx=ctx_served, workspace=str(other_ws),
+        ops=[{"op": "add_node", "id": "x1", "type": "evidence", "title": "Mismatch arg"}]))
+    assert mismatch_arg["status"] == "error" and mismatch_arg["code"] == "workspace_mismatch"
+    assert mismatch_arg["registered_workspace"] == str(served.resolve())
+
+    # 2. Caller registered to other_ws tries to stage into contract bound to served -> refused with workspace_mismatch.
+    ctx_other = _http_ctx(other_ws.resolve(), "ws-other")
+    for ws_arg in (str(other_ws), None):
+        mismatch_bound = json.loads(await server.graph_update(
+            graph_id=long_gid, contract_revision=crev, ctx=ctx_other, workspace=ws_arg,
+            ops=[{"op": "add_node", "id": "x1b", "type": "evidence", "title": "Cross workspace"}]))
+        assert mismatch_bound["status"] == "error" and mismatch_bound["code"] == "workspace_mismatch"
+        assert mismatch_bound["registered_workspace"] == str(other_ws.resolve())
+    assert GraphStore(served).load(long_gid).proposals == {}
+
+    # 3. Matching HTTP session succeeds.
+    ok_prop = json.loads(await server.graph_update(
+        graph_id=long_gid, contract_revision=crev, ctx=ctx_served, workspace=str(served),
+        ops=[{"op": "add_node", "id": "x-ok", "type": "evidence", "title": "Authorized"}]))
+    assert ok_prop["status"] == "proposed"
+
+    # 4. Blocked or unsettled workmap node refuses new proposals with node_not_open.
+    await server.workmap_update(task_id="t-guard", ops=[
+        {"op": "update_node", "id": "s1", "status": "refuted", "reason": "Bad cohort"},
+    ])
+    refuted_res = json.loads(await server.graph_update(
+        graph_id=long_gid, contract_revision=crev,
+        ops=[{"op": "add_node", "id": "x2", "type": "evidence", "title": "After refute"}]))
+    assert refuted_res["status"] == "error" and refuted_res["code"] == "node_not_open"

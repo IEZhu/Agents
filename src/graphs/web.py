@@ -7,7 +7,6 @@ daemon's shared ``workmap.web.FoldCache`` so polling costs one stat per unchange
 from __future__ import annotations
 
 from collections import OrderedDict
-import json
 import os
 from pathlib import Path
 import stat
@@ -26,44 +25,63 @@ WEB_MAX_BYTES = 2 * 1024 * 1024
 
 
 class GraphFoldCache:
-    """Stat-keyed fold cache for Domain Graph event logs (thread-safe, bounded)."""
+    """Stat-keyed fold cache for Domain Graph event logs (thread-safe, bounded).
+
+    Keyed by ``(workspace_root, filename)`` so both listing and direct graph reads open each
+    file once and reuse cached folds without re-reading header lines.
+    """
 
     def __init__(self, limit: int = 64):
         self.limit = limit
         self._entries: OrderedDict[tuple[str, str], tuple[tuple, DomainGraph]] = OrderedDict()
         self._lock = threading.Lock()
 
-    def load(self, store: GraphStore, graph_id: str) -> DomainGraph | None:
-        graph_id = _graph_id(graph_id)
-        name = f"{graph_key(graph_id)}.jsonl"
-        cache_key = (str(store.root), graph_id)
-        with safe_store.store_directory(store.root, DIRECTORY, create=False, private=False) as directory:
-            if directory is None:
+    def load_file(self, store: GraphStore, directory, name: str) -> DomainGraph | None:
+        cache_key = (str(store.root), name)
+        with safe_store.store_file(directory, name, os.O_RDONLY, "rb", private=False) as handle:
+            if handle is None:
                 return None
-            with safe_store.store_file(directory, name, os.O_RDONLY, "rb", private=False) as handle:
-                if handle is None:
-                    return None
-                info = os.fstat(handle.fileno())
-                if info.st_size > WEB_MAX_BYTES:
-                    raise GraphError("graph_too_large",
-                                     f"graph {graph_id} is larger than {WEB_MAX_BYTES} bytes for web view")
-                stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-                with self._lock:
-                    cached = self._entries.get(cache_key)
-                    if cached is not None and cached[0] == stamp:
-                        self._entries.move_to_end(cache_key)
-                        return cached[1]
-                raw = handle.read(WEB_MAX_BYTES + 1)
+            info = os.fstat(handle.fileno())
+            if info.st_size > WEB_MAX_BYTES:
+                raise GraphError("graph_too_large",
+                                 f"graph file {name} is larger than {WEB_MAX_BYTES} bytes for web view")
+            stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+            with self._lock:
+                cached = self._entries.get(cache_key)
+                if cached is not None and cached[0] == stamp:
+                    self._entries.move_to_end(cache_key)
+                    return cached[1]
+            raw = handle.read(WEB_MAX_BYTES + 1)
         records = safe_store.read_records(raw, WEB_MAX_BYTES, store.directory / name,
                                           keep=lambda r: isinstance(r, dict))
-        folded = fold_records(graph_id, records)
+        if not records:
+            return None
+        gid = next((r.get("graph_id") for r in records
+                    if isinstance(r.get("graph_id"), str) and GRAPH_ID.fullmatch(r["graph_id"])), None)
+        if gid is None or f"{graph_key(gid)}.jsonl" != name:
+            return None
+        folded = fold_records(gid, records)
         if folded is None:
             return None
+        folded._ensure_index()
         with self._lock:
             self._entries[cache_key] = (stamp, folded)
             self._entries.move_to_end(cache_key)
             while len(self._entries) > self.limit:
                 self._entries.popitem(last=False)
+        return folded
+
+    def load(self, store: GraphStore, graph_id: str) -> DomainGraph | None:
+        graph_id = _graph_id(graph_id)
+        name = f"{graph_key(graph_id)}.jsonl"
+        with safe_store.store_directory(store.root, DIRECTORY, create=False, private=False) as directory:
+            if directory is None:
+                return None
+            folded = self.load_file(store, directory, name)
+        if folded is None:
+            return None
+        if folded.graph_id != graph_id:
+            raise GraphError("key_collision", f"graph key for {graph_id} already belongs to {folded.graph_id}")
         return folded
 
 
@@ -88,27 +106,6 @@ def summary(graph: DomainGraph) -> dict:
         "linked_workmaps": wmaps,
         "states": dict(sorted(by_state.items())),
     }
-
-
-def _read_graph_id(handle) -> str | None:
-    """Scan lines of an open graph log (bounded by ``WEB_MAX_BYTES``) for its canonical ``graph_id``."""
-    remaining = WEB_MAX_BYTES
-    while remaining > 0:
-        line = handle.readline(min(65_536, remaining))
-        if not line:
-            return None
-        remaining -= len(line)
-        if not line.strip():
-            continue
-        try:
-            rec = json.loads(line.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            continue
-        if isinstance(rec, dict):
-            gid = rec.get("graph_id")
-            if isinstance(gid, str) and GRAPH_ID.fullmatch(gid):
-                return gid
-    return None
 
 
 def _iter_cached_graphs(store: GraphStore, cache: GraphFoldCache, *,
@@ -138,18 +135,7 @@ def _iter_cached_graphs(store: GraphStore, cache: GraphFoldCache, *,
         graphs: list[DomainGraph] = []
         for _, name in entries[:limit]:
             try:
-                with safe_store.store_file(directory, name, os.O_RDONLY, "rb", private=False) as handle:
-                    if handle is None:
-                        continue
-                    info = os.fstat(handle.fileno())
-                    if info.st_size > WEB_MAX_BYTES:
-                        skipped += 1
-                        continue
-                    gid = _read_graph_id(handle)
-                if gid is None or f"{graph_key(gid)}.jsonl" != name:
-                    skipped += 1
-                    continue
-                folded = cache.load(store, gid)
+                folded = cache.load_file(store, directory, name)
                 if folded is not None and folded.initialized:
                     graphs.append(folded)
                 else:

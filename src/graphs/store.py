@@ -564,6 +564,29 @@ class DomainGraph:
         return False
 
 
+def _append_workmap_ref(refs: list[str], task_id: str, w_node: str, sha: str | None) -> bool:
+    """Append a canonical ``workmap:<task>/<node>[@<16hex>]`` ref unless already covered.
+
+    Avoids duplicating ``@16hex`` and ``@64hex`` refs for the same work-map stage revision.
+    Returns True if ``refs`` was modified.
+    """
+    canon_sha = sha[:16] if sha else None
+    wref = f"workmap:{task_id}/{w_node}" + (f"@{canon_sha}" if canon_sha else "")
+    for existing in refs:
+        parsed = parse_workmap_ref(existing)
+        if not parsed or parsed[0] != task_id or parsed[1] != w_node:
+            continue
+        ex_sha = parsed[2]
+        if canon_sha is None and ex_sha is None:
+            return False
+        if canon_sha is not None and ex_sha is not None and (ex_sha.startswith(canon_sha) or canon_sha.startswith(ex_sha)):
+            return False
+    if len(refs) >= REFS_MAX:
+        return False
+    refs.append(wref)
+    return True
+
+
 def _merge_refs(existing: list[str], added: list[str], removed: list[str]) -> list[str]:
     drop = set(removed)
     merged = [r for r in existing if r not in drop]
@@ -717,7 +740,12 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
         return {"op": "archive", "reason": reason}
 
     if kind == "define_node_type":
-        spec = _parse_node_type_spec(where, op.get("name"), {k: v for k, v in op.items() if k != "op"})
+        name = _type_name(op.get("name"), where)
+        merged_raw = dict(graph.node_types[name]) if name in graph.node_types else {}
+        for k, v in op.items():
+            if k != "op" and v is not None:
+                merged_raw[k] = v
+        spec = _parse_node_type_spec(where, name, merged_raw)
         is_new = spec["name"] not in graph.node_types
         active_count = len(graph.active_node_types())
         if not spec["deprecated"] and (is_new or graph.node_types[spec["name"]].get("deprecated")):
@@ -725,10 +753,15 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
                 raise GraphError("schema_limit", f"{where}: at most {MAX_NODE_TYPES} active node types")
         graph.node_types[spec["name"]] = spec
         graph.updated = at
-        return {"op": "define_node_type", "spec": spec}
+        return {"op": "define_node_type", "spec": copy.deepcopy(spec)}
 
     if kind == "define_edge_type":
-        spec = _parse_edge_type_spec(where, op.get("name"), {k: v for k, v in op.items() if k != "op"})
+        name = _type_name(op.get("name"), where)
+        merged_raw = dict(graph.edge_types[name]) if name in graph.edge_types else {}
+        for k, v in op.items():
+            if k != "op" and v is not None:
+                merged_raw[k] = v
+        spec = _parse_edge_type_spec(where, name, merged_raw)
         is_new = spec["name"] not in graph.edge_types
         if not is_new and graph.edge_types[spec["name"]].get("directed", True) != spec["directed"]:
             if any(etype == spec["name"] for _, _, etype in graph.edges):
@@ -741,7 +774,7 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
                 raise GraphError("schema_limit", f"{where}: at most {MAX_EDGE_TYPES} active edge types")
         graph.edge_types[spec["name"]] = spec
         graph.updated = at
-        return {"op": "define_edge_type", "spec": spec}
+        return {"op": "define_edge_type", "spec": copy.deepcopy(spec)}
 
     if kind == "add_node":
         if len(graph.nodes) >= MAX_NODES:
@@ -858,6 +891,12 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
             add_r = _refs(f"{where}.add_refs", op.get("add_refs"))
             rem_r = _refs(f"{where}.remove_refs", op.get("remove_refs"))
             patch["refs"] = _merge_refs(node["refs"], add_r, rem_r)
+            if "claim_key" not in op and node.get("claim_key") is None:
+                for r in patch["refs"]:
+                    ck = parse_claim_ref(r)
+                    if ck:
+                        patch["claim_key"] = ck
+                        break
         if not patch:
             raise GraphError("invalid_request", f"{where}: update_node needs at least one field to change")
         # Check required attrs and duplicate-title protection on effective type/title.
@@ -922,9 +961,17 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
             dst_node["claim_key"] = src_node["claim_key"]
         dst_node["changed"] = rev
         dst_node["updated"] = at
-        # Rewire edges pointing to/from src.
+        # Rewire edges pointing to/from src; keep untouched edges unmodified and preserve
+        # dst-anchored metadata when a rewired edge collides with an existing edge.
         new_edges: dict[tuple[str, str, str], dict] = {}
-        for (efrom, eto, etype), edge in graph.edges.items():
+        to_rewire: list[tuple[tuple[str, str, str], dict]] = []
+        for key, edge in graph.edges.items():
+            efrom, eto, _ = key
+            if efrom != src and eto != src:
+                new_edges[key] = copy.deepcopy(edge)
+            else:
+                to_rewire.append((key, edge))
+        for (efrom, eto, etype), edge in to_rewire:
             nfrom = dst if efrom == src else efrom
             nto = dst if eto == src else eto
             if nfrom == nto:
@@ -934,13 +981,24 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
                 nfrom, nto = nto, nfrom
             key = (nfrom, nto, etype)
             if key in new_edges:
-                # Merge refs and keep higher level.
                 cur = new_edges[key]
                 for r in edge["refs"]:
                     if r not in cur["refs"] and len(cur["refs"]) < REFS_MAX:
                         cur["refs"].append(r)
                 if LEVELS.index(edge["level"]) > LEVELS.index(cur["level"]):
                     cur["level"] = edge["level"]
+                if not cur.get("claim_key") and edge.get("claim_key"):
+                    cur["claim_key"] = edge["claim_key"]
+                if not cur.get("summary") and edge.get("summary"):
+                    cur["summary"] = edge["summary"]
+                if cur.get("weight") is None and edge.get("weight") is not None:
+                    cur["weight"] = edge["weight"]
+                if edge["state"] == "contested":
+                    cur["state"] = "contested"
+                elif cur["state"] in ("proposed", "open") and edge["state"] in ("supported", "refuted"):
+                    cur["state"] = edge["state"]
+                cur["changed"] = rev
+                cur["updated"] = at
             else:
                 rewired = copy.deepcopy(edge)
                 rewired["from"], rewired["to"] = nfrom, nto
@@ -1056,6 +1114,12 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
         elif "add_refs" in op or "remove_refs" in op:
             patch["refs"] = _merge_refs(edge["refs"], _refs(f"{where}.add_refs", op.get("add_refs")),
                                         _refs(f"{where}.remove_refs", op.get("remove_refs")))
+        if "refs" in patch and "claim_key" not in op and edge.get("claim_key") is None:
+            for r in patch["refs"]:
+                ck = parse_claim_ref(r)
+                if ck:
+                    patch["claim_key"] = ck
+                    break
         if not patch:
             raise GraphError("invalid_request", f"{where}: update_edge needs at least one field to change")
         edge.update(patch)
@@ -1126,13 +1190,11 @@ def _apply_one(graph: DomainGraph, op: dict, *, where: str, rev: int, at: str,
                 break
         if not replaced:
             graph.workmap_links.append(copy.deepcopy(link))
-        # Also stamp workmap ref onto target nodes if relation is produces/verifies.
+        # Also stamp canonical workmap ref onto target nodes if relation is produces/verifies.
         if relation in ("produces", "verifies"):
-            wref = f"workmap:{task_id}/{w_node}" + (f"@{sha}" if sha else "")
             for tid in targets:
                 node = graph.nodes[tid]
-                if wref not in node["refs"] and len(node["refs"]) < REFS_MAX:
-                    node["refs"].append(wref)
+                if _append_workmap_ref(node["refs"], task_id, w_node, sha):
                     node["changed"] = rev
                     node["updated"] = at
         graph.updated = at
@@ -1264,13 +1326,10 @@ def _replay_event(graph: DomainGraph, event: dict) -> None:
         if not replaced:
             graph.workmap_links.append(link)
         if link["relation"] in ("produces", "verifies"):
-            wref = f"workmap:{link['task_id']}/{link['workmap_node']}" + (
-                f"@{link['sha256']}" if link.get("sha256") else ""
-            )
             for tid in link["targets"]:
                 node = graph.nodes.get(graph.resolve_id(tid))
-                if node is not None and wref not in node["refs"] and len(node["refs"]) < REFS_MAX:
-                    node["refs"].append(wref)
+                if node is not None and _append_workmap_ref(node["refs"], link["task_id"],
+                                                            link["workmap_node"], link.get("sha256")):
                     node["changed"] = rev
                     node["updated"] = at
     elif kind == "stage_proposal":

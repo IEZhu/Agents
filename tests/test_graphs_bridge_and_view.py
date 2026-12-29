@@ -228,3 +228,23 @@ def test_coderabbit_r1_bridge_and_view_fixes(tmp_path):
     pview = view.render_proposals(gs.load("g-pin"))
     assert "state=open->refuted" in pview and "level=V0->V2" in pview
     assert "state=open->contested" in pview and "weight=None->0.25" in pview
+
+    # Escaped characters in long query still keep clean-state message within budget=500.
+    esc_fr = view.render_frontier(g, ov, budget=500, query="\x00" * 600)
+    assert len(esc_fr) <= 500
+    assert "frontier is clean" in esc_fr
+
+    # render_links aggregates !sha_stale across unpinned+pinned entries and deduplicates target labels.
+    links_txt = view.render_links(g, ov, budget=2_000)
+    assert "!sha_stale" in links_txt
+    assert links_txt.count("n1(produces)") == 1
+
+    # build_overlay propagates claim flags attached solely via refs[] (not just primary claim_key).
+    claims = ClaimStore(tmp_path)
+    c1 = claims.record(subject="S1", claim="Primary claim", verdict="confirmed", level="V2")["claim"]["key"]
+    c2 = claims.record(subject="S2", claim="Secondary refuted claim", verdict="refuted", level="V2")["claim"]["key"]
+    gs.apply("g-pin", [
+        {"op": "update_node", "id": "n2", "claim_key": c1, "add_refs": [f"claim:{c2}"]},
+    ])
+    ov2 = bridge.build_overlay(gs.load("g-pin"), tmp_path)
+    assert "evidence_disputed" in ov2.flags_for_node("n2")

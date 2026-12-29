@@ -1494,6 +1494,7 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
       <button type="button" class="dg-chip active" data-filter="all">All</button>
       <button type="button" class="dg-chip" data-filter="contested">Contested</button>
       <button type="button" class="dg-chip" data-filter="evidence_disputed">Disputed</button>
+      <button type="button" class="dg-chip" data-filter="evidence_stale">Stale</button>
       <button type="button" class="dg-chip" data-filter="unverified_hub">Unverified hubs</button>
       <button type="button" class="dg-chip" data-filter="open_gap">Open gaps</button>
       <button type="button" class="dg-chip" data-filter="active_work">Active work</button>
@@ -10283,7 +10284,7 @@ function renderDomainPanel() {
       for (const w of selected.workmaps) {
         const li = node("li", ul);
         const a = node("a", li, `${w.task_id} / ${w.workmap_node}`, "dg-link");
-        a.href = workmapHref(ws, w.task_id);
+        a.href = workmapHash(ws, w.task_id);
         node("span", li, ` · ${w.relation} · ${w.status}${w.level ? " " + w.level : ""}${w.disputed ? " !disputed" : ""}${w.sha_stale ? " !stale" : ""}`, "dg-meta");
       }
     }
@@ -10317,7 +10318,7 @@ function renderDomainPanel() {
     for (const wmItem of data.workmaps) {
       const li = node("li", ul);
       const a = node("a", li, wmItem.task_id, "dg-link");
-      a.href = workmapHref(ws, wmItem.task_id);
+      a.href = workmapHash(ws, wmItem.task_id);
       node("span", li, wmItem.exists ? (wmItem.closed ? " · closed" : ` · open r${wmItem.revision}`) : " · missing", "dg-meta");
     }
   }

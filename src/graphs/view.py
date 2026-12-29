@@ -47,8 +47,9 @@ def _fit_lines(header: list[str], body: list[str], footer: list[str], budget: in
 
 
 def _echo_query(query: str, limit: int = 120) -> str:
-    clean = " ".join(query.split())
-    return clean if len(clean) <= limit else clean[:limit - 1] + "…"
+    """Format and cap a filter query for view headers AFTER repr() escaping."""
+    rendered = repr(" ".join(query.split()))
+    return rendered if len(rendered) <= limit else rendered[:limit - 2] + "…" + rendered[0]
 
 
 def _fmt_val(value: object, limit: int = 40) -> str:
@@ -224,7 +225,7 @@ def render_overview(graph: DomainGraph, overlay: Overlay | None = None, *,
         header.append(f"changed after rev {since}: {len(nodes)} of {len(graph.nodes)} nodes")
     if preds or terms:
         nodes = [n for n in nodes if _matches_node(n, overlay, preds, terms)]
-        header.append(f"filter {_echo_query(query)!r}: {len(nodes)} matching nodes")
+        header.append(f"filter {_echo_query(query)}: {len(nodes)} matching nodes")
 
     nodes.sort(key=lambda n: (
         0 if (overlay and overlay.flags_for_node(n["id"])) else 1,
@@ -415,7 +416,7 @@ def render_frontier(graph: DomainGraph, overlay: Overlay, *, budget: int = DEFAU
     preds, terms = _parse_query(query)
     header = [f"frontier {graph.graph_id} · rev {graph.revision} · {graph.title}"]
     if preds or terms:
-        header.append(f"filter {_echo_query(query)!r}")
+        header.append(f"filter {_echo_query(query)}")
 
     def _bucket_nodes(flag: str) -> list[dict]:
         nids = [nid for nid, flags in overlay.node_flags.items() if flag in flags and nid in graph.nodes]
@@ -466,11 +467,16 @@ def render_frontier(graph: DomainGraph, overlay: Overlay, *, budget: int = DEFAU
         ))
 
     if not buckets:
-        return _fit_lines(
-            header,
-            ["frontier is clean: no contradictions, disputed evidence, unverified hubs or open gaps"],
-            [], budget, "more",
-        )
+        clean_msg = "frontier is clean: no contradictions, disputed evidence, unverified hubs or open gaps"
+        if len("\n".join(header + [clean_msg])) <= budget:
+            return "\n".join(header + [clean_msg])
+        # Always reserve room for the clean-state line even with long graph_id/title/filter.
+        head_room = max(20, budget - len(clean_msg) - 1)
+        head_text = "\n".join(header)
+        if len(head_text) > head_room:
+            head_text = head_text[:head_room - 1] + "…"
+        out = f"{head_text}\n{clean_msg}"
+        return out if len(out) <= budget else clean_msg[:budget]
 
     header.append("buckets: " + " · ".join(summary_parts))
 
@@ -588,12 +594,13 @@ def render_links(graph: DomainGraph, overlay: Overlay, *, budget: int = DEFAULT_
             body.append(f"- workmap {task_id} ({wstate}):")
             for w_node, pairs in sorted(by_task[task_id].items()):
                 sample = pairs[0][1]
-                targets = ", ".join(f"{nid}({e['relation']})" for nid, e in pairs[:8])
-                more = f" +{len(pairs) - 8}" if len(pairs) > 8 else ""
+                unique_targets = list(dict.fromkeys(f"{nid}({e['relation']})" for nid, e in pairs))
+                targets = ", ".join(unique_targets[:8])
+                more = f" +{len(unique_targets) - 8}" if len(unique_targets) > 8 else ""
                 flags = []
-                if sample["disputed"]:
+                if any(e["disputed"] for _, e in pairs):
                     flags.append("!disputed")
-                if sample["sha_stale"]:
+                if any(e["sha_stale"] for _, e in pairs):
                     flags.append("!sha_stale")
                 fstr = (" " + " ".join(flags)) if flags else ""
                 lvl = f" {sample['level']}" if sample["level"] else ""

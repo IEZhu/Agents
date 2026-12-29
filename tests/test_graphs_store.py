@@ -380,3 +380,61 @@ def test_coderabbit_r1_store_invariants(tmp_path):
     assert accepted["status"] == "applied"
     edge = store.load("g-dup").edges[("alpha", "delta", "supports")]
     assert "doi:10.1/new" in edge["refs"] and "workmap:t1/s1" in edge["refs"]
+
+
+def test_r2_schema_merge_refs_and_merge_nodes_preservation(tmp_path):
+    store = GraphStore(tmp_path)
+    store.apply("g-r2", [
+        {"op": "init", "title": "R2", "preset": "research",
+         "node_types": {"assay": {"label": "Assay", "role": "observation", "required_attrs": ["method"]}}},
+        {"op": "add_node", "id": "a", "type": "entity", "title": "A"},
+        {"op": "add_node", "id": "b", "type": "entity", "title": "B"},
+        {"op": "add_node", "id": "c", "type": "entity", "title": "C"},
+        {"op": "add_node", "id": "d", "type": "entity", "title": "D"},
+        {"op": "add_edge", "from": "a", "to": "b", "type": "correlates"},
+        {"op": "add_edge", "from": "a", "to": "c", "type": "refutes", "summary": "Untouched refutes"},
+    ])
+    # 1. Deprecating correlates preserves directed=False (no invalid_transition); relabeling refutes keeps polarity=negative.
+    store.apply("g-r2", [
+        {"op": "define_edge_type", "name": "correlates", "deprecated": True},
+        {"op": "define_edge_type", "name": "refutes", "label": "Contradicts"},
+        {"op": "define_node_type", "name": "assay", "label": "Lab Assay"},
+    ])
+    loaded = store.load("g-r2")
+    assert loaded.edge_types["correlates"]["directed"] is False and loaded.edge_types["correlates"]["deprecated"] is True
+    assert loaded.edge_types["refutes"]["polarity"] == "negative" and loaded.edge_types["refutes"]["label"] == "Contradicts"
+    assert loaded.node_types["assay"]["role"] == "observation" and loaded.node_types["assay"]["required_attrs"] == ["method"]
+
+    # 2. accept_proposal does NOT append duplicate @16hex and @64hex workmap refs onto touched nodes.
+    full_sha = "abcdef0123456789" * 4
+    prop = store.apply("g-r2", [
+        {"op": "add_node", "id": "p-node", "type": "evidence", "title": "From worker"},
+    ], propose=True, proposal_meta={"workmap_task": "t-w", "workmap_node": "s-w", "result_sha256": full_sha})
+    store.apply("g-r2", [{"op": "accept_proposal", "proposal_id": prop["proposal_id"]}])
+    p_refs = [r for r in store.load("g-r2").nodes["p-node"]["refs"] if r.startswith("workmap:t-w/s-w")]
+    assert len(p_refs) == 1 and p_refs[0] == f"workmap:t-w/s-w@{full_sha[:16]}"
+
+    # 3. merge_nodes leaves untouched edge changed/updated alone and preserves colliding edge metadata.
+    untouched_before = store.load("g-r2").edges[("a", "c", "refutes")]["changed"]
+    store.apply("g-r2", [
+        {"op": "add_edge", "from": "b", "to": "d", "type": "supports", "summary": "Src summary",
+         "claim_key": "1111222233334444", "weight": 0.75, "state": "contested"},
+        {"op": "add_edge", "from": "c", "to": "d", "type": "supports", "state": "open", "level": "V1"},
+    ])
+    store.apply("g-r2", [{"op": "merge_nodes", "source": "b", "target": "c"}])
+    after = store.load("g-r2")
+    assert after.edges[("a", "c", "refutes")]["changed"] == untouched_before
+    merged_edge = after.edges[("c", "d", "supports")]
+    assert merged_edge["claim_key"] == "1111222233334444"
+    assert merged_edge["summary"] == "Src summary"
+    assert merged_edge["weight"] == 0.75
+    assert merged_edge["state"] == "contested"
+
+    # 4. update_node/update_edge backfill claim_key when claim: ref is added via add_refs.
+    store.apply("g-r2", [
+        {"op": "update_node", "id": "d", "add_refs": ["claim:aaaa1111bbbb2222"]},
+        {"op": "update_edge", "from": "a", "to": "c", "type": "refutes", "add_refs": ["claim:cccc3333dddd4444"]},
+    ])
+    after2 = store.load("g-r2")
+    assert after2.nodes["d"]["claim_key"] == "aaaa1111bbbb2222"
+    assert after2.edges[("a", "c", "refutes")]["claim_key"] == "cccc3333dddd4444"

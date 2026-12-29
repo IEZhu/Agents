@@ -1554,6 +1554,7 @@ async def get_subagent_context(
     pinned_inputs = None
     graph_root = None
     graph_targets: list[tuple[str, str]] = []
+    graph_manifest_created: dict | None = None
     if workmap_node is not None or workmap_inputs is not None:
         try:
             workmap_root, inputs_manifest, pinned_inputs = await workmap_binding.prepare(
@@ -1572,7 +1573,7 @@ async def get_subagent_context(
             arguments["artifact_manifest"] = inputs_manifest
     if graph_inputs is not None:
         try:
-            graph_root, graph_task_id, graph_manifest, graph_targets = await graph_binding.prepare_inputs(
+            graph_root, graph_task_id, graph_manifest, graph_targets, created_new = await graph_binding.prepare_inputs(
                 ctx, arguments.get("task_id"), graph_inputs, artifact_manifest,
                 base_manifest=inputs_manifest, workmap_node=workmap_node,
                 attempt_id=arguments.get("attempt_id"), workspace=workspace)
@@ -1584,6 +1585,8 @@ async def get_subagent_context(
             return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
                 code, str(error), "$.workspace"))))
         inputs_manifest = graph_manifest
+        if created_new:
+            graph_manifest_created = graph_manifest
         arguments["artifact_manifest"] = graph_manifest
         if arguments.get("task_id") is None:
             arguments["task_id"] = graph_task_id
@@ -1595,18 +1598,24 @@ async def get_subagent_context(
                 ContractError(error.code, error.message, "$.artifact_manifest"))))
     result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root)
     if not isinstance(result, PreparedPackage):
+        if graph_manifest_created is not None:
+            await graph_binding.release_manifest(ctx, graph_manifest_created, workspace=workspace)
         return PreparationResponse(result)
     await asyncio.to_thread(subagent_ledger.record_prepared, result)
     try:
         receipt = await asyncio.to_thread(subagent_exchange.store, result)
     except (OSError, ContractError) as error:
         if workmap_root is not None:
+            if graph_manifest_created is not None:
+                await graph_binding.release_manifest(ctx, graph_manifest_created, workspace=workspace)
             # A bound package is submitted by contract_revision, which needs the stored contract:
             # an inline package could only be checked, never recorded, so neither delivery falls back.
             return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
                 "exchange_unwritable", f"The package could not be stored ({type(error).__name__}); a package "
                 "bound to a work-map node needs its stored contract, so retry later.", "$.delivery"))))
         if delivery == "file":
+            if graph_manifest_created is not None:
+                await graph_binding.release_manifest(ctx, graph_manifest_created, workspace=workspace)
             return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
                 "exchange_unwritable", f"The package could not be stored ({type(error).__name__}); "
                 "retry with delivery inline.", "$.delivery"))))
@@ -1618,9 +1627,13 @@ async def get_subagent_context(
                                     contract_revision=result.contract_revision, attempt_id=result.attempt_id,
                                     complexity=complexity, inputs=pinned_inputs)
         except WorkmapError as error:
+            if graph_manifest_created is not None:
+                await graph_binding.release_manifest(ctx, graph_manifest_created, workspace=workspace)
             return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
                 error.code, str(error), "$.workmap_node"))))
         except OSError:
+            if graph_manifest_created is not None:
+                await graph_binding.release_manifest(ctx, graph_manifest_created, workspace=workspace)
             return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
                 "workmap_unavailable", "The work map could not be written; try again.", "$.workmap_node"))))
         if graph_targets:
@@ -3570,27 +3583,20 @@ async def graph_update(
     if not isinstance(propose, bool):
         return to_json({"status": "error", "code": "invalid_request", "error": "propose must be a boolean"})
     if contract_revision is not None:
-        try:
-            bound_root, meta = await asyncio.to_thread(graph_binding.resolve_proposal_contract, contract_revision)
+        def _stage_contract(store: GraphStore) -> dict:
+            bound_root, meta = graph_binding.resolve_proposal_contract(contract_revision)
+            if bound_root is not None:
+                try:
+                    same = store.root.samefile(bound_root)
+                except OSError:
+                    same = store.root.resolve() == bound_root.resolve()
+                if not same:
+                    raise WorkspaceMismatch(store.root, str(bound_root))
             if proposal_summary is not None:
                 meta["summary"] = proposal_summary
-            if bound_root is not None:
-                result = await asyncio.to_thread(
-                    GraphStore(bound_root).apply, graph_id, ops, expected_revision,
-                    propose=True, proposal_meta=meta)
-                result["workspace"] = {"root": str(bound_root), "source": "contract"}
-                debug_log("graph_update", "res", {k: result[k] for k in ("status", "revision", "proposal_id") if k in result})
-                return to_json(result)
-            return await _store_call(
-                "graph_update", ctx, workspace, writing=True, make_store=GraphStore,
-                work=lambda store: store.apply(graph_id, ops, expected_revision, propose=True, proposal_meta=meta))
-        except StoreError as error:
-            payload = {"status": "error", "code": error.code, "error": str(error)}
-            debug_log("graph_update", "error", payload)
-            return to_json(payload)
-        except Exception as error:
-            logger.error("graph_update failed: %s", error, exc_info=True)
-            return json.dumps({"status": "error", "code": "internal", "error": str(error)}, ensure_ascii=False)
+            return store.apply(graph_id, ops, expected_revision, propose=True, proposal_meta=meta)
+        return await _store_call(
+            "graph_update", ctx, workspace, writing=True, make_store=GraphStore, work=_stage_contract)
     meta = {"author": "parent", "summary": proposal_summary} if propose else None
     return await _store_call(
         "graph_update", ctx, workspace, writing=True, make_store=GraphStore,

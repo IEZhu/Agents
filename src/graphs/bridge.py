@@ -59,22 +59,25 @@ def _collect_workmap_tasks(graph: DomainGraph) -> set[str]:
     return tasks
 
 
+def _item_claim_keys(item: dict) -> list[str]:
+    """Every claim key attached to a node or edge via ``claim_key`` or ``claim:`` refs."""
+    keys: list[str] = []
+    ck = item.get("claim_key")
+    if ck:
+        keys.append(ck)
+    for ref in item.get("refs") or ():
+        parsed = parse_claim_ref(ref)
+        if parsed and parsed not in keys:
+            keys.append(parsed)
+    return keys
+
+
 def _collect_claim_keys(graph: DomainGraph) -> set[str]:
     keys: set[str] = set()
     for node in graph.nodes.values():
-        if node.get("claim_key"):
-            keys.add(node["claim_key"])
-        for ref in node["refs"]:
-            ck = parse_claim_ref(ref)
-            if ck:
-                keys.add(ck)
+        keys.update(_item_claim_keys(node))
     for edge in graph.edges.values():
-        if edge.get("claim_key"):
-            keys.add(edge["claim_key"])
-        for ref in edge["refs"]:
-            ck = parse_claim_ref(ref)
-            if ck:
-                keys.add(ck)
+        keys.update(_item_claim_keys(edge))
     return keys
 
 
@@ -195,15 +198,15 @@ def build_overlay(graph: DomainGraph, root: Path | str, *,
                     eflags.add("evidence_disputed")
                 if entry["sha_stale"]:
                     eflags.add("evidence_stale")
-        ck = edge.get("claim_key")
-        if ck and ck in overlay.claims:
-            cstate = overlay.claims[ck]["state"]
-            if cstate == "contested":
-                eflags.add("claim_contested")
-            elif cstate == "stale":
-                eflags.add("evidence_stale")
-            elif cstate == "refuted":
-                eflags.add("evidence_disputed")
+        for ck in _item_claim_keys(edge):
+            if ck in overlay.claims:
+                cstate = overlay.claims[ck]["state"]
+                if cstate == "contested":
+                    eflags.add("claim_contested")
+                elif cstate == "stale":
+                    eflags.add("evidence_stale")
+                elif cstate == "refuted":
+                    eflags.add("evidence_disputed")
         if eflags:
             overlay.edge_flags[key] = eflags
 
@@ -242,10 +245,9 @@ def build_overlay(graph: DomainGraph, root: Path | str, *,
                 if entry["sha_stale"]:
                     flags.add("evidence_stale")
 
-        # Claim overlay propagation.
-        ck = node.get("claim_key")
-        claim_info = overlay.claims.get(ck) if ck else None
-        if claim_info is not None:
+        # Claim overlay propagation across claim_key and all claim: refs.
+        claim_infos = [overlay.claims[ck] for ck in _item_claim_keys(node) if ck in overlay.claims]
+        for claim_info in claim_infos:
             cstate = claim_info["state"]
             if cstate == "contested":
                 flags.add("contested")
@@ -258,8 +260,11 @@ def build_overlay(graph: DomainGraph, root: Path | str, *,
         if node["state"] not in INACTIVE_STATES:
             tspec = graph.node_types.get(node["type"]) or {}
             role = tspec.get("role", "concept")
-            claim_verified = bool(claim_info and claim_info["state"] == "supported"
-                                  and claim_info.get("level") in ("V2", "V3", "V4"))
+            has_bad_claim = any(ci["state"] in ("contested", "refuted") for ci in claim_infos)
+            claim_verified = (not has_bad_claim and any(
+                ci["state"] == "supported" and ci.get("level") in ("V2", "V3", "V4")
+                for ci in claim_infos
+            ))
             if (role in EPISTEMIC_ROLES and node["level"] in ("V0", "V1")
                     and graph.degree(nid) >= 2 and not claim_verified):
                 flags.add("unverified_hub")
