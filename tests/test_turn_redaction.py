@@ -1111,9 +1111,9 @@ def test_a_fence_line_with_long_blanks_is_read_in_linear_time():
     deadline cannot interrupt: 8 s for 50,000 spaces before, a few hundredths now."""
     redaction.redact("warm up: the first call compiles the scanner's patterns")
     text = "Run this:\n```" + " " * 50000 + "<\nmake\n```\nDone."
-    started = time.monotonic()
+    started = time.process_time()
     _masked, clean = redaction.redact(text)
-    assert clean and time.monotonic() - started < 2
+    assert clean and time.process_time() - started < 2
 
 
 def test_many_lines_under_earlier_masks_are_read_in_linear_time():

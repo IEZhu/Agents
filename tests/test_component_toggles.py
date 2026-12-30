@@ -1,5 +1,4 @@
 """Switches for rules, skills and implants: store, bundle enforcement and the editor API."""
-import asyncio
 import json
 import subprocess
 
@@ -16,6 +15,7 @@ from src.engine.persona_bundle import build_persona_bundle
 from src.user_flows import FlowLibrary
 from tests.test_persona_bundle import bundle_tree, write_mandatory_rule, write_mdc  # noqa: F401  (fixture)
 from tests.test_user_flows import TOKEN, UI, install, login, repo  # noqa: F401  (fixtures)
+from tests.service_ready import service_ready
 
 
 @pytest.fixture(autouse=True)
@@ -271,10 +271,7 @@ async def editor(tmp_path, repo, install, monkeypatch):
 
     app = create_app(registry.directory, TOKEN, runtime_loader=runtime)
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if app.state.service.state != "starting":
-                break
-            await asyncio.sleep(.01)
+        await service_ready(app.state.service)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
                                      base_url="http://127.0.0.1:8765") as http:
             yield http, workspace

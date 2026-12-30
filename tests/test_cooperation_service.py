@@ -24,6 +24,19 @@ from src.cooperation.store import CooperationError, Store, canonical
 WINDOW = 300.0
 #: Minutes of a peer's heartbeats that outlast a silent holder's window.
 PAST_WINDOW_MINUTES = int(WINDOW // 60) + 1
+#: How long a racing process waits for the other one to start, and then for a
+#: locked journal: when it connects, in each of the store's three tries to open
+#: the transaction and when it commits. The product waits one second each time,
+#: and after the third try answers ``busy``. On a loaded Windows runner the
+#: journal stayed locked for longer, so the loser answered without learning who
+#: had won. Repeating a call that answered ``busy`` is no substitute: a store
+#: that no longer opened its writes with ``BEGIN IMMEDIATE`` answers ``busy`` at
+#: once, and the second call would hide that.
+RACER_WAIT_SECONDS = 20
+#: How long a race waits for each answer: longer than all those waits together,
+#: so a journal that stays locked is reported as ``busy``. Every wait ends with
+#: what it waits for, so only a race that hangs takes this long.
+RACE_ANSWER_SECONDS = 150
 
 
 def resource(key="file.py", kind="physical_file", access="write"):
@@ -123,24 +136,30 @@ def _racing_apply(directory, identity, request, barrier, output):
     service = CooperationService(directory, clock=lambda: 1000.0)
     # These are separate DB clients of one authority, not separate lifecycle owners.
     service.started, service.epoch = True, 1
-    barrier.wait(timeout=10)
+    service.store.timeout = RACER_WAIT_SECONDS
+    barrier.wait(timeout=RACER_WAIT_SECONDS)
     output.put(service.apply(parse_apply(request), CooperationIdentity(**identity)))
+
+
+def _race(h, requests):
+    """What each request was answered when a process of its own sent it at the same moment."""
+    ctx = multiprocessing.get_context("spawn")
+    barrier, output = ctx.Barrier(len(requests)), ctx.Queue()
+    processes = [ctx.Process(target=_racing_apply, args=(str(h.directory), asdict(h.identity), request, barrier, output)) for request in requests]
+    for process in processes:
+        process.start()
+    results = [output.get(timeout=RACE_ANSWER_SECONDS) for _ in processes]
+    for process in processes:
+        process.join(timeout=RACE_ANSWER_SECONDS)
+        assert process.exitcode == 0
+    return sorted(result.get("error", result["status"]) for result in results)
 
 
 def test_multiprocess_same_resource_exactly_one_winner_c01(h):
     a, b = h.register("a"), h.register("b")
     action = {"kind": "acquire", "resources": [resource()], "work_unit_id": "unit", "checkpoint": {"trigger": "done"}}
     requests = [h.request(actor, action).model_dump() for actor in (a, b)]
-    ctx = multiprocessing.get_context("spawn")
-    barrier, output = ctx.Barrier(2), ctx.Queue()
-    processes = [ctx.Process(target=_racing_apply, args=(str(h.directory), asdict(h.identity), request, barrier, output)) for request in requests]
-    for process in processes:
-        process.start()
-    results = [output.get(timeout=20) for _ in processes]
-    for process in processes:
-        process.join(timeout=20)
-        assert process.exitcode == 0
-    assert sorted(r.get("error", r["status"]) for r in results) == ["claim_conflict", "ok"]
+    assert _race(h, requests) == ["claim_conflict", "ok"]
     assert len(h.read()["claims"]) == 1
 
 
@@ -758,16 +777,7 @@ def test_concurrent_counterproposals_c03(h):
     counter = h.proposal([a, b], owner=b)
     counter.update(proposal_revision=2, supersedes=1)
     requests = [h.request(actor, counter).model_dump() for actor in (a, b)]
-    ctx = multiprocessing.get_context("spawn")
-    barrier, output = ctx.Barrier(2), ctx.Queue()
-    processes = [ctx.Process(target=_racing_apply, args=(str(h.directory), asdict(h.identity), request, barrier, output)) for request in requests]
-    for process in processes:
-        process.start()
-    results = [output.get(timeout=20) for _ in processes]
-    for process in processes:
-        process.join(timeout=20)
-        assert process.exitcode == 0
-    assert sorted(r.get("error", r["status"]) for r in results) == ["ok", "stale_revision"]
+    assert _race(h, requests) == ["ok", "stale_revision"]
     assert h.read()["agreements"][0]["state"] == "proposed"
     assert h.ack(b, proposal)["error"] == "stale_revision"
 
