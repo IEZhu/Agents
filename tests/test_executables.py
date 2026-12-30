@@ -21,6 +21,7 @@ needs_protected_git = pytest.mark.skipif(REAL_GIT is None or not REAL_GIT.protec
                                          reason="needs a git that only an administrator can replace")
 # Root owns whatever a test plants, so nothing it plants is replaceable by "the user".
 not_root = pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root owns the planted files")
+posix_only = pytest.mark.skipif(os.name == "nt", reason="a shell script stands in for git")
 GIT_VERSION = executables._version(REAL_GIT.path) if REAL_GIT else None
 # Older git keeps the user's global configuration (git_environment, #279).
 needs_isolating_git = pytest.mark.skipif(
@@ -432,3 +433,30 @@ def test_enabling_updates_warns_when_the_remote_needs_the_users_configuration(tm
         assert "could not read Username" in result["warning"] and "repository configuration" in result["warning"]
     else:
         assert result == {"enabled": True}
+
+
+@posix_only
+@pytest.mark.parametrize("script, answer", [("echo top", "top\n"), ("echo no >&2; exit 128", None)])
+def test_ask_git_returns_what_git_says(monkeypatch, tmp_path, script, answer):
+    git = tmp_path / "git"
+    git.write_text(f"#!/bin/sh\n{script}\n")
+    git.chmod(0o755)
+    monkeypatch.setattr(executables, "path", lambda name: str(git))
+    assert executables.ask_git(tmp_path, "rev-parse", "--show-toplevel") == answer
+
+
+def test_ask_git_without_git_is_an_answer(monkeypatch, tmp_path):
+    monkeypatch.setattr(executables, "path", lambda name: str(tmp_path / "missing"))
+    assert executables.ask_git(tmp_path, "rev-parse") is None
+
+
+@posix_only
+@pytest.mark.parametrize("script", ["exec sleep 30", "kill -9 $$"])
+def test_ask_git_never_takes_a_slow_or_killed_git_for_an_answer(monkeypatch, tmp_path, script):
+    git = tmp_path / "git"
+    git.write_text(f"#!/bin/sh\n{script}\n")
+    git.chmod(0o755)
+    monkeypatch.setattr(executables, "path", lambda name: str(git))
+    monkeypatch.setattr(executables, "GIT_ANSWER_SECONDS", 5 if "kill" in script else 0.3)
+    with pytest.raises(executables.GitUnanswered):
+        executables.ask_git(tmp_path, "rev-parse")

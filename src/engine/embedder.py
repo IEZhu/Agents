@@ -353,7 +353,12 @@ if os.environ.get("AGENTS_TRANSPORT") == "http":
 
 
 def embed_texts(texts: List[str]) -> np.ndarray:
-    return _inference.run(_embed_texts, texts) if _inference else _embed_texts(texts)
+    """Documents' vectors. The shared worker takes them a batch at a time, so a query or a routing
+    call that comes meanwhile waits for one batch and not for the whole list."""
+    if not _inference or len(texts) <= EMBEDDING_BATCH_SIZE:
+        return _inference.run(_embed_texts, texts) if _inference else _embed_texts(texts)
+    return np.concatenate([_inference.run(_embed_texts, texts[start:start + EMBEDDING_BATCH_SIZE])
+                           for start in range(0, len(texts), EMBEDDING_BATCH_SIZE)])
 
 
 def embed_query(text: str) -> np.ndarray:

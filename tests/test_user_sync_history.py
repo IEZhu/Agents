@@ -18,6 +18,7 @@ import types
 
 import pytest
 
+from src import executables
 from src.file_lock import file_lock
 from src.memory import history as journal
 from src.memory.history import HistoryReader, HistoryStore, HistoryWriter
@@ -1061,6 +1062,197 @@ def test_the_index_covers_every_machine_and_embeds_only_new_entries(shared, cloc
     assert {r["intent"] for r in search("alpha", machine="local")} == {"alpha", "approval on a"}
 
 
+@pytest.mark.skipif(not _numpy_available(), reason="numpy unavailable in this env")
+def test_a_failed_listing_leaves_the_index_of_the_merged_history(shared, clock, tmp_path, monkeypatch):
+    """One failed listing used to shrink the index to the local journal, and the next search embedded
+    every other entry again: hours of work for a long history (#582)."""
+    import src.engine.embedder as embedder
+    from tests.test_history import FakeEmbedder
+
+    monkeypatch.setattr(embedder, "_model_fingerprint", None)
+    a, b = shared
+    fake = FakeEmbedder(["alpha", "beta", "gamma", "approval"])
+    embedded = []
+
+    def embed_texts(texts):
+        embedded.extend(texts)
+        return fake.embed_texts(texts)
+
+    def search(text, **options):
+        with a.active():
+            return HistoryStore(str(a.history), str(tmp_path / "index")).search(
+                text, limit=9, embed_query=fake.embed_query, embed_texts=embed_texts, **options)
+
+    a.log("alpha")
+    b.log("beta")
+    b.sync()
+    a.sync()
+    assert len(search("beta")) == 4
+    a.log("gamma")
+    embedded.clear()
+
+    with monkeypatch.context() as failing:
+        def machines(self, history_path):
+            raise executables.GitUnanswered("git config did not answer")
+
+        failing.setattr(history_sync.Integration, "machines", machines)
+        counts = {}
+        found = search("beta", counts=counts)
+        assert found[0]["machine"] == "machine-b" and len(found) == 4 and embedded == []
+        assert counts == {"not_refreshed": "git config did not answer"}  # the answer says what it may lack
+
+    assert len(search("gamma")) == 5
+    assert embedded == ["Intent: gamma\nAction: Agent: software_engineer\nOutcome: done"]
+
+
+@pytest.mark.skipif(not _numpy_available(), reason="numpy unavailable in this env")
+@pytest.mark.parametrize("stored", ["nothing", "another model", "halves of two saves"])
+def test_without_a_stored_index_a_failed_listing_searches_the_local_journal(
+        shared, clock, tmp_path, monkeypatch, stored):
+    import src.engine.embedder as embedder
+    from tests.test_history import FakeEmbedder
+
+    a, b = shared
+    b.log("beta")
+    b.sync()
+    a.sync()
+    fake = FakeEmbedder(["alpha", "beta", "approval"])
+
+    def search(text):
+        with a.active():
+            return HistoryStore(str(a.history), str(tmp_path / "index")).search(
+                text, embed_query=fake.embed_query, embed_texts=fake.embed_texts)
+
+    if stored != "nothing":
+        monkeypatch.setattr(embedder, "_model_fingerprint",
+                            "old model" if stored == "another model" else "this model")
+        assert len(search("beta")) == 3
+    if stored == "halves of two saves":  # a crash between them; read as an empty index, it found nothing
+        meta = next((tmp_path / "index").glob("*.json"))
+        meta.write_text(json.dumps({**json.loads(meta.read_text(encoding="utf-8")), "save_version": "another"}),
+                        encoding="utf-8")
+    monkeypatch.setattr(embedder, "_model_fingerprint", "this model")
+    monkeypatch.setattr(history_sync.Integration, "machines", lambda self, path: 1 / 0)
+
+    assert [entry["intent"] for entry in search("approval")] == ["approval on a"]
+
+
+@pytest.mark.skipif(not _numpy_available(), reason="numpy unavailable in this env")
+def test_a_failed_listing_finds_the_index_another_process_has_stored_since(shared, clock, tmp_path, monkeypatch):
+    import src.engine.embedder as embedder
+    from tests.test_history import FakeEmbedder
+
+    monkeypatch.setattr(embedder, "_model_fingerprint", "this model")
+    a, b = shared
+    b.log("beta")
+    b.sync()
+    a.sync()
+    fake = FakeEmbedder(["alpha", "beta", "approval"])
+    early, late = (HistoryStore(str(a.history), str(tmp_path / "index")) for _ in range(2))
+
+    def search(store):
+        with a.active():
+            return store.search("beta", embed_query=fake.embed_query, embed_texts=fake.embed_texts)
+
+    with monkeypatch.context() as empty:  # nothing to index yet
+        empty.setattr(HistoryReader, "merged_files", lambda self, machines: [])
+        assert search(early) == []
+    assert len(search(late)) == 3
+    monkeypatch.setattr(history_sync.Integration, "machines", lambda self, path: 1 / 0)
+
+    assert len(search(early)) == 3
+
+
+@pytest.mark.skipif(not _numpy_available(), reason="numpy unavailable in this env")
+def test_a_failed_listing_drops_the_vectors_of_a_model_another_process_has_replaced(
+        shared, clock, tmp_path, monkeypatch):
+    """The marker described the vectors in the file, and the search compared its query with older ones it held."""
+    import src.engine.embedder as embedder
+    from tests.test_history import FakeEmbedder
+
+    a, b = shared
+    b.log("beta")
+    b.sync()
+    a.sync()
+    early, late = (HistoryStore(str(a.history), str(tmp_path / "index")) for _ in range(2))
+
+    def search(store, words):
+        fake = FakeEmbedder(words)
+        with a.active():
+            return store.search("beta", embed_query=fake.embed_query, embed_texts=fake.embed_texts)
+
+    monkeypatch.setattr(embedder, "_model_fingerprint", "old model")
+    assert len(search(early, ["alpha", "beta", "approval"])) == 3
+    monkeypatch.setattr(embedder, "_model_fingerprint", "new model")
+    new = ["beta", "approval"]  # gives a text another vector than the old model did
+    assert len(search(late, new)) == 3
+    monkeypatch.setattr(history_sync.Integration, "machines", lambda self, path: 1 / 0)
+
+    assert len(search(early, new)) == 3 and search(early, new)[0]["intent"] == "beta"
+
+
+@pytest.mark.skipif(not _numpy_available(), reason="numpy unavailable in this env")
+def test_a_failed_listing_waits_for_a_save_and_never_discards_half_of_it(shared, clock, tmp_path, monkeypatch):
+    """A store keeps two files. Read between their replacements they do not match, and the load removed both."""
+    import src.engine.embedder as embedder
+    import src.engine.vector_store as vector_store
+    from tests.test_history import FakeEmbedder
+
+    monkeypatch.setattr(embedder, "_model_fingerprint", "this model")
+    a, b = shared
+    b.log("beta")
+    b.sync()
+    a.sync()
+    fake = FakeEmbedder(["alpha", "beta", "approval"])
+    reader, writer = (HistoryStore(str(a.history), str(tmp_path / "index")) for _ in range(2))
+    failing, found = threading.local(), []
+    listed = history_sync.Integration.machines
+
+    def machines(self, history_path):
+        if getattr(failing, "now", False):
+            raise executables.GitUnanswered("git config did not answer")
+        return listed(self, history_path)
+
+    def search(store):
+        with a.active():
+            return store.search("beta", embed_query=fake.embed_query, embed_texts=fake.embed_texts)
+
+    def read():
+        failing.now = True
+        found.extend(search(reader))
+
+    monkeypatch.setattr(history_sync.Integration, "machines", machines)
+    assert len(search(writer)) == 3
+    a.log("alpha")
+    reading = threading.Thread(target=read)
+    dump, lock = vector_store.json.dump, journal.file_lock
+    came, refused = threading.Event(), []
+
+    def watched(path, **options):
+        if threading.current_thread() is reading and path == reader._save_lock:
+            try:
+                with lock(path, blocking=False, **options):
+                    refused.append(False)
+            except BlockingIOError:
+                refused.append(True)
+            came.set()
+        return lock(path, **options)
+
+    def halfway(*args, **options):  # the vectors are replaced, their documents are not
+        if threading.current_thread() is not reading and not reading.ident:
+            reading.start()
+            came.wait(30)
+        return dump(*args, **options)
+
+    monkeypatch.setattr(journal, "file_lock", watched)
+    monkeypatch.setattr(vector_store.json, "dump", halfway)
+    assert len(search(writer)) == 4
+    reading.join(30)
+
+    assert refused and refused[0], "the reader came during the save and could load"
+    assert len(found) == 4 and found[0]["machine"] == "machine-b"
+
+
 # --- the MCP server ---------------------------------------------------------------------------
 
 
@@ -1839,3 +2031,110 @@ def test_a_repository_around_the_state_lends_the_fallback_journal_no_origin(tmp_
     (planted / ".agents-core-fallback").write_text(str(planted.resolve()))
     for folder in (copy, planted):
         assert history_sync._workspace(folder, machine).key != history_sync.FALLBACK_KEY
+
+
+# --- a git that does not answer -----------------------------------------------------------------
+
+
+@pytest.fixture
+def silent_git(monkeypatch):
+    """Call it with the git commands that stop answering, as on an overloaded machine; without
+    arguments every one answers again. The checkouts remembered so far are due for a new question."""
+    import subprocess
+
+    real, silent = subprocess.run, set()
+
+    def run(argv, *args, **kwargs):
+        if silent.intersection(argv):
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+        return real(argv, *args, **kwargs)
+
+    def change(*commands):
+        silent.clear()
+        silent.update(commands)
+        for root, remembered in history_sync._WORKSPACES.items():
+            history_sync._WORKSPACES[root] = (remembered[0] - history_sync.WORKSPACE_SECONDS, *remembered[1:])
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return change
+
+
+@pytest.mark.parametrize("source", ["remembered", "registry"])
+@pytest.mark.parametrize("commands", [("config",), ("rev-parse",), ("config", "rev-parse")])
+def test_a_git_that_does_not_answer_takes_no_repository_out_of_sync(shared, clock, silent_git, commands, source):
+    """One slow git call used to turn the merged history into the local journal."""
+    a, b = shared
+    b.log("beta")
+    b.sync()
+    a.sync()
+    view = a.integration().machines(str(a.history))
+    assert view.files
+    silent_git(*commands)
+    if source == "registry":  # as in a process that has not asked git yet
+        history_sync._WORKSPACES.clear()
+
+    assert a.integration().machines(str(a.history)) == view
+    assert "beta" in [entry.intent for entry in a.read()]
+
+
+def test_an_unknown_checkout_is_not_called_local_when_git_does_not_answer(tmp_path, shared, clock, silent_git):
+    a, _ = shared
+    other = Box(tmp_path, "other", a.machine.remote, machine=a.machine)
+    silent_git("rev-parse")
+
+    with pytest.raises(executables.GitUnanswered):
+        history_sync.machine_history(other.repo, state_dir=a.machine.state, library=a.machine.lib)
+
+    assert other.read() == []  # reading the journal goes on without the other machines
+
+
+def test_nothing_is_shared_by_a_remembered_origin(shared, clock, silent_git):
+    """A changed origin may name a repository the owner never approved: sharing waits for git."""
+    a, _ = shared
+    silent_git("config")
+    assert a.integration().machines(str(a.history)) is not None  # a reader has just gone by the remembered one
+    with a.active():
+        a.writer.append_entry("while git is silent", "act", "out")
+        assert history_sync.drain(60)
+    assert history_sync.reconcile(a.repo, state_dir=a.machine.state, library=a.machine.lib) == {
+        "status": "skipped", "reason": "git_unanswered"}
+    assert "while git is silent" not in a.exported()
+
+    silent_git()
+    history_sync.reconcile(a.repo, state_dir=a.machine.state, library=a.machine.lib)
+    assert a.exported()[-1] == "while git is silent"
+
+
+def test_a_deletion_is_recorded_while_git_does_not_answer(shared, clock, silent_git):
+    a, _ = shared
+    entry = a.log("alpha")
+    silent_git("config", "rev-parse")
+
+    assert history_sync.record_deletion(str(a.history), entry["entry_id"], entry["timestamp"],
+                                        state_dir=a.machine.state, library=a.machine.lib)
+    assert history_sync.deletion_recorded(str(a.history), entry["entry_id"], entry["timestamp"],
+                                          state_dir=a.machine.state, library=a.machine.lib)
+
+
+@pytest.mark.parametrize("chosen", ["path", "key", "all"])
+def test_a_history_export_says_that_git_did_not_answer(shared, clock, silent_git, chosen):
+    a, _ = shared
+    silent_git("rev-parse")
+    with pytest.raises(engine_module.SyncError, match="run the command again"):
+        a.export(**{"path": {"paths": [str(a.repo)]}, "key": {"keys": [KEY]}, "all": {}}[chosen])
+
+
+def test_a_checkout_registered_under_another_spelling_has_a_last_known_origin(shared, clock, silent_git):
+    """An older version kept a root as it was given; ``_register`` finds it, and so must a slow git."""
+    a, b = shared
+    b.log("beta")
+    b.sync()
+    a.sync()
+    view = a.integration().machines(str(a.history))
+    other = os.path.join(a.repo, os.pardir, a.repo.name)
+    history_sync._change_state(a.machine.state, lambda state: state["roots"].update(
+        {other: state["roots"].pop(history_sync._root_key(a.repo))}))
+    silent_git("config", "rev-parse")
+    history_sync._WORKSPACES.clear()
+
+    assert a.integration().machines(str(a.history)) == view

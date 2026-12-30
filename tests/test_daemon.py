@@ -11,6 +11,7 @@ from mcp.server.fastmcp import FastMCP, Context
 from src.daemon.app import create_app
 from src.daemon.execution import TrackedExecutor, request_jobs, finish_jobs
 from src.daemon.workspaces import WorkspaceRegistry, WorkspaceError, client_context, HistoryStores, ClientContext
+from src.memory.history import HistoryWriter, IndexRefreshing
 from tests.service_ready import service_ready
 
 
@@ -177,6 +178,32 @@ def test_history_lru_retains_active_stores(tmp_path):
     with stores.acquire(a):
         with pytest.raises(WorkspaceError, match="busy"):
             with stores.acquire(b): pass
+    with stores.acquire(b):
+        assert list(stores.entries) == [b.root]
+
+
+def test_history_lru_retains_a_store_whose_index_is_being_refreshed(tmp_path):
+    """Evicted, it left its refresh running and the next search began a second one behind it."""
+    release = threading.Event()
+
+    def embed(texts):
+        assert release.wait(30)
+        return [[1.0, 0.0] for _ in texts]
+    a = ClientContext("a", "http", root=tmp_path / "a")
+    b = ClientContext("b", "http", root=tmp_path / "b")
+    a.root.mkdir()
+    HistoryWriter(str(a.root / "history.md"), str(a.root / "history")).append_entry("alpha", "act", "out")
+    stores = HistoryStores(capacity=1)
+    try:
+        with stores.acquire(a) as store, pytest.raises(IndexRefreshing):
+            store.search("alpha", embed_texts=embed, embed_query=lambda text: [1.0, 0.0], wait=0.05)
+        with pytest.raises(WorkspaceError, match="busy"):
+            with stores.acquire(b): pass
+    finally:
+        release.set()
+    with stores.acquire(a) as again:
+        assert again is store
+        assert store.search("alpha", embed_texts=embed, embed_query=lambda text: [1.0, 0.0], wait=30)
     with stores.acquire(b):
         assert list(stores.entries) == [b.root]
 

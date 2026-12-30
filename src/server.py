@@ -62,7 +62,8 @@ from src.engine.enrichment import (
     resolve_profile,
     get_implant_retriever,
 )
-from src.engine.config import SESSION_CACHE_MAX_SIZE, SESSION_CACHE_TTL_SECONDS, get_client_repo_root
+from src.engine.config import (SESSION_CACHE_MAX_SIZE, SESSION_CACHE_TTL_SECONDS, WARMUP_WAIT_SECONDS,
+                               get_client_repo_root)
 from src.utils.prompt_loader import load_agent_prompt, get_agent_metadata
 from src.utils.debug_logger import debug_log
 from src.utils import debug_logger
@@ -76,8 +77,8 @@ from src.memory import entry_actuality
 from src.memory import fallback
 from src.memory import log_safety
 from src.memory import record as turn_record
-from src.memory.history import (ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected, RangeError,
-                                range_bounds)
+from src.memory.history import (ENTRY_ID, HistoryReader, HistoryWriter, IndexRefreshing, MemoryWriteRejected,
+                                RangeError, range_bounds)
 from src.memory.history_results import dated, listing, to_json
 from src.memory import shared as shared_memory
 from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as claim_history_view,
@@ -175,8 +176,8 @@ def _persona_not_ready(problem: str) -> str:
 
 
 # Per-workspace HistoryStore cache (bounded LRU) — avoids reloading .npz from disk
-# on every read_history call. HistoryStore.ensure_index() rebuilds a stale index
-# from a content fingerprint.
+# on every read_history call. HistoryStore refreshes a stale index from a content
+# fingerprint, on a thread of its own.
 _history_stores = HistoryStores()
 
 from src.daemon.mcp_proxy.exposure import ProxyToolsMixin
@@ -2738,6 +2739,22 @@ def _unsearched_note(oldest: str) -> str:
             "with total 0.")
 
 
+def _refreshing_hint(refreshing: IndexRefreshing) -> str:
+    """What a search says while the index it needs is refreshed beside it, which can take long after
+    a model change or on first use of a long history (#582)."""
+    progress = (f"{refreshing.embedded} of {refreshing.total} entries are embedded" if refreshing.total
+                else "it has not counted the entries yet")
+    return (f"The semantic index of this history is being refreshed in the background: {progress}. "
+            "Search again in a few minutes.")
+
+
+def _not_refreshed_note(reason: str) -> str:
+    """What a search says when it ran on the index as last stored: the newest turns may be missing."""
+    return (f"The index was searched as it was last stored, because the other machines' history could not be "
+            f"listed ({reason}): entries added since may be missing. Repeat the search later, or call without "
+            "query for the newest entries.")
+
+
 def _server_clock() -> tuple[float, dict]:
     """The server's clock, read once per answer, and the ``now`` every answer of ``read_history``,
     ``read_shared_memory`` and ``claim_lookup`` carries, errors included: the time their rows'
@@ -2764,8 +2781,8 @@ async def read_history(
     """Read recent history entries, search them, or read one entry whole.
 
     - Without ``query``: up to ``limit`` newest entries, archives included.
-    - With ``query``: the semantically nearest entries by cosine distance; the index builds on first use
-      and rebuilds when history.md or the embedding setup changes.
+    - With ``query``: the semantically nearest entries by cosine distance. ``status`` ``warming_up`` says
+      that the index is not ready and the entries are the newest: search again later.
     - ``since`` and ``until`` (ISO8601 prefixes, UTC) keep the entries between them (``range`` repeats
       them); a search counts those left out in ``range_excluded``.
     - ``tag`` keeps entries with exactly that tag, ``#`` optional.
@@ -2838,6 +2855,17 @@ async def read_history(
             return listing(mode, [dated(row, now) for row in rows],
                            {**stamp, **bounds, **counts, **workspace_report}, offset)
 
+        def recent(**extra):
+            entries = reader.read_recent(limit=offset + limit, since=since, machine=machine, tag=tag, until=until)
+            return page("recency", [e.to_dict() for e in entries[offset:]], **extra)
+
+        def warming(hint):
+            """The newest entries, for a search that cannot run yet (#582). The status is passed to the
+            listing, which counts it in the answer's size, and put before the entries it explains."""
+            status = {"status": "warming_up",
+                      "error": f"{hint} The entries here are the newest ones, not matches of the query."}
+            return {**status, **recent(**status)}
+
         if unresolved is not None and not entry_id:
             def unresolved_recent():
                 # A claim keeps its own entries; text search stands in for the semantic index. The
@@ -2870,39 +2898,39 @@ async def read_history(
                 entry = None  # another claimed directory's turn
             entries = [dated(entry.to_dict(), now)] if entry else []
             payload = {"mode": "entry", "total": len(entries), "entries": entries, **stamp, **workspace_report}
+        elif query and (problem := await _readiness_problem("read_history")) is not None:
+            if problem != "warming_up":
+                return json.dumps({"status": "error", "error": problem, **stamp, **workspace_report},
+                                  ensure_ascii=False)
+            payload = await loop.run_in_executor(None, warming, _warming_up_hint())
         elif query:
-            if (problem := await _readiness_problem("read_history")) is not None:
-                status = "warming_up" if problem == "warming_up" else "error"
-                return json.dumps({"status": status, "error": problem if status == "error" else _warming_up_hint(),
-                                   **stamp, **workspace_report}, ensure_ascii=False)
-
             def search():
                 # The whole index is ranked, then arranged (#876): a copy of a turn or a replacement
                 # can rank anywhere below the page asked for. The range bounds the ranking itself.
                 counts: dict = {}  # range_excluded, when a bound left entries out
                 with _history_stores.acquire(client) as store:
-                    results = store.search(query, limit=entry_actuality.WHOLE_INDEX, machine=machine, tag=tag,
-                                           since=since, until=until, counts=counts)
+                    try:
+                        results = store.search(query, limit=entry_actuality.WHOLE_INDEX, machine=machine, tag=tag,
+                                               since=since, until=until, counts=counts, wait=WARMUP_WAIT_SECONDS)
+                    except IndexRefreshing as refreshing:
+                        return warming(_refreshing_hint(refreshing))
                 if results:  # nothing ranked, nothing to arrange: the journal is not read for it
                     # The journal is read after the index: a row's metadata counts only in the revision it shows.
                     entries, unmatched = entry_actuality.evidence(results, reader.search_entries())
                     results = entry_actuality.arrange(results, entry_actuality.replacements(entries),
                                                       turns=entry_actuality.turn_keys(entries), apart=unmatched)
-                unsearched = counts.pop("unsearched_before", None)
+                unsearched, stale = counts.pop("unsearched_before", None), counts.pop("not_refreshed", None)
                 answer = page("semantic", results[offset:offset + limit], **counts)
-                if unsearched is not None:
-                    answer["instruction"] = " ".join(filter(None, (answer.get("instruction"),
-                                                                   _unsearched_note(unsearched))))
+                notes = [answer.get("instruction"), _unsearched_note(unsearched) if unsearched is not None else None,
+                         _not_refreshed_note(stale) if stale else None]
+                if any(notes):
+                    answer["instruction"] = " ".join(filter(None, notes))
                 return answer
             payload = await loop.run_in_executor(None, search)
         else:
-            def recent():
-                entries = reader.read_recent(limit=offset + limit, since=since, machine=machine, tag=tag,
-                                             until=until)
-                return page("recency", [e.to_dict() for e in entries[offset:]])
             payload = await loop.run_in_executor(None, recent)
-        debug_log("read_history", "res", {"mode": payload["mode"], "total": payload["total"],
-                                          "omitted": payload.get("omitted", 0)})
+        debug_log("read_history", "res", {"mode": payload.get("status", payload["mode"]),
+                                          "total": payload.get("total", 0), "omitted": payload.get("omitted", 0)})
         return to_json(payload)
     except WorkspaceError as e:
         # A known condition (no usable workspace): no traceback per call.
