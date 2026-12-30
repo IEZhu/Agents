@@ -709,7 +709,10 @@ def desktop_started_hint(inputs):
 
 
 class HistoryStores:
-    """Bounded LRU whose active entries cannot be evicted."""
+    """Bounded LRU whose active entries cannot be evicted: a search uses them, or their index is being refreshed.
+
+    An evicted store's refresh goes on without it, and the next search would begin a second one behind it.
+    """
     def __init__(self, capacity=8):
         self.capacity = capacity
         self.entries = OrderedDict()
@@ -721,7 +724,8 @@ class HistoryStores:
         with self.lock:
             if root not in self.entries:
                 while len(self.entries) >= self.capacity:
-                    idle = next((key for key, (_, users) in self.entries.items() if not users), None)
+                    idle = next((key for key, (store, users) in self.entries.items()
+                                 if not users and not store.refreshing), None)
                     if idle is None:
                         raise WorkspaceError("busy")
                     del self.entries[idle]

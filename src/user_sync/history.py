@@ -70,7 +70,6 @@ import os
 from pathlib import Path
 import re
 import stat
-import subprocess
 import threading
 import time
 
@@ -217,7 +216,8 @@ class _Workspace:
     origin: str | None
 
 
-_WORKSPACES: dict[str, tuple[float, _Workspace]] = {}
+# root -> (when git was last asked, what it last answered, whether it answered that time)
+_WORKSPACES: dict[str, tuple[float, _Workspace, bool]] = {}
 _WORKSPACES_GUARD = threading.Lock()
 
 
@@ -231,16 +231,10 @@ def _root_key(path) -> str:
 
 
 def _top_level(root: str) -> bool:
+    """Whether git names ``root`` itself as the checkout; raises ``GitUnanswered`` like ``ask_git``."""
+    top = (executables.ask_git(root, "rev-parse", "--show-toplevel") or "").strip()
     try:
-        result = subprocess.run([executables.path("git"), "-C", root, "rev-parse", "--show-toplevel"],
-                                capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
-        return False
-    if result.returncode != 0 or not result.stdout.strip():
-        return False
-    try:
-        return _root_key(result.stdout.strip()) == _root_key(root)
+        return bool(top) and _root_key(top) == _root_key(root)
     except OSError:
         return False
 
@@ -255,8 +249,14 @@ def _journal_roots(machine: "_Machine | None") -> set[str]:
     return roots
 
 
-def _workspace(root, machine: "_Machine | None" = None) -> _Workspace:
+def _workspace(root, machine: "_Machine | None" = None, *, last_known: bool = False) -> _Workspace:
     """A checkout's key, origin and whether it is the top level; remembered for a few seconds.
+
+    When git does not answer, that is no answer about the checkout: read as "no origin", one slow
+    git took a repository out of sync, and its history index shrank to the local journal. The
+    call then raises ``GitUnanswered``; with ``last_known`` it returns what git last said of the
+    checkout, here or when this machine registered it, and raises only when nothing is known.
+    Readers and the records of deletions pass it; what shares entries asks git again next time.
 
     This machine's fallback journal (#292) is a repository of its own: ``FALLBACK_KEY`` with
     ``FALLBACK_ORIGIN``, the same on every machine. Only its own path next to the sync state
@@ -269,14 +269,36 @@ def _workspace(root, machine: "_Machine | None" = None) -> _Workspace:
     now = time.monotonic()
     with _WORKSPACES_GUARD:
         cached = _WORKSPACES.get(root)
-        if cached is not None and now - cached[0] < WORKSPACE_SECONDS:
-            return cached[1]
+    if cached is not None and now - cached[0] < WORKSPACE_SECONDS and (cached[2] or last_known):
+        return cached[1]
     from src.user_flows import repo_key
-    key, origin = repo_key(Path(root))
-    workspace = _Workspace(root, _top_level(root), key, origin)
+    try:
+        key, origin = repo_key(Path(root), strict=True)
+        workspace, answered = _Workspace(root, _top_level(root), key, origin), True
+    except executables.GitUnanswered as error:
+        workspace, answered = cached[1] if cached is not None else _registered(machine, root), False
+        if not last_known or workspace is None:
+            raise
+        logger.warning("%s; using its last known origin", error)
     with _WORKSPACES_GUARD:
-        _WORKSPACES[root] = (now, workspace)
+        _WORKSPACES[root] = (now, workspace, answered)
     return workspace
+
+
+def _record(registry: dict[str, dict], root: str) -> dict | None:
+    """The registry's record of a checkout, also one kept under another spelling of its root
+    (an older version, another platform's form)."""
+    if root in registry:
+        return registry[root]
+    return next((record for kept, record in registry.items() if _root_key(kept) == root), None)
+
+
+def _registered(machine: "_Machine | None", root: str) -> _Workspace | None:
+    """The checkout as this machine's registry knows it; only top levels with an origin are there."""
+    record = _record(_roots(machine), root) if machine is not None else None
+    if not isinstance(record, dict) or not all(isinstance(record.get(name), str) for name in ("key", "origin")):
+        return None
+    return _Workspace(root, True, record["key"], record["origin"])
 
 
 def _shared(workspace: _Workspace) -> bool:
@@ -297,10 +319,7 @@ def _register(machine: _Machine, workspace: _Workspace, fresh=frozenset()) -> di
     hold again for anything still unshared once ``history share approved`` returns to the review.
     ``fresh`` are ids this process appended through sync in that checkout: new turns, not past.
     """
-    registry = _roots(machine)
-    current = registry.get(workspace.root)
-    if current is None:  # kept under another spelling (an older version, another platform's form)?
-        current = next((value for root, value in registry.items() if _root_key(root) == workspace.root), None)
+    current = _record(_roots(machine), workspace.root)
     joins = current is None or current.get("key") != workspace.key or current.get("origin") != workspace.origin
     unreviewed = sorted(_journal_ids(workspace.root) - set(fresh)) \
         if joins and workspace.key in _approved(machine.settings) else []
@@ -992,7 +1011,11 @@ def _reconcile(root, *, state_dir, library, full: bool, wait: float, fresh) -> d
         return {"status": "skipped", "reason": "not_set_up"}
     if not _LABEL.fullmatch(machine.label or ""):
         return {"status": "skipped", "reason": "label"}
-    workspace = _workspace(root, machine)
+    try:
+        workspace = _workspace(root, machine)
+    except executables.GitUnanswered as error:  # what it shares goes by git's answer of now; the next run asks again
+        logger.warning("%s; its history is shared at the next run", error)
+        return {"status": "skipped", "reason": "git_unanswered"}
     if not workspace.top:
         return {"status": "skipped", "reason": "not_top_level"}
     if not _shared(workspace):
@@ -1222,12 +1245,13 @@ def machine_history(root, *, state_dir=None, library=None) -> journal.MachineHis
     files are other machines' segments of the key and this machine's own (from its other
     checkouts); none while ``history`` or ``repos/<key>`` is excluded, single excluded parts and
     parts of another origin are left out. Segments already in the library are read also while
-    sync is paused or the repository is not approved here.
+    sync is paused or the repository is not approved here. When git does not answer and nothing
+    is known of the checkout yet, it raises ``GitUnanswered``: None would say that it is local.
     """
     machine = _machine(state_dir, library)
     if machine is None or not _LABEL.fullmatch(machine.label or ""):
         return None
-    workspace = _workspace(root, machine)
+    workspace = _workspace(root, machine, last_known=True)
     if not _shared(workspace):
         return None
     repo = _Repository(machine, workspace.key, workspace.origin)
@@ -1244,6 +1268,16 @@ def machine_history(root, *, state_dir=None, library=None) -> journal.MachineHis
                                   deleted=frozenset(_tombstones(machine.state_dir, repo.key)))
 
 
+def _deletion_workspace(history_path: str, machine: _Machine) -> _Workspace | None:
+    """The shared checkout whose deletions are kept, by its last known origin when git does not
+    answer; None when it shares nothing. A checkout git never described here has shared nothing."""
+    try:
+        workspace = _workspace(Path(history_path).parent, machine, last_known=True)
+    except executables.GitUnanswered:
+        return None
+    return workspace if _shared(workspace) else None
+
+
 def record_deletion(history_path: str, entry_id: str, timestamp: str, *, state_dir=None, library=None) -> bool:
     """Keep a journal's deleted entry, by its id and time, until a run takes it out of this
     machine's segments; True when the repository's history takes part in sync here.
@@ -1253,12 +1287,9 @@ def record_deletion(history_path: str, entry_id: str, timestamp: str, *, state_d
     reconcile of a process that does, and merged reads leave the entry out at once (#701 review).
     A state that cannot be written is recorded as ``deletion_unrecorded`` and raises.
     """
-    root = Path(history_path).parent
     machine = _machine(state_dir, library)
-    if machine is None:
-        return False
-    workspace = _workspace(root, machine)
-    if not _shared(workspace):
+    workspace = _deletion_workspace(history_path, machine) if machine is not None else None
+    if workspace is None:
         return False
 
     def change(state):
@@ -1280,10 +1311,8 @@ def forget_deletion(history_path: str, entry_id: str, timestamp: str, *, state_d
     change that was to remove it raised (#701 review: a full disk after the record took the turn out
     of the shared history while this machine's journal kept it). True when a record went."""
     machine = _machine(state_dir, library)
-    if machine is None:
-        return False
-    workspace = _workspace(Path(history_path).parent, machine)
-    if not _shared(workspace):
+    workspace = _deletion_workspace(history_path, machine) if machine is not None else None
+    if workspace is None:
         return False
     taken = []
 
@@ -1304,10 +1333,8 @@ def deletion_recorded(history_path: str, entry_id: str, timestamp: str, *, state
     empty, so the caller keeps the record (#773 review: an unparsable state took back what an
     interrupted Stop had left)."""
     machine = _machine(state_dir, library)
-    if machine is None:
-        return False
-    workspace = _workspace(Path(history_path).parent, machine)
-    if not _shared(workspace):
+    workspace = _deletion_workspace(history_path, machine) if machine is not None else None
+    if workspace is None:
         return False
     try:
         state = json.loads((machine.state_dir / HISTORY_STATE_FILE).read_text(encoding="utf-8"))
@@ -1325,7 +1352,7 @@ def prepare_deletions(history_path: str, *, state_dir=None, library=None) -> Non
     which ``WORKSPACE_SECONDS`` keeps, so only the state write happens under the locks (#701 review)."""
     machine = _machine(state_dir, library)
     if machine is not None:
-        _workspace(Path(history_path).parent, machine)
+        _deletion_workspace(history_path, machine)
 
 
 class Integration:
@@ -1415,10 +1442,17 @@ def _plan(machine: _Machine, keys=(), paths=()) -> dict:
     For a repository not shared here: every entry not shared yet. For an approved one: the
     unreviewed entries of checkouts that joined after the approval; under ``history share all``
     only revoked repositories wait. Each repository lists its checkouts, which the confirmation
-    covers too.
+    covers too. A checkout that git does not answer for ends the plan: left out, it would look
+    like one with nothing to share.
     """
+    def asked(path) -> _Workspace:
+        try:
+            return _workspace(path, machine)
+        except executables.GitUnanswered as error:
+            raise SyncError("git_unanswered", f"{error}; run the command again") from error
+
     for path in paths:
-        workspace = _workspace(path, machine)
+        workspace = asked(path)
         if not workspace.top:
             raise SyncError("invalid", f"{path} is not the top level of a git checkout")
         if not _shared(workspace):
@@ -1431,7 +1465,7 @@ def _plan(machine: _Machine, keys=(), paths=()) -> dict:
         key = record.get("key")
         if not isinstance(key, str) or not os.path.isdir(root) or (keys and key not in keys):
             continue
-        workspace = _workspace(root, machine)
+        workspace = asked(root)
         if not _shared(workspace) or workspace.key != key:
             continue
         if workspace.root not in roots.get(key, []):

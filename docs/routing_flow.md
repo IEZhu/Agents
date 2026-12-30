@@ -582,7 +582,10 @@ retry ([warmup time](validated-claims.md#other-uses-of-the-filter)); it never ch
 the cap. A failed initialization is stored and reported by
 every gated call instead of hanging (`ERROR` from persona tools and prompts, an
 error text from `load_implants`, `status: "error"` from `read_history`); the stdio process then needs a
-restart once the cause is fixed. `list_agents`, `list_flows`,
+restart once the cause is fixed. `read_history` with `query` waits as long again for
+its history index and then returns the same status with the progress of the refresh,
+which goes on in the background ([history index](memory-subsystem-spec.md#42-historymd-append-only-repo-root)).
+Either way its answer lists the newest entries meanwhile. `list_agents`, `list_flows`,
 `log_interaction`, recency `read_history` and its lookup by `entry_id` never wait; `log_interaction`
 reports `langfuse: {"status": "skipped", "reason": "warming_up"}` while startup
 runs. In stdio, a failed embedding or rules warmup is only logged, as before.

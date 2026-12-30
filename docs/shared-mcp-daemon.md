@@ -1624,8 +1624,8 @@ stdio servers use separate slots, and history indexes within each slot are keyed
 by workspace. A restart reuses an available slot and its compatible indexes.
 Without process locking, stdio uses temporary state and file locks serialize
 threads within that process only. The HistoryStore LRU holds
-at most eight stores and retains active entries. Cache resets and rollback
-retain source history.
+at most eight stores and retains active entries: those a search uses and those
+whose index is being refreshed. Cache resets and rollback retain source history.
 
 ## Updates and recovery
 
@@ -1935,7 +1935,8 @@ generation ([src/model_migration.py](../src/model_migration.py)) moves to
    restores the previous `service.json`, indexes and code and starts the service
    again; `recover` does the same after an interrupted switch.
 
-Histories re-embed and the router cache resets on first use. With automatic
+Histories re-embed and the router cache resets on first use; a history search
+answers `warming_up` with its progress until its index is ready. With automatic
 updates enabled, the first scheduled run after the update that brought this code
 switches the model even without a new commit, once the service is idle. Without
 them, run `update` once more after the update that brought this code: the
