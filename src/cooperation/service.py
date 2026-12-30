@@ -656,7 +656,10 @@ class CooperationService:
           a resource that conflicts with the requested ones: the checks at the
           call see a peer's claim only while it is held, so a peer's whole
           unit on the same file can fall between the caller's read and its
-          call.
+          call;
+        - is, for an acquire of an external allowance, a checkpoint that
+          published an observation of it: a pause or a review spent is what
+          the caller reads for before it asks, and no claim shows either.
 
         A registration moves the revision without an event and concerns only
         the new participant. The exact check stays when the revision is ahead
@@ -684,7 +687,7 @@ class CooperationService:
         return db.execute("SELECT minimum_cursor FROM repositories WHERE id=?", (repo,)).fetchone()[0] == 0
 
     def _touches(self, db, repo, event, consumed, resources):
-        """Whether ``event`` carries a consumed artifact or claimed a conflicting resource.
+        """Whether ``event`` carries a consumed artifact, reported on a requested allowance or claimed a conflicting resource.
 
         What an acquire or a handoff claimed is read from its stored result,
         where the coordinator recorded each claim's resource as it normalized
@@ -695,8 +698,11 @@ class CooperationService:
         operation ID and store its own result under it.
         """
         payload = event["payload"]
-        if event["kind"] == "checkpoint" and any(artifact["artifact_id"] in consumed for artifact in payload.get("artifacts") or ()):
-            return True
+        if event["kind"] == "checkpoint":
+            observed = {observation["resource_key"] for observation in payload.get("external_quota") or ()}
+            return (any(artifact["artifact_id"] in consumed for artifact in payload.get("artifacts") or ())
+                    or any(resource["resource_type"] == EXTERNAL_QUOTA and resource["resource_key"] in observed
+                           for resource in resources))
         if not resources or event["kind"] not in ("acquire", "handoff"):
             return False
         receipt = db.execute("SELECT body FROM receipts WHERE repository_id=? AND participant_id=? AND operation_id=?",
