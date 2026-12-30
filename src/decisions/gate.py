@@ -48,7 +48,7 @@ PRESSED_SECONDS = 3600
 HOLD_SECONDS = 24 * 3600
 # A clock that ran backwards by more than this makes an approval's age unknown, and so no approval.
 CLOCK_SECONDS = 300
-# How long the gate's own state is kept: far longer than any approval lives.
+# How long the gate's own state is kept once it holds nothing back: far longer than any approval lives.
 KEEP_SECONDS = 90 * 24 * 3600
 STATE_MAX_BYTES, STATE_DEPTH = 256 * 1024, 4
 # How much of the agent's own names stands in a sentence the human reads.
@@ -267,12 +267,39 @@ def _take(directory: Path, approval: str) -> bool:
 
 
 def _tidy(directory: Path, now: float) -> None:
-    """Drop what the gate no longer needs, so that a call never reads through years of questions."""
-    for drawer in ("asked", "stands", "pressed", "used", "saw"):
-        for entry in list(os.scandir(_drawer(directory, drawer))):
-            with contextlib.suppress(OSError):  # another session tidies too, and what is no file the gate made stays
-                if now - entry.stat(follow_symlinks=False).st_mtime > KEEP_SECONDS:
+    """Drop what the gate no longer needs, so that a call never reads through years of questions. The questions about one
+    action go together, once all are old and none of them holds anything back: a No, an open question and an approval
+    nobody used stay however old they are."""
+    drawers = {name: _drawer(directory, name) for name in ("asked", "stands", "pressed", "used", "saw")}
+    asked, logs = {}, {}
+    for name in _marks(directory):
+        asked.setdefault(name[:64], []).append(f"{name}.json")
+    for files in asked.values():
+        with contextlib.suppress(OSError):  # another session tidies too, and what is no file the gate made stays
+            if all(_old(drawers["asked"] / file, now) for file in files) and not _keeps(files, directory, now, logs):
+                for path in (drawers[name] / file for file in files for name in ("asked", "stands", "pressed")):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(path)
+    for drawer, folder in drawers.items():
+        for entry in list(os.scandir(folder)):
+            of_a_question = drawer in ("asked", "stands", "pressed") and os.path.lexists(drawers["asked"] / entry.name)
+            with contextlib.suppress(OSError):
+                if not (of_a_question and _MARK.fullmatch(entry.name)) and _old(entry.path, now):
                     os.unlink(entry.path)
+
+
+def _old(path: Path | str, now: float) -> bool:
+    return now - os.stat(path, follow_symlinks=False).st_mtime > KEEP_SECONDS
+
+
+def _keeps(files: list[str], directory: Path, now: float, logs: dict) -> bool:
+    """Whether the questions about one action still hold it, or a call that carries its message, back; also when that
+    cannot be told."""
+    try:
+        marks = [mark for file in files if (mark := _mark(directory, file[:-5])) is not None]
+    except (OSError, ValueError):
+        return True
+    return bool(marks) and _held(sorted(marks, key=_asked), True, directory, now, logs) is not None
 
 
 def _passkey(directory: Path) -> str:

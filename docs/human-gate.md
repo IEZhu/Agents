@@ -180,7 +180,9 @@ come before a question. A refusal uses nothing up and says what to do next.
 An approval is used up when the gate lets the call through, even if something else stops the
 call after that, such as plan mode. An agent that no longer wants a marked action withdraws
 the question, or records an outcome on an approved one. Then calls like it are ordinary again.
-Neither ends a No.
+Neither ends a No, and neither does time. The gate drops its record of an action 90 days after
+the last ask only when nothing is held any more: the action went out, or its question was
+withdrawn.
 
 ## A decision without an action
 

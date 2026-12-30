@@ -2421,12 +2421,58 @@ def test_what_the_gate_keeps_is_private_and_holds_no_text_of_the_action(signing)
     assert os.name == "nt" or folder.stat().st_mode & 0o077 == 0
 
 
-def test_old_state_is_dropped_when_the_next_question_is_asked(signing):
+def aged(desk) -> None:
+    for path in filter(Path.is_file, (desk.service / "human-gate").rglob("*.json")):
+        os.utime(path, (0, time.time() - gate.KEEP_SECONDS - 60))
+
+
+@pytest.mark.parametrize("ends", ["sent", "withdrawn"])
+def test_an_old_question_that_holds_nothing_is_dropped_when_the_next_one_is_asked(signing, ends):
     signing.ask()
-    [old] = marks(signing)
-    os.utime(old, (0, time.time() - gate.KEEP_SECONDS - 60))
+    if ends == "sent":
+        signing.approve()
+        assert decided(signing.call()) == "allow"
+    else:
+        assert signing.update(op="withdraw", key=KEY, reason="Not needed.")["status"] == "applied"
+    aged(signing)
     signing.ask(value=NOTE, key="person.two")
-    assert not old.exists() and len(list(old.parent.iterdir())) == 1
+    folder = signing.service / "human-gate"
+    assert [len(list((folder / drawer).iterdir())) for drawer in ("asked", "stands", "pressed")] == [1, 1, 0]
+
+
+@pytest.mark.parametrize(("human", "said"), [
+    ("nothing", verdict("waiting", why=gate.WAITING_PASSKEY)), ("no", verdict("rejected")),
+    ("yes", verdict("expired", why="a signature counts for 24 hours"))], ids=["open", "no", "an unused yes"])
+def test_an_old_question_that_still_holds_its_action_is_never_dropped(signing, human, said):
+    """CodeRabbit on #1139: after 90 days without an ask the No was gone, and the human's rule let the call through."""
+    signing.allow("mcp__mail")
+    signing.ask()
+    if human == "no":
+        signing.act(option=action.REJECT)
+    elif human == "yes":
+        signing.approve(ago=gate.SIGNED_SECONDS + 60)
+    aged(signing)
+    signing.ask(value=NOTE, key="person.two")
+    assert len(marks(signing)) == 1
+    assert signing.call() == said
+    assert signing.call(value={**LETTER, "to": "max@example.org"})["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_the_questions_about_one_action_are_dropped_together(signing):
+    """A No, then a Yes under another key by which the action went out: without the later one the No would hold again."""
+    signing.allow("mcp__mail")
+    signing.ask()
+    signing.act(option=action.REJECT, ago=5)
+    signing.ask(key="person.again")
+    signing.approve(key="person.again")
+    assert decided(signing.call()) == "allow"
+    first, second = sorted(marks(signing), key=lambda path: json.loads(path.read_text())["key"] != KEY)
+    os.utime(second, (0, time.time() - gate.KEEP_SECONDS - 60))
+    signing.ask(value=NOTE, key="person.two")
+    assert first.exists() and second.exists()
+    aged(signing)
+    signing.ask(value=NOTE, key="person.two")
+    assert not first.exists() and not second.exists()
 
 
 def test_the_service_and_the_hook_find_the_directory_of_a_service_installed_elsewhere(tmp_path, monkeypatch):
