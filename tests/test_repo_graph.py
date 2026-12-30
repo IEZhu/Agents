@@ -243,6 +243,27 @@ def test_a_wiki_link_with_a_folder_means_that_folder(tmp_path):
     assert _pairs(root / "docs") == {("notes/a.md", "x/page.md"), ("notes/a.md", "sub/page.md")}
 
 
+@pytest.mark.parametrize("text, expected", [
+    ("[[../guide]]", "docs/guide.md"), ("[[./near]]", "docs/notes/near.md"), ("[[./guide]]", None),
+    ("[[/docs/guide]]", "docs/guide.md"), ("[[/guide]]", "guide.md"), ("[[../../../guide]]", None),
+    ("[[skills/one]]", "skills/one.mdc"), ("[[skills/two]]", "skills/two.md"), ("[[docs/../skills/one]]", "skills/one.mdc"),
+    ("[[..]]", None), ("[[../../docs/]]", None),
+])
+def test_a_wiki_link_with_a_path_is_followed_step_by_step(tmp_path, text, expected):
+    root = _track(tmp_path, {
+        "guide.md": "", "docs/guide.md": "", "docs/notes/near.md": "", "docs/notes/a.md": text + "\n",
+        "skills/one.mdc": "", "skills/two.mdc": "", "skills/two.md": "", "docs.md": "",
+    })
+    assert _pairs(root) == ({("docs/notes/a.md", expected)} if expected else set())
+
+
+def test_a_wiki_link_upwards_starts_at_its_own_folder(tmp_path):
+    """Read from the described folder, ``../guide`` would mean the file at the top of the repository."""
+    root = _track(tmp_path, {"guide.md": "", "docs/guide.md": "", "docs/notes/a.md": "[[../guide]] [[/notes/b]]\n",
+                             "docs/notes/b.md": ""})
+    assert _pairs(root / "docs") == {("notes/a.md", "guide.md"), ("notes/a.md", "notes/b.md")}
+
+
 def test_a_name_two_files_share_points_at_neither(tmp_path):
     root = _track(tmp_path, {
         "one/skill-x.md": "", "two/skill-x.md": "", "three/skill-y.md": "",
@@ -339,6 +360,13 @@ def test_a_subdirectory_is_described_from_itself(tmp_path):
     assert _links(root / "docs") == {("a.md", "b.md", "links", 1)}
 
 
+def test_a_subdirectory_whose_name_starts_with_a_dot_is_itself(tmp_path):
+    root = _track(tmp_path, {".github/ci.yml": "run: .github/run.sh\n", ".github/run.sh": "", "github/other.yml": ""})
+    graph = repo_graph.load(root / ".github")
+    assert graph.files == ("ci.yml", "run.sh")
+    assert _links(root / ".github") == {("ci.yml", "run.sh", "names", 1)}
+
+
 def test_a_subdirectory_reads_its_names_from_the_top_of_the_repository(tmp_path):
     root = _track(tmp_path, {
         "app/__init__.py": "", "app/core.py": "from app.util import x\n", "app/util.py": "# see app/core.py\n",
@@ -373,6 +401,11 @@ def test_a_repository_of_documents_has_an_overview(tmp_path):
     assert overview["folders"] == [
         "projects/ 1 > people/ 1 < ./ 1, people/ 1", "people/ 1 > projects/ 1 < projects/ 1", "./ 1 > projects/ 1",
     ]
+
+
+def test_the_overview_shows_a_folder_that_holds_only_folders(tmp_path):
+    root = _track(tmp_path, {"index.md": "[docs](docs/)\n", "docs/sub/a.md": ""})
+    assert repo_graph.load(root).overview()["folders"] == ["./ 1 > docs/ 1", "docs/ 0 < ./ 1", "docs/sub/ 1"]
 
 
 def test_the_overview_of_a_large_repository_keeps_its_budget(tmp_path):
@@ -710,13 +743,14 @@ def test_a_file_that_grows_past_the_cap_between_listing_and_reading_is_not_read(
     ("a.py", "from "), ("a.py", "."), ("a.py", "from x import (\n"), ("a.py", "from x import (#,"), ("a.py", "from x import (#,\n"), ("a.py", "\\\n"),
     ("a.js", "import"), ("a.js", " "), ("a.js", "import ( "), ("a.md", "a-"), ("a.md", "a"), ("a.md", "```\n"),
     ("a.md", "`"), ("a.md", "]("), ("a.md", "](<"), ("a.md", "](a("), ("a.md", "[["), ("a.md", "["), ("a.md", "  \n"),
-    ("a.md", "a.md.."), ("a.md", "a.b"), ("a.md", "-m "),
+    ("a.md", "a.md.."), ("a.md", "a.b"), ("a.md", "-m "), ("a.md", "~"), ("a.md", "~~~\n"), ("a.md", "~~~ "),
 ])
-def test_a_hostile_file_takes_no_longer_than_its_size(name, unit):
+@pytest.mark.parametrize("end", ["\n---\n", ""])
+def test_a_hostile_file_takes_no_longer_than_its_size(name, unit, end):
     """A pattern that rescans a run from each of its characters takes minutes on this input."""
     from time import process_time
     prefix = {"a.py": "from ", "a.js": "import", "a.md": "---\n"}[name]
-    data = (prefix + unit * (repo_graph.GRAPH_FILE_MAX_BYTES // len(unit)) + "\n---\n").encode()
+    data = (prefix + unit * (repo_graph.GRAPH_FILE_MAX_BYTES // len(unit)) + end).encode()
     start = process_time()
     repo_graph._references(name, data)
     assert process_time() - start < 5

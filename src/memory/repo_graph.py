@@ -70,6 +70,8 @@ _SIMILAR = 5
 _PYTHON = frozenset({".py", ".pyi"})
 _SCRIPT = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"})
 _MARKDOWN = frozenset({".md", ".mdc", ".mdx", ".markdown"})
+# A wiki link leaves the suffix out; with two files of one name it means the plain one.
+_WIKI_SUFFIXES = ("", ".md", *sorted(_MARKDOWN - {".md"}))
 # Read for the paths they name, which must hold a slash: in code a bare "config.py" is mostly prose.
 _CODE = _PYTHON | _SCRIPT | frozenset({
     ".c", ".cc", ".cpp", ".cs", ".css", ".go", ".h", ".hpp", ".java", ".kt", ".lua", ".php", ".rb",
@@ -90,7 +92,7 @@ _PYTHON_IMPORT = re.compile(
 _IMPORTED_NAME = re.compile(r"(?:^|[(,])[\s\\]*(\w+)")
 _COMMENT = re.compile(r"#[^\n]*")
 _SCRIPT_IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)\s*(?:\(\s*)?["'](\.{1,2}(?:/[^"'\n]*)?)["']""")
-_FENCED = re.compile(r"^[ \t]*(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*\n.*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)", re.M | re.S)
+_FENCED = re.compile(r"^[ \t]*+(`{3,}+(?=[^`\n]*$)|~{3,}+)[^\n]*+\n.*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)", re.M | re.S)
 _LINK = re.compile(r"\]\([ \t]*(?:<([^<>\n]+)>|((?:[^()\s<]|\([^()\s]*\))+))")
 _LINK_DEFINITION = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*<?([^\s<>]+)", re.M)
 _WIKI_LINK = re.compile(r"\[\[([^\[\]|#\n]+)")
@@ -478,13 +480,21 @@ class _Resolver:
         return self.folders[path] + "/" if path in self.folders else None
 
     def _wiki(self, folder: str, value: str) -> Optional[str]:
-        path = posixpath.normpath(_key(value))
-        base = posixpath.basename(path)
-        exact = [name for start in dict.fromkeys(("", self.prefix, folder))
-                 for name in (posixpath.join(start, path), posixpath.join(start, path) + ".md")]
+        path = _key(value)
+        if posixpath.basename(path) in ("", ".", ".."):  # a folder, not a page
+            return None
+        if path.startswith("/"):
+            starts: tuple[str, ...] = ("", self.prefix)
+        elif path.split("/", 1)[0] in (".", ".."):
+            starts = (folder,)
+        else:
+            starts = ("", self.prefix, folder)
+        exact = [name + suffix for start in dict.fromkeys(starts)
+                 for name in (posixpath.normpath(posixpath.join(start, path.lstrip("/"))),)
+                 for suffix in _WIKI_SUFFIXES]
         if (target := self._file(*exact)) or "/" in path:
             return target
-        return self._only(self.by_name.get(base, []), self.by_stem.get(base, []))
+        return self._only(self.by_name.get(path, []), self.by_stem.get(path, []))
 
     def _named(self, folder: str, reference: _Reference) -> Optional[str]:
         value = _key(reference.value)
@@ -578,7 +588,8 @@ class RepoGraph:
             "hubs": [],
             "folders": [],
         }
-        ranked = sorted(sizes, key=lambda group: (-weight[group], group))
+        # A link can name a folder that holds no file of its own, only folders.
+        ranked = sorted({*sizes, *weight}, key=lambda group: (-weight[group], group))
         room = max_units - _units({**report, "more_folders": len(ranked)})
         hubs = _counts(pointed, _HUBS)
         report["hubs"], room = _fitting(hubs, min(room, max_units // 3), room)
@@ -726,7 +737,8 @@ class _Repository:
                 prefix = ""
                 listed, whole = _walked(self.root)
             else:
-                prefix = self.root.relative_to(tree).as_posix().removeprefix(".")
+                below = self.root.relative_to(tree).as_posix()
+                prefix = "" if below == "." else below
                 listed, whole = _tracked(tree, prefix), True
             shown = [name for name in listed if _showable(name)]
             left_out: collections.Counter[str] = collections.Counter()
