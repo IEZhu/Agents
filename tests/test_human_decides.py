@@ -420,6 +420,17 @@ def test_the_lenient_load_reports_it_when_the_whole_directory_is_gone(tmp_path, 
     assert any(RULE in record.getMessage() for record in caplog.records)
 
 
+def test_the_lenient_load_reports_it_with_the_other_rules_off_too(tmp_path, monkeypatch, caplog):
+    """The second model on #1139: with RULES_ENABLED=0 the lenient call raised instead."""
+    monkeypatch.setattr(rules, "RULES_DIR", str(tmp_path / "gone"))
+    monkeypatch.setattr(rules, "RULES_ENABLED", False)
+    with caplog.at_level("ERROR"):
+        assert rules.get_rules() == []
+    assert any(RULE in record.getMessage() for record in caplog.records)
+    with pytest.raises(ValueError):
+        rules.get_rules(strict=True)
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("damage", ["removed", "rewritten"])
 def test_no_worker_package_is_prepared_without_it(worker_tree, monkeypatch, damage, enabled):  # noqa: F811

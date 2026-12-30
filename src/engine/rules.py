@@ -287,7 +287,8 @@ def get_rules(
     """
     global _cache
     if not RULES_ENABLED:
-        return load_selected_rules(())
+        return load_selected_rules(()) if strict else [
+            rule for rule in load_all_rules() if rule.name in MANDATORY_RULES]
     if fresh or strict:
         rules = load_all_rules(strict=strict)
     else:
