@@ -113,10 +113,10 @@ find_any_python() {
     find_python "$1" "$1"/.tools/python/cpython-*.*.*-*/bin/python3
 }
 
-# Succeeds when virtual environment $1 can stay: its Python is in the supported range and has pip
-# or can install it.
+# Succeeds when virtual environment $1 can stay: it is complete, and its Python is in the supported
+# range and has pip or can install it.
 venv_usable() {
-    "$1/bin/python" -c '
+    [ -f "$1/bin/activate" ] && "$1/bin/python" -c '
 import sys
 try:
     import pip
