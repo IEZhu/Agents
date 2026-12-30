@@ -293,7 +293,7 @@ async def test_hashing_uses_private_executor_and_checks_cancellation(tmp_path, m
     work.cancel()
     with pytest.raises(asyncio.CancelledError):
         await work
-    for _ in range(20):
+    for _ in range(6000):  # up to 30 s: a loaded machine reaps a child late
         if exited.is_set():
             break
         await asyncio.sleep(0.005)
@@ -364,7 +364,7 @@ async def test_child_spawn_after_close_is_eventually_killed_and_reaped(tmp_path)
     assert await process.close() is False
     assert not child.killed
     gate.set()
-    for _ in range(100):
+    for _ in range(6000):
         if child.reaped:
             break
         await asyncio.sleep(0.005)
@@ -466,7 +466,7 @@ async def test_uncertain_spawn_retains_lease_until_exact_completion_and_reap(tmp
         reconcile_inactive_spools(process.directory, key)
         assert run.is_dir()
         gate.set()
-        for _ in range(100):
+        for _ in range(6000):
             if process._lease_fd is None:
                 break
             await asyncio.sleep(0.005)

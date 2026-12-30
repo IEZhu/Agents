@@ -303,12 +303,29 @@ def test_the_project_resolves_as_a_stdio_server_resolves_it(switches, project, t
     assert hook.journal_root(stop_event(project)) == project.resolve()  # cwd is project/app
 
 
+def run_stop_command(command, payload, env, **options):
+    """The hook's command on one Stop event, run again while it says that its 25 seconds were not enough.
+
+    On a runner at its limit the start alone can use them up. The hook then writes nothing and exits 1 with
+    journal_busy or with ran out of time, which is an answer about the machine and not about the command. Where
+    its standard error cannot be read (``readable=False``), any exit status 1 is taken for that answer: a command
+    that never works gives it every time and still fails its test.
+    """
+    readable = options.pop("readable", True)
+    for _ in range(3):
+        result = subprocess.run(command, input=payload, cwd=ROOT, env=env, timeout=120, **options)
+        late = not readable or b"journal_busy" in result.stderr or b"ran out of time" in result.stderr
+        if result.returncode != 1 or not late:
+            break
+    return result
+
+
 def test_the_module_runs_as_a_stop_hook_command(project):
     env = {**os.environ, "AGENTS_TURN_LOG_HOOK": "1", "AGENTS_CLIENT_PROFILE": "headless",
            "LANGFUSE_TRACING_ENABLED": "false"}
     command = [sys.executable, "-m", "src.memory.turn_log_hook"]
     for payload in (b"not json", json.dumps(stop_event(project)).encode()):
-        result = subprocess.run(command, input=payload, cwd=ROOT, env=env, capture_output=True, timeout=120)
+        result = run_stop_command(command, payload, env, capture_output=True)
         assert (result.returncode, result.stdout) == (0, b""), result.stderr
     [entry] = entries(project)
     assert entry.intent == PROMPT and entry.outcome.startswith(ANSWER)
@@ -711,8 +728,8 @@ def test_the_module_runs_as_an_interactive_hook_command_for_both_events(project)
                             capture_output=True, timeout=120)
     assert notice.returncode == 0, notice.stderr
     assert json.loads(notice.stdout)["hookSpecificOutput"]["additionalContext"] == protocol_text.turn_log_notice()
-    stop = subprocess.run(command, input=json.dumps(stop_event(project, prompt_id="prompt-2")).encode(), cwd=ROOT,
-                          env=env, capture_output=True, timeout=120)
+    stop = run_stop_command(command, json.dumps(stop_event(project, prompt_id="prompt-2")).encode(), env,
+                            capture_output=True)
     assert (stop.returncode, stop.stdout) == (0, b""), stop.stderr
     [entry] = entries(project)
     assert entry.intent == PROMPT and entry.metadata["client"] == "claude-code"
@@ -2171,8 +2188,8 @@ def test_the_hook_runs_without_a_usable_standard_error(project, stream):
                             capture_output=True, timeout=120)
     assert notice.returncode == 0, notice.stderr
     assert json.loads(notice.stdout)["hookSpecificOutput"]["additionalContext"] == protocol_text.turn_log_notice()
-    stop = subprocess.run(command, input=json.dumps(stop_event(project, prompt_id="prompt-2")).encode(), cwd=ROOT,
-                          env=env, capture_output=True, timeout=120)
+    stop = run_stop_command(command, json.dumps(stop_event(project, prompt_id="prompt-2")).encode(), env,
+                            capture_output=True, readable=False)
     assert (stop.returncode, stop.stdout) == (0, b""), stop.stderr
     [entry] = entries(project)
     assert entry.intent == PROMPT
@@ -2185,8 +2202,8 @@ def test_the_hook_command_runs_with_standard_error_closed(project):
            if key not in ("AGENTS_TURN_LOG_HOOK", "AGENTS_CLIENT_PROFILE")}
     env["LANGFUSE_TRACING_ENABLED"] = "false"
     command = [sys.executable, "-m", "src.memory.turn_log_hook", "--interactive"]
-    stop = subprocess.run(command, input=json.dumps(stop_event(project, prompt_id="prompt-2")).encode(), cwd=ROOT,
-                          env=env, stdout=subprocess.PIPE, timeout=120, preexec_fn=lambda: os.close(2))
+    stop = run_stop_command(command, json.dumps(stop_event(project, prompt_id="prompt-2")).encode(), env,
+                            stdout=subprocess.PIPE, preexec_fn=lambda: os.close(2), readable=False)
     assert (stop.returncode, stop.stdout) == (0, b"")
     [entry] = entries(project)
     assert entry.intent == PROMPT

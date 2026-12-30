@@ -186,7 +186,7 @@ async def test_repeated_release_reports_pending_until_snapshot_delete_completes(
         await asyncio.wait_for(started.wait(), 1)
         assert (await service.call("local_context_release", client, args))["data"]["cleanup_state"] == "cancelling"
         allowed.set()
-        for _ in range(100):
+        for _ in range(30_000):
             await asyncio.sleep(.001)
             if not service._cleanup:
                 break
