@@ -515,6 +515,9 @@ def test_a_quoted_word_that_begins_like_a_redirection_is_an_operand():
         "cd /w && git worktree add '>wt' main; git worktree add \\>two main; git branch '2>topic'; git tag \"<v1\"", "q"))
     assert {"/w/>wt", "/w/>two"} <= set(inv["directories"]) and "/w/main" not in inv["directories"]
     assert len(inv["git_mutations"]) == 4
+    # The second review of it: code in quotes may begin with a real redirection.
+    code = thread_inventory.inventory(bash("eval '2>/dev/null git push'", "e"))
+    assert [m["command"] for m in code["git_mutations"]] == ["2>/dev/null git push"]
 
 
 def test_cd_in_a_subshell_or_child_shell_stays_there():
