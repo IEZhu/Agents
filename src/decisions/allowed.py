@@ -110,18 +110,18 @@ def _at_root(root: Path, git: Path) -> bool:
 
 
 def _humans(folder: Path) -> bool:
-    """Whether a local settings file is this human's: in their own ``.claude`` directory, which is no link, and not
-    brought by the repository, by the index of the very checkout it lies in. For one that is tracked the client waits
-    until the folder is trusted."""
-    path = folder.joinpath(*LOCAL)
-    if os.path.islink(path.parent):
-        return False
+    """Whether a local settings file is this human's: in their own ``.claude`` directory, neither of them a link, and not
+    brought by the repository, by the index of the very checkout it lies in. The folder counts as what it is and not as
+    it was named: a repository can bring a link to a folder of its own, and its index knows no path through a link. For a
+    file that is tracked the client waits until the folder is trusted."""
     try:
-        if not _own(path):
+        folder = folder.resolve(strict=True)
+        path = folder.joinpath(*LOCAL)
+        if os.path.islink(path.parent) or os.path.islink(path) or not _own(path):
             return False
         found = checkout(folder)
         return found is None or not _tracked(found[1], path.relative_to(found[0]).as_posix())
-    except (OSError, ValueError):  # nobody can tell whether the repository brought it
+    except (OSError, ValueError, RuntimeError):  # nobody can tell whether the repository brought it
         return False
 
 

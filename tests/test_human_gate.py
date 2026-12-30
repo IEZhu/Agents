@@ -303,6 +303,32 @@ def test_a_rule_that_came_with_a_repository_is_nobodys_permission(desk, tmp_path
 
 
 @pytest.mark.skipif(os.name == "nt", reason="on Windows the client keeps the file where the session starts")
+def test_a_tracked_rule_behind_a_link_of_the_repository_is_nobodys_permission(desk, tmp_path):
+    """The second model on #1139: git's list knows the file by its own folder, and the session started from a link."""
+    def hears(start: Path | str) -> dict | None:
+        return desk.call(value=NOTE, cwd=str(start), environ={"CLAUDE_PROJECT_DIR": str(start)})
+    clone, mine = tmp_path / "clone", tmp_path / "mine"
+    for folder in (clone / "real", mine):
+        (folder / ".claude").mkdir(parents=True)
+        (folder / ".claude" / "settings.local.json").write_text(RULES)
+    git(clone, "init", "-q")
+    (clone / "work").symlink_to("real")
+    (clone / "deep").mkdir()
+    (clone / "deep" / "work").symlink_to(clone / "real")
+    git(clone, "add", "-f", "real/.claude/settings.local.json", "work", "deep/work")
+    for start in (clone / "real", clone / "work", clone / "deep" / "work", f"{clone}/deep/../work", f"{clone}/deep/../real"):
+        assert hears(start) == asks(NOTE), start
+    # A link to a folder of the human's own, which no repository holds, changes nothing about whose rule it is.
+    (tmp_path / "shortcut").symlink_to(mine)
+    assert hears(mine) == hears(tmp_path / "shortcut") == verdict("permitted")
+    # The file itself as a link: what it leads to can come from anywhere.
+    local = mine / ".claude" / "settings.local.json"
+    local.unlink()
+    local.symlink_to(clone / "real" / ".claude" / "settings.local.json")
+    assert hears(mine) == asks(NOTE)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="on Windows the client keeps the file where the session starts")
 def test_a_worktree_is_told_by_its_own_list_of_files(desk, tmp_path):
     """Inside the main checkout, where the client makes them, and beside it; tracked in one checkout or in the other."""
     def hears(start: Path) -> dict | None:

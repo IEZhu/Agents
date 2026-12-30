@@ -31,9 +31,10 @@ about a person.
 
 A rule counts only when it is the human's own. One in the project's shared settings, in a
 local settings file that the repository brought along, or behind a linked `.claude` directory
-is nobody's permission here, also where the client would apply it. Whether the repository
-brought it, the gate reads from git's list of the very checkout the file lies in, a worktree's
-own included.
+is nobody's permission here, also where the client would apply it. Nor is one in a local
+settings file that is a link itself. Whether the repository brought the file, the gate reads from
+git's list of the very checkout the file lies in, a worktree's own included, and it takes the
+folder the session started in for what it is and not for the name of a link to it.
 
 **Level 2, a decision about a person.** The action is refused until the human has approved
 exactly this action. With an enrolled passkey only the signature in the Decisions tab
