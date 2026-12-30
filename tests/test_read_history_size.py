@@ -270,6 +270,7 @@ async def test_every_answer_carries_the_server_clock(client_root, at_noon, monke
                await server.read_history(entry_id="0123456789ab"), await server.read_history(entry_id="not-an-id"),
                await server.read_history(query="anything")]
     assert [json.loads(text).get("status") for text in answers] == [None, None, None, "error", "warming_up"]
+    assert json.loads(answers[4])["entries"] == json.loads(answers[0])["entries"]  # the newest until a search can run
     assert all(json.loads(text)["now"] == "2026-12-23T12:00:00Z" for text in answers)
 
 
@@ -472,8 +473,12 @@ async def test_a_search_answers_while_the_index_is_refreshed(client_root, at_noo
     try:
         refreshing = json.loads(await server.read_history(query="release plan"))
         assert refreshing["status"] == "warming_up" and refreshing["now"] == "2026-12-23T12:00:00Z"
-        assert "being refreshed in the background" in refreshing["error"] and "entries" not in refreshing
-        assert json.loads(await server.read_history())["total"] == 4  # a listing needs no index
+        assert "being refreshed in the background" in refreshing["error"]
+        assert "the newest ones, not matches" in refreshing["error"] and list(refreshing)[:2] == ["status", "error"]
+        assert refreshing["mode"] == "recency" and [entry["id"][-1] for entry in refreshing["entries"]] == list("4321")
+        narrowed = json.loads(await server.read_history(query="release plan", limit=1, offset=1, until="2026-12-07"))
+        assert narrowed["status"] == "warming_up" and [entry["id"] for entry in narrowed["entries"]] == ["bbbbbbbbbbb2"]
+        assert narrowed["range"] == {"since": None, "until": "2026-12-07T23:59:59Z"}
     finally:
         release.set()
     monkeypatch.setattr(server, "WARMUP_WAIT_SECONDS", 30)
