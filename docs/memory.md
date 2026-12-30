@@ -108,8 +108,9 @@ for its rationale.
 caller has replaced secrets and capability values with safe references and left
 out prohibited personal details; callers can provide curated `intent`, `action`,
 and `outcome` fields. Before persisting to `history.md` or queuing Langfuse
-telemetry, the server also runs `src/memory/turn_redaction.py` on the text fields
-(withholding any field that cannot be verified clean within the redaction budget)
+telemetry, the server also runs `src/memory/turn_redaction.py` on the text fields and
+on each item of `files` (withholding any that cannot be verified clean within the
+redaction budget; tags are written as given, since `read_history(tag=...)` matches them whole)
 and reports redactions, glued tool-call XML parameters, or short-note `revises=true`
 preservation (`history.status: kept`) under a separate `write_warnings` key. This checkout ignores
 `history.md` and `history/`. In a client project, check the ignore rules for

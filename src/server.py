@@ -2396,7 +2396,9 @@ async def log_interaction(
         "intent": intent,
         "action": action,
         "outcome": outcome,
+        **{f"files[{index}]": item for index, item in enumerate(files or ())},
     })
+    safe_files = files and [sanitized.values[f"files[{index}]"] for index in range(len(files))]
     safe_query = sanitized.values["query"] if isinstance(sanitized.values["query"], str) else ""
     safe_response = sanitized.values["response_content"] if isinstance(sanitized.values["response_content"], str) else ""
     safe_reasoning = sanitized.values["reasoning"] if isinstance(sanitized.values["reasoning"], str) else ""
@@ -2468,7 +2470,7 @@ async def log_interaction(
                 if revises else None
             )
             result = writer.append_entry(
-                eff_intent, eff_action, eff_outcome, files, tags,
+                eff_intent, eff_action, eff_outcome, safe_files, tags,
                 metadata, dedupe_action=dedupe_action,
                 idempotency_key=idempotency_key, payload_fingerprint=payload_fingerprint,
                 supersede=supersede,
