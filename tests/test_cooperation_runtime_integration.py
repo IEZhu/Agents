@@ -1,5 +1,4 @@
 """Cooperation and shared artifacts coexist in one authenticated daemon request scope."""
-import asyncio
 import json
 
 import httpx
@@ -14,6 +13,7 @@ from src.daemon.workspaces import WorkspaceRegistry
 from src.local_inference import tools as inference_tools
 from src.local_inference.config import OwnerConfig
 from src.local_inference.service import LocalInferenceService
+from tests.service_ready import service_ready
 from tests.test_artifact_mcp import rpc, value
 from tests.test_artifact_service import reference
 from tests.test_cooperation_identity import checkouts
@@ -42,9 +42,7 @@ async def test_artifact_reference_crosses_mailbox_with_all_services_bound(checko
     app = create_app(authority, TOKEN, runtime_loader=runtime,
                      local_inference_service=local, artifact_service=artifacts)
     async with app.router.lifespan_context(app):
-        async with asyncio.timeout(30):
-            while app.state.service.state == "starting":
-                await asyncio.sleep(.001)
+        await service_ready(app.state.service)
         assert app.state.service.state == "ready"
         headers = {"Authorization": "Bearer " + TOKEN, "X-Agents-Workspace": workspace,
                    "Accept": "application/json, text/event-stream"}
