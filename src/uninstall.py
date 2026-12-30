@@ -1440,7 +1440,10 @@ def human_gate_items(ctx: Context, backups: Backups, installation: Path) -> list
     except (ValueError, IndexError, RecursionError):
         return [*items, *([Item("registration", str(target), "keep", source, f"it cannot be edited as JSON: {left}")]
                           if named else [])]
-    if updated != original:
+    if updated != original and _is_link(target):
+        items.append(Item("registration", str(target), "keep", source, f"it is a link to {_real(target)}, which is not "
+                                                                       f"edited here: {left}"))
+    elif updated != original:
         items.append(Item("registration", str(target), "edit", source, "this installation's gate for sends and for "
                           "decisions about people; a backup first", lambda: edit_file(ctx, backups, target, transform)))
     elif named:

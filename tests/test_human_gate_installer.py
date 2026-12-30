@@ -369,6 +369,21 @@ def test_a_settings_file_it_cannot_edit_is_named_when_it_holds_the_gate(profile,
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need rights on Windows")
+def test_the_uninstaller_names_the_file_behind_a_linked_settings_file(profile, installation, tmp_path_factory):
+    """CodeRabbit on #1139: it only said that it edits no link, and went on to remove the script the hook runs."""
+    root, ctx = installation
+    write(settings(profile), OWN)
+    installer.install()
+    kept = tmp_path_factory.mktemp("dotfiles") / "claude.json"
+    settings(profile).rename(kept)
+    settings(profile).symlink_to(kept)
+    text = kept.read_bytes()
+    [item] = [item for item in uninstall.human_gate_items(ctx, uninstall.Backups(ctx), root) if item.kind == "registration"]
+    assert (item.action, item.apply) == ("keep", None) and kept.read_bytes() == text
+    assert str(kept.resolve()) in item.detail and "refuses every send" in item.detail
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need rights on Windows")
 def test_the_gate_of_an_installation_behind_a_link_is_known(profile, installation, tmp_path_factory):
     """The installer writes the resolved path of its script, the uninstaller names the installation as the home does."""
     root, ctx = installation
