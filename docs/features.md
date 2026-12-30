@@ -102,7 +102,7 @@ and the host's own worker tools.
 | [Session readiness banner](session-readiness.md#session-readiness-banner) | A snapshot of time, directory, Git state and host when a session starts | ✅ | 🟡 ⁷ | 🟡 ⁸ | 🟡 ⁷ | 🟡 ⁷ | ❌ |
 | [Persona restore after compaction](session-readiness.md#persona-restore-after-compaction) | The active persona put back by the hook right after Claude Code compacts the conversation, or a reminder to reload it | ✅ | ❌ | 🟡 ⁹ | ❌ | ❌ | ❌ |
 | [Emoji thread status](thread-status.md#client-support) | One emoji in the chat title for working, waiting, review or closed | ✅ | ❌ | 🟡 ¹⁰ | 🟡 ¹¹ | ❌ | ❌ |
-| [Gate for sends and for decisions about people](human-gate.md) | An ordinary send asks you first unless you allowed the tool, and an action about a person waits until you signed exactly this one | ✅ ¹³ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| [Gate for sends and for decisions about people](human-gate.md) | An ordinary send asks you first unless you allowed the tool, and an action the agent marks as one about a person waits until you approved exactly this one | ✅ ¹³ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | [Native context compaction](context-compaction.md#supported-surfaces) | Opt-in compaction between completed turns, through the client's own command | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | [Claude Code cloud sessions](cloud-runs.md#cloud-environment-with-agents-core) | A working server in a Claude Code cloud environment from one setup script | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ |
 

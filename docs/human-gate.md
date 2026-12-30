@@ -348,7 +348,9 @@ Reading goes on.
 ## Install and remove
 
 Setup offers the gate beside the other hooks, and `--yes` accepts it. `--skip-human-gate`
-leaves it out, and so does the setup of a cloud environment, where no human answers. The gate
+leaves it out, and so does the setup of a cloud environment, where no human answers. An update
+alone does not install it: an existing installation gets it from setup, from
+`scripts/install_client_hooks.py` or from the command below. The gate
 needs Claude Code 2.1.295 or later, and setup says so when it finds an older one, when hooks are
 switched off, and when Claude Code runs Agents-Core from another installation. Where there is a
 fingerprint reader, [enroll a passkey](decisions.md#signed-answers) next: until then a button is

@@ -40,6 +40,9 @@ checkout), then runs `scripts/init_repo.sh --yes` after a single confirmation.
   hooks are installed for the clients found, and on macOS the
   [shared service](#shared-macos-and-windows-service) with cooperation is installed too;
   the `--skip-*` options under [After Cloning](#after-cloning) leave each of them out;
+- for Claude Code the [gate for sends and for decisions about
+  people](human-gate.md#install-and-remove) is installed: an agent's send then asks you
+  first unless you allowed the tool. `--skip-human-gate` leaves it out;
 - sync between machines is not asked about: the summary says how to turn it on,
   and the `AGENTS_USER_SYNC_*` variables set it up without questions
   ([Sync between machines](user-sync.md)).
@@ -602,6 +605,10 @@ On Windows, use `.venv\Scripts\python.exe` in place of `.venv/bin/python`. Setup
 well, but do not rerun it while the service runs. A conversation's first activation warns
 about an outdated instruction section. Nothing warns about outdated hook copies: the two hook
 installers report `changed: true` with `--dry-run` while a copy is out of date.
+
+The [gate](human-gate.md#install-and-remove) runs from the installation, so its code follows
+an update by itself. `scripts/install_client_hooks.py` refreshes its entries in Claude Code's
+settings, and offers it to an installation that does not have it yet.
 
 ### Update channel
 
