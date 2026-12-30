@@ -49,6 +49,7 @@ if not all(part.isdigit() for part in parts):
     sys.exit("pip" in sys.argv[1])
 info = collections.namedtuple("info", "major minor micro releaselevel serial")
 sys.version_info = info(int(parts[0]), int(parts[1]), 0, "final", 0)
+sys.modules["pip"] = sys
 sys.modules.update(dict.fromkeys(os.environ.get("WITHOUT", "").split()))
 sys.argv.pop(0)
 exec(sys.argv[0])' "$2" "$3" "$4"
