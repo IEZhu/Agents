@@ -24,6 +24,7 @@ from concurrent.futures import Future
 from pathlib import Path
 import threading
 import time
+import weakref
 import dotenv
 from src.runtime_paths import installation_root
 from src import personal_runtime
@@ -73,6 +74,7 @@ from src.memory.describer import (
     needs_summary_instruction,
 )
 from src.memory import entry_actuality
+from src.memory import repo_graph
 from src.memory import fallback
 from src.memory import log_safety
 from src.memory import record as turn_record
@@ -2564,6 +2566,39 @@ async def log_interaction(
 
 # --- Memory tools (describe + history) ---
 
+# Calls about one repository build its graph one after another. They wait here, on the event loop,
+# because a waiting thread would be missing from the pool that all tools of the process share.
+_graph_turns: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+async def _in_graph_turn(build, repo_path: str, *args) -> dict:
+    turn = _graph_turns.setdefault(repo_path, asyncio.Lock())
+    async with turn:
+        return await asyncio.get_running_loop().run_in_executor(None, build, repo_path, *args)
+
+
+def _graph_overview(repo_path: str) -> dict:
+    """The graph field of a description, or the reason it has none: the graph never costs the description."""
+    try:
+        return {"graph": repo_graph.load(repo_path).overview()}
+    except repo_graph.GraphError as error:
+        logger.warning("describe_repo: no graph of the repository: %s", error)
+        return {"graph_error": error.code}
+    except Exception as error:
+        logger.error("describe_repo: the graph failed: %s", error, exc_info=True)
+        return {"graph_error": "internal_error"}
+
+
+def _graph_node(repo_path: str, node: str) -> dict:
+    """The describe_repo response for one node of the graph."""
+    try:
+        return repo_graph.neighbours(repo_path, node, head={"status": "node", "repo_path": repo_path})
+    except repo_graph.UnknownNode as error:
+        return {"status": "error", "code": error.code, "error": str(error), "similar": error.similar}
+    except repo_graph.GraphError as error:
+        return {"status": "error", "code": error.code, "error": str(error)}
+
+
 @mcp.tool(**TOOL_HINTS["describe_repo"])
 @observe(name="describe_repo")
 async def describe_repo(
@@ -2571,24 +2606,32 @@ async def describe_repo(
     repo_path: ta.opt_str(ta.REPO_PATH_DESC) = None,
     force_refresh: bool = False,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+    node: ta.opt_str(ta.NODE_DESC) = None,
 ) -> str:
-    """Read-only repository description; never samples or writes project files.
+    """Read-only repository description and graph; never samples or writes project files.
 
     Returns a cached summary preview or a deterministic context bundle and
     needs_summary for the calling model. Persistence is a separate explicit
     write_repo_summary call, which refuses the running installation/source root.
     For those protected roots the instruction directs the caller to keep the
     overview in its answer or use a separate worktree instead of writing here.
+    graph shows which folders import, link to or name which. Before changing a
+    file, pass it as node to see what points at it, each with file:line. In a
+    linked worktree inside the workspace also pass repo_path: the answer names
+    the checkout it read.
 
     Returns JSON whose fields depend on status:
-      up-to-date: {status, path, hash, word_count, in_word_budget, summary_preview}
+      up-to-date: {status, path, hash, word_count, in_word_budget, summary_preview, graph}
       needs_summary (refresh required; nothing written):
-        {status, workspace_id, repo_hash, repo_path, prompt, instruction}
+        {status, workspace_id, repo_hash, repo_path, prompt, instruction, graph}
+      node (only with node): {status, repo_path, node, in_total, out_total, in, out, more_in?, more_out?}
       not_a_repository (no .git at or above repo_path): {status, repo_path, instruction}
-      error: {status, error}; over stdio a workspace error adds pid, workspace_inputs
+      error: {status, error}; an unknown node adds code=unknown_node and similar;
+        over stdio a workspace error adds pid, workspace_inputs
         and, from a server the Claude desktop app started, hint; a workspace outside
         the registered root adds code=workspace_mismatch, registered_workspace,
         requested_workspace and remedy, and describes nothing
+    graph_error, a reason code, stands in for a graph that could not be built.
     Follow instruction before persisting. When a write is allowed, pass
     workspace_id, repo_path and repo_hash unchanged to write_repo_summary.
     """
@@ -2600,6 +2643,7 @@ async def describe_repo(
         debug_log("describe_repo", "req", {
             "repo_path": repo_path,
             "force_refresh": force_refresh,
+            "node": node,
         })
         if not describable_project(repo_path):
             payload = {
@@ -2613,11 +2657,16 @@ async def describe_repo(
             debug_log("describe_repo", "res", payload)
             return json.dumps(payload, ensure_ascii=False)
         loop = asyncio.get_running_loop()
+        if node and node.strip():
+            payload = await _in_graph_turn(_graph_node, repo_path, node)
+            debug_log("describe_repo", "res", payload)
+            return json.dumps(payload, ensure_ascii=False)
         describer = RepoDescriber(repo_path=repo_path)
 
         decision = await loop.run_in_executor(None, describer.plan, force_refresh)
+        graph = await _in_graph_turn(_graph_overview, repo_path)
         if not decision.needs_refresh:
-            payload = describer.up_to_date_response(decision)
+            payload = {**describer.up_to_date_response(decision), **graph}
             debug_log("describe_repo", "res", payload)
             return json.dumps(payload, ensure_ascii=False)
 
@@ -2637,6 +2686,7 @@ async def describe_repo(
                 write_rejection=write_rejection,
                 is_git=in_git_work_tree(describer.repo_path),
             ),
+            **graph,
         }
         debug_log("describe_repo", "res", payload)
         return json.dumps(payload, ensure_ascii=False)

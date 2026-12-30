@@ -28,7 +28,9 @@ from src.result_size import INLINE_LIMIT, shown_size
 from tests.test_describer import _seed_escape_dense_repo, _seed_large_repo, _seed_repo, _valid_summary
 
 
-NEEDS_SUMMARY_KEYS = {"status", "workspace_id", "repo_hash", "repo_path", "prompt", "instruction"}
+# git cannot list the seeded repository, whose .git is an empty folder, so a reason code stands in for
+# the graph; tests/test_repo_graph.py covers the graph itself.
+NEEDS_SUMMARY_KEYS = {"status", "workspace_id", "repo_hash", "repo_path", "prompt", "instruction", "graph_error"}
 
 
 @pytest.fixture
