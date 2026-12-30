@@ -145,8 +145,8 @@ The reviewed tree held [#1187](https://github.com/IEZhu/Agents/pull/1187) and
 [#1139](https://github.com/IEZhu/Agents/pull/1139) as planned. `dev` then took #1187, unchanged
 for the guides, at `e0650d9e`, [#1185](https://github.com/IEZhu/Agents/pull/1185) at `a9ef373c`,
 and #1139 at `e57cc8cb` with [#1199](https://github.com/IEZhu/Agents/pull/1199), the findings of
-its last reviews. [#1208](https://github.com/IEZhu/Agents/pull/1208) was open at `d1d73e52` when
-this delta was written. It holds the fixes of the release review and
+its last reviews. [#1208](https://github.com/IEZhu/Agents/pull/1208) followed at `6bd63c6a`,
+its head `d1d73e52`. It holds the fixes of the release review and
 [#1189](https://github.com/IEZhu/Agents/pull/1189),
 [#1190](https://github.com/IEZhu/Agents/pull/1190),
 [#1193](https://github.com/IEZhu/Agents/pull/1193),
@@ -168,8 +168,13 @@ should have changed.
 | Cooperation: an acquire reads again when an allowance was seen paused (#1208) | [Protocol](../agent-cooperation/protocol.md) | `src/cooperation/service.py`, `tests/test_cooperation_service.py` | Changed with the code; verified |
 | Bridge and service state: a renewal ends with its client, a state file replaced while it is read (#1208) | [Shared service](../shared-mcp-daemon.md) | `bridge/stdio.py`, `src/daemon/state.py`, `tests/test_python_stdio_bridge.py`, `tests/test_daemon_state.py` | Verified unchanged: no guide described the faults that these fixes end |
 | Tests and one repository script (#1189, #1200, #1210) | [Test guide](../../tests/README.md) | `tests/`, `scripts/clean_whitespace.py` | Verified unchanged |
+| Setup of a cloud environment: a server whose answer came after the timeout (the pull request of this delta) | [Cloud runs](../cloud-runs.md) | `scripts/setup_cloud_env.sh`, `tests/test_setup_cloud_env.py` | Verified unchanged: the guide promises no text for this failure |
+| Installer hotfix of `main` (#1186), merged back by the pull request of this delta | [Install](../install.md) | Each line that `main` added was looked up in `dev` | Verified unchanged: `dev` had all of it, some of it corrected by #1208, and the merge changes no file |
 | Co-authors and the line that credits an idea (the pull request of this delta) | [CONTRIBUTORS.md](../../CONTRIBUTORS.md), [CONTRIBUTING.md](../../CONTRIBUTING.md) | Issue [#1212](https://github.com/IEZhu/Agents/issues/1212) | Added |
 
+The same pull request settles two points above: `VERSION` and the plugin manifest have the next
+calendar version, and the repository memory block of `CLAUDE.md` describes this tree again.
+
 Checks of this delta: `python scripts/check_docs.py` on this branch. The suite on three systems
-runs on #1208 itself. A pull request that merges after `d1d73e52` and before the head is frozen
-needs a delta of its own.
+passed on #1208 at `d1d73e52`. A pull request that merges after this one and before the head is
+frozen needs a delta of its own.
