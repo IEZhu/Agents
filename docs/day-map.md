@@ -155,7 +155,10 @@ later; when another scan saves the day with other bounds while this one reads th
 when the time zone changed between the two, this scan leaves the day as it is, prints a line that
 says so for that day, and the next scan reads it with the stored bounds. The day after it, when no
 scan has saved that one yet and it would not start where the stored day ends, is not saved either,
-so two saved days never overlap: the scan prints a line for it, and the next scan fills it in.
+and neither is any later day of this scan, since each carries from the day before it: the scan
+prints a line for each, and the next scan saves them. After the start hour was lowered, today can
+still begin before yesterday's stored end, and the hours between count in both
+([#1192](https://github.com/IEZhu/Agents/issues/1192)).
 
 - **One pass, several days.** `scan` (`src/daymap/scan.py`) reads each transcript modified since the
   start of its first day once (`Reader.read_days`) and sorts every row into each day's own state,
