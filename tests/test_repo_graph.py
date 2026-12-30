@@ -185,11 +185,19 @@ def test_absolute_imports_start_where_python_would_look(tmp_path):
         "tools/run.py": "import helper\nimport shared\nimport lib\n", "tools/helper.py": "", "helper.py": "",
         "shared.py": "", "src/lib/__init__.py": "", "src/lib/part.py": "from lib import other\n",
         "src/lib/other.py": "",
+        "tools/kit/__init__.py": "", "tools/kit/deep/__init__.py": "", "tools/kit/deep/a.py": "import kit.b\n",
+        "tools/kit/b.py": "",
     })
     assert _pairs(root, "imports") == {
         ("tools/run.py", "tools/helper.py"), ("tools/run.py", "shared.py"),
         ("tools/run.py", "src/lib/__init__.py"), ("src/lib/part.py", "src/lib/other.py"),
+        ("tools/kit/deep/a.py", "tools/kit/b.py"),
     }
+
+
+def test_an_import_list_that_never_closes_names_nothing(tmp_path):
+    root = _track(tmp_path, {"app/__init__.py": "", "app/core.py": "", "m.py": "from app import (core,\n\ntext, core\n"})
+    assert _links(root) == set()
 
 
 def test_a_relative_import_above_the_top_folder_is_no_link(tmp_path):
@@ -203,7 +211,7 @@ def test_a_relative_import_above_the_top_folder_is_no_link(tmp_path):
     ("[[a b]]", True), ("[[a b|title]]", True), ("[[a b#part]]", True), ("![a](a%20b.md)", True),
     ("[a](#part)", False), ("[a](https://example.com/a%20b.md)", False), ("[a](../../a%20b.md)", False),
     ("```md\n[a](a%20b.md)\n```", False), ("~~~\n[[a b]]\n~~~", False),
-    ("```one line``` [a](a%20b.md)", True), ("```\ncode\n```\n[a](a%20b.md)", True),
+    ("```one line``` [a](a%20b.md)\ntext\n", True), ("```\ncode\n```\n[a](a%20b.md)", True),
 ])
 def test_markdown_links(tmp_path, text, expected):
     root = _track(tmp_path, {"docs/a b.md": "", "docs/index.md": text})
@@ -264,6 +272,15 @@ def test_a_path_after_a_shell_variable_starts_behind_it(tmp_path):
     assert _links(root) == {("run.sh", f"lib/{name}.sh", "names", line) for line, name in enumerate("abc", 1)}
 
 
+def test_a_script_import_of_the_compiled_name_means_the_source(tmp_path):
+    root = _track(tmp_path, {"a.ts": "import x from './b.js'\nimport y from './c.js'\n", "b.ts": "", "c.js": "", "c.ts": ""})
+    assert _links(root) == {("a.ts", "b.ts", "imports", 1), ("a.ts", "c.js", "imports", 2)}
+
+
+def test_a_binary_file_names_nothing(tmp_path):
+    assert _links(_track(tmp_path, {"a.txt": "docs/b.md \0", "docs/b.md": ""})) == set()
+
+
 def test_script_imports_of_a_folder_mean_its_index(tmp_path):
     root = _track(tmp_path, {"index.js": "", "a.js": "import x from '.'\n", "sub/b.js": "require('..')\n"})
     assert _links(root) == {("a.js", "index.js", "imports", 1), ("sub/b.js", "index.js", "imports", 1)}
@@ -281,9 +298,10 @@ def test_a_file_is_not_named_where_it_is_already_linked(tmp_path):
     assert _links(root) == {("index.md", "docs/a.md", "links", 2)}
 
 
-def test_a_decomposed_file_name_is_found_by_its_composed_spelling(tmp_path):
-    root = _track(tmp_path, {"docs/cafe\u0301.md": "", "index.md": "[a](docs/caf\u00e9.md)\n"})
-    assert len(_links(root)) == 1
+@pytest.mark.parametrize("save", [_track, _write])  # git on macOS composes the names it lists
+def test_a_decomposed_file_name_is_found_by_its_composed_spelling(tmp_path, save):
+    save(tmp_path, {"docs/cafe\u0301.md": "", "index.md": "[a](docs/caf\u00e9.md)\n"})
+    assert len(_links(tmp_path)) == 1
 
 
 def test_only_tracked_files_are_nodes(tmp_path):
@@ -291,6 +309,29 @@ def test_only_tracked_files_are_nodes(tmp_path):
     _write(root, {"private/p.md": "", "new.md": ""})
     graph = repo_graph.load(root)
     assert set(graph.files) == {".gitignore", "a.md"} and graph.links == ()
+
+
+def test_an_unmerged_file_is_listed_once(tmp_path):
+    root = _track(tmp_path, {"a.md": "", "b.md": ""})
+    blob = subprocess.run(["git", "-C", str(root), "rev-parse", ":a.md"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+    stages = "".join(f"100644 {blob} {stage}\ta.md\n" for stage in (1, 2, 3))
+    subprocess.run(["git", "-C", str(root), "update-index", "--index-info"], check=True,
+                   input=f"0 {'0' * len(blob)}\ta.md\n{stages}".encode())
+    assert repo_graph._tracked(root, "") == ["a.md", "b.md"]
+
+
+def test_a_folder_that_becomes_part_of_a_repository_is_matched_anew(tmp_path):
+    _write(tmp_path, {"sub/a.md": "[b](/sub/b.md)\n", "sub/b.md": ""})
+    assert _links(tmp_path / "sub") == set()
+    _track(tmp_path)
+    assert _links(tmp_path / "sub") == {("a.md", "b.md", "links", 1)}
+
+
+def test_a_walk_enters_no_folder_that_stands_for_another(tmp_path, monkeypatch):
+    _write(tmp_path, {"a.md": "", "own/b.md": "", "joined/c.md": ""})
+    monkeypatch.setattr(repo_graph, "_own_folder", lambda path: os.path.basename(path) != "joined")
+    assert repo_graph._walked(tmp_path) == (["a.md", "own/b.md"], True)
 
 
 def test_a_subdirectory_is_described_from_itself(tmp_path):
@@ -453,6 +494,27 @@ def test_the_process_forgets_the_repository_it_used_longest_ago(tmp_path):
     for root in roots:
         repo_graph.load(root)
     assert list(repo_graph._repositories) == [str(root) for root in roots[1:]]
+    repo_graph.load(roots[1])  # used again, so the next one is the oldest
+    repo_graph.load(roots[0])
+    assert list(repo_graph._repositories) == [str(root) for root in (*roots[3:], roots[1], roots[0])]
+
+
+def test_threads_that_ask_at_once_read_each_file_once(tmp_path, monkeypatch):
+    root = _track(tmp_path, {"a.md": "[b](b.md)\n", "b.md": ""})
+    real, opened = repo_graph._read, []
+
+    def slow(path):
+        opened.append(os.path.basename(path))
+        time.sleep(0.05)
+        return real(path)
+
+    monkeypatch.setattr(repo_graph, "_read", slow)
+    threads = [threading.Thread(target=repo_graph.load, args=(root,)) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(opened) == ["a.md", "b.md"]
 
 
 @pytest.mark.asyncio
@@ -540,6 +602,19 @@ def test_files_behind_a_junction_are_not_read(tmp_path, reads, tracked):
     (root / "docs").rmdir()
     subprocess.run(["cmd", "/c", "mklink", "/J", str(root / "docs"), str(outside)], check=True, capture_output=True)
     assert repo_graph.load(root).files == ("keep.md",) and reads == ["keep.md"]
+
+
+def test_only_a_regular_file_is_opened_for_reading(tmp_path):
+    """The listing already left these out; this holds when one takes a file's place in between."""
+    _write(tmp_path, {"a.md": "text"})
+    assert repo_graph._read(str(tmp_path / "a.md")) == b"text"
+    assert repo_graph._read(str(tmp_path)) is None and repo_graph._read(str(tmp_path / "no.md")) is None
+    if hasattr(os, "O_NOFOLLOW"):
+        os.symlink(tmp_path / "a.md", tmp_path / "link.md")
+        assert repo_graph._read(str(tmp_path / "link.md")) is None
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(tmp_path / "pipe.md")
+        assert repo_graph._read(str(tmp_path / "pipe.md")) is None
 
 
 @pytest.mark.parametrize("name", [".env.txt", ".ENV.yaml", ".Env.sh", ".env.PY"])
