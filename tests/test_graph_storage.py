@@ -1098,6 +1098,46 @@ async def test_linked_worktree_cross_store_claims_mixed_inputs_conflicts_and_lis
         assert "Main stale shadow" not in dedup_list["view"]
         assert "wt-oldest" not in dedup_list["view"]
 
+        # 6c. Linked worktree without .agents-graphs.json must NOT silently create new tracked items in
+        #     main_repo when main_repo sets git_tracked: true (while existing legacy items still update).
+        gt_main = tmp_path / "gt-main"
+        gt_wt = tmp_path / "gt-wt"
+        gt_main.mkdir()
+        gt_wt.mkdir()
+        WorkmapStore(gt_main).apply("preexisting-legacy", [
+            {"op": "add_node", "id": "goal", "kind": "goal", "title": "Legacy before git_tracked"},
+        ])
+        (gt_main / graph_storage.CONFIG_FILE).write_text(json.dumps({
+            "version": 1, "git_tracked": True, "root_dir": ".graphs",
+            "track_results": False, "directories": [],
+        }), encoding="utf-8")
+        gt_ctx = SimpleNamespace(request_context=SimpleNamespace(request=SimpleNamespace(
+            state=SimpleNamespace(
+                client_context=ClientContext(
+                    "req", "http", workspace_id="ws-gt", root=gt_main.resolve(),
+                    cooperation_roots=(gt_wt.resolve(),),
+                ),
+                artifact_service=artifacts,
+            ))))
+        gt_w_new = json.loads(await server.workmap_update(
+            task_id="brand-new-wt-map", ctx=gt_ctx, workspace=str(gt_wt),
+            ops=[{"op": "add_node", "id": "goal", "kind": "goal", "title": "Must refuse"}],
+        ))
+        assert gt_w_new["status"] == "error" and gt_w_new["code"] == "location_conflict"
+        gt_g_new = json.loads(await server.graph_update(
+            graph_id="brand-new-wt-graph", ctx=gt_ctx, workspace=str(gt_wt),
+            ops=[{"op": "init", "title": "Must refuse", "preset": "research"}],
+        ))
+        assert gt_g_new["status"] == "error" and gt_g_new["code"] == "location_conflict"
+        assert not (gt_main / ".graphs").exists() and not (gt_wt / ".graphs").exists()
+        assert not (gt_wt / "data").exists()
+        # Existing legacy item in gt_main still updates cleanly.
+        gt_w_leg = json.loads(await server.workmap_update(
+            task_id="preexisting-legacy", ctx=gt_ctx, workspace=str(gt_wt),
+            ops=[{"op": "add_node", "id": "s1", "title": "Updated legacy"}],
+        ))
+        assert gt_w_leg["status"] == "applied" and "git_tracked" not in gt_w_leg
+
         # 7. Read-only project_dir returns unknown_map / unknown_graph rather than location_conflict.
         w_miss = json.loads(await server.workmap_view(
             task_id="tracked-map", project_dir="studies/other", ctx=ctx, workspace=str(worktree)))

@@ -602,4 +602,10 @@ def resolve_workspace_root(root: Path, physical: Path | None, kind: GraphKind, *
                 f"{item_key} already lives in tracked storage of the main checkout at "
                 f"{found[0].rel_dir}/{found[1]}; cannot update it from a linked worktree",
             )
+        if found is None and load_config(root).git_tracked:
+            raise StoreError(
+                "location_conflict",
+                f"the main checkout enables git_tracked in {CONFIG_FILE} while this linked worktree "
+                f"does not; pass project_dir or configure {CONFIG_FILE} in the worktree",
+            )
     return root
