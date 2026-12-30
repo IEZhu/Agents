@@ -11,7 +11,8 @@ REM   py -3 scripts\install_instructions.py [--clients codex,claude]
 REM     Update only client instructions, without running MCP or dependency setup.
 REM
 REM Flags:
-REM   --yes, -y      Do not ask whether to set up sync between machines (also
+REM   --yes, -y      Accept hooks, shared daemon and cooperation, and do not ask
+REM                  whether to set up sync between machines (also
 REM                  AGENTS_ASSUME_YES=1). The other prompts still ask; without a
 REM                  console on stdin they take their defaults.
 REM   --skip-env     Skip .env file creation (useful if already configured)
