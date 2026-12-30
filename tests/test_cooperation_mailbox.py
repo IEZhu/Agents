@@ -12,7 +12,7 @@ from src.cooperation.models import PROTOCOL, SendResponse, ReceiveResponse, AckR
 from src.cooperation.models import parse_send, parse_receive, parse_ack
 from src.cooperation.service import HEARTBEAT_DEADLINE_SECONDS, RECONNECT_WINDOW_SECONDS
 from tests.test_cooperation_service import UNKNOWN_REVIEWER, WINDOW, Harness, _allowance, _pause
-from tests.test_cooperation_service import _pending_handoff, _restart
+from tests.test_cooperation_service import LEASE_TTL_SECONDS, PROCESS, _pending_handoff, _renewed_until, _restart, _through
 
 # Words that would steer a sender to pick a recipient by registration order (#633, PR 934).
 RECENCY = ("newest", "newly registered", "latest", "most recent", "registered last", "last registered")
@@ -589,6 +589,30 @@ def test_a_mailbox_retry_after_a_restart_confirms_nobody_so_a_handoff_still_wait
     assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
     # A new act of the new owner's own confirms it, and the same handoff goes through.
     assert send(h, new, old)["status"] == "ok"
+    assert h.apply(old, handoff)["status"] == "ok"
+
+
+def test_a_mailbox_retry_past_the_bound_ends_what_a_renewal_confirmed(h):
+    """CodeRabbit on #1191: the retry moved the hour that a renewal's confirmation counts from, so a handoff went
+    to an owner that had made no new call since before the start."""
+    with _through(h, PROCESS):
+        old, new, handoff = _pending_handoff(h)
+    request, start = send_request(new, old), h.now
+    original = h.service.send(request, h.identity)
+    assert original["status"] == "ok", original
+    _renewed_until(h, start + LEASE_TTL_SECONDS - 30)
+    h.now += 5
+    deadline = _restart(h, down=5)
+    assert h.service.renew_lease(PROCESS)["renewed"] == 2
+    h.now = start + LEASE_TTL_SECONDS + 10
+    assert h.now < deadline
+    assert h.service.send(request, h.identity) == original
+    participant = [p for p in h.read()["participants"] if p["participant_id"] == new["participant_id"]][0]
+    assert (participant["status"], participant["service_epoch"], participant["last_seen"]) == ("active", h.service.epoch - 1, h.now)
+    refused = h.apply(old, handoff)
+    assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
+    assert [claim["participant_id"] for claim in h.read()["claims"]] == [old["participant_id"]]
+    assert h.apply(new, {"kind": "heartbeat"})["status"] == "ok"
     assert h.apply(old, handoff)["status"] == "ok"
 
 

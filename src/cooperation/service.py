@@ -741,23 +741,36 @@ class CooperationService:
         """
         return participant["status"] == "active"
 
-    def _refresh(self, participant, now, *, confirm=True):
+    def _refresh(self, participant, now):
         """Record an accepted call that a participant, or its relaying parent for it, made at ``now``.
 
         It refreshes liveness and, for an active participant that a coordinator
         start left waiting to reconnect, confirms it in this epoch (#901): from
-        then on its silence is an ordinary lapse again. ``confirm=False`` is for
-        the replay of a mailbox operation answered from its stored receipt: it
-        refreshes liveness as the original did, but it is no new act, so it
-        confirms nobody and cannot make a participant the new owner of a
-        handoff. A suspect participant keeps the epoch it has: ``_revive_idle``
-        reads it to tell a lapse of this epoch, which the participant's own
-        next action can end, from an earlier one, which only ``recover`` ends.
-        The caller saves the participant.
+        then on its silence is an ordinary lapse again. A suspect participant
+        keeps the epoch it has: ``_revive_idle`` reads it to tell a lapse of
+        this epoch, which the participant's own next action can end, from an
+        earlier one, which only ``recover`` ends. The caller saves the
+        participant.
         """
         participant["last_seen"] = now
-        if confirm:
-            self._confirm(participant)
+        self._confirm(participant)
+
+    def _refresh_retried(self, db, participant, now):
+        """Record a mailbox operation retried at ``now`` and answered from its stored receipt.
+
+        It refreshes liveness as the original did, but it is no new act, so it
+        confirms nobody and cannot make a participant the new owner of a
+        handoff. Nor may it do so by moving the bound that a renewal's
+        confirmation counts from (``_renewable_until``). Only the window of a
+        coordinator start keeps a participant live past that bound, and only a
+        renewal can have confirmed one there, so that confirmation ends here
+        and the participant waits for a call of its own again. The caller
+        saves the participant.
+        """
+        if (participant["status"] == "active" and now >= _renewable_until(participant)
+                and not _lapsed_holder(participant, now, self._windows(db, participant["repository_id"]))):
+            participant["service_epoch"] = min(participant["service_epoch"], self.epoch - 1)
+        participant["last_seen"] = now
 
     def _confirm(self, participant):
         """Take an active participant that a coordinator start left waiting to reconnect into this epoch (#901).
