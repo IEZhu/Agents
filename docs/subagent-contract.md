@@ -184,14 +184,16 @@ cannot reach the server it tries once more after about a minute and then hands b
 full result. `workmap_submit` validates exactly as `validate_subagent_result` does and
 answers the same fields; a valid submission is stored and recorded on the node, and the
 response carries the receipt `workmap: {task_id, node, status, level, revision,
-duplicate, refused}`. The first valid submission is final for the contract: the same
+duplicate, refused, reason}`. The first valid submission is final for the contract: the same
 result again is accepted with `duplicate: true` and no new event. A structurally valid
 result the map refuses keeps `valid: true`, and `workmap.refused` names the code, with
 the node's status, level and revision as the map holds them when it could be read. Three
 codes are final for the contract: `already_submitted` (a different result is already
 recorded for it), `stale_contract` (the node was prepared again since) and
-`node_not_open` (the map is closed or the node no longer takes a result); the worker
-then answers `not recorded <task>/<node> <code>` instead of resubmitting. Any other
+`node_not_open` (the map is closed or the node no longer takes a result), and
+`workmap.reason` says why; the worker then answers `not recorded <task>/<node> <code>`
+instead of resubmitting. A corrected result is therefore written under a new attempt's
+contract, which the parent prepares before it asks for the correction. Any other
 code, `workmap_unavailable` (the map could not be read or written) or the store's own
 `store_full`, `unsafe_store`, `unknown_map`, `key_collision` or `unknown_node`, makes the
 worker submit once more and, refused again, hand back the full result, so that the

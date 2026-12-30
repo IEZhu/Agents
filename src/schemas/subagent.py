@@ -314,7 +314,9 @@ class WorkmapReceipt(StrictModel):
     """What the work map holds for a submission; ``refused`` is the code when it was not recorded.
 
     A refusal leaves the result's validity alone: the result is structurally valid, the map did not
-    take it. status, level and revision then describe the node as the map holds it, when it could be read.
+    take it. status, level and revision then describe the node as the map holds it, when it could be read,
+    and ``reason`` says why a refusal no resubmission changes stands and, for a contract that already has
+    a result, how the node takes another one.
     """
     task_id: Identifier
     node: WorkmapNodeId
@@ -323,10 +325,11 @@ class WorkmapReceipt(StrictModel):
     revision: int | None = None
     duplicate: bool = False
     refused: str | None = None
+    reason: str | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_fields(self, handler):
-        return _omit_none(handler(self), "status", "level", "revision", "refused")
+        return _omit_none(handler(self), "status", "level", "revision", "refused", "reason")
 
 
 class ValidationResponse(StrictModel):

@@ -1658,11 +1658,12 @@ async def workmap_submit(
     back, which the node then records as hand-back: full. It validates exactly as
     validate_subagent_result does (same limits and diagnostics) and answers its fields, valid,
     errors, escalation, result_sha256 and truncated, plus the receipt workmap: {task_id, node,
-    status, level, revision, duplicate, refused}. The first valid submission for a contract is
-    final: the same result again answers duplicate: true and writes nothing new. A valid result
-    the map does not take keeps valid: true, and workmap.refused names the code:
-    already_submitted, stale_contract or node_not_open, which no resubmission changes, or
-    workmap_unavailable, store_full, unsafe_store, unknown_map, unknown_node or key_collision. An
+    status, level, revision, duplicate, refused, reason}. The first valid submission for a contract
+    is final: the same result again answers duplicate: true and writes nothing new, and a corrected
+    one needs a new attempt, prepared first. A valid result the map does not take keeps valid: true,
+    and workmap.refused names the code: already_submitted, stale_contract or node_not_open, which no
+    resubmission changes and workmap.reason explains, or workmap_unavailable, store_full,
+    unsafe_store, unknown_map, unknown_node or key_collision. An
     invalid submission is counted on the node toward the limit of five while the node still takes
     one, and refused without a write once the contract has its result.
 
@@ -3006,7 +3007,8 @@ async def workmap_update(
     input or a verifier's target.
     prepared, validated, needs_attention, verified and
     disputed come from get_subagent_context and workmap_submit and are refused here
-    with status_reserved. A depends_on cycle is refused, and so is a depends_on edge onto a
+    with status_reserved. A needs_attention node is not accepted: it takes a new attempt first.
+    A depends_on cycle is refused, and so is a depends_on edge onto a
     goal, which never settles. The first call creates the map.
 
     update_node also takes failure_class (see ops): triage, never a gate.

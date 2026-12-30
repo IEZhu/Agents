@@ -434,6 +434,16 @@ def _is_ref(value: object) -> bool:
             and (REF.fullmatch(value) is not None or _is_https(value)))
 
 
+def _new_attempt(node: dict) -> str:
+    """The way to another result for ``node``, as the refusals of a spent one name it. The first valid
+    result of a contract is final, so a corrected one goes under the contract of a new attempt. A worker
+    reads this too, in the receipt of its submission, so the text says whose step it is."""
+    first = "" if node["status"] in PREPARABLE else "set the node back to planned, "
+    return (f"a corrected result goes under a new attempt, which the parent prepares: {first}call "
+            "get_subagent_context for the node with a new attempt_id, then have the result submitted under "
+            "that contract")
+
+
 def _done_problem(workmap: WorkMap, node: dict) -> str | None:
     """Why ``node`` cannot be marked done, or None. done records work no worker of the map did, so it
     goes only on a node that holds no result and that no worker may still submit to: a stage,
@@ -446,7 +456,9 @@ def _done_problem(workmap: WorkMap, node: dict) -> str | None:
         return ("the node verifies others: a check that never ran is set aside (refuted, superseded or "
                 "blocked), never marked done")
     if "result_sha256" in node["refs"]:
-        return "the node holds a worker's result: accept it, verify it or attempt it again instead"
+        if node["status"] in SETTLED:
+            return "the node holds a worker's result: accept it, verify it or attempt it again instead"
+        return f"the node holds a worker's result, so it is not work done outside the map; {_new_attempt(node)}"
     if node["status"] not in PARENT_STATUSES:
         return "a worker may still submit to the node: set it aside (blocked) first, once that worker stopped"
     return None
@@ -952,8 +964,10 @@ def _parent_event(workmap: WorkMap, op: object, where: str) -> dict:
                 raise WorkmapError("status_reserved", f"{where}: only the server sets {op['status']}")
             status = _choice(f"{where}.status", op["status"], PARENT_STATUSES)
             if status == "accepted" and node["status"] not in SETTLED:
+                spent = node["status"] == "needs_attention" or "result_sha256" in node["refs"]
                 raise WorkmapError("invalid_transition",
-                                   f"{where}: only a validated, verified or accepted node can be accepted")
+                                   f"{where}: only a validated, verified or accepted node can be accepted"
+                                   + (f"; {_new_attempt(node)}" if spent else ""))
             # An accepted node takes no verdict, so a critical one accepted below V3 would never settle.
             if (status == "accepted" and event.get("risk", node["risk"]) == "critical"
                     and op.get("level") != "V4" and LEVELS.index(node["level"]) < LEVELS.index("V3")):
@@ -1387,7 +1401,9 @@ class WorkmapStore:
                                                       f"result to pass on; name its ref ({source['ref']}) in the "
                                                       "task instead")
             if text is None:
-                raise WorkmapError("input_not_ready", f"node {source['id']} has no validated result yet")
+                spent = source["status"] == "needs_attention"
+                raise WorkmapError("input_not_ready", f"node {source['id']} has no validated result yet"
+                                                      + (f"; {_new_attempt(source)}" if spent else ""))
             texts.append((source["id"], text))
         return texts
 
@@ -1464,7 +1480,7 @@ class WorkmapStore:
                                                          "contract is no longer its current attempt")
                 if earlier.get("result_sha256") != sha256:
                     raise WorkmapError("already_submitted", "a different result is already recorded for this "
-                                                            "contract; a new result needs a new attempt")
+                                                            f"contract, and the first is final; {_new_attempt(node)}")
                 return {"task_id": task_id, "node": node["id"], "status": node["status"],
                         "level": node["level"], "revision": workmap.revision, "duplicate": True}
             _require_open(workmap, node, contract_revision)

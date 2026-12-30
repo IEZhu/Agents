@@ -73,6 +73,15 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
      `stale_contract` (the node was prepared again since) or `node_not_open` (the map is
      closed or the node was settled or set aside). The worker does not resubmit, and a
      new result needs a new attempt.
+   - **A correction round on a recorded result starts with a new attempt.** The first valid
+     result is final for its contract, and a `needs_attention` node is not accepted, verified
+     or marked `done` as it stands, so a text corrected under the old contract has nowhere to
+     go. Prepare the node again first (a `validated` one is set back to `planned` before that),
+     then give the worker, the same one where the host can continue it, the new receipt's
+     `launch` text and what to correct. The worker writes the result under the new contract:
+     its old text is refused there with `identity_mismatch`, and you never edit the identity
+     lines yourself. The corrected result states its checks as they ran: one that still fails
+     stays `failed`.
    - **A full result after a refusal.** Any other refusal, `workmap_unavailable` (the map
      could not be read or written) or the store's own `store_full`, `unsafe_store`,
      `unknown_map`, `key_collision` or `unknown_node`, makes the worker submit once more
@@ -90,7 +99,7 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
      finished yourself is set aside (`blocked`) and marked `done` with its `reason` and
      `ref` in one `workmap_update` call; the stopped worker's late submission is then
      refused. A node that holds a worker's result is never marked `done`: accept it,
-     verify it or attempt it again.
+     verify it or attempt it again, and a `needs_attention` one can only be attempted again.
    - **A new attempt needs a new `attempt_id`.** An unchanged request reproduces a
      contract that already has a result or reached five invalid submissions, and is
      refused with `attempt_reused`.
