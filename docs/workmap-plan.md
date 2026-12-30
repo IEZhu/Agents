@@ -120,10 +120,10 @@ goal, which never settles.
 | `planned` | parent | Defined, not yet prepared |
 | `prepared` | server, on a preparation bound to the node | A package exists; the server does not know whether a worker runs |
 | `validated` | server, on a valid submission with status `completed` and no failed check | Level V2 when at least one check passed, V1 when none did; V2 is the worker's own report, since the server reruns no check |
-| `needs_attention` | server, on a valid submission with status `partial`, `failed` or `input_required` or with a failed check, or on the fifth invalid submission for the node's current, still `prepared` attempt | The parent decides: new attempt, re-plan or ask the user. A node that holds a result is not accepted, verified or marked `done` from here; a new attempt leads to those |
+| `needs_attention` | server, on a valid submission with status `partial`, `failed` or `input_required` or with a failed check, or on the fifth invalid submission for the node's current, still `prepared` attempt | The parent decides: new attempt, acceptance with a reason when the recorded result stands as it is, re-plan or ask the user. A node that holds a result is not verified or marked `done` from here; a new attempt leads to a verdict |
 | `verified` | server, as the verdict of a verifier's `validated` submission without a `critical` or `high` finding | Level V3 |
 | `disputed` | server, as the verdict of a verifier's `validated` submission with a `critical` or `high` finding | A finding is not a refutation; the parent decides |
-| `accepted` | parent, only on a `validated`, `verified` or already `accepted` node (`invalid_transition` otherwise) | Level stays; V4 only when the user accepted it, and accepting an `accepted` node again with V4 is how a later acceptance by the user is recorded |
+| `accepted` | parent, only on a `validated`, `verified` or already `accepted` node, or with a reason of at most 300 characters on a `needs_attention` one that holds a result (`invalid_transition` otherwise) | Level stays, so a result accepted from `needs_attention` stays V0, and the node keeps the reason until another status replaces it; V4 only when the user accepted it, and accepting an `accepted` node again with V4 is how a later acceptance by the user is recorded |
 | `done` | parent, with a reason and a `ref`, only on a stage, decision or question in a parent status that holds no result and verifies no other node: `planned`, `blocked`, `refuted`, `superseded` or already `done` (`invalid_transition` otherwise) | Work done before the map or outside it, such as a merged pull request or a step the parent did by hand; a check that never ran is set aside instead. Level V0, or V4 when the call carries the user's acceptance; marking a `done` node done again is how its `ref` is corrected or that V4 added |
 | `refuted`, `superseded`, `blocked` | parent | With a reason of at most 300 characters |
 
@@ -141,7 +141,18 @@ stored. A node is **settled**, so that a dependant may build on it, when it is `
 prepared with `complexity=high`, otherwise V2); acceptance settles a `routine` or
 `load_bearing` node at any level, while an accepted `critical` node still needs V3 or V4.
 An accepted node takes no verdict, so `workmap_update` refuses to accept a `critical` node
-below V3 unless the acceptance carries the user's V4 (`invalid_transition`). A done node
+below V3 unless the acceptance carries the user's V4 (`invalid_transition`).
+
+A `needs_attention` node that holds a result is accepted only with a reason, because a failed
+check is not always a defect of the result: it can be the finding itself, such as a control that
+did not hold or a source that refused access, and an honest second attempt would only report it
+again. The reason is the parent's record that it read the result and why it stands. The
+acceptance changes nothing the worker reported: the failed checks, the worker's own status and V0
+stay on the record, and the outcome line counts the node below its needed level on the parent's
+judgement. A `critical` node still needs the user's V4. A node five invalid submissions sent there
+holds no result, so there is nothing to accept, and a `disputed` one is not accepted either.
+
+A done node
 takes no verdict either: it settles a node that needs V2 at any level, and one that needs V3
 only at the user's V4; without that V4 it is recorded but stays unsettled under
 `needs attention:`. Its level is that V4 or V0, never a level earlier work reached.
@@ -193,18 +204,22 @@ Two new tools and two changed ones.
 
 **`workmap_update(task_id, ops, expected_revision?, workspace?)`** applies up to 50
 operations atomically: `add_node`, `update_node` (title, summary, risk, a parent-owned
-status with its reason, and with `done` its `ref`), `add_edge`, `remove_edge`, `carry`, `close`. It returns the new
+status with the reason it needs, and with `done` its `ref`), `add_edge`, `remove_edge`, `carry`,
+`close`. It returns the new
 `revision` and the changed node ids, not the map. The first call creates the map; with
 `expected_revision=0` it is refused with `revision_conflict` when a map of that `task_id`
 already exists, and any other `expected_revision` refuses a stale write the same way. A
 server-owned status is refused with `status_reserved`, `accepted` on a node that is not
-`validated`, `verified` or `accepted` with `invalid_transition`, `done` on a goal, on a node
+`validated`, `verified` or `accepted`, nor `needs_attention` with a result, with
+`invalid_transition`, `accepted` on that last one without a reason with `invalid_request`,
+`done` on a goal, on a node
 that holds a result, on one in a server status or on one that `verifies` others with
 `invalid_transition`, `done` without a reason or a valid `ref`, or a `ref` with any other
 status, with `invalid_request`, a `depends_on` cycle with `cycle`, a
 `depends_on` edge onto a goal or a `verifies` edge from a done node with `invalid_request`,
-`done` or `carry` while the shared service's update has not committed with `update_in_progress` (see
-the rollout of `done` under Rollback), and any write to a closed map with
+`done`, `carry`, or an acceptance with a reason, while the shared service's update has not
+committed with `update_in_progress` (see the rollout of `done` and of that acceptance under
+Rollback), and any write to a closed map with
 `map_closed`. The parent sets level `V4` only together with `accepted` or `done`. `update_node` also
 takes a [`failure_class`](#failure-classes): one outside the closed set is refused with
 `invalid_request`, and one on a node the operation leaves `accepted` or `done` with
@@ -472,7 +487,8 @@ recorded result starts with that package: a text corrected under the spent contr
 as `already_submitted`, and under the new contract as `valid: false` with `identity_mismatch`,
 because it still names the old attempt. The refusals of the spent node, `already_submitted`,
 `invalid_transition` for `accepted` and `done`, and `input_not_ready` for a `needs_attention`
-input, each name that way on. A bound contract's
+input, each name that way on, and for a `needs_attention` node that holds a result also the
+parent's acceptance of it as recorded. A bound contract's
 submissions are recorded on its node: a valid result once, and an invalid one counted
 toward the limit while the node still takes it. An invalid submission is counted against
 its contract with its diagnostic codes, not their text, and the fifth sends the node to
@@ -755,7 +771,8 @@ description of `validate_subagent_result` states the exception for bound package
 4. For a node under `needs attention:`, a `not recorded` hand-back or a node left
    `prepared`, read its node record (result status, question, escalation, and the codes of
    the last invalid submission) and decide: a new attempt with the escalation's
-   complexity, a verifier, acceptance where it settles the node, a re-plan or the
+   complexity, a verifier, acceptance where it settles the node (of a `needs_attention`
+   result only with a reason, after reading it), a re-plan or the
    worker's question to the user. The store's own refusal codes (`unknown_map`,
    `unknown_node`, `key_collision`, `store_full`, `unsafe_store`) can arrive here too: the
    parent retries `workmap_unavailable` once and reports the others. A node the list names
@@ -763,7 +780,8 @@ description of `validate_subagent_result` states the exception for bound package
    ([Loops and stalls](#loops-and-stalls)).
 5. For a node that needs V3, add and launch its verifier.
 6. Accept the `validated`, `verified` or already `accepted` nodes that meet the task's
-   need (a `critical` node still needs V3 or the user's V4); record a fact
+   need, and with a reason a `needs_attention` one whose recorded result stands (a
+   `critical` node still needs V3 or the user's V4); record a fact
    that outlives the task with `claim_record`, citing the node's `contract_revision` and
    `result_sha256`. As soon as a `load_bearing` or `critical` node is `validated` below
    V3 (a `load_bearing` one settles at V2 without acceptance) and its `detail="evidence"`
@@ -1005,7 +1023,8 @@ model tokens; the page calls no model.
 - **Panel.** A node's kind, id, status and risk; the verification ladder V0 to V4 first,
   with what the level means and why it is needed (V0 on a node that holds a result says
   that nothing is established yet and why); a sentence on its state and who acts (for a `done`
-  node, with its reason and `ref`); the
+  node, with its reason and `ref`); the reason of a node set aside, blocked or accepted from
+  `needs_attention`; the
   plan beside the result, three lines each with **more**, or one **Summary** row when the
   two are the same text; the worker's status, hand-back, question and escalation; checks
   and findings; relations, a verifier's with its verdict; the result hash, contract and
@@ -1200,6 +1219,12 @@ first and removes it last, so an interrupted one leaves it for `recover`, which 
 both; a `maintenance.json` an earlier version left without it, `recover` removes as well. A
 downgrade, or a server of another checkout that runs an older version, is still the owner's
 to keep to the rule.
+
+**Rollout of acceptance with a reason.** The same holds for `accepted` on a `needs_attention`
+node. The status is not new, but an older fold refuses it there, so it skips that commit and
+every later one, and its own writes are then lost. `workmap_update` refuses this acceptance with
+`update_in_progress` in the same window as `done`; an acceptance without a reason keeps the form
+the previous version reads and is taken meanwhile.
 
 ## Cost
 
