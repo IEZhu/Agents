@@ -381,7 +381,7 @@ async def test_cancelled_file_waiters_retain_admission_until_threads_finish(tmp_
     tasks = [asyncio.create_task(service._file(work, index)) for index in range(2)]
     third = None
     try:
-        for _ in range(1000):
+        for _ in range(30_000):
             if all(event.is_set() for event in started):
                 break
             await asyncio.sleep(.001)

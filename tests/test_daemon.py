@@ -12,6 +12,7 @@ from src.daemon.app import create_app
 from src.daemon.execution import TrackedExecutor, request_jobs, finish_jobs
 from src.daemon.workspaces import WorkspaceRegistry, WorkspaceError, client_context, HistoryStores, ClientContext
 from src.memory.history import HistoryWriter, IndexRefreshing
+from tests.service_ready import service_ready
 
 
 TOKEN = "x" * 48
@@ -37,9 +38,7 @@ async def test_http_stateless_auth_and_workspace(tmp_path):
     aid, bid = registry.register(a), registry.register(b)
     app = create_app(registry.directory, TOKEN, runtime_loader=fake_runtime)
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if app.state.service.state != "starting": break
-            await asyncio.sleep(.01)
+        await service_ready(app.state.service)
         assert app.state.service.state == "ready"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
             assert (await http.get("/health")).status_code == 401

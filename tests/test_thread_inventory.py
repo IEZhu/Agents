@@ -467,9 +467,9 @@ def test_heredocs_and_arithmetic_stay_linear():
     command = ("cat <<A\nbody\nA\n" * 5000 + "echo $((1<<2))\n" * 5000
                + "cat " + " ".join(f"<<B{i}" for i in range(2000)) + "\n"
                + "".join(f"x\nB{i}\n" for i in range(2000)) + "git push")
-    start = time.monotonic()
+    start = time.process_time()  # the wall clock also counts the wait for a CPU that other shards use
     inv = thread_inventory.inventory(bash(command, "big"))
-    assert time.monotonic() - start < 2
+    assert time.process_time() - start < 2
     assert [m["command"] for m in inv["git_mutations"]] == ["git push"]
 
 
@@ -540,6 +540,30 @@ def test_pasted_notifications_end_no_task():
     ]
     tasks = thread_inventory.inventory(entries)["background_tasks"]
     assert [(t["id"], t["ended"]) for t in tasks] == [("bg9", None)]
+
+
+def test_a_response_counts_the_largest_count_its_entries_carry():
+    """#893: the entries of one response may carry its output count as it stood when each was
+    written. The first entry's count alone would then undercount the thread, and the turn record
+    with it; whichever entry holds the final count, the response counts once, at its largest."""
+    early, final = assistant([{"type": "thinking", "thinking": "..."}, {"type": "text", "text": "Done."}],
+                             "2026-10-02T09:00:00Z", "msg_a", output_tokens=1)
+    final["message"]["usage"].update(output_tokens=120, cache_read_input_tokens=150)
+    inv = thread_inventory.inventory([early, final, *assistant([{"type": "text", "text": "More."}],
+                                                               "2026-10-02T09:01:00Z", "msg_b", output_tokens=7)])
+    assert inv["responses"] == 2 and inv["models"] == {"claude-opus-5-5": 2}
+    assert inv["tokens"] == {"input_tokens": 2, "output_tokens": 127, "cache_read_input_tokens": 250,
+                             "cache_creation_input_tokens": 0}
+    assert thread_inventory.inventory([final, early])["tokens"]["output_tokens"] == 120  # in either order
+    assert thread_inventory.inventory([])["tokens"] == {} and thread_inventory.inventory([])["models"] == {}
+
+
+def test_the_inventory_and_the_worker_exchange_share_one_response_count():
+    """One implementation counts both: the helper holds no token arithmetic of its own."""
+    from src import transcript_usage
+
+    assert isinstance(thread_inventory.scan([])["responses"], transcript_usage.Responses)
+    assert thread_inventory.transcript_usage is transcript_usage
 
 
 def test_responses_without_an_id_are_counted_as_skipped():

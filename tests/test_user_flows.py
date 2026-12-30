@@ -1,5 +1,4 @@
 """Personal and per-repository flows stored as Markdown in flows/.user, plus the editor API."""
-import asyncio
 import hashlib
 import json
 import os
@@ -22,6 +21,7 @@ from src.library_history import HistoryError, LibraryHistory
 from src.user_flows import FlowLibrary, normalize_origin, parse_reference, repo_key
 from src.user_sync import gitcmd
 from src.utils.prompt_loader import split_frontmatter
+from tests.service_ready import service_ready
 
 
 TOKEN = "u" * 48
@@ -487,10 +487,7 @@ async def editor(install, repo, tmp_path, monkeypatch):
 
     app = create_app(registry.directory, TOKEN, runtime_loader=runtime)
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if app.state.service.state != "starting":
-                break
-            await asyncio.sleep(.01)
+        await service_ready(app.state.service)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
                                      base_url="http://127.0.0.1:8765") as http:
             yield http, workspace
