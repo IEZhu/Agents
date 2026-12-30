@@ -527,6 +527,68 @@ class PythonStdioBridgeTests(unittest.TestCase):
             finally:
                 release.set()
 
+    def test_a_client_that_leaves_ends_the_renewals_before_its_open_calls(self):
+        """The renewals went on for a client that was gone, as long as one of its calls was open: two minutes at most."""
+        release, waiting = threading.Event(), threading.Event()
+
+        def respond(event):
+            identity = event["message"].get("id")
+            if identity == 2:
+                waiting.set()
+                release.wait(30)
+            return 200, {"jsonrpc": "2.0", "id": identity, "result": {}}
+
+        with self.session(response=respond) as (daemon, client):
+            try:
+                client.request(call(1, name="cooperation_register"))
+                client.send(call(2, name="cooperation_apply"))
+                self.assertTrue(waiting.wait(8) and daemon.renewed(3))
+                client.process.stdin.close()
+                renewed = daemon.settled()
+                self.assertIsNone(client.process.poll())
+                release.set()
+                self.assertNotIn("error", client.wait(2))  # the open call is still answered
+                self.assertEqual(client.process.wait(8), 0)
+                self.assertEqual(len(daemon.renewals), renewed)  # and starts no renewals again
+            finally:
+                release.set()
+
+    def test_a_client_that_stops_reading_first_does_not_hold_the_process(self):
+        release = threading.Event()
+
+        def renewal(_count):
+            release.wait(30)
+
+        daemon = Daemon(renewal=renewal)
+        try:
+            with tempfile.TemporaryDirectory(prefix="python-bridge-") as directory:
+                config = Path(directory) / "config.json"
+                config.write_text(json.dumps({"url": daemon.url, "headers": {"Authorization": "Bearer " + TOKEN}}))
+                config.chmod(0o600)
+                process = subprocess.Popen([sys.executable, str(BRIDGE), str(config)], cwd=directory,
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                try:
+                    process.stdin.write(json.dumps(call(1, name="cooperation_register")).encode() + b"\n")
+                    process.stdin.flush()
+                    process.stdout.readline()
+                    self.assertTrue(daemon.renewed(1))
+                    process.stdout.close()
+                    began = time.monotonic()
+                    process.stdin.write(b"not a message\n")  # its refusal cannot be delivered
+                    process.stdin.flush()
+                    process.wait(30)
+                    self.assertLess(time.monotonic() - began, 5)
+                finally:
+                    process.kill()
+                    process.wait(8)
+                    try:
+                        process.stdin.close()
+                    except OSError:
+                        pass  # what is left in its buffer has no reader
+        finally:
+            release.set()
+            daemon.close()
+
     def test_environment_override_decides_alone_and_strips_hook_signature(self):
         with self.session(settings={"workspace": "auto"}, env={"AGENTS_CLIENT_REPO_ROOT": "relative-folder", "CLAUDE_PROJECT_DIR": "/ignored"}, roots=["file:///other"]) as (daemon, client):
             client.request(call(1, "/signed", signature("/signed")))

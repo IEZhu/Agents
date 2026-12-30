@@ -343,6 +343,8 @@ class Bridge:
 
     def arm(self):
         """Renew this process's lease from now on, also across a refusal that is already on its way."""
+        if self.left:
+            return  # a call that the client sent before it left was answered
         self.armed += 1
         self.lease_until = time.monotonic() + LEASE_UNANSWERED_FOR
         if self.renewal is None or self.renewal.done():
@@ -525,6 +527,13 @@ class Bridge:
             self.arm()
 
     async def run(self):
+        """Forward the client's messages until it closes its end, then finish the calls it sent."""
+        try:
+            await self.serve()
+        finally:
+            self.leave()  # also when the client closed its other end first, or the process is interrupted
+
+    async def serve(self):
         loop = asyncio.get_running_loop()
         lines = asyncio.Queue(maxsize=64)
 
@@ -568,9 +577,9 @@ class Bridge:
             task = asyncio.create_task(self.forward(message))
             pending.add(task)
             task.add_done_callback(pending.discard)
+        self.leave()  # before the calls that are still open: one of them can take two minutes
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
-        self.leave()
 
 
 def main():
