@@ -79,6 +79,7 @@ import time
 import uuid
 
 from src.engine import config
+from src.memory.log_safety import answer_body
 from src.memory.turn_redaction import environment_secrets, redact
 
 # The hook input carries the last assistant message; a larger input is not a hook event.
@@ -601,16 +602,9 @@ def _attribution(turn: Turn, answer: str) -> tuple[str, str]:
     return UNATTRIBUTED, persona_history_line(LoggedPersona(status="unverified", missing=["persona"]), None)
 
 
-def _body(text: str) -> str:
-    """``text`` up to its last ``**Agent**:``, the footer an answer ends with, whitespace collapsed:
-    what a short note is measured by, in a delivered text and in an entry's one-line outcome alike."""
-    start = text.rfind("**Agent**:")
-    return " ".join((text[:start] if start >= 0 else text).split())
-
-
 def short_note(later: str, earlier: str) -> bool:
     """Whether a later Stop's text is only a note beside the answer an entry holds (#701 review)."""
-    return len(_body(later)) < SHORT_NOTE_RATIO * len(_body(earlier))
+    return len(answer_body(later)) < SHORT_NOTE_RATIO * len(answer_body(earlier))
 
 
 def _identifier(value) -> str | None:

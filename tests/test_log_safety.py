@@ -97,9 +97,10 @@ async def test_prewrite_redaction_protects_history_and_langfuse_and_uses_write_w
 
     journal_text = (workspace / "history.md").read_text(encoding="utf-8")
     assert jwt not in journal_text and cap not in journal_text
-    assert jwt not in captured_langfuse.get("input", "")
-    assert cap not in captured_langfuse.get("output", "")
-    assert jwt not in captured_langfuse.get("reasoning", "")
+    # Read by key: without the observation there would be nothing to find a secret in.
+    assert jwt not in captured_langfuse["input"] and captured_langfuse["input"].startswith("Check")
+    assert cap not in captured_langfuse["output"] and captured_langfuse["output"].startswith("Saved")
+    assert jwt not in captured_langfuse["reasoning"] and captured_langfuse["reasoning"].startswith("Using")
 
 
 @pytest.mark.asyncio
@@ -141,6 +142,25 @@ async def test_revises_preserves_substantive_entry_against_short_note_overwrite(
     assert server.drain_pending_logs(5)
     entry, = HistoryReader(str(workspace / "history.md")).read_all()
     assert "Updated detailed technical analysis" in entry.outcome
+
+
+FOOTER = "**Agent**: software_engineer · **Skills**: skill-dev-testing · **Rules**: no-fabrication · [Agents-Core](http://127.0.0.1/ui)"
+SENTENCE = "The label ends every answer, so this one explains at length where it comes from and who reads it. " * 4
+
+
+@pytest.mark.parametrize(("earlier", "body"), [
+    ("**Agent**: is the first word of a footer. " + SENTENCE, "**Agent**: is the first word of a footer. " + SENTENCE),
+    (f"{FOOTER}\n\nis what an answer ends with. " + SENTENCE, f"{FOOTER} is what an answer ends with. " + SENTENCE),
+    (SENTENCE + "\n\n" + FOOTER, SENTENCE),
+    (" ".join((SENTENCE + FOOTER).split()), SENTENCE),  # as an entry's one-line outcome holds it
+], ids=["a label", "a quoted footer", "the footer", "the footer on one line"])
+def test_only_the_footer_that_ends_an_answer_is_left_out_of_its_length(earlier, body):
+    """CodeRabbit on #1191: an answer that began with the label had no length, so any note replaced it."""
+    from src.memory.log_safety import answer_body, is_destructive_revision
+
+    assert answer_body(earlier) == " ".join(body.split())
+    assert is_destructive_revision("Done.\n\n" + FOOTER, earlier)
+    assert not is_destructive_revision(earlier, earlier)
 
 
 @pytest.mark.asyncio

@@ -27,18 +27,25 @@ def _redact_text(text: str, known: tuple[str, ...], deadline: float) -> tuple[st
     return redact(text, known, deadline)
 
 
-def _body(text: str) -> str:
-    """Text up to the last ``**Agent**:`` footer with whitespace collapsed."""
+def answer_body(text: str) -> str:
+    """``text`` without the footer it ends with, whitespace collapsed: what a short note is measured by.
+
+    The footer is the end of the text from its last ``**Agent**:`` on, when that is one line that names
+    the skills too, as every footer the server builds does. A label anywhere else is part of the text.
+    An entry's one-line outcome is measured alike, so the footer need not begin its line."""
+    text = text.rstrip()
     start = text.rfind("**Agent**:")
-    return " ".join((text[:start] if start >= 0 else text).split())
+    footer = text[start:] if start >= 0 else ""
+    ends = "\n" not in footer and "**Skills**:" in footer
+    return " ".join((text[:start] if ends else text).split())
 
 
 def is_destructive_revision(later: str, earlier: str) -> bool:
     """True when ``later`` is a short note (<25%) that would overwrite a substantive earlier entry."""
-    earlier_body = _body(earlier)
+    earlier_body = answer_body(earlier)
     if len(earlier_body) < SHORT_REVISION_MIN_CHARS:
         return False
-    return len(_body(later)) < SHORT_REVISION_RATIO * len(earlier_body)
+    return len(answer_body(later)) < SHORT_REVISION_RATIO * len(earlier_body)
 
 
 def detect_glued_parameters(fields: dict[str, Any]) -> list[str]:
