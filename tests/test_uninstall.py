@@ -16,7 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/_helpers"))
 
-from src import uninstall  # noqa: E402
+from src import json_edit, uninstall  # noqa: E402
 from src.uninstall import Context, main, remove_json_members, remove_routing_block, remove_toml_server  # noqa: E402
 from scripts import install_session_readiness as readiness_installer  # noqa: E402
 import inject_claude_md  # noqa: E402
@@ -673,8 +673,8 @@ def test_json_members_are_removed_in_one_parse(monkeypatch):
     text = ('{\n  "mcpServers": {"Agents-Core": 1, "Agents-Core-Desktop": 2},\n  "projects": {\n' + projects
             + '\n  }\n}\n').encode()
     parses = []
-    original = uninstall._Parser.__init__
-    monkeypatch.setattr(uninstall._Parser, "__init__", lambda self, text: (parses.append(1), original(self, text))[1])
+    original = json_edit._Parser.__init__
+    monkeypatch.setattr(json_edit._Parser, "__init__", lambda self, text: (parses.append(1), original(self, text))[1])
     updated = remove_json_members(text, uninstall.mcp_removals(projects=True), drop_if_empty=[("mcpServers",)])
     assert len(parses) == 1
     document = json.loads(updated)

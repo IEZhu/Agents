@@ -270,6 +270,8 @@ above only where their required state or tool is unavailable:
   Omit the MCP footer and descriptor-based logging; do not fabricate a
   descriptor, activation ID, revision, footer, or loaded-component list. If no
   prompt is accessible either, answer without claiming an activated persona.
+  Without a bundle, read `rules/rule-human-decides.mdc` too; even without that
+  file, leave every decision on a person's life, health or reputation to a human.
 - When MCP becomes available again, a retained bundle with its descriptor and
   exact footer follows the normal local keep/switch assessment. A manually loaded
   role, or a retained role missing its descriptor or exact footer, requires a real
@@ -357,7 +359,11 @@ none and states its state in prose.
   implants. General rules are versioned bundle content, governed by
   `src/engine/rules.py`; the configuration can disable them with `RULES_ENABLED=0`,
   and the web UI switches single rules, skills and implants off for the
-  installation (`src/component_toggles.py`).
+  installation (`src/component_toggles.py`). The priority-zero rule `human-decides`
+  (`MANDATORY_RULES` in `src/engine/config.py`) stays in every bundle and worker
+  package whatever those say; its text is the owner's, and the loader refuses one
+  that the `sha256` in the file does not stand for
+  ([rules/README.md](rules/README.md#priority-zero-human-decides)).
 - The separator rule of the plain-text worker result has one source too:
   `SEPARATORS` in `src/engine/subagent_text.py`, from which `separator_rule`
   composes the sentences that both the rendered package and the block between the
@@ -398,6 +404,14 @@ none and states its state in prose.
   shares). A package prepared with `workmap_node` is bound to a node, and its worker
   submits its result there and hands back one line
   ([docs/workmap-plan.md](docs/workmap-plan.md), [flows/orchestrate.md](flows/orchestrate.md)).
+- `src/decisions/gate.py` decides in one place whether an agent in Claude Code may
+  send something, act on a decision about a person or write a file the gate stands
+  on (`guarded.py`). Its table `STATES` and the one in
+  [docs/human-gate.md](docs/human-gate.md) are held together by a test, and one
+  expression in `tools.py` says both which tools send and which ones a broken gate
+  stops. The hook `scripts/human_gate.py` runs from the installation and is
+  installed by `scripts/install_human_gate.py`. A new module it loads goes into
+  `CODE` in `guarded.py`; a test holds the list.
 - Preserve unrelated Repository Memory sections and user instructions when
   updating managed routing sections. See [docs/routing_flow.md](docs/routing_flow.md)
   for the current contracts, compatibility behavior and migration procedure.

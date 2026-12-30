@@ -73,7 +73,7 @@ Before recommending anything, describe the mechanism:
 
 ### Step 3: Protocol Design
 
-Assemble the protocol using the template. Example -- sleep optimization:
+Assemble the protocol using the template. It is a set of options with their risks and your opinion on them, not a prescription: the user decides. Example -- sleep optimization:
 
 ```
 PROTOCOL: Sleep Onset & Deep Sleep Optimization

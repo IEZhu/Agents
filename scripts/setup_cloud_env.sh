@@ -97,10 +97,11 @@ main() {
     # 3. Update, dependencies and client configuration. init_repo.sh detects
     #    Claude Code by its configuration directory, which may not exist yet in a
     #    fresh VM. Indexing runs separately in step 4: init_repo.sh only warns
-    #    when it fails.
+    #    when it fails. The gate for sends asks a human, whom an unattended cloud
+    #    run does not have (docs/human-gate.md).
     mkdir -p "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
     log "Running install.sh (dependencies, MCP registration, ~/.claude/CLAUDE.md)"
-    AGENTS_ASSUME_YES=1 bash "$home_dir/install.sh" --skip-index </dev/null
+    AGENTS_ASSUME_YES=1 bash "$home_dir/install.sh" --skip-index --skip-human-gate </dev/null
 
     local python_bin="$home_dir/.venv/bin/python"
     [ -x "$python_bin" ] || fail "$python_bin was not created"

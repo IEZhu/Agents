@@ -186,7 +186,7 @@ def test_fresh_setup_seeds_env_and_verifies(tmp_path, upstream):
     result = run_setup(tmp_path, upstream)
     assert result.returncode == 0, result.stderr
     checkout = tmp_path / "home/.agents-core"
-    assert (checkout / "ran.txt").read_text().strip() == "init:--yes --skip-index"
+    assert (checkout / "ran.txt").read_text().strip() == "init:--yes --skip-index --skip-human-gate"
     # The generation marks the seeded model as chosen, so model_migration keeps it.
     assert env_values(checkout) == {"EMBEDDING_MODEL_GENERATION": "2", "EMBEDDING_MODEL": DEFAULT,
                                     "AGENTS_AUTO_UPDATE": "0"}

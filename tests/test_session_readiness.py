@@ -802,6 +802,28 @@ def test_a_backup_is_kept_when_a_link_took_the_place_of_the_settings(tmp_path, m
     assert backup.read_bytes() == b"{}" and str(backup) in str(raised.value)
 
 
+def test_a_backup_is_kept_and_named_when_the_settings_cannot_be_looked_at_any_more(tmp_path, monkeypatch):
+    """CodeRabbit on #1191: the look itself failed, and its error took the place of the one that stopped setup."""
+    monkeypatch.setattr(installer, "client_home", lambda _: tmp_path)
+    target, real = tmp_path / "settings.json", installer.Path.is_symlink
+    target.write_bytes(b"{}")
+
+    def fail(path, content):
+        def look(self):
+            if self == target:
+                raise PermissionError("no look at the settings")
+            return real(self)
+
+        monkeypatch.setattr(installer.Path, "is_symlink", look)
+        raise PermissionError("synthetic write failure")
+
+    monkeypatch.setattr(installer, "atomic_write", fail)
+    with pytest.raises(OSError) as raised:
+        installer.install("claude")
+    [backup] = tmp_path.glob("settings.json.backup.*")
+    assert "synthetic write failure" in str(raised.value) and str(backup) in str(raised.value)
+
+
 def test_git_probe_ignores_inherited_repository_locations(repository, tmp_path, monkeypatch):
     other = tmp_path.with_name(tmp_path.name + "-foreign")
     other.mkdir()

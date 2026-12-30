@@ -64,7 +64,7 @@ CLIENT_CONFIG_OVERRIDES = (
 # runner module or through another test module's fixtures, cannot even be collected. These are those files; test_ci_shard.py derives the set
 # from the imports, and every other runner test runs on Windows too.
 _POSIX_ONLY_IMPORTERS = frozenset({
-    "test_autodev_ui.py", "test_flow_execution.py",
+    "test_autodev_ui.py", "test_flow_execution.py", "test_human_decides.py",
     "test_schedules_automatic.py", "test_schedules_broker.py", "test_schedules_broker_sequence.py",
     "test_schedules_candidates.py", "test_schedules_codex.py", "test_schedules_heavy.py",
     "test_schedules_integrity.py", "test_schedules_repos_sequence.py",
@@ -225,7 +225,11 @@ def persona_components(tmp_path, monkeypatch):
     for relative, text in (("skills/skill-a.mdc", "---\ndescription: A\n---\nA\n"),
                            ("implants/implant-b.mdc", "---\ndescription: B\n---\nB\n"),
                            ("rules/rule-truth.mdc",
-                            "---\nname: truth\ndescription: T\ncategory: honesty\npriority: 1\n---\nT\n")):
+                            "---\nname: truth\ndescription: T\ncategory: honesty\npriority: 1\n---\nT\n"),
+                           # No bundle is issued without the mandatory rule, nor with another text under its name.
+                           ("rules/rule-human-decides.mdc",
+                            f"---\nname: human-decides\npriority: 0\nsha256: '{rules.text_checksum('', 'A human decides')}'\n"
+                            "---\nA human decides\n")):
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         (root / relative).write_text(text, encoding="utf-8")
     monkeypatch.setattr(prompt_loader, "REPO_ROOT", str(root))
