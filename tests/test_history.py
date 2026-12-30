@@ -877,6 +877,22 @@ class TestIncrementalIndex:
         assert [len(batch) for batch in embedded] == [1]
         assert results[0]["intent"] == "alpha"
 
+    def test_a_search_reads_the_index_another_process_has_refreshed(self, tmp_path, writer, search, embedded, seeded):
+        """The marker matched the history, so a store that had loaded the index before went on with its old copy."""
+        fake = FakeEmbedder(["alpha", "beta", "gamma", "delta"])
+        long_lived = HistoryStore(history_path=writer.history_path, data_dir=str(tmp_path / "memory_data"))
+        long_lived.ensure_index(embed_texts=fake.embed_texts)
+        writer.append_entry("delta", "act", "out")
+        search("delta")
+
+        assert long_lived.search("delta", embed_query=fake.embed_query, embed_texts=fake.embed_texts)[0]["intent"] == "delta"
+
+    def test_a_search_of_a_project_without_history_creates_no_index_directory(self, tmp_path):
+        store = HistoryStore(history_path=str(tmp_path / "history.md"), data_dir=str(tmp_path / "memory_data"))
+
+        assert store.search("alpha") == []
+        assert not (tmp_path / "memory_data").exists()
+
     @pytest.mark.parametrize("history", ["missing", "header only"])
     def test_empty_history_returns_nothing_without_the_model(self, tmp_path, writer, embedded, seeded, history):
         if history == "missing":

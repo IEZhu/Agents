@@ -2247,6 +2247,8 @@ class HistoryStore:
         self.store_name = store_name
         self.archive_dir = archive_dir or os.path.join(os.path.dirname(self.history_path), "history")
         self._store = None  # lazy
+        self._stamp: Optional[Tuple[int, int, int]] = None  # of the files that ``_store`` was read from or saved to
+        self._save_lock = os.path.join(self.data_dir, f".{store_name}.save.lock")
         self._index_lock = threading.RLock()
         self._refreshing: Optional[_Refresh] = None
         self._refreshing_guard = threading.Lock()
@@ -2476,17 +2478,47 @@ class HistoryStore:
     def _searchable(self) -> bool:
         """Whether the stored index loads and holds vectors of the current embedding configuration."""
         from src.engine.embedder import model_fingerprint
-        from src.engine.vector_store import NumpyVectorStore
-        try:
-            with open(os.path.join(self.data_dir, ".history_fingerprint")) as stream:
-                saved = stream.read()
-        except FileNotFoundError:
-            return False
-        if saved.partition(":")[2] != model_fingerprint():
-            return False
-        if self._store is None or not self._store.count():  # another process may have stored one since
-            self._store = NumpyVectorStore(name=self.store_name, data_dir=self.data_dir)
+        # The marker goes before vectors of another model are saved and comes back after, so one that is
+        # read while no save can run describes the files that are read with it.
+        with self._no_save():
+            try:
+                with open(os.path.join(self.data_dir, ".history_fingerprint")) as stream:
+                    saved = stream.read()
+            except FileNotFoundError:
+                return False
+            if saved.partition(":")[2] != model_fingerprint():
+                return False
+            self._load()
         return self._store.count() > 0  # files that do not belong together load as an empty store
+
+    def _no_save(self):
+        """No save runs in this block: it shares the save lock, which a save holds alone.
+
+        A save replaces two files one after the other, and a load that meets half of one takes it for
+        damage and removes both. The lock of the index does not serve for this: a rebuild holds it for
+        as long as it embeds. Without the directory there is nothing to load and nothing is created.
+        """
+        return file_lock(self._save_lock, shared=True) if os.path.isdir(self.data_dir) else contextlib.nullcontext()
+
+    def _load(self, again: bool = False) -> None:
+        """Read the stored index, inside ``_no_save``, unless ``_store`` holds what was saved last."""
+        from src.engine.vector_store import NumpyVectorStore  # heavy import — defer
+        stamp = self._saved_stamp()
+        if again or self._store is None or stamp != self._stamp:
+            self._store, self._stamp = NumpyVectorStore(name=self.store_name, data_dir=self.data_dir), stamp
+
+    def _save(self) -> None:
+        with file_lock(self._save_lock):
+            self._store.save()
+            self._stamp = self._saved_stamp()
+
+    def _saved_stamp(self) -> Optional[Tuple[int, int, int]]:
+        """What tells one save from the next, or None when nothing is stored."""
+        try:
+            info = os.stat(os.path.join(self.data_dir, f"{self.store_name}.json"))
+        except FileNotFoundError:
+            return None
+        return info.st_mtime_ns, info.st_ino, info.st_size
 
     def _ensure(self, machines: "MachineHistory | Exception | None", embed_texts=None):
         """The index of the history that ``machines`` describes, see ``_listed``.
@@ -2496,11 +2528,10 @@ class HistoryStore:
         local journal, and the next search embedded thousands of entries again.
         """
         with self._index_lock:
-            from src.engine.vector_store import NumpyVectorStore  # heavy import — defer
-            if self._store is None:
-                self._store = NumpyVectorStore(name=self.store_name, data_dir=self.data_dir)
             if isinstance(machines, Exception):
-                return self._store
+                return self._store  # ``_searchable`` has loaded it
+            with self._no_save():
+                self._load()
             if machines is not None:
                 return self._ensure_merged(machines, embed_texts)
 
@@ -2514,7 +2545,7 @@ class HistoryStore:
                     # embedding model. Unsafe artifacts remain storage errors.
                     if self._store.count() > 0:
                         self._store.clear()
-                        self._store.save()
+                        self._save()
                     return self._store
             from src.engine.embedder import model_fingerprint
             digest = hashlib.sha256(data).hexdigest() + ":" + model_fingerprint()
@@ -2536,7 +2567,7 @@ class HistoryStore:
         if not files:
             if self._store.count() > 0:
                 self._store.clear()
-                self._store.save()
+                self._save()
             # Content that comes back must be indexed again, not matched with an empty store.
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(self.data_dir, ".history_fingerprint"))
@@ -2559,20 +2590,21 @@ class HistoryStore:
         ``load`` returns the entries to index (default: those of ``history.md``);
         it runs only when a rebuild is needed.
         """
-        from src.engine.vector_store import NumpyVectorStore
         from src.daemon.state import atomic_private
         marker = os.path.join(self.data_dir, ".history_fingerprint")
         try:
             with open(marker) as stream: saved = stream.read()
         except FileNotFoundError:
             saved = None
-        if saved != digest or not os.path.exists(os.path.join(self.data_dir, f"{self.store_name}.npz")):
+        vectors = os.path.join(self.data_dir, f"{self.store_name}.npz")
+        with self._no_save():
+            # Another process may have rebuilt the index while this one waited for its lock. A rebuild
+            # here takes a store of its own, since searches may still read the one before.
+            self._load(again=saved != digest or not os.path.exists(vectors))
+        if saved != digest or not os.path.exists(vectors):  # a load removes files that are damaged
             # Stored vectors stay valid only for the embedding
             # configuration that produced them.
             reuse = saved is not None and saved.partition(":")[2] == digest.partition(":")[2]
-            # Read the store again: another process may have rewritten it
-            # since it loaded, and the marker describes the stored one.
-            self._store = NumpyVectorStore(name=self.store_name, data_dir=self.data_dir)
 
             def unfinished():
                 # Vouches for the model of every stored vector and for no
@@ -2608,7 +2640,7 @@ class HistoryStore:
             entries = HistoryReader(self.history_path).read_all()
         if not entries:
             self._store.clear()
-            self._store.save()
+            self._save()
             return
 
         if embed_texts is None:
@@ -2645,7 +2677,7 @@ class HistoryStore:
                     }
                     for i in held
                 ])
-            self._store.save()
+            self._save()
 
         # Documents of similar length share a batch, which is padded to its longest one.
         missing = sorted((i for i, id_ in enumerate(ids) if id_ not in vectors), key=lambda i: len(documents[i]))

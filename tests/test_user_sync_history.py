@@ -1163,6 +1163,83 @@ def test_a_failed_listing_finds_the_index_another_process_has_stored_since(share
     assert len(search(early)) == 3
 
 
+@pytest.mark.skipif(not _numpy_available(), reason="numpy unavailable in this env")
+def test_a_failed_listing_drops_the_vectors_of_a_model_another_process_has_replaced(
+        shared, clock, tmp_path, monkeypatch):
+    """The marker described the vectors in the file, and the search compared its query with older ones it held."""
+    import src.engine.embedder as embedder
+    from tests.test_history import FakeEmbedder
+
+    a, b = shared
+    b.log("beta")
+    b.sync()
+    a.sync()
+    early, late = (HistoryStore(str(a.history), str(tmp_path / "index")) for _ in range(2))
+
+    def search(store, words):
+        fake = FakeEmbedder(words)
+        with a.active():
+            return store.search("beta", embed_query=fake.embed_query, embed_texts=fake.embed_texts)
+
+    monkeypatch.setattr(embedder, "_model_fingerprint", "old model")
+    assert len(search(early, ["alpha", "beta", "approval"])) == 3
+    monkeypatch.setattr(embedder, "_model_fingerprint", "new model")
+    new = ["beta", "approval"]  # gives a text another vector than the old model did
+    assert len(search(late, new)) == 3
+    monkeypatch.setattr(history_sync.Integration, "machines", lambda self, path: 1 / 0)
+
+    assert len(search(early, new)) == 3 and search(early, new)[0]["intent"] == "beta"
+
+
+@pytest.mark.skipif(not _numpy_available(), reason="numpy unavailable in this env")
+def test_a_failed_listing_waits_for_a_save_and_never_discards_half_of_it(shared, clock, tmp_path, monkeypatch):
+    """A store keeps two files. Read between their replacements they do not match, and the load removed both."""
+    import src.engine.embedder as embedder
+    import src.engine.vector_store as vector_store
+    from tests.test_history import FakeEmbedder
+
+    monkeypatch.setattr(embedder, "_model_fingerprint", "this model")
+    a, b = shared
+    b.log("beta")
+    b.sync()
+    a.sync()
+    fake = FakeEmbedder(["alpha", "beta", "approval"])
+    reader, writer = (HistoryStore(str(a.history), str(tmp_path / "index")) for _ in range(2))
+    failing, found = threading.local(), []
+    listed = history_sync.Integration.machines
+
+    def machines(self, history_path):
+        if getattr(failing, "now", False):
+            raise executables.GitUnanswered("git config did not answer")
+        return listed(self, history_path)
+
+    def search(store):
+        with a.active():
+            return store.search("beta", embed_query=fake.embed_query, embed_texts=fake.embed_texts)
+
+    def read():
+        failing.now = True
+        found.extend(search(reader))
+
+    monkeypatch.setattr(history_sync.Integration, "machines", machines)
+    assert len(search(writer)) == 3
+    a.log("alpha")
+    reading = threading.Thread(target=read)
+    dump = vector_store.json.dump
+
+    def halfway(*args, **options):  # the vectors are replaced, their documents are not
+        if threading.current_thread() is not reading and not reading.ident:
+            reading.start()
+            reading.join(0.5)
+        return dump(*args, **options)
+
+    monkeypatch.setattr(vector_store.json, "dump", halfway)
+    assert len(search(writer)) == 4
+    reading.join(30)
+
+    assert len(found) == 4 and found[0]["machine"] == "machine-b"
+
+
 # --- the MCP server ---------------------------------------------------------------------------
 
 
