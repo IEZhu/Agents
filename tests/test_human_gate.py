@@ -228,9 +228,10 @@ def test_dont_ask_again_is_read_where_the_client_saves_it(desk):
     (main / "deep" / "er").mkdir(parents=True)
     assert desk.call(value=NOTE, environ={"CLAUDE_PROJECT_DIR": str(tree)}) == asks(NOTE)
     (main / ".claude" / "settings.local.json").write_text(RULES)
-    for start in (main, main / "deep" / "er", tree):
-        assert desk.call(value=NOTE, environ={"CLAUDE_PROJECT_DIR": str(start)}) == verdict("permitted"), start
-    assert desk.call(value=NOTE, cwd=str(tree), environ={"CLAUDE_PROJECT_DIR": None}) == verdict("permitted")
+    elsewhere = asks(NOTE) if os.name == "nt" else verdict("permitted")  # on Windows only where the session starts
+    for start, hears in ((main, verdict("permitted")), (main / "deep" / "er", elsewhere), (tree, elsewhere)):
+        assert desk.call(value=NOTE, environ={"CLAUDE_PROJECT_DIR": str(start)}) == hears, start
+    assert desk.call(value=NOTE, cwd=str(tree), environ={"CLAUDE_PROJECT_DIR": None}) == elsewhere
     # The project's shared file may be somebody else's, so it is no permission of this human.
     (main / ".claude" / "settings.local.json").rename(main / ".claude" / "settings.json")
     assert desk.call(value=NOTE, environ={"CLAUDE_PROJECT_DIR": str(main)}) == asks(NOTE)
@@ -1266,6 +1267,20 @@ def test_an_odd_entry_in_the_gates_state_stops_nobody_and_frees_nothing(signing)
     assert signing.call("mcp__unknown__frobnicate", {"x": LETTER["body"]}) == verdict("other", why="another tool")
     os.utime(odd, (0, time.time() - gate.KEEP_SECONDS - 60))
     assert signing.ask(value=NOTE, key="person.two")["held"] is True  # nor does an old one end the next ask
+
+
+@pytest.mark.parametrize("place", ["", "human-gate", "human-gate/asked"])
+def test_a_file_in_the_place_of_a_folder_is_not_taken_for_no_marks(tmp_path, monkeypatch, place):
+    """Windows answers a look into it as if nothing were there, and every marked action would be an ordinary one."""
+    def looked(folder):
+        raise FileNotFoundError(folder)
+    state = tmp_path / "state"
+    monkeypatch.setattr(gate.os, "scandir", looked)
+    assert gate._marks(state) == []
+    (state / place).parent.mkdir(parents=True, exist_ok=True)
+    (state / place).write_text("no folder")
+    with pytest.raises(NotADirectoryError):
+        gate._marks(state)
 
 
 def test_a_decision_that_needs_a_newer_reader_lets_nothing_through(signing):

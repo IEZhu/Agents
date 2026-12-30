@@ -223,11 +223,16 @@ def _name(digest: str, root: str, key: str, wording: dict) -> str:
 
 
 def _marks(directory: Path) -> list[str]:
-    """The name of every mark that is kept."""
+    """The name of every mark that is kept; NotADirectoryError where a file took the place of a folder, which Windows
+    tells apart from no folder at all only when asked."""
+    folder = directory / FOLDER / "asked"
     try:
-        with os.scandir(directory / FOLDER / "asked") as entries:
+        with os.scandir(folder) as entries:
             return [entry.name[:-5] for entry in entries if _MARK.fullmatch(entry.name)]
     except FileNotFoundError:
+        for place in (folder, folder.parent, directory):
+            if os.path.lexists(place) and not os.path.isdir(place):
+                raise NotADirectoryError(f"{place.name} is no folder") from None
         return []
 
 
@@ -330,9 +335,17 @@ def update(store, ops: object, *, memory=None, now: float | None = None) -> dict
     directory, digest = state_directory(), action.digest(tool, value)
     _tidy(directory, now)
     name = _name(digest, str(store.root), key, plain)
-    # Every ask in these words writes the same bytes, so two at once do each other no harm.
-    _write(directory, "asked", name, {"key": key, "root": str(store.root), "tool": tool,
-                                      "question": _hash(plain["question"]), "fields": _fields(value)})
+    # The words decide what a mark holds, so it is written once, and two asks at once do each other no harm.
+    mark = {"key": key, "root": str(store.root), "tool": tool, "question": _hash(plain["question"]),
+            "fields": _fields(value)}
+    try:
+        kept = _read(directory, "asked", name) == mark
+    except (OSError, ValueError):
+        kept = False
+    if kept:
+        os.utime(directory / FOLDER / "asked" / f"{name}.json")
+    else:
+        _write(directory, "asked", name, mark)
     result = store.apply([plain if index == named[0] else item for index, item in enumerate(ops)], origin="agent",
                          memory=memory)
     # Only now: no answer to what else stands under this key, such as a question in the agent's own words, counts for it.
