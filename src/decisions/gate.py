@@ -286,8 +286,9 @@ def _press(directory: Path, name: str, answer: dict) -> bool:
 def _tidy(directory: Path, now: float) -> None:
     """Drop what the gate no longer needs, so that a call never reads through years of questions. The questions about one
     action go together, once all are old and none of them holds anything back: a No, an open question and an approval
-    nobody used stay however old they are."""
-    drawers = {name: _drawer(directory, name) for name in ("asked", "stands", "pressed", "used", "saw")}
+    nobody used stay however old they are. That an approval was used is kept for good, in an empty file: without it a
+    letter that went out would count as one that did not."""
+    drawers = {name: _drawer(directory, name) for name in ("asked", "stands", "pressed", "saw")}
     asked, logs = {}, {}
     for name in _marks(directory):
         asked.setdefault(name[:64], []).append(f"{name}.json")

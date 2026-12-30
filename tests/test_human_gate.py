@@ -2547,6 +2547,26 @@ def test_an_old_question_that_still_holds_its_action_is_never_dropped(signing, h
     assert signing.call(value={**LETTER, "to": "max@example.org"})["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
+def test_a_letter_that_went_out_long_ago_is_not_held_again(signing):
+    """The second model on #1139: the note of the use was dropped by its own age, while a later question about the same
+    action kept the rest."""
+    signing.allow("mcp__mail", "mcp__mail2")
+    signing.ask()
+    signing.approve()
+    assert decided(signing.call()) == "allow"
+    aged(signing)
+    for path in (signing.service / "human-gate" / "used").iterdir():
+        os.utime(path, (0, time.time() - gate.KEEP_SECONDS - 60))
+    [first] = marks(signing)
+    os.utime(first)  # the second question comes a moment before the first one is old
+    signing.ask(key="person.again")
+    signing.update(op="withdraw", key="person.again", reason="Not needed.")
+    os.utime(first, (0, time.time() - gate.KEEP_SECONDS - 60))
+    signing.ask(value=NOTE, key="person.two")
+    assert first.exists()
+    assert signing.call("mcp__mail2__send_message", LETTER) == verdict("permitted")
+
+
 def test_the_questions_about_one_action_are_dropped_together(signing):
     """A No, then a Yes under another key by which the action went out: without the later one the No would hold again."""
     signing.allow("mcp__mail")

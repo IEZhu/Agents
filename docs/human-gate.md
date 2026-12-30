@@ -53,11 +53,10 @@ several words, twelve characters or more, counts in any field but the sender's. 
 marked call names its sender, a copy to the sender is no likeness.
 
 The message of the letter itself is refused through every other tool, also one that only reads
-or prepares a draft, until it has gone out or the question is withdrawn, for at most the 90
-days the gate keeps its marks. So is the marked call itself in other case and spacing. The
-message is the longest text of the action. The gate knows it only as a whole: the same words
-in the same order, twelve characters or more with a space in them, whatever their case and
-spacing.
+or prepares a draft, until it has gone out or the question is withdrawn. So is the marked call
+itself in other case and spacing. The message is the longest text of the action. The gate knows
+it only as a whole: the same words in the same order, twelve characters or more with a space in
+them, whatever their case and spacing.
 
 **The files both levels stand on.** One rule in a settings file permits every ordinary send,
 and a few lines in the gate's state and in a session's transcript are a pressed button. So the
@@ -184,7 +183,7 @@ call after that, such as plan mode. An agent that no longer wants a marked actio
 the question, or records an outcome on an approved one. Then calls like it are ordinary again.
 Neither ends a No, and neither does time. The gate drops its record of an action 90 days after
 the last ask only when nothing is held any more: the action went out, or its question was
-withdrawn.
+withdrawn. That an approval was used it notes for good, in an empty file named by a digest.
 
 ## A decision without an action
 
@@ -381,9 +380,10 @@ The [uninstaller](install.md#uninstall) takes the entries out before the install
 entry left behind has the client refuse every send. It names a settings file that holds the
 gate and that it cannot edit. The gate keeps its state in `human-gate/` of the service's private
 state directory: which actions were asked about, which buttons were pressed, which approvals
-were used, and that a passkey was enrolled. It holds digests and names, never a text, for 90
-days, and for longer where it still holds an action back. The note about the passkey stays: to go back to buttons for good after the passkey is
-gone, delete `human-gate/passkey` there yourself.
+were used, and that a passkey was enrolled. It holds digests and names, never a text. What it
+no longer needs goes 90 days after the last ask ([above](#states-and-answers)). The note about
+the passkey stays: to go back to buttons for good after the passkey is gone, delete
+`human-gate/passkey` there yourself.
 
 Register Agents-Core for yourself (`user` or `local` scope) and not in a project's `.mcp.json`
 or with `--mcp-config`. A server from there is any server to the gate, whatever its name, so
