@@ -162,7 +162,8 @@ async def test_daemon_sync_start_failure_closes_owned_resources(tmp_path, monkey
 
     class ObservedExecutor(real_executor):
         def shutdown(self, **options):
-            events.append("executor.close")
+            # The lease renewals' executor is a second one of the same class (#900).
+            events.append("renewal_executor.close" if self is service.renewal_io else "executor.close")
             return super().shutdown(**options)
 
     monkeypatch.setattr(app_module, "TrackedExecutor", ObservedExecutor)
@@ -229,7 +230,7 @@ async def test_daemon_sync_start_failure_closes_owned_resources(tmp_path, monkey
         assert events == [
             "sync.start", "streams.close", "sync.drain", "proxy.drain",
             "inference.drain", "inference.close", "artifacts.close",
-            "proxy.close", "sync.wake", "sync.finish", "executor.close"]
+            "proxy.close", "sync.wake", "sync.finish", "executor.close", "renewal_executor.close"]
     finally:
         # Keep the regression safe on the unfixed baseline too.
         service.stop.set()

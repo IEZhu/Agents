@@ -9,12 +9,18 @@ name: Roadmap map
 # hours after its slot. The map therefore also rebuilds on the events that change what it shows:
 # an issue opened, edited, deleted or closed, or its labels changed; a pipeline comment written,
 # edited or deleted; a finished Documentation run, which follows every push to a pull request and
-# to dev or main, a merge included; and CodeRabbit's check run succeeding, often the last step before
+# to dev or main, a merge included; a finished Full suite run, whose jobs are the last checks of a
+# pull request to end; and CodeRabbit's check run succeeding, often the last step before
 # a pull request waits for the owner. GitHub runs these events, like the schedule, from the default
 # branch's copy of this file, so their runs deploy. A check run that GitHub Actions created starts no
 # workflow, so Copilot's review and the other workflows' checks start none of them; nor does a pull
 # request closed without a merge, or one whose title, body or draft state changes without a push.
-# The schedule or the next event picks that up.
+# A review starts one only on the pull request's own merge ref, which cannot deploy, and a thread
+# resolved starts none at all. The schedule or the next event picks that up.
+#
+# The other three workflows that check a pull request are left out on purpose: they end before Full
+# suite does, and each build takes about 60 of the 1,000 requests that GitHub gives this repository's
+# token in an hour.
 on:
   schedule:
     - cron: '7,27,47 * * * *'
@@ -31,7 +37,7 @@ on:
   issue_comment:
     types: [created, edited, deleted]
   workflow_run:
-    workflows: [Documentation]
+    workflows: [Documentation, Full suite]
     types: [completed]
   check_run:
     types: [completed]
@@ -43,7 +49,7 @@ permissions:
 # The group is per ref, so a manual build on another branch never queues ahead of, or replaces, a run
 # of main, the only ref that deploys. A comment that is not the pipeline's (the marker line opens
 # the body and its author belongs to the repository, as scripts/roadmap_map.py trusts it) builds
-# nothing, nor does a cancelled Documentation run, which a newer one replaced, or a check run other
+# nothing, nor does a cancelled Documentation or Full suite run, which a newer one replaced, or a check run other
 # than CodeRabbit's that succeeded; such a run takes a group of its own: in the shared group it would
 # replace a build that waits. fromJSON turns the JSON
 # escapes into the line break the marker line ends with, LF or CRLF.
@@ -79,12 +85,15 @@ jobs:
       && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
+    outputs:
+      # The pull requests of which GitHub had not said whether they merge when the script stopped asking.
+      merge_pending: ${{ steps.site.outputs.merge_pending }}
+    permissions: &read_only
       checks: read
       contents: read
       issues: read
       pull-requests: read
-    steps:
+    steps: &build_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # The site shows the development as dev has it: its script, page and roadmap, not those of the
@@ -95,11 +104,13 @@ jobs:
         with:
           python-version: '3.11'
       - name: Build the site from the roadmap and the GitHub API (read-only, at most 80 requests)
+        id: site
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python -B scripts/roadmap_map.py --repo "$GITHUB_REPOSITORY" --out _site
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
+          name: github-pages-${{ github.job }}
           path: _site
 
   deploy:
@@ -108,13 +119,36 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
+    permissions: &publish
       pages: write
       id-token: write
-    environment:
+    environment: &site
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    steps:
+    steps: &deploy_steps
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.job == 'deploy-again' && 'build-again' || 'build' }}
+
+  # GitHub works out whether a pull request merges only once it is asked. The script asks again for up to 90
+  # seconds, and what is still unknown then is published as such. This run then builds and publishes once
+  # more, a few minutes after the first time, since the schedule may be hours away. Once and no more, so
+  # an answer that never comes holds back the builds that wait for this run by minutes only.
+  build-again:
+    needs: [build, deploy]
+    if: needs.build.outputs.merge_pending > 0
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: *read_only
+    steps: *build_steps
+
+  deploy-again:
+    needs: build-again
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: *publish
+    environment: *site
+    steps: *deploy_steps

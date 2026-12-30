@@ -489,6 +489,34 @@ def test_git_clone_and_init_destinations_are_directories():
     assert [d for d in unresolved["directories"] if "$" in d] == []  # a shell variable is not a path
 
 
+def test_a_redirection_is_not_an_operand_of_a_git_command():
+    inv = thread_inventory.inventory(bash(
+        "cd /w && git clone -q https://github.com/o/r.git 2>&1 | tail -1; git clone https://github.com/o/s.git > log"
+        " && git clone 2>/dev/null https://github.com/o/t.git named && git init new >/dev/null", "rd"))
+    assert set(inv["directories"]) == {"/work/repo", "/w", "/w/r", "/w/s", "/w/named", "/w/new"}
+    listed = thread_inventory.inventory(bash(
+        "git branch 2>&1 | head; git tag 2>/dev/null | tail -4; git tag > /tmp/tags; git config user.email 2>/dev/null;"
+        " git symbolic-ref HEAD 2>/dev/null; git symbolic-ref --short HEAD 2> /tmp/err; git notes 2>&1;"
+        " git submodule > /tmp/s",
+        "ls"))
+    assert listed["git_mutations"] == []  # each prints; none creates a ref or sets a value
+    assert listed["unclassified_commands"] == []
+    written = thread_inventory.inventory(bash(
+        "git tag -a v1 -m '> note' 2>&1; git tag -m '> note' v2; git branch topic 2>/dev/null;"
+        " git config user.email a@b.c >/dev/null; git symbolic-ref HEAD refs/heads/x 2>&1; git notes 2>&1 add -m x", "wr"))
+    assert len(written["git_mutations"]) == 6
+    teed = thread_inventory.inventory(bash("echo z | tee out.txt 2>/dev/null", "te"))
+    assert [w["files"] for w in teed["shell_writes"]] == [["/work/repo/out.txt"]]
+
+
+def test_a_quoted_word_that_begins_like_a_redirection_is_an_operand():
+    """CodeRabbit on #1191: the quotes were gone before the check, so the next word took the operand's place."""
+    inv = thread_inventory.inventory(bash(
+        "cd /w && git worktree add '>wt' main; git worktree add \\>two main; git branch '2>topic'; git tag \"<v1\"", "q"))
+    assert {"/w/>wt", "/w/>two"} <= set(inv["directories"]) and "/w/main" not in inv["directories"]
+    assert len(inv["git_mutations"]) == 4
+
+
 def test_cd_in_a_subshell_or_child_shell_stays_there():
     inv = thread_inventory.inventory(bash(
         "(cd /tmp/other); git init next && cd /a && (cd b && git init x) && git init y"
@@ -505,6 +533,14 @@ def test_cd_alone_goes_home_and_cd_dash_is_unknown():
     dash = set(thread_inventory.inventory(bash("cd /a && cd -- -repo && git init x", "cd2"))["directories"])
     assert "/a/-repo/x" in dash
     assert not [d for d in dirs if d.endswith("/d")]  # `cd -` returns to a directory the helper cannot know
+
+
+@pytest.mark.parametrize("before", ["", "2>/dev/null ", "2> /dev/null ", "2>&1 >log.txt "])
+def test_a_worktree_is_listed_whatever_redirection_stands_before_add(before):
+    """The second review of #1165: the command counted as a write and its new directory was left out."""
+    inv = thread_inventory.inventory(bash(f"cd /work/repo && git worktree {before}add ../wt main", "w"))
+    assert [m["command"] for m in inv["git_mutations"]] == [f"git worktree {before}add ../wt main"]
+    assert "/work/wt" in inv["directories"], inv["directories"]
 
 
 def test_shell_writes_list_redirection_and_tee_targets():
@@ -607,21 +643,21 @@ def test_deep_nesting_never_raises():
 
 
 def test_long_parentheses_stay_linear():
-    start = time.monotonic()
+    start = time.process_time()
     for command in ("(" * 300_000, "((" + "x" * 300_000, "$((" * 100_000):
         thread_inventory.inventory(bash(command, "paren"))
     # The bound covers splitting commands made of long runs of parentheses, which must stay linear. The test
     # takes 2.2 seconds on a recent Mac, close to its former bound of 3, which a slower hosted runner would cross.
-    assert time.monotonic() - start < 10
+    assert time.process_time() - start < 10
 
 
 def test_scratchpad_scan_is_linear_on_long_tokens():
-    start = time.monotonic()
+    start = time.process_time()
     thread_inventory.inventory(bash("echo " + "/a" * 80_000 + " " + "A" * 200_000, "big"))
     # The bound covers parsing the command and extracting its scratchpad tokens, which must stay linear on long
     # tokens. Nearly all of the time today is the standard library's shlex splitting the command: 1.6 seconds on a
     # recent Mac, and 2.08 to 2.23 on a hosted macOS runner in December 2026, over the former bound of 2.
-    assert time.monotonic() - start < 10
+    assert time.process_time() - start < 10
 
 
 def test_cli_reads_transcripts_subagents_and_git_roots(entries, tmp_path, capsys):

@@ -9,7 +9,7 @@ One Python process holds the embedding model (`microsoft/harrier-oss-v1-270m` by
 default), the router, and shared
 indexes. Desktop Chat connects through a stdio bridge: `bridge/stdio.mjs`
 (Node 22+, no npm dependencies) when Node is available, otherwise
-`bridge/stdio.py` (Python standard library, no extra package). MCP SDK 1.28.1 is pinned in `pyproject.toml`, `requirements.txt`,
+`bridge/stdio.py` (Python standard library, no extra package). MCP SDK 1.30.0 is pinned in `pyproject.toml`, `requirements.txt`,
 and `uv.lock`. The port above is the default; `install --port` can change it.
 Installation requires the default model's plain-file copy under
 `FASTEMBED_CACHE_DIR` (default `~/.cache/fastembed`, then
@@ -20,6 +20,33 @@ intfloat/multilingual-e5-large` pins a cached e5-large snapshot instead. See
 [Embedding model](#embedding-model) for the switch on update. `install` reads `FASTEMBED_CACHE_DIR` from the shell
 environment, not from `.env`, so export a custom cache directory before running
 it; the service then always uses the path recorded at installation.
+
+A stdio bridge also names its own process to the daemon. It sends a random key in
+`X-Agents-Lease` with the `cooperation_register` and `cooperation_apply` calls it
+forwards and, once its session has made one, posts that key to
+`POST /cooperation/lease` (bearer token; not an MCP tool, so a model cannot call it)
+on a timer, so that the session's cooperation participants stay live while its model
+can make no call. The
+[cooperation runtime guide](agent-cooperation/runtime.md#priority-and-host-limitations)
+states the rules and their bound. A daemon that runs no coordinator answers 404 and
+the bridge stops asking until the next of those two calls, or asks again at once when
+one of them was forwarded while that renewal was on its way. A renewal writes to the
+cooperation journal, so the route admits it only while the daemon is ready (503 while
+it starts or drains) and counts it among the requests a drain waits for. A 503, or no
+answer at all, stops nothing: the bridge asks again every 30 seconds, for an hour after
+the last answer it read, so a daemon that is gone for good costs one local request in 30
+seconds for that hour. A renewal runs on threads of its own, apart from those the models'
+calls share, so slow calls in their queue do not hold it back, and one still writing
+after its request went away counts in `io_pending` until it ends. It is not refused when
+the requests in flight reach their limit, which would let the participants of a busy
+daemon lapse; renewals have a limit of their own instead, four at once, past which the
+route answers 503 at once, so that they cannot crowd out the models' calls either. It
+does not reset the service's idle time, so a session that only renews does not keep an
+[automatic update](#automatic-updates-opt-in) waiting. The restart of such an update
+ends no lease: the coordinator's next start leaves the participants a window of 120
+seconds to reconnect, and the bridge's next renewal inside it is enough. The bridge has
+gone on asking while the daemon was away, so that holds also when the restart takes
+several minutes, as a switch of the [embedding model](#embedding-model) can.
 
 The daemon supports persona protocol 2 only. Transport migration does not
 rewrite client instructions. Follow [the routing protocol](routing_flow.md) when
@@ -666,7 +693,8 @@ responds; otherwise it reports `not_installed`, `starting`, or `stopped` from lo
 configuration and launchd. A live response includes PID, boot ID, request
 counts (`inflight` for work, `streams` for open client notification streams),
 `idle_seconds` since the last request finished, and pending job counts
-(`io_pending` for running or queued I/O jobs, user sync and artifact work included,
+(`io_pending` for running or queued I/O jobs, user sync, artifact work and lease
+renewals included,
 `inference_pending` for embedding work, and `local_inference_pending` for detached
 local-generation work), and the `user_sync` summary
 (see [User library sync](#user-library-sync)).
@@ -804,7 +832,8 @@ A request sent during the stop window fails and can be retried. After
 .venv/bin/python -m src.daemon flows-ui --auto off  # require the one-use code and end every session (on restores the default)
 ```
 
-The daemon serves a local settings page at `/ui` with six tabs.
+The daemon serves a local settings page at `/ui` with nine tabs: Flows, Agents, Rules,
+Skills, Implants, History, Memory, Work map and Decisions.
 
 `/ui` opens on an overview of the installation
 ([#188](https://github.com/IEZhu/Agents/issues/188)) in the place of the list and
@@ -1038,10 +1067,11 @@ seconds while the browser tab is visible (see
   registered workspace in the place of the list and the item: the questions sessions asked
   with `decision_update`, grouped and in priority order, each with its options, the
   recommended one marked, its links and what it blocks. The user answers, defers, comments,
-  reopens or accepts a group's recommendations there; those actions are the page's alone
-  and need its `Origin` and `X-Agents-UI` header, while the reads (`GET /ui/api/decisions/list`,
-  `/one`, `decisions_ui.py`) are polls and not activity. A read-only strip at the bottom
-  counts the work-map nodes that need attention, per repository.
+  reopens, records an outcome, opens a decision for sharing or accepts a group's
+  recommendations there; those actions are the page's alone and need its `Origin` and
+  `X-Agents-UI` header, while the reads (`GET /ui/api/decisions/list`, `/one`,
+  `decisions_ui.py`) are polls and not activity. A read-only strip at the bottom counts
+  the work-map nodes that need attention, per repository.
 
 The **Autodev** chip under the version, and `/ui#autodev`, open the autodev
 schedule's settings ([#348](https://github.com/IEZhu/Agents/issues/348)) in the place
@@ -1607,7 +1637,9 @@ retain source history.
 Updates require a clean target branch and a fast-forward. A target that changes
 the Python dependencies gets an environment of its own inside the same
 transaction. Clients may stay connected (see [Drain and connected
-clients](#drain-and-connected-clients)).
+clients](#drain-and-connected-clients)). Hook scripts and instruction sections that setup
+copied into client profiles stay as they were; refresh them
+[after an update that changes them](install.md#after-an-update-hooks-and-instructions).
 
 `update` and `recover` act on the service whose state directory they find: the one
 `--state` or `AGENTS_SERVICE_DIR` names, else the one of the checkout whose code runs

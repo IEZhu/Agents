@@ -311,11 +311,11 @@ def test_hex_runs_inside_a_run_do_not_raise_its_entropy(sha):
     ("\n> " * 100000, set()), ("\\n" * 100000, set()),
 ], ids=lambda value: f"{value[:12]!r}x{len(value)}" if isinstance(value, str) else str(sorted(value)))
 def test_long_adversarial_runs_are_scanned_in_linear_time(text, names):
-    started = time.perf_counter()
+    started = time.process_time()
 
     hits = scan(text)
 
-    assert time.perf_counter() - started < 3
+    assert time.process_time() - started < 3
     assert {hit.name for hit in hits} == names and all(hit.kind is HitKind.PATTERN for hit in hits)
 
 
@@ -588,11 +588,11 @@ def test_size_limit_is_a_few_megabytes_and_refused_at_once():
 def test_hits_stop_at_the_cap_and_the_text_stays_not_clean():
     text = " ".join([KNOWN] * (3 * MAX_HITS))
     scanner = Scanner([KnownSecret("broker token", KNOWN)])
-    started = time.perf_counter()
+    started = time.process_time()
 
     hits = scanner.scan(text)
 
-    assert time.perf_counter() - started < 5
+    assert time.process_time() - started < 5
     assert len(hits) == MAX_HITS + 1
     assert Hit(0, len(text), HitKind.LIMIT, TOO_MANY_HITS_NAME) in hits
     with pytest.raises(SecretFound, match=f"and {MAX_HITS + 1 - 10} more"):

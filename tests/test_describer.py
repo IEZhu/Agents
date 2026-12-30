@@ -893,3 +893,77 @@ class TestContextBundleBudget:
         assert body[0].endswith("…") and long_line.startswith(body[0][:-1])
         assert line_cap - 1 <= _cost(body[0]) <= line_cap
         assert body[-1].startswith("… ") and body[-1].endswith(" more lines of the first 200; README.md continues")
+
+
+def test_linked_worktree_uses_main_checkout_name_in_prompt_and_heading(tmp_path):
+    """A linked worktree's prompt and # Repository heading name the main checkout, not the worktree slug."""
+    main = tmp_path / "my-product"
+    main.mkdir()
+    gitdir = main / ".git" / "worktrees" / "feature-slug"
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+    worktree = main / ".worktrees" / "feature-slug"
+    worktree.mkdir(parents=True)
+    (worktree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    _seed_repo(worktree)
+
+    wt_describer = RepoDescriber(repo_path=str(worktree))
+    prompt = wt_describer.build_prompt()
+    assert "`my-product`" in prompt
+    assert "`feature-slug`" not in prompt
+
+    decision = wt_describer.plan()
+    written = wt_describer.write_summary(_valid_summary("wt"), decision.current_hash)
+    assert written["status"] == "refreshed"
+    section = managed_section.read_section(
+        wt_describer.claude_md_path, DESCRIBE_MARKER_BEGIN, DESCRIBE_MARKER_END
+    )
+    assert section is not None
+    assert section.startswith("# Repository: my-product\n")
+    assert "# Repository: feature-slug" not in section
+
+
+def test_needs_summary_instruction_variants():
+    """needs_summary_instruction adapts to git, non-git, and protected checkouts without personal rules."""
+    git_text = describer_module.needs_summary_instruction(
+        repo_hash="a" * 32,
+        repo_path="/tmp/demo",
+        workspace_id="ws-1",
+        write_rejection=None,
+        is_git=True,
+    )
+    assert "write_repo_summary(" in git_text
+    assert 'repo_hash="' + ("a" * 32) + '"' in git_text
+    assert 'repo_path="/tmp/demo"' in git_text
+    assert 'workspace_id="ws-1"' in git_text
+    assert "CLAUDE.md" in git_text and "AGENTS.md" in git_text
+    assert DESCRIBE_MARKER_BEGIN in git_text
+    assert "800–1500" in git_text
+    # Guard against owner-personal wording or overly narrow tracked-only claims.
+    assert "tracked CLAUDE.md" not in git_text
+    assert "origin/dev" not in git_text
+    assert "~/.claude" not in git_text
+    assert all(ord(ch) < 0x0400 or ord(ch) > 0x04FF for ch in git_text)
+
+    non_git_text = describer_module.needs_summary_instruction(
+        repo_hash="b" * 32,
+        repo_path="/tmp/notes",
+        workspace_id=None,
+        write_rejection=None,
+        is_git=False,
+    )
+    assert "write_repo_summary(" in non_git_text
+    assert "CLAUDE.md" in non_git_text
+    for git_word in ("worktree", "branch", "commit", "git"):
+        assert git_word not in non_git_text.lower()
+
+    protected_text = describer_module.needs_summary_instruction(
+        repo_hash="c" * 32,
+        repo_path="/tmp/live",
+        workspace_id=None,
+        write_rejection="live_installation: protected",
+        is_git=True,
+    )
+    assert "live_installation: protected" in protected_text
+    assert "write_repo_summary(" not in protected_text
+

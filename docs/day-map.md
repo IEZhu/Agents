@@ -153,7 +153,12 @@ carry from the earlier day, and it prints a line naming that day. A day
 that has a file keeps the bounds stored in it when the time zone or the day's start hour changes
 later; when another scan saves the day with other bounds while this one reads the transcripts, as
 when the time zone changed between the two, this scan leaves the day as it is, prints a line that
-says so for that day, and the next scan reads it with the stored bounds.
+says so for that day, and the next scan reads it with the stored bounds. The day after it, when no
+scan has saved that one yet and it would not start where the stored day ends, is not saved either,
+and neither is any later day of this scan, since each carries from the day before it: the scan
+prints a line for each, and the next scan saves them. After the start hour was lowered, today can
+still begin before yesterday's stored end, and the hours between count in both
+([#1192](https://github.com/IEZhu/Agents/issues/1192)).
 
 - **One pass, several days.** `scan` (`src/daymap/scan.py`) reads each transcript modified since the
   start of its first day once (`Reader.read_days`) and sorts every row into each day's own state,
@@ -188,7 +193,10 @@ says so for that day, and the next scan reads it with the stored bounds.
   saved file's last scan, as when two scans overlap, only adds the threads the file lacks or holds
   only as carried (`first` null): one that scan found active is saved with its record, also where
   the file carries it, as when the later scan could not read its transcript, or the earlier day's
-  file, saved meanwhile, would now carry it; `scanned` keeps whole seconds, so a scan that started
+  file, saved meanwhile, would now carry it. When one of the two scans read a thread's activity and
+  the other one only a title in another of its files, the day keeps the activity with the status that
+  was set later in the day, whichever scan saves first; a status without a time, or one carried from
+  an earlier day, does not replace the activity's own. `scanned` keeps whole seconds, so a scan that started
   in the same second as the saved one counts as older.
 - **Carried threads.** A day's file also holds every record of the newest earlier day file whose
   status is not `closed` and whose `last` is at most 7 days before the day's start, with `first`
