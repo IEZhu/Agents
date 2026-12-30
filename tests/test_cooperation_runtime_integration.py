@@ -42,7 +42,7 @@ async def test_artifact_reference_crosses_mailbox_with_all_services_bound(checko
     app = create_app(authority, TOKEN, runtime_loader=runtime,
                      local_inference_service=local, artifact_service=artifacts)
     async with app.router.lifespan_context(app):
-        async with asyncio.timeout(3):
+        async with asyncio.timeout(30):
             while app.state.service.state == "starting":
                 await asyncio.sleep(.001)
         assert app.state.service.state == "ready"

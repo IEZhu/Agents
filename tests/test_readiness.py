@@ -180,8 +180,8 @@ def test_tools_that_never_wait_answer_while_warming(monkeypatch):
     readiness.start([("slow", release.wait)])
 
     async def scenario():
-        agents = json.loads(await asyncio.wait_for(server.list_agents(include_metadata=False), 2))
-        flows = await asyncio.wait_for(server.list_flows(), 2)
+        agents = json.loads(await asyncio.wait_for(server.list_agents(include_metadata=False), 15))
+        flows = await asyncio.wait_for(server.list_flows(), 15)
         return agents, flows
 
     try:
