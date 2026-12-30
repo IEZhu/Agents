@@ -96,7 +96,12 @@ server and receives no data from it.
 **Data collection.** The server processes what Claude sends to its tools: the task text used to
 choose a persona, workflow text you ask it to save, and the turn summaries Claude logs. It
 collects no analytics or telemetry, and it does not read your conversations beyond what Claude
-passes to a tool. ONNX Runtime, the library that computes its embeddings, has telemetry of its
+passes to a tool, which can be the path of a subagent's transcript whose result it validates and
+whose token counts it keeps. Two optional parts read Claude Code's transcripts on your computer by
+themselves: the session hooks that setup offers (to restore the persona after a compaction, to
+notice an interrupted turn, and, where you registered it, to log each turn) and the
+[day map](../../docs/day-map.md), a command that saves days only once you enable it and keeps no
+title and no text. ONNX Runtime, the library that computes its embeddings, has telemetry of its
 own, which the server switches off before it loads the library. Its Windows builds before 1.31 do
 not know that switch: the server turns them off right after loading, so a start event may still
 reach the event log of Windows, which records it only while a trace is being collected.
@@ -105,8 +110,12 @@ reach the event log of Windows, which records it only while a trace is being col
 
 - repository memory in each project you use it in: a managed section of the project's
   `CLAUDE.md`, the turn journal `history.md` and `history/`, and lock files next to them;
+- the project's own stores in its `data/` folder: the history index (`data/memory`), checked facts
+  (`data/claims`), work maps with their workers' results (`data/workmap`) and the decision queue
+  with your answers (`data/decisions`);
 - your personal workflows in the installation's `flows/.user`;
-- search indexes, settings and logs in the installation's `data/` and in a private state
+- search indexes, settings, logs and a usage ledger of delegated workers (counts and hashes, no
+  text; `AGENTS_SUBAGENT_LEDGER=0` turns it off) in the installation's `data/` and in a private state
   directory (`~/Library/Application Support/Agents-Core` on macOS, `~/.local/state/agents-core`
   on Linux, `%USERPROFILE%\.agents-core` on Windows);
 - the embedding model in `~/.cache/fastembed`.
@@ -137,7 +146,8 @@ other recipient.
 **Retention.** Data stays until you delete it. `history.md` rotates into `history/` by month and
 is never uploaded unless you set up sync. The uninstall script above removes the installation,
 its state, caches and logs; files it wrote into your projects (`history.md`, `history/`, the
-repository-memory section in `CLAUDE.md`) are listed in its report for you to delete.
+stores in `data/` and the repository-memory section in `CLAUDE.md`) are listed in its report for
+you to delete.
 
 Versions of Agents-Core up to 26.12.06 left the telemetry of ONNX Runtime on, whose releases since
 1.29 of August 2026 have it on macOS and Linux too. It kept a device identifier and an event store,
