@@ -110,10 +110,11 @@ does not mark is level 1.
 A question shows at most 4,000 characters. A longer action is refused at step 1, because the
 human could not read what they sign.
 
-`decision_update` also says whether a hook saw the ask go by (`held`). It is false in another
-client, where hooks are switched off, and where the hook keeps its state in another place than
-the server. Then nothing holds the action, and the agent is told to look at `decision_view`
-itself.
+`decision_update` also says whether a hook saw this ask go by within the last hour (`held`). It
+is false in another client, where hooks are switched off, and where the hook keeps its state in
+another place than the server. Then nothing holds the action, and the agent is told to look at
+`decision_view` itself. It is a note for the agent and no proof: when a session with the hook
+asked about the same action within that hour, it is true in one without the hook as well.
 
 **Several questions about one action.** Each question has a mark of its own, so a new one
 never frees what an earlier one holds. The human's last answer counts: a No on any of them
