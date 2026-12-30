@@ -396,9 +396,15 @@ implementation. The same cloud session opens the PR, waits for available bots,
 handles findings, pushes fixes and obtains fresh reviews of the resulting head
 under [pr-review](../flows/pr-review.md) in `no-merge` mode. It keeps its issue
 lock during review and records the current head, bot results and pending work in
-the trusted state summary. PR creation is an intermediate milestone. The owner
-uses `/agent review` to recover after an actual interruption or request later
-review work; it is not a required follow-up to a successful implementation run.
+the trusted state summary. PR creation is an intermediate milestone.
+
+Every plan is a [work map](../flows/issue-agent.md#6-work-map): numbered nodes, each
+with a check another session can repeat. An implementation run leaves its nodes `done`
+and names `/agent review` as the next step, because a run never verifies its own change:
+a separate `/agent review` checks each node on the pull request's head and marks it
+`verified` or `disputed`. A plan from before work maps has none and is reviewed as a
+whole. The owner also uses `/agent review` to recover after an actual
+interruption or to request later review work.
 
 Post commands as new ordinary comments in the issue or the PR's Conversation
 tab, starting with `/agent` as the first characters. The slash prefix avoids

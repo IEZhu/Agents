@@ -214,8 +214,9 @@ copy was written. A fact without a frontmatter date is therefore dated by its ol
 visible copy, since the content has existed at least since then, while `modified`
 and the order of a listing keep the newest; a single copy that a setup script, a
 checkout or a restore laid down today still reads as written today, which
-`as_of_source` `file_mtime` is there to flag. Evidence dated earlier than its
-verdict is the subject of #875.
+`as_of_source` `file_mtime` is there to flag. A claim whose newest
+verdict names the date of its evidence gives that date in `evidence_as_of`
+([evidence dates](validated-claims.md#actuality-evidence-dates-an-end-of-validity-and-replacement)).
 
 ## Turn logging by a Stop hook
 
