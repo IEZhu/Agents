@@ -485,7 +485,8 @@ def read_merge_states(github: GitHub, pulls: list[dict], timer=None) -> tuple[di
     """GitHub's answers to MERGE_QUERY for these pull requests by number, the numbers of those it still had not
     worked out when the asking ended, and why an answer is missing, or ''.
 
-    Every request asks for all of them again, so what is published is one moment's answer. A failed request is
+    Every request asks for all of them again, and its answer replaces the one before it whole, so what is published
+    is one moment's answer. A failed request is
     made again after the pause like an unknown state; a refused one is not, since asking again changes nothing,
     and leaves nothing to wait for. timer: the time module, or a stand-in with its monotonic and sleep."""
     timer = timer or time
@@ -502,7 +503,9 @@ def read_merge_states(github: GitHub, pulls: list[dict], timer=None) -> tuple[di
         except SourceError as error:
             problem = str(error)
         else:
-            problem = ""
+            # Also for a pull request this answer has none for: a field that may not be null and failed takes the
+            # whole of it away, and what an earlier answer said may be of a head pushed to since.
+            problem, answers = "", {}
             nodes = data.get("nodes") if isinstance(data.get("nodes"), list) else []
             paths = [error["path"] for error in errors if isinstance(error.get("path"), list)]
             for index, (number, node) in enumerate(zip(ids.values(), nodes)):
@@ -587,7 +590,8 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime, timer=
                            {"state": "closed", "base": "main", "sort": "updated", "direction": "desc", "per_page": 30},
                            stop=reaches_past_window),
         # The last promotion has a request of its own: any update moves an older pull request into main up the
-        # list above, and enough of them push the promotion off its page.
+        # list above, and enough of them push the promotion off its page. GitHub keeps one pull request of a
+        # branch into another open at a time, so promotions merge in the order they were created.
         "promotions": read("promotions", f"{base}/pulls",
                            {"state": "closed", "base": "main", "head": f"{repo.split('/')[0]}:dev", "sort": "created",
                             "direction": "desc", "per_page": 5},
@@ -1299,6 +1303,8 @@ def merge_view(answer, head, base, stacked_on: int | None = None) -> dict:
     unread = [] if conflict or answer.get("mergeable") == "MERGEABLE" else [MERGE_UNKNOWN]
     if not threads["complete"]:
         unread.append("not every thread was read")
+    if "reviewDecision" in answer.get("unread", ()):
+        unread.append("the review decision was not read")
     if not checks["complete"]:
         unread.append("not every check was read")
     return {"state": "blocked" if reasons else "unknown" if unread else "clean", "reasons": reasons + unread,

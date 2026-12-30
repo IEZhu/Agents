@@ -205,7 +205,7 @@ and on that head:
   CodeRabbit's own run passes the rule above when it concluded `skipped`, as `Review paused` and
   `Review skipped` do, but only `success` is a review, so a head CodeRabbit skipped or paused is not
   ready (`bot_state` in `scripts/roadmap_map.py`);
-- no review thread is open on its current lines.
+- every review thread is resolved, also one whose lines a push has outdated.
 
 The owner's merge rule ([pr-review](../flows/pr-review.md#5-merge-when-ready)) also accepts a
 contract-validated review by a model of another family in place of Copilot's. That review is

@@ -1869,6 +1869,25 @@ def test_a_note_names_what_github_left_out_of_its_answers():
         "GitHub left out a part of its answer for 2 open pull requests: the pull request itself, workflowRun."]
 
 
+def test_an_answer_without_a_pull_request_takes_back_what_an_earlier_one_said_of_it(fake_time):
+    """CodeRabbit on #1191: GitHub drops the whole pull request when a field of it that may not be null fails, and
+    names that field. The clean answer of the request before stayed, though the head may have moved since."""
+    failed = [{"path": ["nodes", 0, "reviewThreads"], "message": "Something went wrong"}]
+
+    def opener(request, timeout):
+        asked.append(request)
+        if len(asked) == 1:
+            return graphql_answer(request, lambda number: merge_answer(number, heads[number], ONE[number]))
+        return graphql_answer(request, lambda number: None if number == 840 else merge_answer(
+            number, heads[number], BOTH[number]), failed)
+
+    asked, heads = [], {840: SHA840, 841: SHA841}
+    answers, pending, problem = rm.read_merge_states(
+        rm.GitHub("token", opener=opener), [open_pull(number, sha) for number, sha in heads.items()])
+    assert (sorted(answers), pending, problem, len(asked)) == (["841"], [840], "", 5)
+    assert rm.merge_view(answers.get("840"), SHA840, "dev")["state"] == "unknown"
+
+
 def test_the_query_asks_for_every_field_that_the_tests_answer_with():
     # GitHub sends no field that the query leaves out, so a reason read from one would never appear.
     def names(value):
@@ -1885,6 +1904,10 @@ def test_a_review_that_asks_for_changes_stops_a_merge_and_a_missing_approval_doe
     assert rm.merge_view(answer | {"reviewDecision": "REVIEW_REQUIRED"}, SHA840, "dev")["reasons"] == []
     changes = rm.merge_view(answer | {"reviewDecision": "CHANGES_REQUESTED"}, SHA840, "dev")
     assert (changes["state"], changes["reasons"]) == ("blocked", ["a review asks for changes"])
+    # None of its own accord is no decision; one that GitHub failed on may be a review that asks for changes.
+    assert rm.merge_view(answer, SHA840, "dev")["state"] == "clean" and answer["reviewDecision"] is None
+    lost = rm.merge_view(answer | {"unread": ["reviewDecision"]}, SHA840, "dev")
+    assert (lost["state"], lost["reasons"]) == ("unknown", ["the review decision was not read"])
 
 
 def test_a_draft_does_not_wait_for_the_owner_though_its_pipeline_is_done():
