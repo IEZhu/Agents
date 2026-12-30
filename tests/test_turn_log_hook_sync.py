@@ -363,8 +363,8 @@ def test_the_hook_resolves_the_checkout_before_it_takes_the_journal_lock(
     hook_process.record_turn(hook_stop(a, transcript, last_assistant_message=first_answer), interactive=True)
     history_sync._WORKSPACES.clear()
     real_repo_key, held = src.user_flows.repo_key, []
-    monkeypatch.setattr(src.user_flows, "repo_key", lambda root: held.append(journal._WRITE_LOCK.locked())
-                        or real_repo_key(root))
+    monkeypatch.setattr(src.user_flows, "repo_key", lambda root, **options: held.append(journal._WRITE_LOCK.locked())
+                        or real_repo_key(root, **options))
     again = hook_process.record_turn(hook_stop(a, transcript, stop_hook_active=True, last_assistant_message=corrected),
                                      interactive=True)
     assert "replaced" in again

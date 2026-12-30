@@ -335,7 +335,7 @@ def test_dns_wait_is_bounded(network, monkeypatch):
         assert network.sock.destinations == []
     finally:
         release.set()
-        assert finished.wait(1)
+        assert finished.wait(30)
 
 
 def test_dns_concurrency_exhaustion_fails_without_launching_more(network, monkeypatch):

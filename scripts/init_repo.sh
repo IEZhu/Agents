@@ -34,9 +34,9 @@
 #                  and enabled, setup skips only Claude Code's Agents-Core entry.
 #   --skip-daemon / --skip-cooperation
 #                  Skip the named shared-runtime option; --yes accepts both on macOS/Windows
-#   --skip-hooks   Skip both lifecycle hook options (keeps daemon/cooperation choices)
-#   --skip-readiness / --skip-thread-status
-#                  Skip only the named hook option; --yes accepts both otherwise
+#   --skip-hooks   Skip every hook option (keeps daemon/cooperation choices)
+#   --skip-readiness / --skip-thread-status / --skip-human-gate
+#                  Skip only the named hook option; --yes accepts all of them otherwise
 #   --force-claude-code-mcp
 #                  Register Agents-Core for Claude Code even when the agents-core
 #                  plugin is installed and enabled (also
@@ -64,6 +64,7 @@ set -o errtrace
 # The `pip | tee | while read` pipeline below would otherwise mask pip failures
 # behind the while-loop's zero exit — surface the failing command instead.
 set -o pipefail
+unset CDPATH  # an exported one makes cd print the directory, and its name is then read twice
 
 # A GitHub token for setting up sync between machines (AGENTS_GITHUB_TOKEN) goes to
 # the sync step only, as a prefix assignment on its own command: keep it in a
@@ -121,6 +122,7 @@ SKIP_MCP=false
 SKIP_HOOKS=false
 SKIP_READINESS=false
 SKIP_THREAD_STATUS=false
+SKIP_HUMAN_GATE=false
 SKIP_DAEMON=false
 SKIP_COOPERATION=false
 FORCE_CLAUDE_CODE_MCP=false
@@ -146,6 +148,7 @@ for arg in "$@"; do
         --skip-hooks) SKIP_HOOKS=true; shift ;;
         --skip-readiness) SKIP_READINESS=true; shift ;;
         --skip-thread-status) SKIP_THREAD_STATUS=true; shift ;;
+        --skip-human-gate) SKIP_HUMAN_GATE=true; shift ;;
         --skip-daemon) SKIP_DAEMON=true; shift ;;
         --skip-cooperation) SKIP_COOPERATION=true; shift ;;
         --force-claude-code-mcp)
@@ -578,6 +581,15 @@ print_header "🐍 Virtual Environment & Dependencies"
 
 SKIP_INSTALL=false
 
+# The log of pip. It stays in the environment from its creation until its packages are complete, so
+# the next setup finishes them even when it keeps the environment.
+PIP_LOG="$VENV_PATH/pip.log"
+
+create_venv() {
+    "$SELECTED_PYTHON" -m venv "$VENV_PATH"
+    : > "$PIP_LOG"
+}
+
 # Auto-update keeps versioned environments in .venvs/ and makes .venv a link to the
 # active one (src/environments.py). A working link is reused like a directory (its
 # dependencies refresh in the active environment), and `rm -rf` removes only the
@@ -598,7 +610,12 @@ if [ -d "$VENV_PATH" ]; then
         VENV_SUPPORTED=true
     fi
 
+    # venv writes this file last: without it an earlier setup stopped while it made the environment.
+    VENV_COMPLETE=true
+    [ -f "$VENV_PATH/bin/activate" ] || VENV_COMPLETE=false
+
     print_success "Virtual environment exists ($VENV_PYTHON_VER)"
+    [ "$VENV_COMPLETE" = true ] || print_warn "It is incomplete: an earlier setup stopped while it was being made"
 
     if [ "$VENV_PYTHON_VER" != "unknown" ] && [ "$VENV_PYTHON_VER" != "$(get_python_version "$SELECTED_PYTHON")" ]; then
          print_warn "Venv python version ($VENV_PYTHON_VER) differs from selected ($SELECTED_PYTHON)"
@@ -608,10 +625,12 @@ if [ -d "$VENV_PATH" ]; then
     print_warn "Do you want to recreate it and reinstall all packages?"
     if [ "$ASSUME_YES" = true ]; then
         # Destructive: recreate only when the existing venv is unusable. One without pip is what
-        # a setup leaves that stopped while creating it, or what `uv venv` makes: that one takes pip.
+        # `uv venv` makes: that one takes pip.
         REPLY=n
         if [ "$VENV_SUPPORTED" = false ]; then
             print_warn "Its Python ($VENV_PYTHON_VER) is not $PYTHON_MIN_VERSION to $PYTHON_MAX_VERSION"
+            REPLY=y
+        elif [ "$VENV_COMPLETE" = false ]; then
             REPLY=y
         elif ! "$VENV_PATH/bin/python" -c 'import pip' 2>/dev/null &&
                 ! "$VENV_PATH/bin/python" -m ensurepip --default-pip >/dev/null 2>&1; then
@@ -629,7 +648,7 @@ if [ -d "$VENV_PATH" ]; then
         print_step "Removing existing venv..."
         rm -rf "$VENV_PATH"
         print_step "Creating fresh virtual environment using $SELECTED_PYTHON..."
-        "$SELECTED_PYTHON" -m venv "$VENV_PATH"
+        create_venv
     else
         if [ "$VENV_SUPPORTED" = false ]; then
             if [ "$VENV_PYTHON_VER" = "unknown" ]; then
@@ -640,6 +659,10 @@ if [ -d "$VENV_PATH" ]; then
             print_error "Existing virtual environment requires Python $PYTHON_MIN_VERSION to $PYTHON_MAX_VERSION; rerun setup and choose to recreate it"
             exit 1
         fi
+        if [ "$VENV_COMPLETE" = false ]; then
+            print_error "Existing virtual environment is incomplete; rerun setup and choose to recreate it"
+            exit 1
+        fi
         print_step "Using existing virtual environment"
         # Under --yes (also used by install.sh updates) still refresh dependencies, and finish them
         # after a setup whose pip stopped halfway: it leaves its log (run_pip below).
@@ -647,7 +670,7 @@ if [ -d "$VENV_PATH" ]; then
     fi
 else
     print_step "Creating virtual environment using $SELECTED_PYTHON..."
-    "$SELECTED_PYTHON" -m venv "$VENV_PATH"
+    create_venv
 fi
 
 # Activate venv
@@ -658,14 +681,13 @@ print_success "Activated: $(which python)"
 # Runs pip in the virtual environment with the arguments after $1 and shows the output lines that
 # match $1, or every line when $1 is empty: macOS rejects an empty pattern. When pip fails, says why
 # and stops: an explicit check, because bash 3.2, which macOS ships, does not run the ERR trap for a
-# pipeline. The log stays in the environment until its packages are complete, so the next setup
-# finishes them even when it keeps the environment.
-PIP_LOG="$VENV_PATH/pip.log"
+# pipeline. pip is asked for as a module: an upgrade of pip that was interrupted can leave no pip
+# command here, and the next one on PATH would be the system's.
 run_pip() {
     local shown="$1" line
     shift
     echo ""
-    if pip "$@" 2>&1 | tee "$PIP_LOG" | while IFS= read -r line; do
+    if "$VENV_PATH/bin/python" -m pip "$@" 2>&1 | tee "$PIP_LOG" | while IFS= read -r line; do
         if [[ -z "$shown" || "$line" =~ $shown ]]; then echo "    $line"; fi
     done; then
         echo ""
@@ -692,6 +714,8 @@ if [ "$SKIP_INSTALL" = false ]; then
     print_header "📦 Installing Dependencies"
 
     print_step "Upgrading pip..."
+    "$VENV_PATH/bin/python" -c 'import pip' 2>/dev/null ||
+        "$VENV_PATH/bin/python" -m ensurepip --default-pip >/dev/null 2>&1 || true
     run_pip '' install --upgrade pip
 
     print_step "Installing requirements (this may take a few minutes)..."
@@ -1109,6 +1133,7 @@ else
     if [ "$SKIP_HOOKS" = true ]; then HOOK_FLAGS+=(--skip-hooks); fi
     if [ "$SKIP_READINESS" = true ]; then HOOK_FLAGS+=(--skip-readiness); fi
     if [ "$SKIP_THREAD_STATUS" = true ]; then HOOK_FLAGS+=(--skip-thread-status); fi
+    if [ "$SKIP_HUMAN_GATE" = true ]; then HOOK_FLAGS+=(--skip-human-gate); fi
     if [ "$SKIP_DAEMON" = true ]; then HOOK_FLAGS+=(--skip-daemon); fi
     if [ "$SKIP_COOPERATION" = true ]; then HOOK_FLAGS+=(--skip-cooperation); fi
     if [ "$FORCE_CLAUDE_CODE_MCP" = true ]; then HOOK_FLAGS+=(--force-claude-code-mcp); fi

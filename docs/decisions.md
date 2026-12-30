@@ -141,6 +141,7 @@ imports as it is.
 | Operation | Who | What it does |
 |---|---|---|
 | `ask {key, title?, question?, …, revision?, ext?}` | an agent, the import | Creates a decision (`title` and `question` required) or revises an open or deferred one: the fields it names replace the stored ones, and its status, deferral and comments stay. An ask that changes nothing writes nothing (`unchanged`). Asking on an answered or withdrawn decision is refused with `decision_closed` |
+| `ask {key, context, action {tool, input}, …}` | an agent | The same for one exact action about a person: the server writes the title, the question and the options from the call the agent wants to make ([below](#a-decision-about-a-person)). One per update, and not in an import |
 | `withdraw {key, reason?, revision?, ext?}` | an agent | Withdraws an open or deferred decision, with an optional reason |
 | `answer_from_chat {key, option? or text?, quote, recorded_by, revision?, ext?}` | an agent | Records the answer the user gave in the chat: `quote`, the user's words verbatim, and `recorded_by`, the session or agent recording it, are required. The answer is marked `by: chat` and is never signed |
 | `outcome {key, verdict, note?, links?, agent, revision?, ext?}` | an agent | Records what an answered decision led to, as an agent saw it: `verdict` `better`, `as_expected`, `worse`, `mixed` or `unclear`; a note; `https://` and `claude://` links; `agent` names who saw it |
@@ -164,7 +165,8 @@ cannot answer, defer, comment on, reopen or open a decision for the user. Unknow
 operations are refused.
 
 Refusals carry a code and a message that names the field and never repeats the caller's
-text: `invalid_request` (a shape or a limit), `invalid_link`, `unknown_option` (an answer's
+text: `invalid_request` (a shape or a limit), `action_too_long` (an action a question cannot
+show whole), `invalid_link`, `unknown_option` (an answer's
 option or the recommended key names no option of the decision), `unknown_decision`,
 `stale_revision`, `decision_closed`, `invalid_transition` (reopening a decision that is not
 answered, accepting one that is deferred and not due or has no recommendation, an outcome
@@ -180,7 +182,7 @@ cannot be held for the write, so nothing is written; below, The store), `store_f
 `head_warning` (below, The store).
 
 `decision_update` answers `{status, results: [{key, id, revision, status, change}],
-chain_head?, head_warning?, workspace}`: `status` is `applied`, or `unchanged` when nothing
+chain_head?, head_warning?, action?, workspace}`: `status` is `applied`, or `unchanged` when nothing
 was written, and each result's `change` is `created`, `revised`, `unchanged`, `withdrawn`,
 `answered` or `outcome`; the web UI's actions also answer `commented`, `deferred`,
 `reopened`, `opened` and `published`. An applied write answers `chain_head`, the head it
@@ -293,6 +295,59 @@ tab says so and links to the same page at `localhost`, where the daemon's sign-i
 same way. A process of the same OS user can still write the signer file or enroll the
 first passkey before the user does, so the fingerprint the tab shows is what the user
 compares with their own passkey's.
+
+## A decision about a person
+
+The rule [`human-decides`](../rules/README.md#priority-zero-human-decides) leaves a decision
+on which a person's life, health or reputation depends to a human, and the queue is where
+such a decision is recorded. The agent prepares it and asks. The user answers in the
+Decisions tab and signs with the passkey. The log is append-only and keeps every text, so the
+question says no more about the person than the decision needs.
+
+**When the agent would act itself**, it asks about the exact call:
+`{op: ask, key, context, action: {tool, input}}`, one per update. `action` names the tool and
+its whole input. The server writes the `title`, the `question` and the two `options` from it,
+so the question shows the addressee, the text and every other field, a file the input names
+with its path and SHA-256, and which fields only point to something it does not hold. The ask
+takes none of these itself. `context` is required: the facts,
+the risks and what is not known. `recommendation` holds the agent's opinion, and no option is
+marked as recommended, so **Accept recommendations** never signs such a decision with others.
+An action that does not fit the 4,000 characters of a question is refused with
+`action_too_long`. The answer of `decision_update` carries `action {key, sign, held, next,
+ask_user_question?}`: whether a passkey or a button approves it here, whether the gate's hook
+saw this ask and so holds the call, and what to do next.
+
+**When the agent only answers and the human acts**, such as the dose a parent gives a child,
+it asks with a `question` of its own and no `action`, in the group `About a person`. It gives
+its full answer at once and waits for nothing. The user signs the decision all the same.
+
+The signed statement names the hash of the question as the card showed it, so an action with
+another text or another addressee needs a decision of its own. The human has taken and signed
+the decision when `decision_view` shows all of this:
+
+- `status` is `answered`, and `integrity.ok` is true;
+- the answer's `by` is `ui` and its `signer_enrolled` is true;
+- the question names exactly the action that is about to be taken.
+
+An answer recorded from the chat keeps the user's words and is never signed, so the action
+goes on waiting. It also waits after an unsigned answer in the tab, an earlier decision or a
+general permission. An unsigned answer in the tab tells the agent one thing more: no passkey
+can sign here, because the tab takes no unsigned answer while one is enrolled.
+
+Where no passkey can sign, because there is no web UI, no enrolled passkey or no fingerprint
+reader, a button takes its place: the agent passes `ask_user_question` to `AskUserQuestion` in
+Claude Code unchanged, and records the answer with `answer_from_chat`. The client shows the
+question and returns the answer, so the model cannot press the button, while a typed yes could
+answer anything. The button counts for this one action, for the question it was pressed under
+and on this machine only: where a passkey is enrolled, the passkey signs, and where the gate
+saw one that is gone, no button takes its place. A client with neither leaves the act to the
+user, and the agent hands over what it prepared.
+
+In Claude Code the [gate for decisions about people](human-gate.md) holds the action back
+until then: a hook reads the conditions above before the call, writes the question again from
+the call itself and lets exactly this action through once. It is no lock against an agent that
+has a shell and sets out to get around it, it cannot see everything, and other clients have no
+such hook. There the rule is an instruction to the model, and it is the model that has to look.
 
 ## Outcomes and reviews
 
@@ -968,12 +1023,15 @@ the listing (`lineage_warning`), `decision_view` (`lineage_note`) and `verify` s
 [src/decisions/](../src/decisions/) (`validation.py` the fields and operations, `canonical.py`
 canonical JSON and digests, `chain.py` the header checks and the chain, `webauthn.py` the
 passkey checks, `statement.py` the signed statements, `spec.py` the pinned addenda,
-`trust.py` what a reader knows beyond the log, `fold.py` the fold, what an opening shares
+`trust.py` what a reader knows beyond the log, `installed.py` how this installation opens a
+queue, `printable.py` text with nothing in it hidden, `fold.py` the fold, what an opening shares
 and the views, `store.py` the file and the export, `signers.py` the enrolled passkeys and
 their origins, `heads.py` the daemon's memory of the heads it saw, `__main__.py` the command
 line), [src/server.py](../src/server.py)
 (`decision_update`, `decision_view`), [src/daemon/decisions_ui.py](../src/daemon/decisions_ui.py)
 (the routes), [src/daemon/flows_ui.html](../src/daemon/flows_ui.html) (the tab), the
+[gate](human-gate.md#sources) (`gate.py`, `action.py` the question about one action, `tools.py`,
+`allowed.py` and `guarded.py`), the
 [specification](decisions-spec/0000-core.md), and the tests `tests/test_decisions_store.py`,
 `tests/test_decisions_chain.py`, `tests/test_decisions_signing.py`,
 `tests/test_decisions_quality.py`, `tests/test_decisions_tools.py`,

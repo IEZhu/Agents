@@ -555,6 +555,15 @@ async def test_generated_request_id_is_in_the_request_diagnostic(writer, monkeyp
 
 
 @pytest.mark.asyncio
+async def test_the_request_diagnostic_counts_the_files_and_does_not_name_them(writer, monkeypatch):
+    seen = []
+    monkeypatch.setattr(server, "debug_log", lambda tool, kind, data: seen.append((kind, data)))
+    await call(files=["notes/before-redaction.md", "b.py"])
+    req = next(d for k, d in seen if k == "req")
+    assert req["files_count"] == 2 and "before-redaction" not in repr(seen)
+
+
+@pytest.mark.asyncio
 async def test_a_symlinked_fallback_directory_is_an_error_not_a_crash(writer, monkeypatch):
     def linked():
         raise ValueError("Service directory must not be a symlink")

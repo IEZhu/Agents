@@ -11,7 +11,8 @@ A flow declares a default in its YAML frontmatter::
     ---
     # Review a pull request
 
-An omitted list keeps the agent's own selection for that kind. A personal
+An omitted list keeps the agent's own selection for that kind. Every rules list,
+an empty one included, also loads ``config.MANDATORY_RULES``. A personal
 overlay (``FlowLibrary.set_persona``) replaces the whole declaration for one flow,
 built-in or not, without copying its text; ``persona: null`` in an overlay runs
 the flow without a persona even when its frontmatter declares one.

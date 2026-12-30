@@ -65,12 +65,13 @@ def run_windows_installer(tmp_path):
     for key in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__"):
         env.pop(key, None)
 
-    def run(venv_kind, reply, extra_env=(), first_on_path=None, recreated=False, **commands):
+    def run(venv_kind, reply, extra_env=(), first_on_path=None, recreated=False, installs=None, **commands):
         """Prepare a real supported, old, too new, or broken venv and answer its reuse prompt.
 
         ``commands`` (py, python, python3) replace every Python on PATH by the versions they name;
         python="real" is this test's interpreter. ``extra_env`` and ``first_on_path`` change the
-        environment of the installer alone.
+        environment of the installer alone. ``installs``: whether it comes to the packages, by default
+        when it made the environment again.
         """
         if commands:
             fakes = tmp_path / "fake commands"
@@ -122,7 +123,15 @@ def run_windows_installer(tmp_path):
             b'if not "%SKIP_MCP%"=="true" exit 78\r\n'
             b'echo activated>>"%TEST_EVENTS%"\r\nexit 77\r\n'
         )
-        before_config, before_activation = config.read_bytes(), activation.read_bytes()
+        if venv_kind == "incomplete":
+            activation.unlink()
+        if venv_kind == "unfinished":
+            (venv / "packages-pending").touch()
+
+        def files():
+            return [path.read_bytes() if path.exists() else None for path in (config, activation)]
+
+        before = files()
         env.update(extra_env)
         if first_on_path:
             env["PATH"] = str(first_on_path) + os.pathsep + env["PATH"]
@@ -143,15 +152,15 @@ def run_windows_installer(tmp_path):
             pytest.fail(f"Installer timed out after {exc.timeout}s.\n"
                         f"stdout:\n{captured(exc.stdout)}\nstderr:\n{captured(exc.stderr)}")
         # Only an accepted recreation may change the existing environment.
-        unchanged = (config.read_bytes() == before_config, activation.read_bytes() == before_activation)
-        assert unchanged == (not recreated, not recreated), result.stdout + result.stderr
+        assert [now == then for now, then in zip(files(), before)] == [not recreated] * 2, result.stdout + result.stderr
         if venv_kind == "supported" or not commands:
             assert "Found suitable Python" in result.stdout, result.stdout + result.stderr
             assert "Reinstall? [y/N]:" in result.stdout, result.stdout + result.stderr
         if venv_kind == "supported":
             expected_version = probe.stdout.strip()
             assert f"Virtual environment exists ({expected_version})" in result.stdout, result.stdout + result.stderr
-        assert ("Installing Dependencies" in result.stdout) is recreated, result.stdout + result.stderr
+        installs = recreated if installs is None else installs
+        assert ("Installing Dependencies" in result.stdout) is installs, result.stdout + result.stderr
         return result, events.read_text().splitlines() if events.exists() else []
 
     run.root = root
@@ -182,6 +191,20 @@ def test_windows_declining_recreation_reaches_activation_for_supported_venv(run_
     assert result.returncode == 77, result.stdout + result.stderr
     assert "Using existing virtual environment" in result.stdout
     assert events == ["activated"]
+
+def test_windows_finishes_the_packages_of_an_environment_that_it_keeps(run_windows_installer):
+    """The default answer keeps the environment; one whose pip failed needs its packages all the same."""
+    result, events = run_windows_installer("unfinished", "\n")
+    assert result.returncode == 77 and events == ["activated"], result.stdout + result.stderr
+    assert "An earlier setup did not finish its packages" in result.stdout
+
+def test_windows_does_not_keep_an_environment_that_an_interrupted_setup_left(run_windows_installer):
+    """venv writes the activation last; without it the environment has no working pip either."""
+    result, events = run_windows_installer("incomplete", "\n")
+    assert result.returncode == 1 and events == [], result.stdout + result.stderr
+    assert "is incomplete" in result.stdout and "choose to recreate it" in result.stdout
+    # Said before the question too, whose default answer ends the setup.
+    assert "It is incomplete" in result.stdout.split("Reinstall? [y/N]:")[0]
 
 def test_windows_takes_the_newest_supported_python(run_windows_installer):
     """`py -3` alone would take 3.15, for which onnxruntime publishes no build, and stop in pip."""
@@ -244,7 +267,24 @@ def test_windows_recreates_an_activated_environment_with_the_next_python(run_win
         "too-new", "y\n", {"VIRTUAL_ENV": str(active)}, active / "Scripts", recreated=True, python="real")
     assert "Creating fresh virtual environment using python..." in result.stdout, result.stdout + result.stderr
     assert "Activated:" in result.stdout and "Failed to install requirements" in result.stdout
+    assert (active / "packages-pending").exists()  # so the next setup finishes them
     assert "activated" not in events
+
+def test_windows_stops_when_the_environment_cannot_be_made(run_windows_installer, tmp_path):
+    """venv had copied its python.exe and failed later: setup went on and ended well with an environment
+    that the next setup refused as incomplete."""
+    modules = tmp_path / "failing venv"
+    modules.mkdir()
+    (modules / "venv.py").write_text(
+        "import pathlib, shutil, sys\n"
+        "scripts = pathlib.Path(sys.argv[1]) / 'Scripts'\n"
+        "scripts.mkdir(parents=True)\n"
+        "shutil.copy(sys.executable, scripts / 'python.exe')\n"
+        "sys.exit(3)\n", encoding="utf-8")
+    result, events = run_windows_installer("supported", "y\n", extra_env={"PYTHONPATH": str(modules)},
+                                           recreated=True, installs=False)
+    assert result.returncode == 3 and events == [], result.stdout + result.stderr
+    assert "Failed to create the virtual environment" in result.stdout
 
 def test_windows_removes_nothing_when_it_cannot_check_the_python(run_windows_installer, tmp_path):
     """Exit code 3 alone means "the same environment"; here the check itself ends with another one."""

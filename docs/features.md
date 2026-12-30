@@ -42,6 +42,7 @@ and the host's own worker tools.
 | Feature | What you get | Claude Code | Claude Desktop | Codex | Cursor | Antigravity | Other MCP clients |
 |---|---|:-:|:-:|:-:|:-:|:-:|:-:|
 | [Specialist personas](routing_flow.md#api) | The right expert role, with its skills and rules, loaded for the task and kept across turns | ✅ | 🟡 ¹ | ✅ | 🟡 ¹ | 🟡 ¹ | 🟡 ¹ |
+| [Decisions about people stay with people](../rules/README.md#priority-zero-human-decides) | A decision on a person's life, health or reputation is prepared for you and left to you, by a rule that every new persona and worker package carries and no setting switches off | ✅ | 🟡 ¹ | ✅ | 🟡 ¹ | 🟡 ¹ | 🟡 ¹ |
 | [Slash commands](routing_flow.md#api) | `/ask` or a named specialist started from a command instead of a tool call | ✅ | ✅ | 🟡 ² | 🟡 ² | 🟡 ² | 🟡 ² |
 | [Workflows](../flows/README.md#through-agents-core-mcp) | Built-in procedures, such as PR review or a documentation refresh, run against your repository with your model's own tools | ✅ | 🟡 ³ | ✅ | ✅ | ✅ | 🟡 ³ |
 | [Personal and repository workflows](../flows/README.md#personal-and-repository-flows) | Your own procedures, saved globally or per project, each with the persona it runs as | ✅ | 🟡 ³ | ✅ | ✅ | ✅ | 🟡 ³ |
@@ -101,6 +102,7 @@ and the host's own worker tools.
 | [Session readiness banner](session-readiness.md#session-readiness-banner) | A snapshot of time, directory, Git state and host when a session starts | ✅ | 🟡 ⁷ | 🟡 ⁸ | 🟡 ⁷ | 🟡 ⁷ | ❌ |
 | [Persona restore after compaction](session-readiness.md#persona-restore-after-compaction) | The active persona put back by the hook right after Claude Code compacts the conversation, or a reminder to reload it | ✅ | ❌ | 🟡 ⁹ | ❌ | ❌ | ❌ |
 | [Emoji thread status](thread-status.md#client-support) | One emoji in the chat title for working, waiting, review or closed | ✅ | ❌ | 🟡 ¹⁰ | 🟡 ¹¹ | ❌ | ❌ |
+| [Gate for sends and for decisions about people](human-gate.md) | An ordinary send asks you first unless you allowed the tool, and an action the agent marks as one about a person waits until you approved exactly this one | ✅ ¹³ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | [Native context compaction](context-compaction.md#supported-surfaces) | Opt-in compaction between completed turns, through the client's own command | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | [Claude Code cloud sessions](cloud-runs.md#cloud-environment-with-agents-core) | A working server in a Claude Code cloud environment from one setup script | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
@@ -122,6 +124,8 @@ and the host's own worker tools.
 11. The Agents window only; the classic sidebar has no title write.
 12. Needs the shared service (macOS and Windows); standalone stdio exposes no
     proxy tools.
+13. Claude Code 2.1.295 or later. Shell commands and cloud sessions are outside it
+    ([what the gate cannot see](human-gate.md#what-the-gate-cannot-see)).
 
 ## Running and maintaining the installation
 

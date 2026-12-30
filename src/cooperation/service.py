@@ -267,12 +267,14 @@ def _live_until(participant, windows):
     after its last successful call and never sooner than 120. A relayed call is
     the relaying parent's own call too: it refreshes the parent's
     ``last_seen``, and a relayed acquire's window covers the parent (#782).
-    Two things move that window later for a participant that does not call. A
-    renewal by its session process does, up to ``LEASE_TTL_SECONDS`` after its
-    last successful call (``CooperationService.renew_lease``, #900), and a
-    coordinator start does for every participant it finds active, to its
+    Three things move that window later for a participant that makes no new
+    call. A renewal by its session process does, up to ``LEASE_TTL_SECONDS``
+    after its last successful call (``CooperationService.renew_lease``, #900).
+    A coordinator start does for every participant it finds active, to its
     reconnection deadline (``CooperationService.start``, #901), however long
-    ago that participant called. All of them write the same row
+    ago that participant called. And a mailbox operation retried and answered
+    from its receipt does, for as long as a call would have kept it live
+    (``CooperationService._refresh_retried``). All of them write the same row
     (``CooperationService._extend_window``), so this is the one place that
     decides how long silence is tolerated.
     """
@@ -548,8 +550,9 @@ class CooperationService:
 
         Whatever moves a window, apart from the participant's own ``acquire``,
         goes through here: a unit its parent acquired by relay for a child or
-        that was handed to it, a coordinator start (#901) and a renewal by its
-        session process (#900). ``windows`` is what ``_windows`` read in this
+        that was handed to it, a coordinator start (#901), a renewal by its
+        session process (#900) and a retried mailbox operation
+        (``_refresh_retried``). ``windows`` is what ``_windows`` read in this
         transaction, and follows the change.
         """
         held = windows.get(participant["participant_id"])
@@ -656,7 +659,10 @@ class CooperationService:
           a resource that conflicts with the requested ones: the checks at the
           call see a peer's claim only while it is held, so a peer's whole
           unit on the same file can fall between the caller's read and its
-          call.
+          call;
+        - is, for an acquire of an external allowance, a checkpoint that
+          published an observation of it: a pause or a review spent is what
+          the caller reads for before it asks, and no claim shows either.
 
         A registration moves the revision without an event and concerns only
         the new participant. The exact check stays when the revision is ahead
@@ -684,7 +690,7 @@ class CooperationService:
         return db.execute("SELECT minimum_cursor FROM repositories WHERE id=?", (repo,)).fetchone()[0] == 0
 
     def _touches(self, db, repo, event, consumed, resources):
-        """Whether ``event`` carries a consumed artifact or claimed a conflicting resource.
+        """Whether ``event`` carries a consumed artifact, reported on a requested allowance or claimed a conflicting resource.
 
         What an acquire or a handoff claimed is read from its stored result,
         where the coordinator recorded each claim's resource as it normalized
@@ -695,8 +701,11 @@ class CooperationService:
         operation ID and store its own result under it.
         """
         payload = event["payload"]
-        if event["kind"] == "checkpoint" and any(artifact["artifact_id"] in consumed for artifact in payload.get("artifacts") or ()):
-            return True
+        if event["kind"] == "checkpoint":
+            observed = {observation["resource_key"] for observation in payload.get("external_quota") or ()}
+            return (any(artifact["artifact_id"] in consumed for artifact in payload.get("artifacts") or ())
+                    or any(resource["resource_type"] == EXTERNAL_QUOTA and resource["resource_key"] in observed
+                           for resource in resources))
         if not resources or event["kind"] not in ("acquire", "handoff"):
             return False
         receipt = db.execute("SELECT body FROM receipts WHERE repository_id=? AND participant_id=? AND operation_id=?",
@@ -761,21 +770,16 @@ class CooperationService:
         self._confirm(participant)
 
     def _refresh_retried(self, db, participant, now):
-        """Record a mailbox operation retried at ``now`` and answered from its stored receipt.
+        """Keep a participant live for a mailbox operation retried at ``now`` and answered from its stored receipt.
 
-        It refreshes liveness as the original did, but it is no new act, so it
-        confirms nobody and cannot make a participant the new owner of a
-        handoff. Nor may it do so by moving the bound that a renewal's
-        confirmation counts from (``_renewable_until``). Only the window of a
-        coordinator start keeps a participant live past that bound, and only a
-        renewal can have confirmed one there, so that confirmation ends here
-        and the participant waits for a call of its own again. The caller
-        saves the participant.
+        It does so for as long as the original would, but it is no new act. So
+        it moves only the window and leaves ``last_seen`` and the epoch alone:
+        ``last_seen`` is what the bound of the renewals counts from
+        (``_renewable_until``), and no retry makes a participant that has been
+        silent for that long the new owner of a handoff.
         """
-        if (participant["status"] == "active" and now >= _renewable_until(participant)
-                and not _lapsed_holder(participant, now, self._windows(db, participant["repository_id"]))):
-            participant["service_epoch"] = min(participant["service_epoch"], self.epoch - 1)
-        participant["last_seen"] = now
+        self._extend_window(db, participant, self._windows(db, participant["repository_id"]),
+                            now + HEARTBEAT_DEADLINE_SECONDS)
 
     def _confirm(self, participant):
         """Take an active participant that a coordinator start left waiting to reconnect into this epoch (#901).

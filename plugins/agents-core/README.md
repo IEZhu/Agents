@@ -99,7 +99,8 @@ collects no analytics or telemetry, and it does not read your conversations beyo
 passes to a tool, which can be the path of a subagent's transcript whose result it validates and
 whose token counts it keeps. Two optional parts read Claude Code's transcripts on your computer by
 themselves: the session hooks that setup offers (to restore the persona after a compaction, to
-notice an interrupted turn, and, where you registered it, to log each turn) and the
+notice an interrupted turn, to check that you pressed the button under a decision about a person,
+and, where you registered it, to log each turn) and the
 [day map](../../docs/day-map.md), a command that saves days only once you enable it and keeps no
 title and no text. ONNX Runtime, the library that computes its embeddings, has telemetry of its
 own, which the server switches off before it loads the library. Its Windows builds before 1.31 do

@@ -436,11 +436,13 @@ Mandatory rules and core skills are distinct from extra retrieved components.
 Standard and deep tiers select relevant extras under the agent's declared skill
 constraints. Refresh reads current source content before calculating its revision.
 
-`RULES_ENABLED=0` disables the shared rules layer. The web UI's installation-wide
+`RULES_ENABLED=0` disables the shared rules layer except `human-decides`, the
+[priority-zero rule](../rules/README.md#priority-zero-human-decides) that nothing below
+leaves out of a bundle either. The web UI's installation-wide
 switches (`flows/.user/components.json`, read on every build) leave a switched-off
 rule, skill or implant out of persona bundles: its block, its `*_loaded` entry, its
-footer entry and therefore `bundle_revision`; with every rule off, `rules_block` is
-empty. A flow persona's exact component lists and the per-query path ignore the
+footer entry and therefore `bundle_revision`; with every other rule off, `rules_block`
+holds `human-decides` alone. A flow persona's exact component lists and the per-query path ignore the
 switches; see the [flow editor](shared-mcp-daemon.md#flow-editor). The optional intent classifier
 is off by default (`INTENT_CLASSIFIER_ENABLED=0`). When enabled, it can contribute
 the initial bundle tier. Per-query skill/implant budgets, persona-format
@@ -456,7 +458,7 @@ declared implants fill first in declaration order but no longer raise; and
 `agent-cooperation` and `thread-status` (`HEADLESS_OMITTED_RULES`) are left out of
 `rules_block`, `rules_loaded` and the footer as if switched off in the web UI,
 because a one-shot run has no chat title to keep and no peer sessions to coordinate
-with. A flow persona's exact rule list is unchanged
+with. A flow persona's exact rule list is unchanged, with `human-decides` added as always
 ([rules](../rules/README.md#loading)).
 
 The semantic router uses `NumpyVectorStore`, local ONNX Runtime embeddings and a
@@ -582,7 +584,10 @@ retry ([warmup time](validated-claims.md#other-uses-of-the-filter)); it never ch
 the cap. A failed initialization is stored and reported by
 every gated call instead of hanging (`ERROR` from persona tools and prompts, an
 error text from `load_implants`, `status: "error"` from `read_history`); the stdio process then needs a
-restart once the cause is fixed. `list_agents`, `list_flows`,
+restart once the cause is fixed. `read_history` with `query` waits as long again for
+its history index and then returns the same status with the progress of the refresh,
+which goes on in the background ([history index](memory-subsystem-spec.md#42-historymd-append-only-repo-root)).
+Either way its answer lists the newest entries meanwhile. `list_agents`, `list_flows`,
 `log_interaction`, recency `read_history` and its lookup by `entry_id` never wait; `log_interaction`
 reports `langfuse: {"status": "skipped", "reason": "warming_up"}` while startup
 runs. In stdio, a failed embedding or rules warmup is only logged, as before.
@@ -600,7 +605,9 @@ The HTTP daemon runs the same initializer, strict, before it reports ready, so
 When MCP is unavailable, its footer and logging requirements have an explicit
 fallback. A retained valid bundle keeps its descriptor and exact footer when
 available; unavailable logging is skipped. A manually loaded prompt is attributed
-as a manual role, without a fabricated descriptor, footer or component list.
+as a manual role, without a fabricated descriptor, footer or component list. No bundle
+brings the [priority-zero rule](../rules/README.md#priority-zero-human-decides) to such a
+session, so the fallback names its file and states it in one sentence.
 Once MCP returns, reload a manually loaded role or a retained role missing its
 descriptor or exact footer through `get_agent_context` with `protocol_version=2` and
 `force_reload=True`, using the last real descriptor if retained or null if none

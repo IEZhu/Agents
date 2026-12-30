@@ -313,7 +313,9 @@ def test_a_close_report_title_with_an_oversized_number_names_no_issue():
 
 def test_a_deeply_nested_state_is_unreadable_and_never_raises():
     state = rm.parse_state("<!-- autodev -->\n<!-- autodev:state " + "[" * 100000 + " -->")
-    assert state == {"unreadable": True, "error": "state JSON is nested too deeply"}
+    # Python 3.14 reads this depth and meets the end of the text instead.
+    assert state.keys() == {"unreadable", "error"} and state["unreadable"] is True
+    assert state["error"] == "state JSON is nested too deeply" or state["error"].startswith("state JSON: Expecting value")
 
 
 def test_no_account_login_reaches_the_data_or_the_fixture():

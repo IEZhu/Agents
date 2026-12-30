@@ -79,7 +79,7 @@ copy through the shared backup helper; existing snapshots are never overwritten.
 A failed backup stops before runtime or configuration changes. When a later write fails, the
 copy is deleted if the configuration still has its original content; if another program changed
 the configuration meanwhile, the copy stays and the error names it.
-The main Agents-Core installers offer this option, and `--yes` (including the one-command install) accepts it. Use `--skip-readiness` to skip only readiness, or `--skip-hooks` / `--skip-mcp` to skip both lifecycle options. The standalone command above still supports an explicit client selection.
+The main Agents-Core installers offer this option, and `--yes` (including the one-command install) accepts it. Use `--skip-readiness` to skip only readiness, or `--skip-hooks` / `--skip-mcp` to skip every hook option. The standalone command above still supports an explicit client selection.
 
 Start a fresh client session after installation. In Codex, open `/hooks` and review
 and trust the new hook before it can run; the installer does not manufacture a

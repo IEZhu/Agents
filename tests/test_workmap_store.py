@@ -871,6 +871,174 @@ def test_a_contract_that_already_has_a_result_is_not_prepared_again(store):
     assert prepare(store, revision=SECOND, attempt="2") > 0  # a new attempt is still welcome
 
 
+NEW_ATTEMPT = "call get_subagent_context for the node with a new attempt_id"
+
+
+@pytest.mark.parametrize("held", ["needs_attention", "planned", "blocked", "disputed"])
+def test_a_refusal_on_a_spent_unsettled_node_names_the_new_attempt(store, held):
+    """Its contract takes no other result, so each refusal names the way to a corrected one, which then
+    works. Only from needs_attention can the parent accept the recorded result too, with a reason."""
+    plan(store)
+    prepare(store)
+    store.record_result(TASK, "map-code", contract_revision=FIRST, attempt_id="1", text="mapped code",
+                        sha256=MAPPED, outcome=OUTCOME if held == "disputed" else ATTENTION, handback="line")
+    if held == "disputed":
+        verify(store, {"high": 1}, revision="9" * 64)
+    elif held != "needs_attention":
+        store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": held,
+                            **({"reason": "Decided"} if held == "blocked" else {})}])
+    assert target(store)["status"] == held
+    first = "set the node back to planned, " if held == "blocked" else ""
+    way = f"a new attempt, which the parent prepares: {first}{NEW_ATTEMPT}"
+    stands = "a result that stands as recorded is accepted by the parent instead, with a reason"
+    accept = {"op": "update_node", "id": "map-code", "status": "accepted", "reason": "It stands"}
+    for operation in (DONE,) if held == "needs_attention" else (accept, {**accept, "level": "V4"}, DONE):
+        with pytest.raises(WorkmapError) as raised:
+            store.apply(TASK, [operation])
+        assert raised.value.code == "invalid_transition" and way in str(raised.value)
+        assert (stands in str(raised.value)) is (held == "needs_attention")
+    with pytest.raises(WorkmapError) as raised:
+        submit(store, text="corrected map")
+    assert raised.value.code == "already_submitted" and way in str(raised.value)
+    assert (stands in str(raised.value)) is (held == "needs_attention")
+    if held == "blocked":
+        store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "planned"}])
+    prepare(store, revision=SECOND, attempt="2")
+    assert submit(store, revision=SECOND, text="corrected map")["status"] == "validated"
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "accepted"}])
+    assert target(store)["status"] == "accepted" and store.result_text(TASK, "map-code") == "corrected map"
+
+
+def test_a_refusal_on_a_closed_map_names_no_new_attempt(store):
+    """A closed map takes no package, so the way on that an open one names would be refused there."""
+    plan(store)
+    prepare(store)
+    submit(store)
+    store.apply(TASK, [{"op": "close"}])
+    with pytest.raises(WorkmapError) as raised:
+        submit(store, text="corrected map")
+    assert raised.value.code == "already_submitted" and str(raised.value).endswith(
+        "the first is final; the map is closed, so the node takes no other")
+
+
+def test_a_node_past_the_invalid_limit_is_told_of_a_new_attempt_and_a_running_one_is_not(store):
+    plan(store)
+    accept = [{"op": "update_node", "id": "map-code", "status": "accepted", "reason": "It stands"}]
+    for prepared in (False, True):  # planned with no result, then with its worker still at work
+        if prepared:
+            prepare(store)
+        with pytest.raises(WorkmapError) as raised:
+            store.apply(TASK, accept)
+        assert str(raised.value) == ("ops[0]: only a validated, verified or accepted node can be accepted, or a "
+                                     "needs_attention one that holds a result")
+    for _ in range(INVALID_LIMIT):
+        store.record_invalid(TASK, "map-code", contract_revision=FIRST, codes=["string_too_long"])
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(TASK, accept)  # it holds no result to accept, whatever the reason
+    assert raised.value.code == "invalid_transition" and NEW_ATTEMPT in str(raised.value)
+    assert "stands as recorded" not in str(raised.value)
+
+
+def attend(store, node="map-code", revision=FIRST, attempt="1"):
+    """A recorded result that did not validate, as one with a failed check."""
+    prepare(store, node, revision, attempt)
+    store.record_result(TASK, node, contract_revision=revision, attempt_id=attempt, text="mapped code",
+                        sha256=MAPPED, outcome=ATTENTION, handback="line")
+
+
+ACCEPT = {"op": "update_node", "id": "map-code", "status": "accepted", "reason": "The failed check is the finding"}
+
+
+def test_a_result_that_needs_attention_is_accepted_only_with_a_reason(store):
+    plan(store)
+    attend(store)
+    revision = store.load(TASK).revision
+    for given in ({}, {"reason": None}, {"reason": "  "}, {"level": "V4"}):
+        with pytest.raises(WorkmapError) as raised:
+            store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "accepted", **given}])
+        assert raised.value.code == "invalid_request" and "ops[0].reason is required text" in str(raised.value)
+    assert (target(store)["status"], store.load(TASK).revision) == ("needs_attention", revision)
+    store.apply(TASK, [ACCEPT])
+    workmap = store.load(TASK)
+    node = workmap.nodes["map-code"]
+    # Nothing brought the result further, so the level stays V0 and its checks stay as reported.
+    assert (node["status"], node["level"], node["reason"]) == ("accepted", "V0", ACCEPT["reason"])
+    assert node["checks"] == ATTENTION["checks"] and node["refs"]["result_sha256"] == MAPPED
+    assert settled(node) and is_ready(workmap, workmap.nodes["write"])
+    assert store.check_preparable(TASK, "write", ["map-code"]) == [("map-code", "mapped code")]
+
+
+def test_a_critical_result_that_needs_attention_is_accepted_only_with_the_users_v4(store):
+    plan(store)
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "risk": "critical"}])
+    attend(store)
+    for operation in (ACCEPT, {**ACCEPT, "risk": "critical"}):
+        with pytest.raises(WorkmapError) as raised:
+            store.apply(TASK, [operation])
+        assert raised.value.code == "invalid_transition" and "critical" in str(raised.value)
+    store.apply(TASK, [{**ACCEPT, "level": "V4"}])
+    assert (target(store)["level"], target(store)["reason"]) == ("V4", ACCEPT["reason"]) and settled(target(store))
+
+
+def test_an_accepted_result_keeps_its_reason_until_the_node_is_planned_again(store):
+    plan(store)
+    attend(store)
+    store.apply(TASK, [ACCEPT])
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "accepted", "level": "V4"}])
+    assert (target(store)["level"], target(store)["reason"]) == ("V4", ACCEPT["reason"])  # the user's word came later
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "planned"}])
+    assert target(store)["reason"] is None
+    prepare(store, revision=SECOND, attempt="2")
+    submit(store, revision=SECOND)
+    store.apply(TASK, [ACCEPT])  # a validated result is accepted as before, and keeps no reason
+    assert (target(store)["status"], target(store)["level"], target(store)["reason"]) == ("accepted", "V2", None)
+
+
+def test_accepting_a_review_that_needs_attention_gives_its_target_no_verdict(store):
+    plan(store)
+    prepare(store)
+    submit(store)
+    store.apply(TASK, [{"op": "add_node", "id": "check", "title": "Check it"},
+                       {"op": "add_edge", "from": "check", "to": "map-code", "type": "verifies"}])
+    store.record_prepared(TASK, "check", contract_revision=SECOND, attempt_id="1", complexity=None,
+                          inputs={"map-code": MAPPED})
+    store.record_result(TASK, "check", contract_revision=SECOND, attempt_id="1", text="review",
+                        sha256=digest("review"), outcome={**ATTENTION, "findings": {}}, handback="line")
+    store.apply(TASK, [{**ACCEPT, "id": "check"}])
+    assert store.load(TASK).nodes["check"]["status"] == "accepted"
+    assert (target(store)["status"], target(store)["level"]) == ("validated", "V2")
+
+
+def test_the_fold_takes_an_acceptance_with_a_reason_only_as_the_writer_writes_it():
+    prepared = {"op": "prepared", "id": "a", "contract_revision": FIRST, "attempt_id": "1", "complexity": None, "rev": 3}
+    held = OPENED + [prepared, {**RESULT, "status": "needs_attention", "level": "V0", "rev": 4}]
+    accepted = {"op": "update_node", "id": "a", "status": "accepted", "reason": "It stands", "rev": 5}
+    workmap = store_module.fold(held + [accepted])
+    assert (workmap.revision, workmap.nodes["a"]["status"], workmap.nodes["a"]["reason"]) == (5, "accepted", "It stands")
+    for damaged in ({**accepted, "reason": None}, {**accepted, "reason": "x" * 301}, {**accepted, "risk": "critical"},
+                    {**accepted, "ref": "a44964b1"}):
+        assert store_module.fold(held + [damaged]).revision == 4
+    # A reason on the acceptance of a validated result, or a node sent here by invalid submissions alone.
+    assert store_module.fold(OPENED + [prepared, {**RESULT, "rev": 4}, accepted]).revision == 4
+    invalid = [{"op": "invalid", "id": "a", "contract_revision": FIRST, "codes": [], "rev": 4 + count,
+                "status": "needs_attention" if count == INVALID_LIMIT - 1 else None} for count in range(INVALID_LIMIT)]
+    empty = store_module.fold(OPENED + [prepared, *invalid, {**accepted, "rev": 4 + INVALID_LIMIT}])
+    assert (empty.revision, empty.nodes["a"]["status"]) == (3 + INVALID_LIMIT, "needs_attention")
+
+
+def test_an_input_that_needs_attention_names_the_new_attempt(store):
+    plan(store)
+    prepare(store)
+    with pytest.raises(WorkmapError) as raised:
+        store.check_preparable(TASK, "write", ["map-code"])
+    assert str(raised.value) == "node map-code has no validated result yet"
+    store.record_result(TASK, "map-code", contract_revision=FIRST, attempt_id="1", text="mapped code",
+                        sha256=MAPPED, outcome=ATTENTION, handback="line")
+    with pytest.raises(WorkmapError) as raised:
+        store.check_preparable(TASK, "write", ["map-code"])
+    assert raised.value.code == "input_not_ready" and NEW_ATTEMPT in str(raised.value)
+
+
 def test_a_contract_that_reached_the_invalid_limit_is_not_prepared_again(store):
     plan(store)
     prepare(store)
@@ -2618,6 +2786,25 @@ def test_done_waits_until_the_shared_services_update_commits(store, service_stat
     monkeypatch.delenv("AGENTS_SERVICE_DIR")
     store.apply(TASK, [{**DONE, "id": "write"}])
     assert store.load(TASK).nodes["write"]["status"] == "done"
+
+
+@pytest.mark.parametrize("marker", ["transaction.json", "maintenance.json"])
+def test_an_acceptance_with_a_reason_waits_until_the_shared_services_update_commits(store, service_state_dir, marker):
+    """A version before it skips that acceptance and every later commit, as with done. An acceptance without
+    a reason keeps the form that version reads."""
+    plan(store)
+    attend(store)
+    prepare(store, "write", SECOND)
+    submit(store, "write", SECOND)
+    (service_state_dir / marker).write_text("{}")
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(TASK, [ACCEPT])
+    assert raised.value.code == "update_in_progress" and "accept the node once the update has finished" in str(raised.value)
+    store.apply(TASK, [{"op": "update_node", "id": "write", "status": "accepted"}])
+    assert store.load(TASK).nodes["write"]["status"] == "accepted" and target(store)["status"] == "needs_attention"
+    (service_state_dir / marker).unlink()
+    store.apply(TASK, [ACCEPT])
+    assert target(store)["status"] == "accepted"
 
 
 DONE_EVENT = {"op": "update_node", "id": "a", "status": "done", "reason": "Merged", "ref": "a44964b1"}

@@ -12,6 +12,7 @@ from src.artifacts import tools as artifact_tools
 from src.artifacts.store import ArtifactError
 from src.daemon.workspaces import WorkspaceError, resolve_client_context
 from src.engine import subagent_exchange
+from src.engine.subagent_text import FINAL_REFUSALS
 from src.engine.subagent_validation import canonical_json, parsed_report, rejection_codes
 from src.schemas.subagent import PreparationRequest, ValidationResponse, WorkmapReceipt
 from src.workmap.store import QUESTION_MAX, SUMMARY_MAX, WorkmapError, WorkmapStore
@@ -201,7 +202,10 @@ def record_submission(contract: dict, result, response: ValidationResponse, *, h
                                       outcome=outcome_of(parsed_report(contract, result), _escalation(response)),
                                       handback=handback)
     except WorkmapError as error:
-        return _refused(response, contract, store, error.code)
+        # Only a final refusal says why: the other texts may name a path of the store, and their
+        # codes already tell the worker what to do.
+        return _refused(response, contract, store, error.code,
+                        str(error) if error.code in FINAL_REFUSALS else None)
     except OSError:
         return _refused(response, contract, store, "workmap_unavailable")
     # With the same result again too: the write changes nothing the node already shows, and it
@@ -232,7 +236,8 @@ def _keep_usage(contract: dict, response: ValidationResponse, usage: dict | None
                        getattr(error, "code", type(error).__name__))
 
 
-def _refused(response: ValidationResponse, contract: dict, store: WorkmapStore, code: str) -> ValidationResponse:
+def _refused(response: ValidationResponse, contract: dict, store: WorkmapStore, code: str,
+             reason: str | None = None) -> ValidationResponse:
     """A valid result the map did not take stays valid; the receipt names the refusal and the node's state."""
     if not response.valid:
         return response
@@ -245,4 +250,4 @@ def _refused(response: ValidationResponse, contract: dict, store: WorkmapStore, 
     except (OSError, WorkmapError):
         pass
     return response.model_copy(update={"workmap": WorkmapReceipt(
-        task_id=contract["task_id"], node=contract["workmap"]["node"], refused=code, **held)})
+        task_id=contract["task_id"], node=contract["workmap"]["node"], refused=code, reason=reason, **held)})

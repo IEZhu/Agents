@@ -1,5 +1,4 @@
 """Wire-level proxy results, policy gates and native-tool coexistence."""
-import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -10,6 +9,7 @@ import pytest
 
 from src.daemon.app import create_app
 from src.daemon.mcp_proxy.exposure import ProxyToolsMixin, tool_name
+from tests.service_ready import service_ready
 
 
 class ProxyMCP(ProxyToolsMixin, FastMCP):
@@ -64,10 +64,7 @@ async def application(tmp_path, monkeypatch):
     proxy = FakeProxy()
     app.state.service.mcp_proxy = proxy
     async with app.router.lifespan_context(app):
-        async def ready():
-            while app.state.service.state == "starting":
-                await asyncio.sleep(0)
-        await asyncio.wait_for(ready(), 2)
+        await service_ready(app.state.service)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765",
                 headers={"Authorization": "Bearer " + "d" * 64,
                          "Accept": "application/json, text/event-stream", "X-Agents-Client": "codex"}) as http:

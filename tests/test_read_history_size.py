@@ -270,6 +270,7 @@ async def test_every_answer_carries_the_server_clock(client_root, at_noon, monke
                await server.read_history(entry_id="0123456789ab"), await server.read_history(entry_id="not-an-id"),
                await server.read_history(query="anything")]
     assert [json.loads(text).get("status") for text in answers] == [None, None, None, "error", "warming_up"]
+    assert json.loads(answers[4])["entries"] == json.loads(answers[0])["entries"]  # the newest until a search can run
     assert all(json.loads(text)["now"] == "2026-12-23T12:00:00Z" for text in answers)
 
 
@@ -431,6 +432,79 @@ async def test_a_search_whose_range_reaches_into_rotated_months_says_what_it_did
     long = json.loads(await server.read_history(query="release plan", since="2026-11-01"))
     assert "truncated gives each cut field's full length" in long["instruction"]
     assert "history.md alone" in long["instruction"] and long["total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_search_of_an_index_that_could_not_be_refreshed_says_so(client_root, at_noon, fake_model):
+    import src.server as server
+
+    class Sync:
+        def machines(self, path):
+            if len(calls) > 1:
+                raise RuntimeError("git config did not answer")
+            return MachineHistory("this-mac", ())
+
+    calls = [1]
+    journal(client_root, *PROBE[:3])
+    previous = set_sync(Sync())
+    try:
+        assert "instruction" not in json.loads(await server.read_history(query="release plan"))
+        journal(client_root, *PROBE)
+        calls.append(2)
+        stale = json.loads(await server.read_history(query="release plan"))
+    finally:
+        set_sync(previous)
+    assert stale["mode"] == "semantic" and stale["total"] == 3 and "not_refreshed" not in stale
+    assert "(git config did not answer): entries added since may be missing" in stale["instruction"]
+
+
+@pytest.mark.asyncio
+async def test_a_search_answers_while_the_index_is_refreshed(client_root, at_noon, fake_model, monkeypatch):
+    """#582: it embedded the whole history inside the request, past the client's timeout."""
+    import threading
+
+    import src.engine.embedder as embedder
+    import src.server as server
+
+    release, vectors = threading.Event(), embedder.embed_texts
+    monkeypatch.setattr(embedder, "embed_texts", lambda texts: release.wait(30) and vectors(texts))
+    monkeypatch.setattr(server, "WARMUP_WAIT_SECONDS", 0.2)
+    journal(client_root, *PROBE)
+    try:
+        refreshing = json.loads(await server.read_history(query="release plan"))
+        assert refreshing["status"] == "warming_up" and refreshing["now"] == "2026-12-23T12:00:00Z"
+        assert "being refreshed in the background" in refreshing["error"]
+        assert "the newest ones, not matches" in refreshing["error"] and list(refreshing)[:2] == ["status", "error"]
+        assert refreshing["mode"] == "recency" and [entry["id"][-1] for entry in refreshing["entries"]] == list("4321")
+        narrowed = json.loads(await server.read_history(query="release plan", limit=1, offset=1, until="2026-12-07"))
+        assert narrowed["status"] == "warming_up" and [entry["id"] for entry in narrowed["entries"]] == ["bbbbbbbbbbb2"]
+        assert narrowed["range"] == {"since": None, "until": "2026-12-07T23:59:59Z"}
+    finally:
+        release.set()
+    monkeypatch.setattr(server, "WARMUP_WAIT_SECONDS", 30)
+    assert json.loads(await server.read_history(query="release plan"))["total"] == 4
+
+
+@pytest.mark.asyncio
+async def test_the_newest_entries_in_place_of_matches_are_paged_without_the_query(client_root, monkeypatch):
+    """Both reviewers of #1185: the answer said to repeat the call with another offset. With its query, the call
+    ranked the matches by then, and the page skipped entries that nobody had shown."""
+    import src.server as server
+
+    async def not_ready(_name):
+        return "warming_up"
+
+    monkeypatch.setattr(server, "_readiness_problem", not_ready)
+    texts = write_entries(client_root, 150)
+    first = json.loads(await server.read_history(query="plain words", limit=150, offset=2))
+    assert first["status"] == "warming_up" and first["omitted"] > 0
+    assert "without query and with offset 0" in first["instruction"] and "offset=" not in first["instruction"]
+    assert shown_size(to_json(first)) <= RESULT_BUDGET
+    seen, offset = [], 0
+    while (rows := json.loads(await server.read_history(limit=150, offset=offset)))["total"]:
+        seen += [entry["id"] for entry in rows["entries"]]
+        offset += rows["total"]
+    assert sorted(seen) == sorted(texts)
 
 
 def test_dated_rows_keep_a_listing_within_its_budget():

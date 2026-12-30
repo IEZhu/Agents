@@ -92,6 +92,7 @@ const replacedUrls = [];  // every history.replaceState call, as [state, title, 
 const prompts = [];  // every question the page asked with prompt(), and the answer it suggested
 const puts = [];
 const alerts = [];
+const madeOptions = [];  // every Option the page made, in order
 let userRuleToggle = { id: "user:team", description: "Team rule", enabled: false, declared_by: [],
                        body: "Accepted A", revision: "r1" };
 let putStatus = 200;
@@ -730,7 +731,8 @@ const VERSIONS = {
                { version: "git-" + "a".repeat(40), revision_prefix: "aaaaaaaaaaaa", deleted: false, time: "2026-10-01T10:00:00+00:00" }],
 };
 function uiData(path, init) {
-  if (["ui_user_rule_toggle", "ui_user_rule_error"].includes(scenario)) {
+  if (["ui_user_rule_toggle", "ui_user_rule_error", "ui_mandatory_rule"].includes(scenario)) {
+    if (path === "/ui/api/agents") return [200, { agents: [] }];
     if (path.startsWith("/ui/api/components")) return [200, { items: [{ ...userRuleToggle }] }];
     if (path === "/ui/api/component" && init.method === "PUT") {
       const body = JSON.parse(init.body);
@@ -1428,7 +1430,11 @@ const context = vm.createContext({
   prompt: (question, suggested) => { prompts.push([question, suggested]); return suggested; },
   setTimeout: pageSetTimeout, clearTimeout: pageClearTimeout,
   console, URLSearchParams,
-  Option: function Option(text, value) { return Object.assign(element(), { text, value }); },
+  Option: function Option(text, value) {
+    const option = Object.assign(element(), { text, value });
+    madeOptions.push(option);
+    return option;
+  },
 });
 for (const [index, tab] of ["flows", "agents", "rules", "skills", "implants", "history", "memory",
                             ...(isWorkmap ? ["workmap"] : []), ...(isDecisions ? ["decisions"] : [])].entries()) {
@@ -1593,6 +1599,22 @@ if (isUi) {
                        enabled: true, revision: "r2" };
     await vm.runInContext("loadComponents('rules', 'user:team')", context);
     out.recovered = { disabled: byId("c-toggle").disabled, body: byId("c-body").value };
+    await finish(out);
+  }
+  if (scenario === "ui_mandatory_rule") {
+    userRuleToggle = { id: "human-decides", description: "Only a human decides", declared_by: [], body: "The rule",
+                       enabled: true, mandatory: true };
+    await openTab("rules");
+    await open(0);
+    fire(byId("c-toggle"), "click");  // a click that still reaches the disabled switch sends nothing
+    await sleep(20);
+    out.rule = { disabled: byId("c-toggle").disabled, label: byId("c-toggle").textContent, writes: [...puts],
+                 warning: byId("c-warning").textContent, notice_hidden: byId("c-notice").classes.has("hidden") };
+    await openTab("flows");
+    await open(0);  // opening a flow fills the Persona picker
+    const option = madeOptions.at(-1);  // the picker lists the rules last
+    out.option = [option.text, option.value, option.disabled];
+    out.summary = vm.runInContext("describePersona({ agent: 'code_reviewer', skills: [], rules: [] })", context);
     await finish(out);
   }
   if (scenario === "ui_user_rule_toggle") {
@@ -3886,6 +3908,10 @@ if (scenario === "workmap_layout") {
     settles: [doneNode, { ...doneNode, risk: "load_bearing" }, doneBelow,
       { ...doneBelow, level: "V4", settled: true, attention: false },
       { ...doneNode, status: "accepted", level: "V1" }].map((item) => context.workmapSettledBelow(item)) };
+  // A node that needs attention: with a result, a critical one, and one without any (five invalid submissions).
+  const attention = { ...t, status: "needs_attention", level: "V0", settled: false, attention: true };
+  out.attention_next = [{ ...attention, risk: "routine" }, { ...attention, risk: "critical" },
+    { ...attention, risk: "routine", result_sha256: null }].map((item) => context.workmapNextSentence(alone(item), item));
   out.words = ["goal", "build", "audit", "old"].map((id) => context.workmapStatusWord(index.byId.get(id), data));
   out.closed_goal = context.workmapStatusWord(index.byId.get("goal"), { closed: true });
   out.closed_prepared = context.workmapStatusWord(index.byId.get("build"), { closed: true });
@@ -4097,6 +4123,13 @@ if (scenario === "workmap" || scenario === "workmap_signout" || scenario === "wo
   press("Escape");
   out.escaped = { panel: byId("wm-body").dataset.panel, hidden: byId("wm-d").hidden, pressed: cardOf("fix").attrs["aria-pressed"],
                   dialog: dialog.open };
+  // An accepted node names its reason only when it has one: its result needed attention.
+  out.accepted_notices = [null, "The failed check is the finding"].map((reason) => {
+    context.acceptedReason = reason;
+    vm.runInContext('wm.node = "triage"; wm.view.index.byId.get("triage").reason = acceptedReason; renderWorkmapNode();', context);
+    return classed(byId("wm-d"), "notice").map((notice) => texts(notice).join(""));
+  });
+  vm.runInContext("wm.node = null", context);
   fire(byId("tabs").children[0], "click");
   await sleep(50);
   out.left = { page_hidden: byId("workmap-page").classes.has("hidden"), main_hidden: byId("main").classes.has("hidden"),
