@@ -1,6 +1,7 @@
 """User library sync (#165): two libraries as two machines, synced through a local bare repository."""
 from __future__ import annotations
 
+from concurrent.futures import Future
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -18,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src import component_toggles, user_library
+from src import component_toggles, user_flows, user_library
 from src.file_lock import file_lock
 from src.library_history import LibraryHistory
 from src.user_flows import FlowLibrary
@@ -157,6 +158,45 @@ def pair(machine):
 
 def records(m: Machine) -> list[dict]:
     return m.sync.conflicts()
+
+
+#: How long a test waits for its other thread. A save and a disconnect each run about 30 git commands under their
+#: lock: half a second in all on a free machine, but by estimate 10 to 20 seconds on a Windows runner where a test
+#: that gave them 5 failed. Every wait ends with what it waits for, so only a thread that hangs takes this long.
+THREAD_WAIT_SECONDS = 300
+
+
+def start_at_lock(patch, module, name: str, action) -> tuple[Future, threading.Event]:
+    """Start ``action`` in a thread; returns once it asks ``module`` for the lock file ``name``, or has ended.
+
+    The future gets what ``action`` returns or raises. The event says that the thread got the lock, and unlike
+    the end of ``action`` it does not depend on how long the work under the lock takes.
+    """
+    asked, locked, outcome = threading.Event(), threading.Event(), Future()
+    real_lock = module.file_lock
+
+    @contextmanager
+    def watched_lock(path, **options):
+        watched = Path(path).name == name
+        if watched:
+            asked.set()
+        with real_lock(path, **options) as lease:
+            if watched:
+                locked.set()
+            yield lease
+
+    def work():
+        try:
+            outcome.set_result(action())
+        except BaseException as error:
+            outcome.set_exception(error)
+        finally:
+            asked.set()
+
+    patch.setattr(module, "file_lock", watched_lock)
+    threading.Thread(target=work, daemon=True).start()  # a lock that is never released must not hang the run
+    assert asked.wait(THREAD_WAIT_SECONDS)
+    return outcome, locked
 
 
 # --- joining and recovery (S1-S5) -----------------------------------------------------------
@@ -570,26 +610,23 @@ def test_a_save_during_the_sync_waits_for_the_library_lock_and_is_kept(pair, mon
     a, b = pair
     b.save("user:shared", "# Shared\n\nfrom B\n")
     b.run()
-    started, finished = threading.Event(), threading.Event()
     real_apply = a.sync._apply
+    saves = []
 
-    def apply_with_a_concurrent_save(*args, **kwargs):
-        def writer():
-            started.set()
-            a.save("user:concurrent", "# Saved while syncing\n")
-            finished.set()
-        threading.Thread(target=writer).start()
-        started.wait(5)
-        time.sleep(0.2)
-        assert not finished.is_set()  # the writer waits for the library lock
-        return real_apply(*args, **kwargs)
+    with monkeypatch.context() as patch:  # undoing monkeypatch itself would also undo conftest's longer git limit
+        def apply_with_a_concurrent_save(*args, **kwargs):
+            save, locked = start_at_lock(patch, user_flows, ".lock",
+                                         lambda: a.save("user:concurrent", "# Saved while syncing\n"))
+            assert not locked.wait(0.2) and not save.done()  # the writer waits for the library lock
+            saves.append(save)
+            return real_apply(*args, **kwargs)
 
-    monkeypatch.setattr(a.sync, "_apply", apply_with_a_concurrent_save)
-    a.run()
-    assert finished.wait(5)
+        patch.setattr(a.sync, "_apply", apply_with_a_concurrent_save)
+        a.run()
+        [save] = saves
+        assert save.result(THREAD_WAIT_SECONDS)["status"] == "created"
     assert a.text("common/shared.md") == "# Shared\n\nfrom B\n"
     assert a.text("common/concurrent.md") == "# Saved while syncing\n"
-    monkeypatch.undo()
     a.run()
     assert "common/concurrent.md" in remote_files(a.remote)
 
