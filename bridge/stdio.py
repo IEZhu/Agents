@@ -121,6 +121,8 @@ class Bridge:
         # Renewals get a thread of their own: forwarded calls that fill the shared executor must
         # not keep one waiting in its queue while the lease runs out.
         self.lease_worker = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="agents-core-lease")
+        self.left = False  # the client closed this bridge
+        self.renewing = None  # the socket of the renewal on its way
         overridden = os.environ.get("AGENTS_CLIENT_REPO_ROOT", "").strip()
         self.override = os.path.abspath(os.path.expanduser(overridden)) if config.get("workspace") == "auto" and overridden else None
         self.native_token = None
@@ -147,7 +149,7 @@ class Bridge:
                 message = message.replace(secret, "[redacted]")
         sys.stderr.write("Agents-Core bridge: " + re.sub(r"[\r\n\x00-\x1f]", " ", message[:2048]) + "\n")
 
-    def http(self, path, message, headers, timeout):
+    def http(self, path, message, headers, timeout, opened=None):
         # HTTPConnection uses the literal loopback host and ignores proxy env vars.
         connection = http.client.HTTPConnection("127.0.0.1", self.endpoint.port or 80, timeout=timeout)
         transport = None
@@ -172,6 +174,8 @@ class Bridge:
                 raise ValueError("Request too large")
             connection.connect()
             transport = connection.sock
+            if opened is not None:
+                opened(transport)
             if expired.is_set():
                 raise TimeoutError("HTTP request timed out")
             connection.request("POST", path, body=body, headers=headers)
@@ -344,6 +348,27 @@ class Bridge:
         if self.renewal is None or self.renewal.done():
             self.renewal = asyncio.create_task(self.renew())
 
+    def carry(self, transport):
+        """Keep the socket of a renewal on its way, so that ``leave`` can end it, and send none after that."""
+        self.renewing = transport
+        if self.left:
+            raise ConnectionError("the client is gone")
+
+    def leave(self):
+        """The client is gone, and with it what this process vouched for: end a renewal that is on its way too.
+
+        Python waits for its thread before the process ends, so an answer that does not come would hold this
+        process for LEASE_TIMEOUT, and one that does would vouch for a client that is not there any more."""
+        self.left = True
+        if self.renewal is not None:
+            self.renewal.cancel()
+        if self.renewing is not None:
+            try:
+                self.renewing.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # that renewal was answered
+        self.lease_worker.shutdown(wait=False, cancel_futures=True)
+
     async def renew(self):
         """Tell the daemon that this session's client is alive, until it has nothing left to renew.
 
@@ -369,7 +394,8 @@ class Bridge:
             armed, sent = self.armed, time.monotonic()
             try:
                 status, _, raw = await loop.run_in_executor(
-                    self.lease_worker, self.http, "/cooperation/lease", {"lease": self.lease}, headers, LEASE_TIMEOUT)
+                    self.lease_worker, self.http, "/cooperation/lease", {"lease": self.lease}, headers, LEASE_TIMEOUT,
+                    self.carry)
             except Exception:
                 status, raw = 0, b""
             answered = 200 <= status < 300
@@ -544,9 +570,7 @@ class Bridge:
             task.add_done_callback(pending.discard)
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
-        if self.renewal is not None:
-            self.renewal.cancel()  # the client is gone, and with it what this process vouched for
-        self.lease_worker.shutdown(wait=False, cancel_futures=True)
+        self.leave()
 
 
 def main():

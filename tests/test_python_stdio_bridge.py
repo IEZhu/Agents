@@ -509,6 +509,24 @@ class PythonStdioBridgeTests(unittest.TestCase):
             # That second refusal crossed nothing, so it ends the renewals.
             self.assertFalse(daemon.renewed(3, timeout=0.5), daemon.order)
 
+    def test_a_client_that_leaves_ends_a_renewal_that_is_on_its_way(self):
+        """The daemon does not answer: the process waited out LEASE_TIMEOUT, ten seconds, before it ended."""
+        release = threading.Event()
+
+        def renewal(_count):
+            release.wait(30)
+
+        with self.session(renewal=renewal) as (daemon, client):
+            try:
+                client.request(call(1, name="cooperation_register"))
+                self.assertTrue(daemon.renewed(1))
+                began = time.monotonic()
+                client.process.stdin.close()
+                self.assertEqual(client.process.wait(30), 0)
+                self.assertLess(time.monotonic() - began, 5)
+            finally:
+                release.set()
+
     def test_environment_override_decides_alone_and_strips_hook_signature(self):
         with self.session(settings={"workspace": "auto"}, env={"AGENTS_CLIENT_REPO_ROOT": "relative-folder", "CLAUDE_PROJECT_DIR": "/ignored"}, roots=["file:///other"]) as (daemon, client):
             client.request(call(1, "/signed", signature("/signed")))
