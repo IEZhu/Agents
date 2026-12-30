@@ -140,8 +140,6 @@ class Bridge:
         self.armed = 0
         self.renewal = None
         self.lease_until = 0.0  # monotonic time from which an unanswered renewal ends the renewals
-        # Renewals get a thread of their own: forwarded calls that fill the shared executor must
-        # not keep one waiting in its queue while the lease runs out.
         self.left = False  # the client closed this bridge
         overridden = os.environ.get("AGENTS_CLIENT_REPO_ROOT", "").strip()
         self.override = os.path.abspath(os.path.expanduser(overridden)) if config.get("workspace") == "auto" and overridden else None
@@ -401,6 +399,8 @@ class Bridge:
         while True:
             armed, sent = self.armed, time.monotonic()
             try:
+                # Not the shared executor: forwarded calls that fill it must not keep a renewal
+                # waiting in its queue while the lease runs out.
                 status, _, raw = await unawaited(
                     loop, self.http, "/cooperation/lease", {"lease": self.lease}, headers, LEASE_TIMEOUT)
             except Exception:

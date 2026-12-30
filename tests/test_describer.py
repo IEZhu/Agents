@@ -949,7 +949,7 @@ class TestRepositoryTextStaysInItsFence:
         assert [line for line in outside if line] == [_TREE]
 
     def test_a_file_name_of_backticks_is_cut_as_a_line_of_text_is(self, tmp_path):
-        (tmp_path / ("`" * 200)).write_text("")
+        (tmp_path / ("`" * 40)).write_text("")  # short enough for a Windows path
         blocks, _outside = _split_fences(RepoDescriber(repo_path=str(tmp_path)).build_context_bundle())
         assert blocks == ["`" * 16 + "…"]
 
