@@ -61,16 +61,16 @@ def repository(start: Path) -> tuple[Path, Path] | None:
 
 def checkout(folder: Path) -> tuple[Path, Path] | None:
     """The root of the checkout ``folder`` is in and the directory that holds its index: a worktree's own, and not those
-    of the main checkout. None outside a repository; ValueError where a ``.git`` file names a place that does not name it
-    back, so nobody can tell what is tracked."""
+    of the main checkout. None outside a repository; ValueError where a ``.git`` file names no directory, so nobody can
+    tell what is tracked."""
     for above in (folder, *folder.parents):
         marker = above / ".git"
         if os.path.isdir(marker):
             return above, marker
         if os.path.isfile(marker):
             kept = above / _line(marker).removeprefix("gitdir: ")
-            if kept.parent.name == "worktrees" and not os.path.samefile(kept / _line(kept / "gitdir"), marker):
-                raise ValueError("the worktree is not one of that repository")
+            if not os.path.isdir(kept):
+                raise ValueError("the checkout's list of files is not there")
             return above, kept
     return None
 
@@ -139,8 +139,9 @@ def _tracked(git: Path, name: str) -> bool:
     # A whole entry: the two bytes before a name, or before two bytes more in version 3, hold its length. So a file whose
     # path only ends like this one is another file.
     names = raw.lower()
-    for form in ("NFC", "NFD"):  # git may keep a name in the other form of Unicode than the file system
-        wanted = unicodedata.normalize(form, name).encode().lower()
+    # Git may keep a name in the other form of Unicode than the file system, and some names change in both forms.
+    for form in {name, unicodedata.normalize("NFC", name), unicodedata.normalize("NFD", name)}:
+        wanted = form.encode().lower()
         at = names.find(wanted + b"\0")
         while at >= 0:
             if any(int.from_bytes(raw[at - back:at - back + 2], "big") & 0xFFF == min(len(wanted), 0xFFF)

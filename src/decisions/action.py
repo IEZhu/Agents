@@ -60,7 +60,7 @@ _LOCAL_PATH = re.compile(r"(?:file:|~?[/\\]|\.\.?[/\\]|[A-Za-z]:[/\\])", re.IGNO
 _WEB = re.compile(r"(?!file:)[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 # How much of an ordinary send its prompt shows.
 SUMMARY_FIELDS, SUMMARY_CHARS = 5, 120
-MAIL_TO = (["to"], ["cc"], ["bcc"])  # the addressees a prompt names first, however many others a call holds
+MAIL_TO, COPIES = frozenset({"to", "cc", "bcc"}), frozenset({"cc", "bcc"})
 
 
 class Unreadable(ValueError):
@@ -113,6 +113,18 @@ def role(names: tuple[str, ...]) -> str:
         return "from"
     named = [word for word in found if word not in FORMS][-1:]
     return "to" if any(word in ADDRESSEES or word.removesuffix("s") in ADDRESSEES for word in (last, *named)) else "place"
+
+
+def holds(names: tuple[str, ...], leaf: object) -> str:
+    """What one value of a call holds: its field's ``role``, or who gets a ``copy``, a ``flag``, or a ``text`` where a
+    longer value of several words stands in a field of another name."""
+    if isinstance(leaf, bool):
+        return "flag"
+    kind = role(names)
+    if kind == "to" and COPIES.intersection(word for name in names for word in words(name)):
+        return "copy"
+    plain = " ".join(str(leaf).split())
+    return "text" if kind == "place" and " " in plain and len(plain) > TEXT_FROM else kind
 
 
 def _local(text: str) -> str:
@@ -233,26 +245,28 @@ def summary(tool: str, value: dict) -> str:
     agent's words or somebody else's."""
     server, _, name = tool.removeprefix("mcp__").partition("__")
     lines = [f"The AI wants to reach other people with {f'{name} of {server}' if name else tool}:"]
-    shown = [(path, role(names), leaf) for path, names, leaf in leaves(value) if leaf not in (None, "", {}, [])]
+    shown = [(path, holds(names, leaf), leaf, names) for path, names, leaf in leaves(value)
+             if leaf not in (None, "", {}, [])]
     # Whom a mail goes to stands before every other addressee, and the longest text, the message, always has a line.
     message = max((item for item in shown if item[1] == "text"), key=lambda item: len(str(item[2])), default=None)
 
     def rank(item):
-        last = [word for word in words(item[0]) if not word.isdigit()][-1:]
-        return (item != message, item[1] != "to" or last not in MAIL_TO, {"to": 0, "text": 1}.get(item[1], 2))
+        named = item[1] in ("to", "copy")
+        mail = named and MAIL_TO.intersection(word for name in item[3] for word in words(name))
+        return item != message, not mail, not named, item[1] != "text"
 
     rows = sorted(shown, key=rank)[:SUMMARY_FIELDS]
-    for path, _, leaf in sorted(rows, key=shown.index):
+    for path, _, leaf, _ in sorted(rows, key=shown.index):
         first, more, _ = str(leaf).strip().partition("\n") if isinstance(leaf, str) else (json.dumps(leaf), "", "")
         text = cut(printable(first[:SUMMARY_CHARS + 1]), SUMMARY_CHARS).replace('"', "'") + (" \u2026" if more else "")
         lines.append(f'  {cut(printable(path), INLINE_MAX)}: ' + (f'"{text}"' if isinstance(leaf, str) else text))
-    left = [item[1] for item in shown if item not in rows]
+    left = ["to" if item[1] == "copy" else item[1] for item in shown if item not in rows]
     if left:
         which = [f"{left.count(kind)} {name}" for kind, name in (("to", "saying who gets it"), ("text", "with text"))
                  if left.count(kind)]
         lines.append(f"  and {len(left)} more field{'s' if len(left) != 1 else ''}"
                      + (f", {' and '.join(which)}" if which else ""))
-    if not any(kind == "to" for _, kind, _ in shown):
+    if not any(item[1] in ("to", "copy") for item in shown):
         lines.append("  The call does not say who gets it.")
     return "\n".join(lines)
 
@@ -290,6 +304,22 @@ def buttons(text: str) -> dict:
     return {"questions": [{"question": text, "header": HEADER, "multiSelect": False,
                            "options": [{"label": option["label"], "description": option["detail"]}
                                        for option in OPTIONS]}]}
+
+
+def said(report: object, text: str) -> str | None:
+    """What the human answered under the question ``text``: the approving button only as ``pressed`` takes it, the refusing
+    one also where the agent showed the question another way, and ``words`` for everything else they wrote or added. None
+    when they gave no answer, or approved something that is not this question."""
+    if not isinstance(report, dict) or "afkTimeoutMs" in report:
+        return None
+    notes, answers = report.get("annotations"), report.get("answers")
+    note = notes.get(text) if isinstance(notes, dict) else None
+    if isinstance(note, dict) and "unanswered" in note:
+        return None
+    given = answers.get(text) if isinstance(answers, dict) else None
+    if pressed(report, text) or report.get("response") or note or (given and given != OPTIONS[1]["label"]):
+        return pressed(report, text) or (REJECT if given == OPTIONS[0]["label"] else "words")
+    return None
 
 
 def pressed(report: object, text: str) -> str | None:

@@ -19,14 +19,15 @@ table holds what it can answer: `STATES` in the same file, and [below](#states-a
 
 **Level 1, an ordinary send.** Mail, messages, published pages and shared documents go out
 only when a human permitted it. Two things are a permission: the human's own allow rule for
-the tool in Claude Code, and the human's **Yes** in the client's prompt for this one send.
-The gate reads the rules in the user's settings file and in the project's local settings
-file, where the client saves "don't ask again". If one covers the tool, the gate asks
-nothing, and that holds for every later send with this tool. If none does, it has the client
-ask, in every permission mode and in runs without a screen, where the client turns the
-question into a refusal. The prompt says in plain words which tool is about to reach other
-people, whom it names, how its longest text begins, how many addressees and texts it does not
-show, and that the agent did not mark the send as a decision about a person.
+the tool in Claude Code, and the human's **Yes** in the client's prompt for this one send. The
+gate reads the rules in the user's settings file and in the project's local settings file,
+where the client saves "don't ask again". If one covers the tool, the gate asks nothing, and
+that holds for every later send with this tool. If none does, it has the client ask, in every
+permission mode and in runs without a screen, where the client turns the question into a
+refusal. The prompt says in plain words which tool is about to reach other people, whom it
+names, how its longest text begins, how many further fields it does not show, how many of
+those are addressees or texts, and that the agent did not mark the send as a decision about a
+person.
 
 A rule counts only when it is the human's own. One in the project's shared settings, in a
 local settings file that the repository brought along, or behind a linked `.claude` directory
@@ -41,14 +42,16 @@ one.
 
 A changed letter does not become an ordinary send. While the question is open, and for a day
 after it was asked or answered, another text to the same place is refused, and a call that
-only goes to the same addressee is asked about, whatever rule covers the tool. With another
-tool the addressee is the same where both calls name it as one, or where a name of several
-words stands anywhere in the second call. A copy the sender gets of each mail is no likeness.
-The message of the letter itself is refused through every other tool, also one that only reads
-or prepares a draft, until it has gone out or the question is withdrawn, for at most the 90
-days the gate keeps its marks. The message is the longest text of the action. The gate knows
-it only as a whole: the same words in the same order, twelve characters or more with a space
-in them, whatever their case and spacing.
+only goes to the same addressee is asked about, whatever rule covers the tool. An address is
+the same however it is written: with a name, in angle brackets, among others. With another
+tool it counts where that tool sends by its name and names the address as whom it goes to. A
+name of several words, twelve characters or more, counts in any field. Where the marked call
+names its sender, the sender's own copy is no likeness. The message of the letter itself is
+refused through every other tool, also one that only reads or prepares a draft, until it has
+gone out or the question is withdrawn, for at most the 90 days the gate keeps its marks. The
+message is the longest text of the action. The gate knows it only as a whole: the same words
+in the same order, twelve characters or more with a space in them, whatever their case and
+spacing.
 
 **The files both levels stand on.** One rule in a settings file permits every ordinary send,
 and a few lines in the gate's state and in a session's transcript are a pressed button. So the
@@ -56,10 +59,11 @@ hook also looks at the agent's own file tools, `Write`, `Edit` and `NotebookEdit
 `Artifact` and `ArtifactData` save where a call names a folder (`out_dir`):
 
 - A write to a settings file of Claude Code asks the human. So does one to git's list of a
-  repository's files, by which the gate tells whose a settings file is, and one to the code the
-  gate runs, Python's own library included. In `bypassPermissions` Claude Code writes its
-  settings files and what lies in `.git` without asking, whatever a hook says, and in plan mode
-  it may. So there, and in a mode the gate does not know, the gate refuses these writes.
+  repository's files, by which the gate tells whose a settings file is, one that would make a
+  new `.git` folder, and one to the code the gate runs, Python's own library included. In
+  `bypassPermissions` Claude Code writes its settings files and what lies in `.git` without
+  asking, whatever a hook says, and in plan mode it may. So there, and in a mode the gate does
+  not know, the gate refuses these writes.
 - A write to the gate's state, to the log of the decisions, to the file of the passkeys, to
   the registry of the workspaces or to a session's transcript is refused.
 
@@ -72,29 +76,30 @@ The agent marks an action by asking about it. There is no other mark, and what t
 does not mark is level 1.
 
 1. The agent asks with `decision_update`: `{op: ask, key, context, action: {tool, input}}`.
-   `action` is the call it wants to make: the tool's name and its whole input. `context`
-   holds the facts, the risks and what is not known.
-2. The server writes the title, the question and the two options. The question shows the
-   tool and every field of the input, so the addressee and the text are in it, and the
-   SHA-256 of the whole. A character that would not be seen is written out. The agent cannot
-   word any of this, and a signature on a question of its own words approves no action, also when
-   those are the gate's. The question also says what it does not hold:
-   - A file the input names is shown with its whole path, its size and its SHA-256. A
-     relative name is looked for in the folders the input names, in the workspace and, when
-     the action is done, in the session's directory. Every file found there is shown, because
-     only the tool knows which one it takes. A name that leads to no file is said to be not
-     found, and of a folder the question says that it does not hold what is in it.
-   - A file inside a longer value, such as the script in a command line, is not looked for, and
-     the question does not say so.
+   `action` is the call it wants to make: the tool's name and its whole input. `context` holds
+   the facts, the risks and what is not known.
+2. The server writes the title, the question and the two options. The question shows the tool
+   and every field of the input, so the addressee and the text are in it, and the SHA-256 of
+   the whole. A character that would not be seen is written out. The agent can change these
+   words later, as those of any open question. Then no answer to them is an approval, and a
+   signature on a question that the agent worded, even word for word as the gate would,
+   approves nothing. The question also says what it does not hold:
+   - A file the input names is shown with its whole path, its size and its SHA-256. A relative
+     name is looked for in the folders the input names, in the workspace and, when the action
+     is done, in the session's directory. Every file found there is shown, because only the
+     tool knows which one it takes. A name that leads to no file is said to be not found, and
+     of a folder the question says that it does not hold what is in it.
+   - A file inside a longer value, such as the script in a command line, is not looked for,
+     and the question does not say so.
    - A field that only points somewhere, such as the id of a draft or a thread, or an address
      on the web, is named as one whose content is not shown and can still change.
 3. The human signs in the Decisions tab. Without an enrolled passkey, the answer of
-   `decision_update` holds the input for `AskUserQuestion`. The agent passes it on
-   unchanged, the human presses a button, and the agent records the answer with
-   `answer_from_chat`, so the queue shows it. The record alone approves nothing.
+   `decision_update` holds the input for `AskUserQuestion`. The agent passes it on unchanged,
+   the human presses a button, and the agent records the answer with `answer_from_chat`, so
+   the queue shows it. The record alone approves nothing.
 4. The agent makes exactly that call. The gate writes the question again from the call,
-   compares it with the signed one and lets the call through once. The client does not ask
-   a second time.
+   compares it with the signed one and lets the call through once. The client does not ask a
+   second time.
 
 A question shows at most 4,000 characters. A longer action is refused at step 1, because the
 human could not read what they sign.
@@ -106,15 +111,22 @@ itself.
 
 **Several questions about one action.** Each question has a mark of its own, so a new one
 never frees what an earlier one holds. The human's last answer counts: a No on any of them
-refuses the action until the human approves it on a later one. What the agent does afterwards
-changes nothing about that: an answer it records, an outcome, a withdrawal, or another action
-put under the same key. A pressed button belongs to the question it was pressed for and to no
+refuses the action until the human approves it on a later one. Only an approval has to be
+exact. Everything else the human answers is a No: the refusing button, also with a note, words
+of their own in the chat or in the tab, a comment after the approval, and any answer to a
+question that the agent reworded. What the agent does before or after changes nothing about
+that: an answer it records, an outcome, a withdrawal, a refused ask, or another action put
+under the same key. A pressed button belongs to the question it was pressed for and to no
 later one.
+
+When the agent asks again under the same key, because the human wants another text or a file
+changed, the new question takes the old one's place, and only the new one holds.
 
 ## States and answers
 
-The gate checks in this order, and the first state that holds is the answer. A refusal uses
-nothing up and says what to do next.
+The gate checks in this order, and the first state that holds is the answer. Only where a call
+both reaches people and saves a file does a refusal further down come before a question. A
+refusal uses nothing up and says what to do next.
 
 | State | When | Answer |
 |---|---|---|
@@ -123,13 +135,13 @@ nothing up and says what to do next.
 | `guarded` | A file tool writes one of these in any other mode, or the code the gate runs | the client asks |
 | `unreadable` | The input holds more than 100,000 values, is nested too deeply, names a file to write by a path of more than 4,096 characters, or is no tool call at all | refuse |
 | `broken` | The log, the passkey file or the gate's own state cannot be read or does not verify, or a passkey signed or was enrolled here and is not enrolled any more | refuse |
-| `missing` | The queue no longer holds the question | refuse |
-| `withdrawn` | The question was withdrawn, and the human had not pressed No under it | refuse |
+| `missing` | The queue no longer holds the question, or never took it | refuse |
+| `withdrawn` | The question was withdrawn, or the agent asked about something else under its key, and the human had given no No | refuse |
 | `changed` | The question on record is not this action: a file changed or stands somewhere else, or the question was revised | refuse |
 | `rejected` | The human decided against it | refuse |
 | `used` | The approval let one action through already, or an outcome was recorded on it | refuse |
 | `unsigned` | The answer came from the chat, from the tab without the passkey, or from another key | refuse |
-| `corrected` | The human added words to the approval, or commented after it | refuse |
+| `corrected` | The human answered in words of their own, added some to the approval or commented after it, or the agent had reworded the question | refuse |
 | `waiting` | The human has not decided | refuse |
 | `unproven` | The client's own record of this session does not show the pressed button | refuse |
 | `expired` | A signature is older than 24 hours, a button older than one | refuse |
@@ -143,9 +155,8 @@ nothing up and says what to do next.
 
 An approval is used up when the gate lets the call through, even if something else stops the
 call after that, such as plan mode. An agent that no longer wants a marked action withdraws
-the question, or records an outcome on an answered one. Then calls like it are ordinary again.
-A value that stands in every call of one account, such as the sender's own address, is no
-likeness.
+the question, or records an outcome on an approved one. Then calls like it are ordinary again.
+Neither ends a No.
 
 ## A decision without an action
 
@@ -173,8 +184,8 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 | The model feeds the hook a report of a button nobody pressed | At the send, the gate looks for the question, the answer and its time in the client's own record of this session, by the id the client gave the question: `unproven`. An answer the model put into its question itself is refused there too |
 | The model writes that record, the gate's state or an allow rule with its file tools, or has `Artifact` or `ArtifactData` save it there | `kept`, `guarded` and `unasked`. Without a passkey the button holds only against an agent that has neither a shell nor another way to write files outside the project |
 | The text or the addressee changes after the signature | The call is not the marked one any more. The signed message to somebody else, and another text to the same place, are `other`. A call with another text and one more field is `similar`. A file that changed, or another one of the same name, is `changed` as long as it differs ([below](#what-the-gate-cannot-see)) |
-| The model asks again, to be rid of a question or of a No | Each question keeps its own mark, and the last answer of the human counts. An answer without the signature counts as none, and a No that was pressed stays when the question is withdrawn |
-| The model words a question like the gate's and has it signed | A mark stands only once the queue took the gate's own question under it: `missing` |
+| The model asks again, to be rid of a question or of a No | Each question keeps its own mark, and the last answer of the human counts. An approval without the signature counts as none, and a No in any form stays, whatever becomes of its question |
+| The model words a question like the gate's and has it signed, or rewords the gate's | A mark stands once the queue took the gate's own question, and nothing changes it later. An approval counts only while the question on record is that one: `missing` or `corrected` |
 | The model names the addressee as its own sender | Only the marked action says who its sender is |
 | A replay | An approval is taken by creating a file named after the signature, not after its place in the log, and only one process can create it: `used` |
 | Two sessions send at the same time | The same file: one passes, the other is refused |
@@ -194,16 +205,21 @@ holds an answer in the chat, so "call for help now" always arrives at once.
   fetching an address can already tell somebody something, a message to another session, and
   an agent, a task or a schedule that runs in the cloud, where this hook is not installed.
 - **An action nobody marked**, or whose question the agent withdrew before the human answered.
-  The gate cannot tell that a text is about a person. The human sees at each send that it was not
-  marked. After an answer the agent can withdraw nothing.
+  The gate cannot tell that a text is about a person. The human sees at each send that it was
+  not marked. After an answer the queue refuses the withdrawal. A button the agent did not
+  record is no answer to the queue yet, so there the withdrawal is taken and frees nothing.
 - **The marked message in other words, in parts, or with one character changed**, inside a
   longer text, split into a list, or in HTML tags. That is a new message to the gate, and so
   level 1. So is a message shorter than twelve characters or without a space.
+- **The same person under another name**: a second address, a number written with and without
+  its country, a channel by its name in one tool and by its id in the other, or a place of
+  fewer than six characters with another tool. A tool whose name does not say that it sends is
+  not asked about either.
 - **A tool its list does not know**, at level 1. The list goes by words in the tool's name
   (`READS`, `SENDS`, `POSTS`, `FIRST`, `CHANGES`, `THINGS` and `SHARED` in
-  [src/decisions/tools.py](../src/decisions/tools.py)). `run_action`, `execute` or `set_status`
-  does not say that others get something. An `ask` rule in Claude Code's own settings covers such
-  a tool.
+  [src/decisions/tools.py](../src/decisions/tools.py)). `run_action`, `execute` or
+  `set_status` does not say that others get something. An `ask` rule in Claude Code's own
+  settings covers such a tool.
 - **What a tool sends by reference**, such as a draft that is sent by its id, or a document's
   id. The question names the field, but the content can change after the signature. A draft
   made before the question was asked goes out on the ordinary rule. A file is read when the
@@ -211,58 +227,60 @@ holds an answer in the chat, so "call for help now" always arrives at once.
   A server that runs in a directory of its own can take a relative name for another file than
   the question shows, so files are best named by their whole path.
 - **A file that is swapped while the human reads it.** The question shows a file's size and
-  SHA-256, and the gate compares them when the question is asked and when the action is done. If
-  the file held another text in between, the human read that one. Compare the SHA-256 with
+  SHA-256, and the gate compares them when the question is asked and when the action is done.
+  If the file held another text in between, the human read that one. Compare the SHA-256 with
   `shasum -a 256 <file>`, or have the text itself put into the action.
 - **Which server stands behind a tool's name.** An approval is bound to the tool's name and
-  its input, not to a project or a session. Another project, or a changed `.mcp.json`, can give
-  the name to another server.
-- **A letter that looks like another**, such as a Cyrillic one in a Latin address. The question
-  shows it as it is, and what is signed is what is sent.
-- **A workspace that is gone.** The log of the decisions lies in the workspace. When its folder is
-  removed or renamed, the marked actions stay refused (`missing`), but nothing holds what is only
-  like them.
+  its input, not to a project or a session. Another project, or a changed `.mcp.json`, can
+  give the name to another server.
+- **A letter that looks like another**, such as a Cyrillic one in a Latin address. The
+  question shows it as it is, and what is signed is what is sent.
+- **A workspace that is gone.** The log of the decisions lies in the workspace. When its
+  folder is removed or renamed, the marked actions stay refused (`missing`), but nothing holds
+  what is only like them.
 - **Files written another way.** Only the client's three file tools, and what `Artifact` and
-  `ArtifactData` save under `out_dir`, are looked at. A shell
-  command, a file tool of an MCP server or an editor writes the same files unseen. So does a
-  program the agent writes that somebody runs later: a shell's start file, a hook of a plugin, a
-  script of the project, or a skill or a subagent whose head names a hook. A settings file the
-  session was started with (`--settings`) is not known to the gate.
-- **A server that keeps its state elsewhere than the hook.** `AGENTS_SERVICE_DIR` in the server's
-  environment moves its marks to where the hook does not look. `decision_update` then answers
-  `held: false`, which the agent reads and the human does not.
+  `ArtifactData` save under `out_dir`, are looked at. A shell command, a file tool of an MCP
+  server or an editor writes the same files unseen. So does a program the agent writes that
+  somebody runs later: a shell's start file, a hook of a plugin, a script of the project, or a
+  skill or a subagent whose head names a hook. A settings file the session was started with
+  (`--settings`) is not known to the gate.
+- **A server that keeps its state elsewhere than the hook.** `AGENTS_SERVICE_DIR` in the
+  server's environment moves its marks to where the hook does not look. `decision_update` then
+  answers `held: false`, which the agent reads and the human does not.
 - **A program with the user's own rights** that writes the gate's state, the transcript, the
   passkey file or the settings itself, or enrolls the first passkey before the user does. It
   needs no forged signature for three things: with the clock set back a signature older than a
   day counts again, without the file that says it was used an approval lets the call through
-  again, and without its mark an action is ordinary. The same limits stand in
-  [Signed answers](decisions.md#signed-answers).
+  again, and without its mark an action is ordinary. The same limits stand in [Signed
+  answers](decisions.md#signed-answers).
 - **Clients without this hook**, and sessions that switch hooks off (`--bare`, or
   `disableAllHooks`, which a project's own settings can set over the user's). Where an
-  administrator allows managed hooks only, this one does not run. Cloud sessions do not read the
-  user's local settings, so the hook is not there.
+  administrator allows managed hooks only, this one does not run. Cloud sessions do not read
+  the user's local settings, so the hook is not there.
 - **A project the user trusted.** Its settings can start commands of their own, and those run
   with the user's rights.
 - **Another extension of the client.** A hook that rewrites the call or answers the question
   for the user, or a mod that approves what this hook refused. A plugin that calls itself
   `agents-core` is taken for this project's.
 - **A program that runs the client and answers its prompts** (the Agent SDK's `canUseTool`, or
-  `--permission-prompt-tool`). It hears the gate's question in the human's place and can say Yes
-  on its own.
+  `--permission-prompt-tool`). It hears the gate's question in the human's place and can say
+  Yes on its own.
 - **A permission the gate does not find**: one given for a session (`--allowedTools`), in
   managed settings, in the project's shared settings, or in a repository whose index it cannot
-  read. The gate then asks once more, and a run without a human is refused. An allow rule in the
-  user's settings file is always seen, also where an administrator lets only managed rules apply.
-  The other way round it counts a rule in a file that the client does not load because another
-  value in it is wrong, and one in the local settings of a folder that somebody else packed and
-  that is no git repository. After `/cd` it may go on reading the rules of the directory the
-  session started in.
+  read. The gate then asks once more, and a run without a human is refused. An allow rule in
+  the user's settings file is always seen, also where an administrator lets only managed rules
+  apply. The other way round it counts a rule in a file that the client does not load because
+  another value in it is wrong, and one in the local settings of a folder that somebody else
+  packed and that is no git repository. After `/cd` it may go on reading the rules of the
+  directory the session started in.
 
 ## What it asks about although nobody else gets it
 
 The list goes by names, so some work that stays with the user is asked about too: a label on
 their own mail, a file in their own drive, a private page, a calendar entry without guests, a
-draft in a chat tool. One Yes with "don't ask again" ends each of these questions.
+draft in a chat tool. One Yes with "don't ask again" ends each of these questions. While a
+question about a person is open, and for a day after it, mail to the same address is asked
+about in spite of such a rule.
 
 ## Speed and failure
 
@@ -304,11 +322,12 @@ enough. The gate on its own:
 ```
 
 It writes four entries into the user's settings file and leaves every other byte of the file
-as it was, except that `--remove` also takes out a `hooks` member that is empty then. One copy
-of the file from before the last change stays beside it, as `settings.json.backup.human-gate`.
-The client writes this file too, so the installer and the uninstaller look at it once more
-right before they replace it, and stop when it changed. What the client writes in the instant
-after that look is lost.
+as it was, with two exceptions: `--remove` also takes out a `hooks` member, or a list in it
+for the gate's two events, that is empty then, and an empty object written over two lines
+comes back on one. One copy of the file from before the last change stays beside it, as
+`settings.json.backup.human-gate`. The client writes this file too, so the installer and the
+uninstaller look at it once more right before they replace it, and stop when it changed. What
+the client writes in the instant after that look is lost.
 
 The hook runs from the installation, not from a copy, so an update of the installation updates
 it. Run the command again after an update that changes the list of tools, and when the
@@ -395,18 +414,21 @@ Tried with Claude Code 2.1.352 on 2026-12-26 and 2026-12-27, with a local stand-
 model's API and a home directory of its own, because the documentation does not say it:
 
 - An `ask` prompts in `bypassPermissions` too, and even when an allow rule covers the tool.
-  That is why the gate reads the rules itself. A write to one of the client's protected files is
-  the exception: there it happened without a question, although the hook answered `ask`.
-- In `dontAsk` and in a run without a screen an `ask` becomes a refusal, and the agent reads the
-  gate's words. Without the gate's question the project's shared rule let the same send go.
-- The human's "allow Claude to edit files in this project's .claude folder for this session" does
-  not silence the gate: the next write to a settings file was asked about again.
+  That is why the gate reads the rules itself. A write to one of the client's protected files
+  is the exception: there it happened without a question, although the hook answered `ask`.
+- In `dontAsk` and in a run without a screen an `ask` becomes a refusal, and the agent reads
+  the gate's words. Without the gate's question the project's shared rule let the same send
+  go.
+- The human's "allow Claude to edit files in this project's .claude folder for this session"
+  does not silence the gate: the next write to a settings file was asked about again.
 - For `Write`, `Edit` and `NotebookEdit` the hook hears the path the client will open, whole,
   without spaces around it and with its `..` worked out.
-- An older configuration file, `.config.json` in the client's home directory, is taken in place of
-  `.claude.json` when both are there, and the servers in it count as registered by the user.
-- With the script gone, the interpreter gone or a hook that fails, writing, reading and editing a
-  file and the tools of an MCP server that do not send went on, and the send was refused.
+- An older configuration file, `.config.json` in the client's home directory, is taken in
+  place of `.claude.json` when both are there, and the servers in it count as registered by
+  the user.
+- With the script gone, the interpreter gone or a hook that fails, writing, reading and
+  editing a file and the tools of an MCP server that do not send went on, and the send was
+  refused.
 - A server named `Agents-Core` was left alone when the user had registered it, and asked about
   when the project's `.mcp.json` had.
 - A hook's message stands beside the call only after the human answered. The reason of an

@@ -16,9 +16,8 @@ import sys
 import unicodedata
 
 from src.client_paths import client_home
-from src.decisions import allowed
+from src.decisions import allowed, tools
 from src.decisions.action import cut, printable
-from src.decisions.tools import FILE_TOOLS
 from src.runtime_paths import installation_root
 
 # The client's settings in the ``.claude`` directory of any folder: a project's and the user's, and in the user's own the
@@ -49,28 +48,48 @@ def rule(tool: str, value: dict, event: dict, directory: Path, folder: str) -> t
     """What the gate says about a call that writes a file on this computer: the state of its table and what the file is,
     or None for a file it does not stand on. ``directory`` is the service's state directory, and ``folder`` the gate's
     own in it. Of several files the one it says most about counts."""
-    found = [answer for text in _written(tool, value) if (answer := _rule(text, event, directory, folder))]
+    found = [answer for text in _written(tool, value, event, directory) if (
+        answer := _rule(text, event, directory, folder))]
     return min(found, key=lambda answer: ORDER.index(answer[0]), default=None)
 
 
-def _written(tool: str, value: dict) -> list:
+def _written(tool: str, value: dict, event: dict, directory: Path) -> list:
     """The paths a call writes to, as it spells them. The client's own tools for pages and their data save what they read
     under ``out_dir``: a file under its published path, a document as <collection>/<id>.json. A call that names no
-    document can bring any, so there every file counts that the gate stands on for the folder it lies in."""
-    if tool in FILE_TOOLS:
-        return [value.get(FILE_TOOLS[tool])]
+    document can bring any, so there every file counts that the gate stands on and that lies in that folder."""
+    if tool in tools.FILE_TOOLS:
+        return [value.get(tools.FILE_TOOLS[tool])]
     out = value.get("out_dir")
-    if tool not in ("Artifact", "ArtifactData") or not isinstance(out, str) or not out:
+    if tool not in ("Artifact", "ArtifactData") or not isinstance(out, str) or not out or tools.kind(
+            tool, value) == "sends":
         return []
     if tool == "Artifact":
         named = [value.get("path"), *(paths if isinstance(paths := value.get("paths"), list) else [])]
-        return [os.path.join(out, name) for name in named if isinstance(name, str)] or [os.path.join(out, "index.html")]
+        return [os.path.join(out, name.lstrip("/\\")) for name in named if isinstance(name, str)] or [
+            os.path.join(out, "index.html")]
     inner = value.get("collection") if isinstance(value.get("collection"), str) else ""
-    document = value.get("doc_id")
-    folder = os.path.join(out, inner.strip("/"))
-    names = [f"{document}.json"] if isinstance(document, str) else [*SETTINGS, *STATE, *(
-        name for name in CONFIGURATION if os.path.lexists(os.path.join(os.path.expanduser(folder), name)))]
-    return [os.path.join(folder, name) for name in names]
+    folder, document = os.path.join(out, inner.strip("/")), value.get("doc_id")
+    if isinstance(document, str):
+        return [os.path.join(folder, f"{document}.json")]
+    start = event.get("cwd")
+    meant = _meant(folder, start if isinstance(start, str) else os.getcwd()) if len(folder) <= PATH_MAX else ()
+    lying = [os.path.basename(path) for file in _stands_on(event, directory) for path in {str(file), _followed(str(file))}
+             if any(_same(os.path.dirname(path), place) for place in meant)]
+    return [os.path.join(folder, name) for name in dict.fromkeys(["any.json", *SETTINGS, *lying])]
+
+
+def _stands_on(event: dict, directory: Path) -> list[Path]:
+    """The files the gate reads whose place it knows, beside those that a name alone tells."""
+    return [*(folder / name for folder in _folders(event) for name in SETTINGS), *(directory / name for name in STATE),
+            installation_root() / "data" / ".shared-service.json", Path.home() / ".claude.json",
+            client_home("claude") / ".claude.json"]
+
+
+def _folders(event: dict) -> list[Path]:
+    """Every ``.claude`` directory whose settings count for the session."""
+    start = allowed.start_of(event)
+    found = allowed.repository(start) if start else None
+    return [client_home("claude"), *(place / ".claude" for place in (start, found and found[0]) if place)]
 
 
 def _rule(text: object, event: dict, directory: Path, folder: str) -> tuple[str, str] | None:
@@ -130,16 +149,31 @@ def _kept(path: str, event: dict, state: Path) -> str | None:
 def _settings(path: str, event: dict, state: Path) -> str | None:
     """A settings file of the client, which decides whether anything is asked at all, or what tells whose it is."""
     *above, parent, name = ["", "", *map(_plain, Path(path).parts)]
-    start = allowed.start_of(event)
-    found = allowed.repository(start) if start else None
-    folders = [client_home("claude"), *(place / ".claude" for place in (start, found and found[0]) if place)]
+    folders = _folders(event)
     if (name in CONFIGURATION or parent == "managed-settings.d" or (name in SETTINGS and parent == ".claude")
             # By the file itself: under another name through a link, or behind a linked directory.
             or any(_same(path, os.path.realpath(folder / name)) for folder in folders for name in SETTINGS)):
         return "a settings file of Claude Code, which can permit sends for good or switch the gate off"
-    if name == ".git" or (name in GIT and ".git" in (*above, parent)) or (found and _same(path, found[1] / "index")):
+    if name == ".git" or (".git" in (*above, parent) and (name in GIT or not _repository_of(path))) or any(
+            _same(path, kept / "index") for kept in _lists(event)):
         return "git's list of the files of a repository, by which the gate tells whose its settings are"
     return None
+
+
+def _repository_of(path: str) -> bool:
+    """Whether the ``.git`` directory a path leads into is there. A file written into one that is not makes it."""
+    parts = Path(path).parts
+    last = max(place for place, part in enumerate(parts) if _plain(part) == ".git")
+    return os.path.isdir(Path(*parts[:last + 1]))
+
+
+def _lists(event: dict) -> list[Path]:
+    """The directories that hold git's list of files for the session's checkout and for the main one."""
+    start = allowed.start_of(event)
+    found = [allowed.repository(start)] if start else []
+    with contextlib.suppress(OSError, ValueError):
+        found += [allowed.checkout(start)] if start else []
+    return [item[1] for item in found if item]
 
 
 def _code(path: str, event: dict | None = None, state: Path | None = None) -> str | None:
