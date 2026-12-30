@@ -71,3 +71,23 @@ def codex_homes(directory=None, *, home=None, environ=None) -> list[Path]:
     candidates += [Path(record["path"]).parent for record in _records(directory)
                    if record["client"] == "codex" and record.get("workspace") is None]
     return _existing(candidates)
+
+
+def antigravity_config_dirs(directory=None, *, home=None, environ=None) -> list[Path]:
+    """Antigravity's configuration directories (``~/.gemini/antigravity``, ``~/.gemini/config``, and recorded configs)."""
+    home = absolute_path(home or Path.home())
+    candidates = [home / ".gemini" / "antigravity", home / ".gemini" / "config"]
+    for record in _records(directory):
+        if record["client"] == "antigravity":
+            candidates.append(Path(record["path"]).parent)
+    return _existing(candidates)
+
+
+def cursor_config_dirs(directory=None, *, home=None, environ=None) -> list[Path]:
+    """Cursor's configuration directories (``~/.cursor`` and recorded user-scope configs)."""
+    home = absolute_path(home or Path.home())
+    candidates = [home / ".cursor"]
+    for record in _records(directory):
+        if record["client"] == "cursor" and record.get("workspace") is None:
+            candidates.append(Path(record["path"]).parent)
+    return _existing(candidates)
