@@ -298,6 +298,51 @@ def test_a_script_import_of_the_compiled_name_means_the_source(tmp_path):
     assert _links(root) == {("a.ts", "b.ts", "imports", 1), ("a.ts", "c.js", "imports", 2)}
 
 
+@pytest.mark.parametrize("name, text, expected", [
+    ("package.json", '{\n  "main": "js/app.js"\n}\n', {("js/app.js", "names", 2)}),
+    ("tsconfig.jsonc", '// see js/app.js\n', {("js/app.js", "names", 1)}),
+    ("index.html", '<html>\n<script src="js/app.js"></script>\n', {("js/app.js", "names", 2)}),
+    ("page.htm", '<a href="docs/a.md">A</a>\n', {("docs/a.md", "names", 1)}),
+    ("App.vue", "<script>\nimport x from './js/app'\n</script>\n", {("js/app.js", "imports", 2)}),
+    ("App.svelte", "<script>\nimport x from './js/app'\n</script>\n", {("js/app.js", "imports", 2)}),
+    ("a.ts", "import type { T } from './js/types';\n", {("js/types.d.ts", "imports", 1)}),
+    ("a.js", "import(/* webpackChunkName: \"s\" */ './js/app')\n", {("js/app.js", "imports", 1)}),
+    ("a.js", "const x = import(\n  './js/app'\n)\n", {("js/app.js", "imports", 2)}),
+    ("a.adoc", "include::docs/a.md[]\nlink:js/app.js[A]\n", {("docs/a.md", "names", 1), ("js/app.js", "names", 2)}),
+    ("a.bat", "call js\\app.js\n", {("js/app.js", "names", 1)}),
+    ("a.ps1", ". .\\js\\app.js\n", {("js/app.js", "names", 1)}),
+    ("a.md", "| [[docs/a\\|The A page]] |\n", {("docs/a.md", "links", 1)}),
+    ("a.md", "[[docs\\a]] [[docs\\a|A]]\n", set()),
+    ("a.md", "1. ```bash\n   ls\n   ```\n2. [a](docs/a.md)\n", {("docs/a.md", "links", 4)}),
+    ("a.md", "- * ~~~\n[no](docs/a.md)\n~~~\n[x](js/app.js)\n", {("docs/a.md", "names", 2), ("js/app.js", "links", 4)}),
+    ("a.md", "\ufeff---\nskills: [skill-one]\n---\n", {("skill-one.md", "names", 2)}),
+    ("a.py", "\ufefffrom pkg import core\n", {("pkg/core.py", "imports", 1)}),
+])
+def test_a_link_is_found_in_the_form_its_file_type_has(tmp_path, name, text, expected):
+    root = _track(tmp_path, {"js/app.js": "", "js/types.d.ts": "", "docs/a.md": "", "skill-one.md": "",
+                             "pkg/core.py": "", name: text})
+    assert {(link.target, link.kind, link.line) for link in repo_graph.load(root).links} == expected
+
+
+def test_a_package_goes_before_a_module_of_its_name(tmp_path):
+    root = _track(tmp_path, {"a.py": "", "a/__init__.py": "", "m.py": "import a\n"})
+    assert _pairs(root) == {("m.py", "a/__init__.py")}
+
+
+def test_a_wiki_link_means_the_plain_file_before_one_of_another_suffix(tmp_path):
+    root = _track(tmp_path, {"p.mdc": "", "docs/p.md": "", "docs/a.md": "[[p]]\n"})
+    assert _pairs(root) == {("docs/a.md", "docs/p.md")}
+
+
+def test_a_project_in_a_subdirectory_has_the_links_it_has_alone(tmp_path):
+    files = {"app/__init__.py": "", "app/core.py": "", "app/__main__.py": "", "tests/test_core.py": "from app.core import x\n",
+             "scripts/run.sh": "python -m app\n", "docs/guide.md": "Read app/core.py\n"}
+    alone = _pairs(_track(tmp_path / "alone", files))
+    assert len(alone) == 3
+    root = _track(tmp_path / "all", {f"backend/{name}": text for name, text in files.items()})
+    assert _pairs(root / "backend") == alone
+
+
 def test_a_binary_file_names_nothing(tmp_path):
     assert _links(_track(tmp_path, {"a.txt": "docs/b.md \0", "docs/b.md": ""})) == set()
 
@@ -783,6 +828,19 @@ def test_a_file_that_could_not_be_opened_is_reported_and_tried_again(tmp_path, m
     assert graph.left_out == {} and len(graph.links) == 1
 
 
+@pytest.mark.skipif(sys.platform == "win32" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="needs a folder that its owner may not enter")
+def test_a_tracked_file_that_cannot_be_looked_at_is_reported(tmp_path):
+    root = _track(tmp_path, {"a.md": "", "lock/b.md": "", "gone.md": ""})
+    (root / "gone.md").unlink()
+    (root / "lock").chmod(0)
+    try:
+        graph = repo_graph.load(root)
+    finally:
+        (root / "lock").chmod(0o755)
+    assert graph.files == ("a.md",) and graph.left_out == {"unreadable": 1}
+
+
 def test_a_file_that_grows_past_the_cap_between_listing_and_reading_is_not_read(tmp_path, monkeypatch):
     _write(tmp_path, {"a.md": "x" * 50})
     monkeypatch.setattr(repo_graph, "GRAPH_FILE_MAX_BYTES", 49)
@@ -794,6 +852,8 @@ def test_a_file_that_grows_past_the_cap_between_listing_and_reading_is_not_read(
     ("a.js", "import"), ("a.js", " "), ("a.js", "import ( "), ("a.md", "a-"), ("a.md", "a"), ("a.md", "```\n"),
     ("a.md", "`"), ("a.md", "]("), ("a.md", "](<"), ("a.md", "](a("), ("a.md", "[["), ("a.md", "["), ("a.md", "  \n"),
     ("a.md", "a.md.."), ("a.md", "a.b"), ("a.md", "-m "), ("a.md", "~"), ("a.md", "~~~\n"), ("a.md", "~~~ "),
+    ("a.md", "- "), ("a.md", "1. "), ("a.md", "- ```\n"), ("a.md", "[[a\\"), ("a.md", "\\"), ("a.md", ":"),
+    ("a.js", "import(/*"), ("a.js", "import(/* */"), ("a.js", "import( /* \n"),
 ])
 @pytest.mark.parametrize("end", ["\n---\n", ""])
 def test_a_hostile_file_takes_no_longer_than_its_size(name, unit, end):
@@ -844,7 +904,16 @@ async def test_node_returns_neighbours_instead_of_the_description(tmp_path, clie
     assert (await _describe(node=" "))["status"] == "needs_summary"  # an argument a client left empty
     unknown = await _describe(node="app/cores.py")
     assert unknown["status"] == "error" and unknown["code"] == "unknown_node"
-    assert unknown["similar"][0] == "app/core.py"
+    assert unknown["similar"][0] == "app/core.py" and "truncated" not in unknown
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_node_says_that_files_were_left_out(tmp_path, client, monkeypatch):
+    client(_track(tmp_path / "project", {"a.md": "", "b.md": "", "c.md": "", "d\u202ee.md": ""}))
+    monkeypatch.setattr(repo_graph, "GRAPH_MAX_FILES", 2)
+    unknown = await _describe(node="c.md")
+    assert unknown["code"] == "unknown_node"
+    assert unknown["truncated"] == {"files": 1} and unknown["hidden_names"] == 1
 
 
 @pytest.mark.asyncio

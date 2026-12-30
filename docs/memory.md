@@ -129,22 +129,31 @@ another file or folder of the repository:
 | Kind | What the line holds |
 |---|---|
 | `imports` | A Python import, or a relative import in JavaScript or TypeScript |
-| `links` | A Markdown link outside code blocks, or `[[name]]` |
-| `names` | The path of a file, `python -m package`, or a hyphenated file name without its suffix in Markdown front matter |
+| `links` | A Markdown link outside fenced code blocks, or `[[name]]` |
+| `names` | The path of a file that ends in a suffix, `python -m package`, or a hyphenated file name without its suffix in Markdown front matter |
 
 The lines are read as text, not parsed: an import in a docstring counts, and `names` says only that
 the line names the file, which may be a comment and is no dependency by itself. A path without a slash
 counts in documents, scripts and configuration, not in code. A file that is imported or linked is not
-listed again as named, and a name that fits two files points at neither.
+listed again as named, and a name that fits two files points at neither, unless one of them lies at the
+top or beside the document. A path without a suffix, such as `bin/setup` or `.github/CODEOWNERS`, is not
+found.
+
+Read are Python, JavaScript and TypeScript, Vue and Svelte, the usual other languages with their style
+sheets and SQL, Markdown and other text, HTML, JSON, YAML, TOML and INI files, shell, batch and
+PowerShell scripts, and `Dockerfile`, `Makefile` and `justfile` (`_CODE`, `_TEXT` and `_TEXT_NAMES` in
+`src/memory/repo_graph.py`). A file of another kind is a node, but what it points at is not known: no
+link from it is no proof that it uses nothing.
 
 The overview is the `graph` field of `up-to-date` and `needs_summary`, at most 4,000 shown units:
 
 - `files` and `links`, the counts;
 - `hubs`, the ten files most links point at;
-- `folders`, one line for each folder of the first two levels, the most connected first:
-  `src/memory/ 15 > src/engine/ 12 < tests/ 59` is a folder, its number of files, the folders its
-  links go to and those they come from. Above 200 such folders only the first level is used, and
-  `more_folders` counts the lines left out.
+- `folders`, one line for each folder of the first two levels that holds files or that a link names,
+  the most connected first: `src/memory/ 15 > src/engine/ 12 < tests/ 59` is a folder, its number of
+  files, the folders its links go to and those they come from. A folder of the first level counts only
+  the files directly in it, one of the second level all below it. Above 200 such folders only the first
+  level is used, and `more_folders` counts the lines left out.
 
 `describe_repo(node=...)` answers with `status: "node"` instead of the description, within 8,000
 units. `node` is a file or folder as a path from `repo_path`; an absolute path, a leading `./` and a
@@ -158,10 +167,12 @@ trailing line number are understood too, and `.` stands for the top folder's own
 }
 ```
 
-`in` lists the lines that point at the node, `out` those by which it points elsewhere. For a folder
-both hold only the links that cross its border, written `kind file:line to target`. Links that do not
-fit are counted by folder in `more_in` and `more_out`. An unknown path returns an error with `code`
-`unknown_node` and up to five `similar` paths.
+`in` lists the files that point at the node, each with the first line that does: before a rename,
+search such a file for the lines after it. `out` lists what the node points at. For a folder both hold
+only the links that cross its border, written `kind file:line to target`. Links that do not fit are
+counted by folder in `more_in` and `more_out`. An unknown path returns an error with `code`
+`unknown_node`, up to five `similar` paths and, when files were left out, what the
+[limits](#the-repository-graph) kept away.
 
 `repo_path` in the answer is the checkout that was read. A session in a linked worktree whose
 workspace resolves to the main checkout passes the worktree as `repo_path`; line numbers of another
@@ -179,13 +190,16 @@ hidden folders and those the description excludes.
 **An untrusted repository.** No text of a file enters the graph, only names, line numbers, counts and
 the three words above; names are still data, not instructions. A name with a control or formatting
 character, or longer than 300 characters, is not shown and is counted in `hidden_names`. `.env` files,
-symlinks and what lies behind a symlink or a Windows junction are not read. git runs with the clean
-configuration of `src/schedules/gitsafe.py`, so no hook and no `core.fsmonitor` command of the
-repository runs.
+symlinks and what lies behind a symlink or a Windows junction are not read, nor is a name of git's
+index that leads out of the repository. git runs with the clean configuration of
+`src/schedules/gitsafe.py` and without any transport, so no hook, no `core.fsmonitor` command and no
+program that would bring a missing object runs. That configuration also leaves out the user's own
+`safe.directory`: a repository that belongs to another user has no graph (`git_failed`).
 
 **Limits.** 20,000 files, 256 KB for one file, 64 MB and 500,000 references together (`GRAPH_*` in
 `src/memory/config.py`). What a limit left out is counted in `truncated` by its reason: `files`,
-`file_size`, `total_size` or `references`, and `unreadable` for a file that could not be opened. A walk
+`file_size`, `total_size` or `references`, and `unreadable` for a file that could not be looked at or
+opened. A walk
 without git stops at the limit, so `files` is then the least number left out. When the graph cannot be
 built, the description arrives without it and `graph_error` holds the reason: `git_failed`,
 `git_timeout`, `too_many_files` or `internal_error`.

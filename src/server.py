@@ -2594,7 +2594,7 @@ def _graph_node(repo_path: str, node: str) -> dict:
     try:
         return repo_graph.neighbours(repo_path, node, head={"status": "node", "repo_path": repo_path})
     except repo_graph.UnknownNode as error:
-        return {"status": "error", "code": error.code, "error": str(error), "similar": error.similar}
+        return {"status": "error", "code": error.code, "error": str(error), "similar": error.similar, **error.limits}
     except repo_graph.GraphError as error:
         return {"status": "error", "code": error.code, "error": str(error)}
 
@@ -2616,9 +2616,10 @@ async def describe_repo(
     For those protected roots the instruction directs the caller to keep the
     overview in its answer or use a separate worktree instead of writing here.
     graph shows which folders import, link to or name which. Before changing a
-    file, pass it as node to see what points at it, each with file:line. In a
-    linked worktree inside the workspace also pass repo_path: the answer names
-    the checkout it read.
+    file, pass it as node to see which files point at it, each with its first
+    such line; files of unknown kinds are not read (docs/memory.md). In a linked
+    worktree inside the workspace also pass repo_path: the answer names the
+    checkout it read.
 
     Returns JSON whose fields depend on status:
       up-to-date: {status, path, hash, word_count, in_word_budget, summary_preview, graph}

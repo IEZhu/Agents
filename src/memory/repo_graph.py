@@ -9,7 +9,7 @@ stale and a new file at once gets the references that already named it.
 A link is a line of one file that points at another file or folder of the repository:
 
 - ``imports``: a Python import, or a relative import of JavaScript or TypeScript;
-- ``links``: a Markdown link outside code blocks, or ``[[name]]``;
+- ``links``: a Markdown link outside fenced code blocks, or ``[[name]]``;
 - ``names``: the file's path in the text, ``python -m package``, or a file's unique stem in
   Markdown front matter. The line may be a comment: naming a file is no dependency on it.
 
@@ -70,17 +70,19 @@ _SIMILAR = 5
 
 _PYTHON = frozenset({".py", ".pyi"})
 _SCRIPT = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"})
+_SCRIPT_BLOCKS = frozenset({".svelte", ".vue"})  # their script block imports as a script does
 _MARKDOWN = frozenset({".md", ".mdc", ".mdx", ".markdown"})
 # A wiki link leaves the suffix out; with two files of one name it means the plain one.
 _WIKI_SUFFIXES = ("", ".md", *sorted(_MARKDOWN - {".md"}))
 # Read for the paths they name, which must hold a slash: in code a bare "config.py" is mostly prose.
-_CODE = _PYTHON | _SCRIPT | frozenset({
+_CODE = _PYTHON | _SCRIPT | _SCRIPT_BLOCKS | frozenset({
     ".c", ".cc", ".cpp", ".cs", ".css", ".go", ".h", ".hpp", ".java", ".kt", ".lua", ".php", ".rb",
-    ".rs", ".scss", ".sql", ".svelte", ".swift", ".vue",
+    ".rs", ".scss", ".sql", ".swift",
 })
-_TEXT = _MARKDOWN | frozenset({
-    ".adoc", ".bash", ".bat", ".cfg", ".cmd", ".ini", ".nix", ".ps1", ".rst", ".sh", ".toml", ".txt",
-    ".yaml", ".yml", ".zsh",
+_WINDOWS_SCRIPTS = frozenset({".bat", ".cmd", ".ps1"})  # they write a path with backslashes
+_TEXT = _MARKDOWN | _WINDOWS_SCRIPTS | frozenset({
+    ".adoc", ".bash", ".cfg", ".htm", ".html", ".ini", ".json", ".jsonc", ".nix", ".rst", ".sh",
+    ".toml", ".txt", ".yaml", ".yml", ".zsh",
 })
 _TEXT_NAMES = frozenset({"Dockerfile", "Makefile", "justfile"})
 
@@ -92,11 +94,14 @@ _PYTHON_IMPORT = re.compile(
     r"|import[ \t]+(?P<plain>[\w., \t]+))", re.M)
 _IMPORTED_NAME = re.compile(r"(?:^|[(,])[\s\\]*(\w+)")
 _COMMENT = re.compile(r"#[^\n]*")
-_SCRIPT_IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)\s*(?:\(\s*)?["'](\.{1,2}(?:/[^"'\n]*)?)["']""")
-_FENCED = re.compile(r"^[ \t]*+(`{3,}+(?=[^`\n]*$)|~{3,}+)[^\n]*+\n.*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)", re.M | re.S)
+_SCRIPT_IMPORT = re.compile(
+    r"""(?:\bfrom|\bimport|\brequire)\s*(?:\(\s*(?:/\*[^*\n]*\*/\s*)?)?["'](\.{1,2}(?:/[^"'\n]*)?)["']""")
+_FENCED = re.compile(  # it can open on the line of a list item
+    r"^[ \t]*+(?:(?:[-*+]|\d{1,9}[.)])[ \t]++)*+(`{3,}+(?=[^`\n]*$)|~{3,}+)[^\n]*+\n"
+    r".*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)", re.M | re.S)
 _LINK = re.compile(r"\]\([ \t]*(?:<([^<>\n]+)>|((?:[^()\s<]|\([^()\s]*\))+))")
 _LINK_DEFINITION = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*<?([^\s<>]+)", re.M)
-_WIKI_LINK = re.compile(r"\[\[([^\[\]|#\n]+)")
+_WIKI_LINK = re.compile(r"\[\[([^\[\]|#\n\\]++)(?!\\[^|])")  # in a table its pipe is written "\\|"
 _FRONT_MATTER = re.compile(r"---\n(.*?)\n---", re.S)
 _HYPHENATED = re.compile(r"(?<![\w.])[^\W_][\w.]*(?:-[\w.]+)+")
 _RUN_MODULE = re.compile(r"(?<!\S)-m[ \t]+([A-Za-z_][\w.]*)")
@@ -116,12 +121,16 @@ class GraphError(Exception):
 
 
 class UnknownNode(GraphError):
-    """The repository has no such file or folder; ``similar`` holds the nearest names."""
+    """The graph has no such file or folder.
 
-    def __init__(self, similar: list[str]):
+    ``similar`` holds the nearest names, ``limits`` what the graph left out: the file may be there.
+    """
+
+    def __init__(self, similar: list[str], limits: dict):
         super().__init__("unknown_node", "The graph holds no file or folder with this path. In a git "
-                                         "repository it holds the tracked files.")
+                                         "repository it holds the regular files that git tracks, up to its limits.")
         self.similar = similar
+        self.limits = limits
 
 
 class Link(NamedTuple):
@@ -198,9 +207,9 @@ def _path_references(text: str, *, code: bool) -> Iterator[tuple[int, str, str, 
         if start == match.start() or word_end - start > _NAME_MAX_CHARS:
             continue
         before = text[start - 1] if start else ""
-        if before and before in ":@%\\":  # a URL, a Windows path, a package scope
-            continue
         word = text[start:word_end]
+        if before and (before in "@%\\" or before == ":" and word.startswith("//")):
+            continue  # a package scope, a Windows path, a URL
         if before == "$" or (word[0] == "/" and before and before in "})\"'"):
             word = word.partition("/")[2]  # "$ROOT/scripts/x.sh", "${ROOT}/scripts/x.sh"
             if "/" not in word:  # "$DIR/README.md" may be any README.md
@@ -213,18 +222,20 @@ def _references(name: str, data: bytes) -> tuple[_Reference, ...]:
     """What the file ``name`` with the content ``data`` points at, each thing once with its first line."""
     if b"\0" in data[:4096]:
         return ()
-    text = data.decode("utf-8", "replace").replace("\r\n", "\n")  # the patterns know one line end
+    # The patterns know one line end, and a byte order mark would hide the first line's start.
+    text = data.decode("utf-8-sig", "replace").replace("\r\n", "\n")
     suffix = posixpath.splitext(name)[1].lower()
     found: list[Iterator[tuple[int, str, str, str, int]]] = []
     if suffix in _PYTHON:
         found.append(_python_references(text))
-    elif suffix in _SCRIPT:
-        found.append((match.start(), "script", match[1], "", 0) for match in _SCRIPT_IMPORT.finditer(text))
+    elif suffix in _SCRIPT or suffix in _SCRIPT_BLOCKS:
+        found.append((match.start(1), "script", match[1], "", 0) for match in _SCRIPT_IMPORT.finditer(text))
     elif suffix in _MARKDOWN:
         found.append(_markdown_references(text))
     if suffix not in _CODE:
         found.append((match.start(), "run", match[1], "", 0) for match in _RUN_MODULE.finditer(text))
-    found.append(_path_references(text, code=suffix in _CODE))
+    paths = text.replace("\\", "/") if suffix in _WINDOWS_SCRIPTS else text
+    found.append(_path_references(paths, code=suffix in _CODE))
 
     first: dict[tuple[str, str, str], tuple[int, int]] = {}
     for references in found:
@@ -337,8 +348,11 @@ class _Signature(NamedTuple):
     inode: int
 
 
-def _present(root: Path, names: Iterable[str]) -> dict[str, _Signature]:
-    """The regular files among ``names`` that are reached without a symlink, with their signatures."""
+def _present(root: Path, names: Iterable[str], left_out: collections.Counter[str]) -> dict[str, _Signature]:
+    """The regular files among ``names`` that are reached without a symlink, with their signatures.
+
+    One that is tracked and gone is no file; one that cannot be looked at is counted as unreadable.
+    """
     base = str(root)
 
     @functools.lru_cache(maxsize=None)
@@ -349,7 +363,10 @@ def _present(root: Path, names: Iterable[str]) -> dict[str, _Signature]:
     for name in names:
         try:
             status = os.lstat(os.path.join(base, name))
-        except (OSError, ValueError):
+        except (FileNotFoundError, NotADirectoryError, ValueError):
+            continue
+        except OSError:
+            left_out["unreadable"] += 1
             continue
         if stat.S_ISREG(status.st_mode) and inside(posixpath.dirname(name)):
             present[name] = _Signature(status.st_size, status.st_mtime_ns, status.st_ctime_ns, status.st_ino)
@@ -451,7 +468,7 @@ class _Resolver:
         for start in starts:
             path = "/".join(([start] if start else []) + parts)
             package_file = f"{path}/__init__.py" if path else "__init__.py"
-            if target := self._file(f"{path}.py", package_file, f"{path}.pyi"):
+            if target := self._file(package_file, f"{path}.py", f"{path}.pyi"):
                 return target
         return None
 
@@ -459,13 +476,13 @@ class _Resolver:
         """Where an absolute import of a file in ``folder`` starts, the nearest place first.
 
         A script finds the modules beside it, a package those beside its topmost package;
-        then come the repository's own folder and ``src``.
+        then come the described folder, the repository's own one and ``src``.
         """
         if folder not in self._import_roots:
             top = folder
             while top and f"{top}/__init__.py" in self.files:
                 top = posixpath.dirname(top)
-            self._import_roots[folder] = tuple(dict.fromkeys((top, "", "src")))
+            self._import_roots[folder] = tuple(dict.fromkeys((top, self.prefix, "", "src")))
         return self._import_roots[folder]
 
     def _script(self, folder: str, value: str) -> Optional[str]:
@@ -474,7 +491,7 @@ class _Resolver:
         stem, suffix = posixpath.splitext(path)
         # TypeScript names the compiled file: "./x.js" stands for x.ts.
         compiled = [stem + other for other in sorted(_SCRIPT)] if suffix in _SCRIPT else []
-        return self._file(path, *compiled, *(path + other for other in sorted(_SCRIPT)),
+        return self._file(path, *compiled, *(path + other for other in (*sorted(_SCRIPT), ".d.ts")),
                           *(index + other for other in sorted(_SCRIPT)))
 
     def _link(self, folder: str, value: str) -> Optional[str]:
@@ -498,9 +515,8 @@ class _Resolver:
             starts = (folder,)
         else:
             starts = ("", self.prefix, folder)
-        exact = [name + suffix for start in dict.fromkeys(starts)
-                 for name in (posixpath.normpath(posixpath.join(start, path.lstrip("/"))),)
-                 for suffix in _WIKI_SUFFIXES]
+        names = [posixpath.normpath(posixpath.join(start, path.lstrip("/"))) for start in dict.fromkeys(starts)]
+        exact = (name + suffix for suffix in _WIKI_SUFFIXES for name in names)
         if (target := self._file(*exact)) or "/" in path:
             return target
         return self._only(self.by_name.get(path, []), self.by_stem.get(path, []))
@@ -508,10 +524,10 @@ class _Resolver:
     def _named(self, folder: str, reference: _Reference) -> Optional[str]:
         value = _key(reference.value)
         if reference.how == "run":
-            return self._module("", value, "__main__") or self._module("", value)
+            return self._module(self.prefix, value, "__main__") or self._module(self.prefix, value)
         if reference.how == "stem":
             return self._only(self.by_name.get(value, []), self.by_stem.get(value, []))
-        top = self._file(posixpath.normpath(value))
+        top = self._file(posixpath.normpath(value), posixpath.normpath(posixpath.join(self.prefix, value)))
         beside = self._file(posixpath.normpath(posixpath.join(folder, value)))
         if top and beside and top != beside:
             return None  # "README.md" with one here and one at the top: the line does not say which
@@ -657,7 +673,7 @@ class RepoGraph:
                 return files[path]
             if path in folders:
                 return folders[path] + "/"
-        raise UnknownNode(self._similar(_LINE_SUFFIX.sub("", wanted)))
+        raise UnknownNode(self._similar(_LINE_SUFFIX.sub("", wanted)), self._limits())
 
     def _similar(self, wanted: str) -> list[str]:
         """Names a caller may have meant: the same file name elsewhere, then the closest ones."""
@@ -741,7 +757,7 @@ class _Repository:
             left_out: collections.Counter[str] = collections.Counter()
             if len(shown) > GRAPH_MAX_FILES or not whole:
                 left_out["files"] = max(len(shown) - GRAPH_MAX_FILES, 1)
-            present = _present(self.root, shown[:GRAPH_MAX_FILES])
+            present = _present(self.root, shown[:GRAPH_MAX_FILES], left_out)
             read, changed = self._read_changed(present, left_out)
             hidden = len(listed) - len(shown)
             files = tuple(present)
