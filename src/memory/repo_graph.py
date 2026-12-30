@@ -748,7 +748,10 @@ class _Repository:
 
     def _read_changed(self, present: dict[str, _Signature],
                       left_out: collections.Counter[str]) -> tuple[_Files, bool]:
-        """The references of every file that is read, and whether any of them is not the stored one."""
+        """The references of every file that is read, and whether any of them is not the stored one.
+
+        A file that is no longer read shows in ``present`` or ``left_out``.
+        """
         read: _Files = {}
         changed = False
         size = 0
@@ -772,7 +775,7 @@ class _Repository:
                 stored = (signature, _references(name, data))
                 changed = True
             read[name] = stored
-        return read, changed or len(read) != len(self.read)
+        return read, changed
 
 
 _repositories: collections.OrderedDict[str, _Repository] = collections.OrderedDict()
@@ -801,7 +804,7 @@ def _below(base: str, node: str) -> str:
         except ValueError:  # another drive
             continue
         if inside:
-            return os.path.relpath(path, top) + ("/" if node.endswith(("/", os.sep)) else "")
+            return os.path.relpath(path, top)
     return node
 
 
