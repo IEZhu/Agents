@@ -382,6 +382,15 @@ none and states its state in prose.
   volatilities are priors, not measurements
   ([docs/validated-claims.md](docs/validated-claims.md)). `src/estimation/` holds
   the Kalman filter behind the warmup hint and the ledger's recent acceptance rate.
+- `decision_update(...)` and `decision_view(...)` keep the questions that need the
+  user's decision in the workspace's `data/decisions/` (`src/decisions/`), an
+  append-only, tamper-evident hash chain folded on every read. The user answers in the
+  Decisions tab (`src/daemon/decisions_ui.py`), signed with a passkey once one is
+  enrolled. `docs/decisions-spec/0000-core.md` is pinned by its hash: extend the format
+  with a numbered addendum, never by an edit ([docs/decisions.md](docs/decisions.md)).
+- `python -m src.daymap` (`src/daymap/`) lists a day's Claude Code threads from the
+  local transcripts and saves them as closed records, without titles or text, in the
+  service's state directory ([docs/day-map.md](docs/day-map.md)).
 - `workmap_update`, `workmap_view` and `workmap_submit` keep a per-task,
   append-only map of delegated stages in the workspace's `data/workmap/`
   (`src/workmap/`, whose safe-file helpers in `src/safe_store.py` the claims store
