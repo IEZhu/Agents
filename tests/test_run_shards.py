@@ -144,6 +144,38 @@ def test_waits_for_its_own_progress():
     assert re.search(r"^\[\d+m \d\ds\] shard 0: 1 of 1$", before_the_log, re.M), before_the_log
 
 
+def test_a_shard_s_failed_tests_are_named_while_another_still_runs(tmp_path, monkeypatch):
+    # A launcher that is killed prints no log and no summary. The second shard's test ends only once the output
+    # names the first one's failed test.
+    output, named = tmp_path / "output", f"  failed: test_sample.py::{in_shard(0)}\n"
+    arguments = sample(tmp_path, f"""
+def {in_shard(0)}():
+    assert False
+
+def {in_shard(1)}():
+    deadline = time.monotonic() + {WAIT}
+    while {named!r} not in pathlib.Path({str(output)!r}).read_text(encoding="utf-8", errors="replace"):
+        assert time.monotonic() < deadline, "the failed test was not named"
+        time.sleep(0.05)
+""")
+    with open(output, "w", encoding="utf-8") as stream:
+        monkeypatch.setattr(sys, "stdout", stream)
+        assert run_shards.run(2, arguments) == 1
+    text = output.read_text(encoding="utf-8", errors="replace")
+    assert re.search(r"^shard 0/2: exit 1, 1 of 1 tests, 1 failed, .*\n  failed: ", text.partition("::group::")[0], re.M)
+    assert "shard 1/2: passed" in summary(text) and "\n1 failed:\n" in summary(text)
+
+
+def test_the_end_of_a_shard_names_a_bounded_number_of_failed_tests(tmp_path, capsys):
+    count = run_shards.NAMED_AT_ONCE + 3
+    arguments = sample(tmp_path, f"@pytest.mark.parametrize('n', range({count}))\ndef test_n(n):\n    assert False\n")
+    assert run_shards.run(1, arguments) == 1
+    output = capsys.readouterr().out
+    before = output.partition("::group::")[0]
+    assert before.count("  failed: ") == run_shards.NAMED_AT_ONCE and "\n  and 3 more\n" in before
+    assert f"\n{count} failed:\n" in summary(output)
+
+
 def test_each_log_is_a_group_whose_workflow_commands_stay_text(tmp_path, capsys):
     # A failed test's captured output may hold commands: `::endgroup::` would end the group early and
     # `::warning::` would add an annotation that says nothing about this run.
@@ -420,25 +452,54 @@ def test_a_shard_whose_end_the_system_does_not_tell_is_stopped_all_the_same(tmp_
     assert still_growing(*alive) == []
 
 
-def test_an_error_after_the_stop_stops_no_shard_twice_and_shows_the_other_logs(tmp_path, monkeypatch, capsys):
-    arguments, alive = busy(tmp_path)
-    stopped, shown, stop, show = [], [], run_shards.Shard.stop, run_shards.show_log
+def test_an_error_after_a_stop_stops_no_shard_twice_and_shows_every_log(tmp_path, monkeypatch, capsys):
+    arguments = sample(tmp_path, f"""
+def {in_shard(0)}():
+    wait_for(HERE / "alive")
+
+def {in_shard(1)}():
+    orphan("alive")
+    time.sleep({4 * WAIT})
+""")
+    stopped, stop = [], run_shards.Shard.stop
 
     def count_stops(shard, why):
         stopped.append(shard.index)
         stop(shard, why)
 
-    def fail_once(shard):
-        shown.append(shard.index)
-        if len(shown) == 1:
+    def fail_after_the_first(*_):
+        if stopped:
             raise MemoryError
-        show(shard)
+        return ""
     monkeypatch.setattr(run_shards.Shard, "stop", count_stops)
-    monkeypatch.setattr(run_shards, "show_log", fail_once)
+    monkeypatch.setattr(run_shards, "PROGRESS_SECONDS", 0)
+    monkeypatch.setattr(run_shards, "progress", fail_after_the_first)
     with pytest.raises(MemoryError):
-        run_shards.run(2, arguments, minutes=1, now=lambda: 60.0 if all(file.exists() for file in alive) else 0.0)
-    assert sorted(stopped) == shown == [0, 1]
-    assert "shard 1/2: stopped at the limit of 1 minutes" in capsys.readouterr().out and still_growing(*alive) == []
+        run_shards.run(2, arguments)
+    output = capsys.readouterr().out
+    assert stopped == [0, 1] and still_growing(tmp_path / "alive") == []
+    assert "::group::shard 0/2: passed" in output and "::group::shard 1/2: stopped with its launcher" in output
+
+
+def test_no_log_is_copied_while_a_shard_still_runs(tmp_path, monkeypatch):
+    # Nobody watches the time limit and the signals meanwhile.
+    arguments = sample(tmp_path, f"""
+def {in_shard(0)}():
+    pass
+
+def {in_shard(1)}():
+    wait_for(HERE / "go")
+""")
+    order, stop = [], run_shards.Shard.stop
+
+    def watched(shard, why):
+        stop(shard, why)
+        order.append(f"stop {shard.index}")
+        (tmp_path / "go").touch()
+    monkeypatch.setattr(run_shards.Shard, "stop", watched)
+    monkeypatch.setattr(run_shards, "show_log", lambda shard: order.append(f"log {shard.index}"))
+    assert run_shards.run(2, arguments) == 0
+    assert order == ["stop 0", "stop 1", "log 0", "log 1"]
 
 
 def test_a_log_that_cannot_be_read_hides_no_other(tmp_path, monkeypatch, capsys):

@@ -142,7 +142,11 @@ def remote(tmp_path) -> Path:
 def machine(tmp_path, remote):
     def make(name: str, **options) -> Machine:
         return Machine(tmp_path, name, remote, **options)
-    return make
+    # One git call over the product's 10 seconds ends a cycle with attention, and on a loaded Windows runner a
+    # fixture's calls together took over a minute. A patch of its own, since tests undo monkeypatch's midway.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(gitcmd, "LOCAL_TIMEOUT", 60)
+        yield make
 
 
 @pytest.fixture
@@ -845,7 +849,8 @@ def test_an_unexpected_error_in_a_cycle_shows_in_the_status(pair, monkeypatch):
     status = a.sync.status()
     assert status["state"] == "attention" and status["reason"] == "internal"
     monkeypatch.undo()
-    assert a.run()["status"] == "synced" and a.text("common/shared.md") == "# Shared\n\nfrom B\n"
+    result = a.run()
+    assert result["status"] == "synced" and a.text("common/shared.md") == "# Shared\n\nfrom B\n", result
 
 
 def test_cli_reports_status_and_refuses_a_bad_remote(tmp_path, monkeypatch, capsys):

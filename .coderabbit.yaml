@@ -11,3 +11,10 @@ reviews:
     # branch, is reviewed without being listed. Entries are unanchored regexes.
     base_branches:
       - "^dev$"
+    # Review a pull request by itself only when it opens or leaves draft. A
+    # later push starts no review: each round's fixes go out in one push, then
+    # one "@coderabbitai review" comment asks for the commits since the last
+    # review (flows/pr-review.md, Obtain reviews for the current head). The
+    # allowance follows the pull request author's account, and a review on
+    # every push had brought it down to one review an hour.
+    auto_incremental_review: false

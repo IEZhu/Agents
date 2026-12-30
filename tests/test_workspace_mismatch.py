@@ -25,6 +25,7 @@ from src.daemon.workspaces import (ClientContext, WorkspaceMismatch, WorkspaceRe
 from src.engine import config as engine_config
 from src.flows import FlowCatalog
 from tests.test_describer import _seed_repo, _valid_summary
+from tests.service_ready import service_ready
 
 
 TOKEN = "e" * 48
@@ -234,10 +235,7 @@ async def test_registered_http_session_is_refused_through_the_real_transport(rep
     headers = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json, text/event-stream",
                "X-Agents-Workspace": identity}
     async with app.router.lifespan_context(app):
-        for _ in range(200):
-            if app.state.service.state != "starting":
-                break
-            await asyncio.sleep(.01)
+        await service_ready(app.state.service)
         assert app.state.service.state == "ready"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
                                      base_url="http://127.0.0.1:8765", headers=headers) as http:
