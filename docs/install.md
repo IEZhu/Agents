@@ -36,6 +36,10 @@ checkout), then runs `scripts/init_repo.sh --yes` after a single confirmation.
   ([Python](#python));
 - the Claude instruction and routing-reminder prompts are accepted. Client
   registration and Codex instructions never ask (see [After Cloning](#after-cloning));
+- the [session readiness](session-readiness.md) and [thread status](thread-status.md)
+  hooks are installed for the clients found, and on macOS the
+  [shared service](#shared-macos-and-windows-service) with cooperation is installed too;
+  the `--skip-*` options under [After Cloning](#after-cloning) leave each of them out;
 - sync between machines is not asked about: the summary says how to turn it on,
   and the `AGENTS_USER_SYNC_*` variables set it up without questions
   ([Sync between machines](user-sync.md)).
@@ -251,10 +255,10 @@ cd Agents
 ./scripts/init_repo.sh
 ```
 
-On Windows, run `scripts\init_repo.bat`. It accepts `--skip-env`, `--skip-index`
-and `--skip-mcp`, and `--yes` (or `AGENTS_ASSUME_YES=1`), which there only stops the
-sync question: the other prompts still ask, and take their defaults when stdin is
-not a console.
+On Windows, run `scripts\init_repo.bat`. It takes the same `--skip-*` options and
+`--force-claude-code-mcp`, described below. Its `--yes` (or `AGENTS_ASSUME_YES=1`)
+accepts the hooks, the shared service and cooperation, and does not ask about sync. The
+other prompts still ask, and take their defaults when stdin is not a console.
 
 The interactive script:
 
@@ -297,6 +301,9 @@ The interactive script:
   unless it is set up already; with `--yes` or without a terminal it does not ask,
   and the summary says how to turn it on.
 
+`--skip-env` neither creates `.env` nor adds missing keys to it, and `--skip-index` skips
+the model download, the index build and writing the default model to `.env`; the one-time
+[model switch](configuration.md#model-switch-on-update) still runs with either.
 `--skip-mcp` skips all client changes, the instruction updates included. With the
 [Claude plugin](#claude-plugin) installed and enabled, setup skips only Claude Code's
 `Agents-Core` entry; `--force-claude-code-mcp` (or `AGENTS_FORCE_CLAUDE_CODE_MCP=1`)
@@ -375,7 +382,8 @@ python3 scripts/install_instructions.py
 
 On Windows, use `py -3 scripts\install_instructions.py`. The command needs Python
 3.11 or newer and only uses its standard library; no virtual environment is
-required. Add `--clients codex`, `--clients claude` or `--clients antigravity` to select a client, or pass a comma-separated selection. By default it refreshes detected Codex and Claude profiles and an existing `~/.gemini/config/plugins/agents-core/rules/AGENTS.md`. An absent Antigravity rules file is skipped; this command does not provision or enable the plugin. It uses the installer's managed-section replacement and backup retention. It migrates an existing exact
+required. Where the system's Python is older and setup [downloaded a private one](#python),
+run it with `.venv/bin/python`. Add `--clients codex`, `--clients claude` or `--clients antigravity` to select a client, or pass a comma-separated selection. By default it refreshes detected Codex and Claude profiles and an existing `~/.gemini/config/plugins/agents-core/rules/AGENTS.md`. An absent Antigravity rules file is skipped; this command does not provision or enable the plugin. It uses the installer's managed-section replacement and backup retention. It migrates an existing exact
 generated Claude routing reminder and its entry in `memory/MEMORY.md` of the Claude
 configuration directory (`$CLAUDE_CONFIG_DIR` when set, otherwise `~/.claude`),
 but does not create an absent reminder. Like the installers, it reads
@@ -572,6 +580,25 @@ See [service updates and recovery](shared-mcp-daemon.md#updates-and-recovery).
 While the service runs, do not update its checkout with `install.sh`, `git pull` or
 `scripts/init_repo.sh`: they bypass drain, maintenance, index backup, probation
 and rollback. The daemon disables the standalone updater described below.
+
+### After an update: hooks and instructions
+
+An update replaces the installation's code, not what setup copied into your client
+profiles: the hook scripts of [session readiness](session-readiness.md#install) and
+[thread status](thread-status.md#install), the `Agents-Readiness` helper of Claude
+Desktop, and the managed instruction sections. After an update that changes them, run
+these from the installation checkout, also while the shared service runs, then start
+fresh client sessions:
+
+```bash
+.venv/bin/python scripts/install_client_hooks.py   # asks per hook option, for the clients it finds
+.venv/bin/python scripts/install_instructions.py   # the managed instruction sections
+```
+
+On Windows, use `.venv\Scripts\python.exe` in place of `.venv/bin/python`. Setup does both as
+well, but do not rerun it while the service runs. A conversation's first activation warns
+about an outdated instruction section. Nothing warns about outdated hook copies: the two hook
+installers report `changed: true` with `--dry-run` while a copy is out of date.
 
 ### Update channel
 

@@ -93,6 +93,13 @@ its hook configuration; start a new conversation. In Antigravity, use a fresh
 conversation and check Customizations > Hooks. Older clients that do not implement
 the documented event need upgrading; installing configuration alone cannot add it.
 
+The runtime and the Desktop helper are copies and do not follow later updates of the
+checkout: run the installer again after an update that changes them. Its `--dry-run`
+reports `changed: true` while a copy is out of date. A Desktop helper installed before the
+fix of [#1110](https://github.com/IEZhu/Agents/issues/1110) needs this once: until then it
+does not start where `PYTHONSAFEPATH=1` is set, and the chat has no `Agents-Readiness`
+server.
+
 ## Output and limits
 
 The runtime reads event JSON on stdin. Claude/Codex return `{"systemMessage":"..."}`;
