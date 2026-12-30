@@ -307,9 +307,10 @@ The interactive script:
   unless it is set up already; with `--yes` or without a terminal it does not ask,
   and the summary says how to turn it on.
 
-`--skip-env` neither creates `.env` nor adds missing keys to it, and `--skip-index` skips
-the model download, the index build and writing the default model to `.env`; the one-time
-[model switch](configuration.md#model-switch-on-update) still runs with either.
+`--skip-env` skips the step that creates `.env` and adds missing keys to it, and
+`--skip-index` skips the model download, the index build and writing the default model to
+`.env`. With `--skip-env` alone, that last write still happens and creates `.env` where there
+is none. The one-time [model switch](configuration.md#model-switch-on-update) runs with either.
 `--skip-mcp` skips all client changes, the instruction updates included. With the
 [Claude plugin](#claude-plugin) installed and enabled, setup skips only Claude Code's
 `Agents-Core` entry; `--force-claude-code-mcp` (or `AGENTS_FORCE_CLAUDE_CODE_MCP=1`)

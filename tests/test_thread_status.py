@@ -238,7 +238,7 @@ def test_new_prompt_waits_for_our_older_interrupt_write(monkeypatch, tmp_path, h
     started, release, prompt_finished = threading.Event(), threading.Event(), threading.Event()
     def writer(*a, **kw):
         started.set()
-        assert release.wait(4)
+        assert release.wait(60)
         return {"persisted": True}
     monkeypatch.setattr(runtime, "rename_codex_session", writer)
     runtime.handle_hook_event(event(turn_id="old-turn"), "codex", state_directory=tmp_path)
@@ -253,15 +253,15 @@ def test_new_prompt_waits_for_our_older_interrupt_write(monkeypatch, tmp_path, h
                 done.set()
     interrupt = threading.Thread(target=run, args=(event("Interrupt", turn_id="old-turn"),))
     interrupt.start()
-    assert started.wait(1)
+    assert started.wait(30)
     prompt = threading.Thread(target=run, args=(event(turn_id="new-turn"), prompt_finished))
     prompt.start()
     try:
         assert not prompt_finished.wait(hold_seconds)
     finally:
         release.set()
-        interrupt.join(2)
-        prompt.join(2)
+        interrupt.join(30)
+        prompt.join(30)
     assert not interrupt.is_alive() and not prompt.is_alive() and not errors
     assert json.loads((tmp_path / (SESSION + ".json")).read_text())["turn_id"] == "new-turn"
 

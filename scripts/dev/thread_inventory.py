@@ -128,6 +128,7 @@ ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=")  # NAME=value before a program, a q
 # Tags the client writes into user entries; a prompt can start with `<` too, as <pasted_content> does.
 QUOTED_TILDE = re.compile(r"(?<![^\s=])(?:(['\"])|\\)~")  # a quoted or escaped ~ starting a word
 QUOTED_OPERATOR = re.compile(r"(?<!\S)(?:(['\"])|\\)(?=\d*[<>&])")  # the same for a redirection's operator
+GIT_WORD = re.compile(r"(?<![^\s/])git\s")  # after it a quoted word is an operand, before it perhaps code, as in eval's
 LEADING_REMINDERS = re.compile(r"\s*(?:<system-reminder>.*?</system-reminder>\s*)+", re.DOTALL)
 CLIENT_TAG = re.compile(r"<(?:command-|local-command-|bash-|task-notification|system-reminder|artifact-content-)")
 ARRAY_ASSIGNMENT = re.compile(r"(?:^|\s)[A-Za-z_]\w*\+?=$")  # NAME=( starts array elements, which are data
@@ -381,7 +382,9 @@ def _text(value) -> str:
 
 def _tokens(segment: str) -> list[str]:
     segment = QUOTED_TILDE.sub(lambda match: (match.group(1) or "") + "./~", segment)  # '~/x' is ./~/x
-    segment = QUOTED_OPERATOR.sub(lambda match: (match.group(1) or "") + "./", segment)  # and '>x' is ./>x
+    git = GIT_WORD.search(segment)
+    if git:  # and '>x' is ./>x
+        segment = segment[:git.end()] + QUOTED_OPERATOR.sub(lambda match: (match.group(1) or "") + "./", segment[git.end():])
     try:
         return shlex.split(segment, posix=True)
     except ValueError:  # a quote opened on an earlier line: keep quoted words together anyway

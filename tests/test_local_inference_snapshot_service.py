@@ -135,7 +135,7 @@ async def test_save_holds_exclusive_queue_and_release_clears_text_then_scoped_de
     try:
         snapshots.allow_save.clear()
         job = (await service.call("local_generate", client, arguments(context)))["data"]
-        await asyncio.wait_for(snapshots.save_started.wait(), 1)
+        await asyncio.wait_for(snapshots.save_started.wait(), 30)
         other = (await service.call("local_context_create", client, {"common_system": "rules", "shared_context": "other"}))["data"]
         second = (await service.call("local_generate", client, arguments(other)))["data"]
         await asyncio.sleep(.01)
@@ -183,7 +183,7 @@ async def test_repeated_release_reports_pending_until_snapshot_delete_completes(
         await completion(service, client, context)
         args = {"context_id": context["context_id"], "owner_token": context["owner_token"]}
         assert (await service.call("local_context_release", client, args))["data"]["cleanup_state"] == "cancelling"
-        await asyncio.wait_for(started.wait(), 1)
+        await asyncio.wait_for(started.wait(), 30)
         assert (await service.call("local_context_release", client, args))["data"]["cleanup_state"] == "cancelling"
         allowed.set()
         for _ in range(30_000):

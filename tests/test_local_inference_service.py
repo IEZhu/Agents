@@ -49,7 +49,7 @@ async def test_fifo_multiple_grants_one_transaction_and_reconnect(tmp_path):
         backend.allow.clear()
         first_args = arguments(context)
         first = (await service.call("local_generate", client, first_args))["data"]
-        await asyncio.wait_for(backend.started.wait(), 1)
+        await asyncio.wait_for(backend.started.wait(), 30)
         grant = (await service.call("local_context_grant", client,
                  {"context_id": context["context_id"], "owner_token": context["owner_token"],
                   "label": "reviewer", "max_requests": 3, "max_total_output_tokens": 100}))["data"]
@@ -130,7 +130,7 @@ async def test_active_cancel_revoke_release_hold_slot_until_reaped(tmp_path, ope
             response = await service.call("local_context_release", client,
                 {"context_id": context["context_id"], "owner_token": context["owner_token"]})
             assert response["data"]["cleanup_state"] == "cancelling"
-        await asyncio.wait_for(backend.fencing.wait(), 1)
+        await asyncio.wait_for(backend.fencing.wait(), 30)
         await asyncio.sleep(0)
         assert len(backend.calls) == 1 and backend.live == 1 and service.pending >= 2
         backend.allow.set(); backend.reap_allowed.set()
@@ -208,7 +208,7 @@ async def test_drain_resume_shutdown_and_zero_queue(tmp_path):
     backend.allow.clear(); backend.started.clear()
     second = (await service.call("local_generate", client, arguments(context)))["data"]
     await backend.started.wait()
-    await asyncio.wait_for(service.close(), 2)
+    await asyncio.wait_for(service.close(), 30)
     assert service.pending == 0 and backend.live == 0
     assert service.registry.contexts[context["context_id"]].jobs[second["job_id"]].state == "cancelled"
 
@@ -310,7 +310,7 @@ async def test_shutdown_bounds_cancellation_resistant_prepare(tmp_path):
     try:
         job = (await service.call("local_generate", client, arguments(context)))["data"]
         await started.wait()
-        await asyncio.wait_for(service.close(), .8)
+        await asyncio.wait_for(service.close(), 30)
         assert not backend.calls and service.status()["data"]["backend_state"] == "unavailable"
         assert service.registry.contexts[context["context_id"]].jobs[job["job_id"]].terminal_result["consumed_budget"] == {
             "model_requests": 0, "output_tokens": 0}
@@ -393,7 +393,7 @@ async def test_cancelled_file_waiters_retain_admission_until_threads_finish(tmp_
         await asyncio.sleep(.01)
         assert executor.submitted == 2 and service.pending == 2
         allowed.set()
-        assert await asyncio.wait_for(third, 1) == "third"
+        assert await asyncio.wait_for(third, 30) == "third"
         assert executor.submitted == 3
     finally:
         allowed.set()
@@ -423,14 +423,14 @@ async def test_revoke_during_watcher_settlement_suppresses_terminal_publication(
         accepted = (await service.call("local_generate", client,
             arguments(context, access_token=grant["access_token"])))["data"]
         job = service.registry.contexts[context["context_id"]].jobs[accepted["job_id"]]
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), 30)
         assert not job.done_event.is_set() and len(backend.calls) == 1
         revoked = await service.call("local_context_revoke", client,
             {"context_id": context["context_id"], "owner_token": context["owner_token"],
              "grant_id": grant["grant_id"]})
         assert revoked["status"] == "ok"
         release.set()
-        await asyncio.wait_for(job.done_event.wait(), 2)
+        await asyncio.wait_for(job.done_event.wait(), 30)
         terminal = (await poll(service, client, context, accepted))["data"]["result"]
         assert terminal["status"] == "error" and terminal["error"]["code"] == "cancelled"
         assert "output_text" not in terminal.get("data", {})

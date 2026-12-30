@@ -113,10 +113,11 @@ class Mailbox:
         decisions. For an active participant that a coordinator restart left
         waiting to reconnect, a new act also confirms it in the new epoch
         (``CooperationService._refresh``, #901). A replay answered from its
-        stored receipt passes ``retried=True``: it refreshes liveness as the
-        original did, but it is no new act, so it confirms nobody and cannot
-        make a participant eligible as the new owner of a handoff
-        (``CooperationService._refresh_retried``). Neither changes
+        stored receipt passes ``retried=True``: it keeps the participant live
+        as the original did, but it is no new act, so it leaves ``last_seen``
+        alone, confirms nobody and cannot make a participant eligible as the
+        new owner of a handoff (``CooperationService._refresh_retried``).
+        Neither changes
         ``status``: only ``cooperation_apply``
         clears a suspicion, by ``recover``, or, for a ``heartbeat_overdue``
         suspicion of the current epoch, by the participant's own next action
@@ -132,7 +133,7 @@ class Mailbox:
                 self.service._refresh_retried(db, participant, now)
             else:
                 self.service._refresh(participant, now)
-            self.service._save_participant(db, participant)
+                self.service._save_participant(db, participant)
 
     @staticmethod
     def _message(row):
