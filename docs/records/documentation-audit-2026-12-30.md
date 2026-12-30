@@ -109,12 +109,10 @@ live client was used and no worker was delegated. Dispositions are those of the
   has 47, 95, 10, 24, 56, 9 and 303, and three of the four workflows it names are gone. It also
   says that a summary carries the worktree's name, which #1169 ended. Only `describe_repo` with
   `write_repo_summary` may rewrite it.
-- `flows/autodev-gate.md` still says that the trusted bots are CodeRabbit and Copilot;
-  `gate.TRUSTED_BOTS` has three. This refresh changes no flow's procedure.
-- Three texts in code are stale and were left: `src/server.py` describes the cooperation schema
-  with 47,708 characters, a comment in `src/actuality.py` calls the file time of a fact the
-  newest one while `src/memory/shared.py` takes the oldest, and the header of
-  `scripts/init_repo.bat` says that `--yes` only skips the sync question.
+- Four texts in code and in a flow were stale, and #1191 corrects them after the review: the
+  trusted bots in `flows/autodev-gate.md`, which are three as in `gate.TRUSTED_BOTS`, the size of
+  the cooperation schema in `src/server.py`, the file time a fact is dated by in
+  `src/actuality.py`, and what `--yes` accepts in the header of `scripts/init_repo.bat`.
 - The README's recording shows a refusal that the server no longer gives. Its page says so; a
   new recording is the owner's choice.
 - The privacy policy of the plugin changed. The owner should read it before the listing is
