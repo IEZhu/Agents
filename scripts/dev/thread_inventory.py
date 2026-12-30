@@ -128,7 +128,9 @@ ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=")  # NAME=value before a program, a q
 # Tags the client writes into user entries; a prompt can start with `<` too, as <pasted_content> does.
 QUOTED_TILDE = re.compile(r"(?<![^\s=])(?:(['\"])|\\)~")  # a quoted or escaped ~ starting a word
 QUOTED_OPERATOR = re.compile(r"(?<!\S)(?:(['\"])|\\)(?=\d*[<>&])")  # the same for a redirection's operator
-GIT_WORD = re.compile(r"(?<![^\s/])git\s")  # after it a quoted word is an operand, before it perhaps code, as in eval's
+# git; where it is the program, also with its own name quoted or escaped. After it a quoted word is an operand, before
+# it perhaps code, as in eval's.
+GIT_WORD = re.compile(r"""(?<![^\s/])git\s|^\s*(?:\\git|(['"])(?:[^'"=]*/)?git\1)\s""")
 LEADING_REMINDERS = re.compile(r"\s*(?:<system-reminder>.*?</system-reminder>\s*)+", re.DOTALL)
 CLIENT_TAG = re.compile(r"<(?:command-|local-command-|bash-|task-notification|system-reminder|artifact-content-)")
 ARRAY_ASSIGNMENT = re.compile(r"(?:^|\s)[A-Za-z_]\w*\+?=$")  # NAME=( starts array elements, which are data
