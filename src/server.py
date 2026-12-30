@@ -2330,7 +2330,7 @@ async def log_interaction(
         "query_len": len(query or ""),
         "response_len": len(response_content or ""),
         "curated": bool(intent or action or outcome or files or tags),
-        "files": files or [],
+        "files_count": len(files or ()),  # their names are redacted later, on the way to the journal
         "tags": tags or [],
         "persona_status": logged.status,
         "persona_action": persona_action,
