@@ -49,7 +49,7 @@ print("%s %d.%d" % ((state,) + version))' "$PYTHON_MIN_VERSION" "$PYTHON_MAX_VER
         "venv "*)
             if [ -f /etc/debian_version ]; then
                 [ "$(id -u)" = 0 ] || sudo="sudo "
-                echo "$1 (${answer#* }) cannot create virtual environments: the package $1-venv is missing (${sudo}apt install $1-venv)"
+                echo "$1 (${answer#* }) cannot create virtual environments: the package ${1##*/}-venv is missing (${sudo}apt install ${1##*/}-venv)"
             else
                 echo "$1 (${answer#* }) cannot create virtual environments (no venv or ensurepip module)"
             fi ;;
@@ -57,19 +57,34 @@ print("%s %d.%d" % ((state,) + version))' "$PYTHON_MIN_VERSION" "$PYTHON_MAX_VER
     esac
 }
 
+# Prints the first command $2 on PATH that is not in an environment of installation $1: setup may
+# have to remove that one, also while it is active. Directories are compared by what they are, since
+# the installation can be named with a link or a slash at the end.
+command_outside_environments() {
+    local root found directory
+    root="$(cd "$1" 2>/dev/null && pwd -P)" || root="$1"
+    while IFS= read -r found; do
+        [ -n "$found" ] && directory="$(cd "${found%/*}" 2>/dev/null && pwd -P)" || continue
+        case "$directory" in
+            "$root"/.venv/*|"$root"/.venvs/*) ;;
+            *) echo "$found"; return 0 ;;
+        esac
+    done <<< "$(type -aP "$2")"
+    return 1
+}
+
 # shellcheck disable=SC2034  # both variables are the function's result
 # Sets FOUND_PYTHON to a Python that can create the virtual environment of installation $1: one on
 # PATH, else one of the other arguments. Otherwise fails and says why in PYTHON_PROBLEM.
 find_python() {
-    local installation="$1" candidate problem
+    local installation="$1" candidate found problem
     shift
     FOUND_PYTHON=""
     PYTHON_PROBLEM=""
     for candidate in python3 python3.14 python3.13 python3.12 python3.11 "$@"; do
-        case "$(command -v "$candidate")" in
-            # An active environment of the installation itself, which setup may have to remove.
-            ""|"$installation"/.venv/*|"$installation"/.venvs/*) continue ;;
-        esac
+        found="$(command_outside_environments "$installation" "$candidate")" || continue
+        # Its path only where the plain name would run the installation's own environment.
+        [ "$found" = "$(command -v "$candidate")" ] || candidate="$found"
         problem="$(python_problem "$candidate")"
         if [ -z "$problem" ]; then
             FOUND_PYTHON="$candidate"

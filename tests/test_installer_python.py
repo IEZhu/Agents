@@ -152,6 +152,21 @@ def test_an_active_environment_of_the_installation_makes_no_new_one(helper, tmp_
 
 
 @needs_bash
+@pytest.mark.parametrize("named", ["$ROOT", "$ROOT/", "$ROOT/link", "."])
+def test_the_systems_python_is_found_behind_an_active_environment(helper, tools, tmp_path, named):
+    """The environment has a command of each name, so the system's Python of the same version was not
+    found, and setup downloaded one. Another way to write the directory's name let the environment through."""
+    for command in ("python3", "python3.12"):
+        executable(tmp_path / ".venvs/py312-0123456789ab/bin" / command, FAKE_PYTHON.replace("@VERSION@", "VERSION"))
+    (tmp_path / ".venv").symlink_to(".venvs/py312-0123456789ab")
+    (tmp_path / "link").symlink_to(tmp_path)
+    executable(tools / "python3.12", FAKE_PYTHON.replace("@VERSION@", "VERSION"))
+    result = helper(f'PATH="$ROOT/.venv/bin:$PATH"\n{FIND}'.replace('find_any_python "$ROOT"', f'find_any_python "{named}"'),
+                    VERSION="3.12")
+    assert result.stdout.strip() == f"found:{tools}/python3.12", result.stderr
+
+
+@needs_bash
 @pytest.mark.parametrize("version,without,usable", [("3.10", "", False), ("3.11", "", True), ("3.14", "", True),
                                                     ("3.15", "", False), ("3.13", "pip", True),
                                                     ("3.13", "pip ensurepip", False)])
