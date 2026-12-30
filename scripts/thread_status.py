@@ -57,6 +57,17 @@ def _main_event(event: object) -> bool:
             and not event.get("is_sidechain") and not event.get("is_background_agent"))
 
 
+# SessionStart carries the full guidance, after a compaction too, so a desktop prompt gets a line:
+# on one Mac 1,196 prompts of two weeks took 4.8M characters of the same text (2026-12-29).
+DESKTOP_PROMPT_LINE = (
+    "Thread status: a user turn is beginning. If it starts or resumes work, set 🔄 with "
+    f"{DESKTOP_TOOLS[1]} (session_id \"self\", same title body) before the first command or edit. "
+    "🙋, 👀 and 🏁 go last, right before the answer or a closing call that shows no text after it. "
+    "Only 🙋 may come earlier, just before a call that is known to stop for the user; set 🔄 again when "
+    "it returns. The full rules came at session start. If the request moves the work to a different "
+    "phase, call mark_chapter first, never for the session's first message.")
+
+
 def hook_output(event: dict, client: str, *, script: str | None = None) -> dict:
     """Return only fields that the selected client's lifecycle event supports."""
     if not _main_event(event):
@@ -70,6 +81,8 @@ def hook_output(event: dict, client: str, *, script: str | None = None) -> dict:
         return {}
     context = STATUS_GUIDANCE + "\nCurrent chat identity (data): " + json.dumps(identity)
     desktop = client == "claude" and _claude_desktop()
+    if desktop and name == "UserPromptSubmit":
+        return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": DESKTOP_PROMPT_LINE}}
     if desktop:
         context += ("\nClaude desktop app (Code tab): the app owns this chat's sidebar title. Read it with "
                     f"{DESKTOP_TOOLS[0]} and rename it with {DESKTOP_TOOLS[1]}, both with "

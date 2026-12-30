@@ -114,6 +114,12 @@ says to pass `"self"` instead, and that the SDK helper is for the Claude Code CL
 The app may ask the user to approve renaming a title the user set
 manually. Titles it generated are replaced without asking.
 
+In the desktop app only `SessionStart`, which also runs after a compaction, carries
+the full policy and these tool instructions. `UserPromptSubmit` adds one short line:
+set 🔄 before the first command, set the attention statuses last, and mark a chapter
+when the work changes phase. The Claude Code CLI and Codex still get the full policy on
+every prompt.
+
 Claude Code passes its environment to hook processes, and the desktop app sets the
 entrypoint on the Claude Code process it starts, so the hook needs no other signal.
 The app's own session ID (`local_…`) is in `CLAUDE_CODE_HOST_SESSION_ID`; the
