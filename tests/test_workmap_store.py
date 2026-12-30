@@ -889,6 +889,18 @@ def test_a_refusal_on_a_spent_unsettled_node_names_the_new_attempt(store, held):
     assert target(store)["status"] == "accepted" and store.result_text(TASK, "map-code") == "corrected map"
 
 
+def test_a_refusal_on_a_closed_map_names_no_new_attempt(store):
+    """A closed map takes no package, so the way on that an open one names would be refused there."""
+    plan(store)
+    prepare(store)
+    submit(store)
+    store.apply(TASK, [{"op": "close"}])
+    with pytest.raises(WorkmapError) as raised:
+        submit(store, text="corrected map")
+    assert raised.value.code == "already_submitted" and str(raised.value).endswith(
+        "the first is final; the map is closed, so the node takes no other")
+
+
 def test_a_node_past_the_invalid_limit_is_told_of_a_new_attempt_and_a_running_one_is_not(store):
     plan(store)
     accept = [{"op": "update_node", "id": "map-code", "status": "accepted"}]

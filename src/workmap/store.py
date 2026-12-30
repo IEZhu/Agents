@@ -1479,8 +1479,10 @@ class WorkmapStore:
                     raise WorkmapError("stale_contract", f"node {node['id']} was prepared again; this "
                                                          "contract is no longer its current attempt")
                 if earlier.get("result_sha256") != sha256:
+                    # A closed map takes no new package, so there is no way on to name.
+                    way = "the map is closed, so the node takes no other" if workmap.closed else _new_attempt(node)
                     raise WorkmapError("already_submitted", "a different result is already recorded for this "
-                                                            f"contract, and the first is final; {_new_attempt(node)}")
+                                                            f"contract, and the first is final; {way}")
                 return {"task_id": task_id, "node": node["id"], "status": node["status"],
                         "level": node["level"], "revision": workmap.revision, "duplicate": True}
             _require_open(workmap, node, contract_revision)

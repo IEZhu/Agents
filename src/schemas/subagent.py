@@ -316,7 +316,7 @@ class WorkmapReceipt(StrictModel):
     A refusal leaves the result's validity alone: the result is structurally valid, the map did not
     take it. status, level and revision then describe the node as the map holds it, when it could be read,
     and ``reason`` says why a refusal no resubmission changes stands and, for a contract that already has
-    a result, how the node takes another one.
+    a result, how the node takes another one while the map is open.
     """
     task_id: Identifier
     node: WorkmapNodeId

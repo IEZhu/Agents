@@ -313,9 +313,10 @@ is closed, or the node is neither `prepared` nor in `needs_attention` from this
 contract's own invalid submissions) and `workmap_unavailable` (the map could not be read
 or written), and the store's own `unknown_map`, `unknown_node`, `key_collision`,
 `store_full` and `unsafe_store`. The first three are final for the contract, and the receipt's
-`reason` says why the refusal stands and, for `already_submitted`, how the node takes another
-result; the other texts may name a path of the store, so the receipt leaves them out. After any
-other code the worker submits once more and then hands back its full result. `workmap_submit`
+`reason` says why the refusal stands and, for `already_submitted` on an open map, how the node
+takes another result; the other texts may name a path of the store, so the receipt leaves
+them out. After any other code the worker submits once more and then hands back its full
+result. `workmap_submit`
 takes no inline `contract`: a caller can fingerprint a contract it wrote itself, so only a
 contract the server stored at preparation may name the workspace to write to. Who calls it does not matter: the worker
 (preferred) or the parent by `result_ref` (fallback). The first valid submission for a
