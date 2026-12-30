@@ -25,7 +25,8 @@ adds nothing; use it in Claude Code or in Cowork on your computer.
 ## Setup
 
 The MCP server is not bundled in the plugin: it needs a local installation with its own Python
-environment and embedding model. Install it once (macOS or Linux, Python 3.11 or newer, Git):
+environment and embedding model. Install it once (macOS or Linux with Git and curl; setup downloads a private Python
+when it finds no usable one):
 
 If you have not already installed the plugin from a marketplace or Claude's directory, add this
 repository's marketplace and install it in Claude Code:

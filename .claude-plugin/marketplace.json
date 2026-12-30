@@ -9,7 +9,7 @@
     {
       "name": "agents-core",
       "source": "./plugins/agents-core",
-      "description": "Specialist personas, workflows and repository memory through a separately installed local MCP server. Requires macOS or Linux and Python 3.11+.",
+      "description": "Specialist personas, workflows and repository memory through a separately installed local MCP server. Requires macOS on Apple silicon or Linux.",
       "category": "productivity",
       "tags": ["personas", "agents", "workflows", "repository-memory", "mcp"]
     },

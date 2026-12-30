@@ -42,7 +42,7 @@ def run_step(root, *, assume_yes, answer=""):
         "print_error() { echo \"$*\" >&2; }",
         "get_python_version() { echo 3.13; }",
         "version_gte() { return 0; }",
-        'PYTHON_MIN_VERSION="3.11"',
+        'PYTHON_MIN_VERSION="3.11"; PYTHON_MAX_VERSION="3.14"',
         f'VENV_PATH="{root}/.venv"',
         f'SELECTED_PYTHON="{fake}"',
         f"ASSUME_YES={'true' if assume_yes else 'false'}",
@@ -86,3 +86,113 @@ def test_recreating_removes_only_the_link(root):
     assert result.returncode == 0, result.stderr
     assert not (root / ".venv").is_symlink() and (root / ".venv/created").read_text() == "fresh\n"
     assert (root / ".venvs" / ENVIRONMENT / "pyvenv.cfg").read_text() == "version = 3.13.1\n"
+
+
+def test_an_environment_without_pip_is_made_again(root):
+    """`python -m venv` without ensurepip leaves such a .venv behind (#200): its Python runs, but pip is missing."""
+    python = root / ".venvs" / ENVIRONMENT / "bin/python"
+    python.write_text(FAKE_PYTHON.replace("echo 3.13", 'case "$2" in "import pip"|ensurepip) exit 1; esac\necho 3.13'))
+    result = run_step(root, assume_yes=True)
+    assert result.returncode == 0, result.stderr
+    assert not (root / ".venv").is_symlink() and (root / ".venv/created").read_text() == "fresh\n"
+
+
+def test_an_environment_that_can_install_pip_keeps_its_packages(root):
+    """`uv venv` makes environments without pip; what was installed there stays."""
+    python = root / ".venvs" / ENVIRONMENT / "bin/python"
+    python.write_text(FAKE_PYTHON.replace("echo 3.13", f"""case "$2" in
+    "import pip") exit 1 ;;
+    ensurepip) echo "$*" > "{root}/ensured"; exit 0 ;;
+esac
+echo 3.13"""))
+    result = run_step(root, assume_yes=True)
+    assert result.returncode == 0, result.stderr
+    assert (root / ".venv").is_symlink() and (root / "ensured").read_text() == "-m ensurepip --default-pip\n"
+
+
+FAKE_PIP = """#!/bin/sh
+echo "pip $*" >> "{root}/pip-calls"
+echo "Collecting wheel-of-the-day"
+echo "Looking in indexes: for $2"
+[ -z "$PIP_FAILS_ON" ] && exit 0
+case "$*" in *"$PIP_FAILS_ON"*) echo "$PIP_SAYS" >&2; exit 2 ;; esac
+"""
+
+
+def dependency_step():
+    source = (ROOT / "scripts/init_repo.sh").read_text(encoding="utf-8")
+    start = source.index("# Runs pip in the virtual environment")
+    return source[start:source.index("# An earlier install pinned", start)]
+
+
+@pytest.fixture(params=dict.fromkeys((BASH, "/bin/bash")))
+def install_packages(root, request):
+    """Runs the real dependency step with a fake pip, under the bash on PATH and under the system's:
+    on macOS that is bash 3.2, whose ERR trap ignores a failed pipeline."""
+    if not request.param or not os.path.exists(request.param):
+        pytest.skip("no such bash here")
+    pip = root / "bin/pip"
+    pip.parent.mkdir()
+    pip.write_text(FAKE_PIP.replace("{root}", str(root)))
+    pip.chmod(0o755)
+
+    def run(fails_on="", says=""):
+        script = "\n".join([
+            "set -e; set -o errtrace; set -o pipefail",
+            "trap 'echo FATAL >&2; exit 9' ERR",
+            "print_header() { :; }; print_step() { :; }; print_success() { echo \"$*\"; }",
+            "print_error() { echo \"$*\" >&2; }",
+            f'VENV_PATH="{root}/.venv"; REPO_ROOT="{root}"; SKIP_INSTALL=false',
+            dependency_step(),
+            "echo went on",
+        ])
+        return subprocess.run([request.param, "-c", script], capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "PATH": f"{pip.parent}:{os.environ['PATH']}",
+                                   "PIP_FAILS_ON": fails_on, "PIP_SAYS": says})
+
+    return run
+
+
+@pytest.mark.parametrize("fails_on", ["--upgrade", "-r "])
+def test_a_failed_pip_ends_setup_with_its_own_error(install_packages, root, fails_on):
+    result = install_packages(fails_on, "ERROR: No matching distribution found for onnxruntime")
+    assert result.returncode == 1 and "went on" not in result.stdout and "installed" not in result.stdout
+    assert "ERROR: No matching distribution found for onnxruntime" in result.stderr
+    assert "run the same command again; it continues" in result.stderr and "FATAL" not in result.stderr
+    log = root / ".venv/pip.log"
+    assert str(log) in result.stderr and "Collecting wheel-of-the-day" in log.read_text()
+
+
+def test_a_pip_that_dies_without_an_error_line_shows_its_last_output(install_packages):
+    result = install_packages("-r ", "Killed")
+    assert result.returncode == 1 and "Killed" in result.stderr
+
+
+def test_a_failed_pip_without_a_log_still_says_what_to_do(install_packages, root):
+    """A full disk, one of the causes setup names, can leave no log to quote. Without it a run that
+    keeps the environment skips the packages (the test at the end of this file), unless it has --yes."""
+    (root / ".venv").rename(root / "gone")
+    result = install_packages("--upgrade", "ERROR: No space left on device")
+    assert result.returncode == 1 and "FATAL" not in result.stderr
+    assert "ERROR: No space left on device" in result.stdout
+    assert "a full disk is the cause" in result.stderr
+    assert "run the same command again, with --yes if it had none" in result.stderr
+
+
+def test_installed_packages_leave_no_log(install_packages, root):
+    """The upgrade of pip shows every line; the requirements only their package lines."""
+    result = install_packages()
+    assert result.returncode == 0 and "went on" in result.stdout, result.stderr
+    shown = [line for line in result.stdout.splitlines() if line.startswith("    ")]
+    assert shown == ["    Collecting wheel-of-the-day", "    Looking in indexes: for --upgrade",
+                     "    Collecting wheel-of-the-day"]
+    assert result.stderr == "" and not (root / ".venv/pip.log").exists()
+
+
+@pytest.mark.parametrize("unfinished, skipped", [(True, "false"), (False, "true")])
+def test_keeping_an_environment_still_finishes_its_packages(root, unfinished, skipped):
+    """The default answer keeps the environment; one whose pip failed needs its packages all the same."""
+    if unfinished:
+        (root / ".venv/pip.log").write_text("ERROR: no network\n")
+    result = run_step(root, assume_yes=False, answer="\n")
+    assert result.returncode == 0 and f"SKIP_INSTALL={skipped}" in result.stdout, result.stderr

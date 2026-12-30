@@ -18,6 +18,10 @@ it is published and executes; a local test result does not set the remote badge.
 | User sync | [Workflow](../.github/workflows/user-sync.yml) | Library history, synchronization and executable discovery on Linux, macOS and Windows, using local bare repositories and fake GitHub APIs. On the runners it also installs, queries and removes a real scheduled job, and on macOS and Windows it writes and deletes a uniquely named Keychain or Credential Manager item. Path-filtered like Shared runtime, so its last run can predate a documentation-only commit |
 | Vulnerability scan | [Workflow](../.github/workflows/vulnerability-scan.yml), [gate tests](../tests/test_vulnerability_gate.py) | The complete committed `uv.lock` inventory, including declared extras, plus independently resolved universal `requirements.txt` dependencies. The editable root project itself, whose version is read from `VERSION`, is not a dependency and is not audited. Every severity, unfixed advisory, missing package and scanner/resolver error fails the gate; findings are printed in the job log. Runs on pull requests, merge groups, `main`/`dev` pushes, daily on the default branch and on manual dispatch; [releases](releases.md#release-pipeline) reuse it for their exact merge commit. A pass describes known dependency advisories within that inventory, not an application security audit |
 
+The [Clean install workflow](../.github/workflows/clean-install.yml) has no badge. It installs
+Agents-Core in fresh Ubuntu, Debian and Fedora containers when an installer file changes and
+weekly on the default branch ([what it checks](../tests/README.md#clean-installation)).
+
 Badges report workflow status; merge enforcement requires the corresponding
 required checks in repository branch protection or rulesets.
 

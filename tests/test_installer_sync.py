@@ -66,8 +66,8 @@ def unix_section(source, *, children=False):
              between(source, "print_header() {", "check_command() {"),
              between(source, "# ============== Parse Arguments ==============", "# ============== Helper Functions")]
     if children:
-        parts += ['SKIP_INSTALL=false\nENV_FILE="$REPO_ROOT/.env"\n',
-                  between(source, 'if [ "$SKIP_INSTALL" = false ]; then', "# An earlier install pinned"),
+        parts += ['SKIP_INSTALL=false\nENV_FILE="$REPO_ROOT/.env"\nVENV_PATH="$REPO_ROOT/.venv"\nmkdir -p "$VENV_PATH"\n',
+                  between(source, "# Runs pip in the virtual environment", "# An earlier install pinned"),
                   between(source, "# An earlier install pinned", "# Pre-download embedding model"),
                   "git --version\n"]  # init_repo.sh runs no git itself; install.sh's is tested apart
     parts += [between(source, "# ============== Sync Between Machines ==============", "# ============== Final Summary"),
