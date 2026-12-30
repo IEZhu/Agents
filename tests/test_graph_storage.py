@@ -9,7 +9,10 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import threading
+import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import httpx
@@ -849,6 +852,98 @@ def test_concurrent_create_across_different_project_dirs_serializes(tmp_path):
         assert errors == []
         assert sorted(outcomes) == ["applied", "revision_conflict"]
         created_files = list(tmp_path.rglob(f"*{graph_key(gid)}.jsonl"))
+        assert len(created_files) == 1
+
+
+def test_concurrent_create_across_processes_and_fallback_fail_closed(tmp_path, monkeypatch):
+    # 1. Fail closed when file_lock cannot acquire an OS cross-process lock (yields None).
+    @contextmanager
+    def _no_os_lock(*_args, **_kwargs):
+        yield None
+
+    monkeypatch.setattr(graph_storage, "file_lock", _no_os_lock)
+    with pytest.raises(UnsafeStore):
+        WorkmapStore(tmp_path).apply(
+            "no-lock-task", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "Fail closed"}],
+            expected_revision=0, project_dir="studies/fail-closed",
+        )
+    with pytest.raises(UnsafeStore):
+        GraphStore(tmp_path).apply(
+            "no-lock-graph", [{"op": "init", "title": "Fail closed", "preset": "research"}],
+            expected_revision=0, project_dir="studies/fail-closed",
+        )
+    assert not (tmp_path / "studies" / "fail-closed").exists()
+    monkeypatch.undo()
+
+    # 2. Separate OS processes racing on expected_revision=0 with distinct project_dirs must produce
+    #    exactly one "applied", one "revision_conflict", and one persisted file (workmap + domain graph).
+    repo_root = str(Path(__file__).resolve().parents[1])
+    worker_code = (
+        "import json, pathlib, sys, time\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "kind, root, item_id, pdir, ready_path, go_path = sys.argv[2:8]\n"
+        "pathlib.Path(ready_path).write_text('1', encoding='utf-8')\n"
+        "go = pathlib.Path(go_path)\n"
+        "while not go.exists():\n"
+        "    time.sleep(0.005)\n"
+        "if kind == 'workmap':\n"
+        "    from src.workmap.store import WorkmapError, WorkmapStore\n"
+        "    try:\n"
+        "        res = WorkmapStore(root).apply(\n"
+        "            item_id, [{'op': 'add_node', 'id': 'goal', 'kind': 'goal', 'title': 'Race'}],\n"
+        "            expected_revision=0, project_dir=pdir,\n"
+        "        )\n"
+        "        print(res['status'])\n"
+        "    except WorkmapError as exc:\n"
+        "        print(exc.code)\n"
+        "else:\n"
+        "    from src.graphs.store import GraphError, GraphStore\n"
+        "    try:\n"
+        "        res = GraphStore(root).apply(\n"
+        "            item_id, [{'op': 'init', 'title': 'Race', 'preset': 'research'}],\n"
+        "            expected_revision=0, project_dir=pdir,\n"
+        "        )\n"
+        "        print(res['status'])\n"
+        "    except GraphError as exc:\n"
+        "        print(exc.code)\n"
+    )
+
+    for kind, item_id, key_fn in (("workmap", "proc-race-task", map_key),
+                                  ("domain", "proc-race-graph", graph_key)):
+        ws = tmp_path / f"proc-{kind}"
+        ws.mkdir()
+        sync_dir = tmp_path / f"sync-{kind}"
+        sync_dir.mkdir()
+        ready_a = sync_dir / "ready-a"
+        ready_b = sync_dir / "ready-b"
+        go = sync_dir / "go"
+        pa = subprocess.Popen(
+            [sys.executable, "-c", worker_code, repo_root, kind, str(ws), item_id,
+             "studies/proc-a", str(ready_a), str(go)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+        )
+        pb = subprocess.Popen(
+            [sys.executable, "-c", worker_code, repo_root, kind, str(ws), item_id,
+             "studies/proc-b", str(ready_b), str(go)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+        )
+        try:
+            deadline = time.monotonic() + 15.0
+            while not (ready_a.exists() and ready_b.exists()):
+                assert time.monotonic() < deadline, "child workers failed to become ready"
+                time.sleep(0.01)
+            go.write_text("go", encoding="utf-8")
+            out_a, err_a = pa.communicate(timeout=30)
+            out_b, err_b = pb.communicate(timeout=30)
+        finally:
+            for proc in (pa, pb):
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+        assert pa.returncode == 0, err_a
+        assert pb.returncode == 0, err_b
+        assert sorted([out_a.strip(), out_b.strip()]) == ["applied", "revision_conflict"]
+        created_files = list(ws.rglob(f"*{key_fn(item_id)}.jsonl"))
         assert len(created_files) == 1
 
 

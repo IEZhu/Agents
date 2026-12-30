@@ -296,7 +296,12 @@ def _item_lock_key(root: Path, kind: GraphKind, key: str) -> str:
 
 @contextlib.contextmanager
 def item_creation_lock(root: Path, kind: GraphKind, key: str):
-    """Serialize creation/target resolution for one ``(root, kind, key)`` across threads and processes."""
+    """Serialize creation/target resolution for one ``(root, kind, key)`` across threads and processes.
+
+    Fails closed with ``UnsafeStore`` when OS cross-process file locking is unavailable
+    (``file_lock`` yields ``None``), preventing concurrent processes from splitting one item
+    across two directories.
+    """
     token = _item_lock_key(root, kind, key)
     with _ITEM_LOCKS_GUARD:
         entry = _ITEM_THREAD_LOCKS.get(token)
@@ -307,7 +312,9 @@ def item_creation_lock(root: Path, kind: GraphKind, key: str):
         tlock = entry[0]
     try:
         lock_path = Path(tempfile.gettempdir()) / f"agents-graphs-item-{token}.lock"
-        with tlock, file_lock(lock_path):
+        with tlock, file_lock(lock_path) as lease_fd:
+            if lease_fd is None:
+                raise UnsafeStore(f"cross-process file locking is unavailable for {lock_path}")
             yield
     finally:
         with _ITEM_LOCKS_GUARD:
@@ -335,7 +342,9 @@ def register_directory(root: Path, base_parts: tuple[str, ...]) -> GraphStorageC
     entry = "/".join(base_parts)
     if len(entry) > MAX_PROJECT_DIR_CHARS:
         raise StoreError("invalid_request", f"directory path exceeds {MAX_PROJECT_DIR_CHARS} characters")
-    with _CONFIG_THREAD_LOCK, file_lock(_config_lock_path(root)):
+    with _CONFIG_THREAD_LOCK, file_lock(_config_lock_path(root)) as lease_fd:
+        if lease_fd is None:
+            raise UnsafeStore(f"cross-process file locking is unavailable for {CONFIG_FILE}")
         cfg = load_config(root)
         if entry in cfg.directories or (cfg.git_tracked and entry == cfg.root_dir):
             return cfg
