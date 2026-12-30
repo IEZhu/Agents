@@ -310,9 +310,14 @@ def _stale_assignment(holder, resource, agreement, now, windows):
         return False
     if _lapsed_holder(holder, now, windows):
         return True
+    return _left_by_recovery(holder, agreement)
+
+
+def _left_by_recovery(party, agreement):
+    """Whether ``agreement`` binds an earlier generation of ``party``, which has recovered since."""
     bound = next((binding["generation"] for binding in agreement["task_bindings"]
-                  if binding["participant_id"] == resource["owner"]), None)
-    return bound is not None and bound != holder["generation"]
+                  if binding["participant_id"] == party["participant_id"]), None)
+    return bound is not None and bound != party["generation"]
 
 
 def _names_allowance(resource, keys):
@@ -1899,6 +1904,8 @@ class CooperationService:
         state that assigns counts (``ASSIGNING_AGREEMENT_STATES``). A proposal
         excludes nobody, so if it counted, one call of any peer that names a
         file holder as an allowance's owner would end that holder's renewals.
+        Nor does an assignment count that binds an earlier generation of the
+        participant, since it excludes nobody any more (``_stale_assignment``).
         Nor does a process vouch for a declared next unit, whose place in the
         ready queue refuses the acquires behind it.
 
@@ -1919,6 +1926,7 @@ class CooperationService:
         return not any(agreement["state"] in ASSIGNING_AGREEMENT_STATES
                        and any(owned["owner"] == identifier and owned["resource_type"] == EXTERNAL_QUOTA
                                for owned in agreement["terms"]["resources"])
+                       and not _left_by_recovery(participant, agreement)
                        for agreement in bodies(db, "agreements", repo))
 
     def renew_lease(self, lease):

@@ -3900,6 +3900,25 @@ def test_a_session_process_does_not_vouch_for_an_allowance_a_committed_agreement
     assert h.service.renew_lease(PROCESS)["renewed"] == 2
 
 
+def test_an_assignment_that_a_recovery_left_behind_stops_no_renewal(h):
+    """CodeRabbit on #1191: the suspended agreement of the generation before kept the recovered owner from being
+    carried, although it excludes nobody any more, so the owner of a file lapsed inside its next long tool call."""
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    with _through(h, PROCESS):
+        owner = h.register("owner", scope=[allowance, resource()])
+        proposal = h.apply(owner, h.proposal([owner], owner=owner,
+                                             resources=[{**allowance, "owner": owner["participant_id"]}]))["agreement"]
+        assert h.ack(owner, proposal)["agreement"]["state"] == "committed"
+        assert h.service.renew_lease(PROCESS)["renewed"] == 0
+        h.now += HEARTBEAT_DEADLINE_SECONDS + 1
+        assert _status(h, owner) == ("suspect", "heartbeat_overdue")
+        assert [agreement["state"] for agreement in h.read()["agreements"]] == ["suspended"]
+        assert h.recover(owner)["status"] == "ok"
+        assert h.acquire(owner)["status"] == "ok"
+    _renewed_until(h, h.now + 1200)
+    assert _status(h, owner) == ("active", None)
+
+
 @pytest.mark.parametrize("state", ["committed", "active", "checkpointed", "suspended"])
 def test_an_agreement_holds_the_owner_of_its_allowance_out_in_every_state_that_assigns(h, state):
     # The owner works on the file the agreement assigns it as well, so what holds it out is the
