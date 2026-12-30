@@ -1006,6 +1006,47 @@ def test_an_answer_to_another_question_under_the_same_key_is_none_about_the_acti
     still_held(signing)
 
 
+def heard(desk, asked: dict, option: str, call: str, at: float) -> str:
+    """The client's report of one pressed button, as the hook hears it at ``at``; what the agent is told of it."""
+    report = answered(asked, label_of(option))
+    desk.record(asked, report, call=call)
+    said = gate.heard({"session_id": SESSION, "tool_use_id": call, "tool_response": report}, at, desk.service)
+    return said["hookSpecificOutput"]["additionalContext"] if said else ""
+
+
+def test_of_two_answers_whose_reports_cross_the_no_stays(desk):
+    """CodeRabbit on #1139: the hook of an earlier Yes that wrote last put it in the place of the No."""
+    asked, now = desk.ask()["ask_user_question"], time.time()
+    assert heard(desk, asked, "reject", "toolu_01No", now) == ""
+    assert "a later answer to this question stands" in heard(desk, asked, "approve", "toolu_01Yes", now - 0.5)
+    assert desk.call() == verdict("rejected")
+    assert heard(desk, asked, "approve", "toolu_01New", now + 0.5) == ""  # the human's later Yes is one
+    assert heard(desk, asked, "reject", "toolu_01Late", now + 0.2) == ""  # and a No that comes late is still a No
+    assert desk.call() == verdict("rejected")
+
+
+def test_the_hooks_of_two_answers_wait_for_each_other(desk, monkeypatch):
+    """Each looks at what stands and writes in one step: the Yes has looked, and the No comes before it wrote."""
+    asked, now = desk.ask()["ask_user_question"], time.time()
+    looked, refused, write = threading.Event(), threading.Event(), gate._write
+
+    def slowly(directory, drawer, name, record):
+        if drawer == "pressed" and record["answer"] == action.APPROVE:
+            looked.set()
+            refused.wait(1)  # without the lock the No is written here, and the Yes over it
+        write(directory, drawer, name, record)
+        if drawer == "pressed" and record["answer"] == action.REJECT:
+            refused.set()
+
+    monkeypatch.setattr(gate, "_write", slowly)
+    with ThreadPoolExecutor(2) as pool:
+        yes = pool.submit(heard, desk, asked, "approve", "toolu_01Yes", now)
+        assert looked.wait(30)
+        no = pool.submit(heard, desk, asked, "reject", "toolu_01No", now + 0.5)
+        assert yes.result(60) == no.result(60) == ""
+    assert desk.call() == verdict("rejected")
+
+
 def test_a_question_withdrawn_after_a_pressed_no_leaves_the_no(desk):
     """The queue knows of no answer before the agent records it, so it lets the agent withdraw the question."""
     desk.allow("mcp__mail", "mcp__mail2", "mcp__unknown")

@@ -38,6 +38,7 @@ import time
 
 from src.daemon.state import StateFileError, atomic_private, private_dir, read_state_json, state_dir
 from src.decisions import action, allowed, guarded, tools
+from src.file_lock import file_lock
 from src.runtime_paths import installation_root
 
 FOLDER = "human-gate"
@@ -266,6 +267,22 @@ def _take(directory: Path, approval: str) -> bool:
     return True
 
 
+def _press(directory: Path, name: str, answer: dict) -> bool:
+    """Keep the human's answer to one question. Two reports about it can cross, so an approval never takes the place of
+    a later answer, and a No always takes that of an approval. False when a later answer stands."""
+    _drawer(directory, "pressed")
+    with file_lock(directory / FOLDER / "pressed.lock"):
+        try:
+            kept = _read(directory, "pressed", name)
+            later = kept is not None and kept["at"] > answer["at"] and (
+                answer["answer"] == action.APPROVE or kept["answer"] != action.APPROVE)
+        except (OSError, ValueError, KeyError, TypeError):  # what cannot be read is no answer
+            later = False
+        if not later:
+            _write(directory, "pressed", name, answer)
+    return not later
+
+
 def _tidy(directory: Path, now: float) -> None:
     """Drop what the gate no longer needs, so that a call never reads through years of questions. The questions about one
     action go together, once all are old and none of them holds anything back: a No, an open question and an approval
@@ -447,7 +464,7 @@ def _keep(text: str, report: dict, event: dict, now: float, directory: Path) -> 
     if answer in (action.REJECT, "words") and about:
         last = {mark["name"][:64]: mark["name"] for mark in sorted(exact or about, key=lambda mark: mark["last"])}
         for name in last.values():
-            _write(directory, "pressed", name, {"answer": answer, "session": str(session), "call": str(call), "at": now})
+            _press(directory, name, {"answer": answer, "session": str(session), "call": str(call), "at": now})
         return None if answer == action.REJECT else (
             "only one of the two buttons counts, pressed with no words added. It is kept as a No until the human approves "
             "this action with " + ("their passkey" if passkey else "the button alone"))
@@ -457,9 +474,9 @@ def _keep(text: str, report: dict, event: dict, now: float, directory: Path) -> 
         return "a passkey is enrolled here, so only the signature in the Decisions tab counts"
     if answer != action.APPROVE or not isinstance(session, str) or not isinstance(call, str):
         return "only one of the two buttons counts, pressed with no words added"
-    _write(directory, "pressed", max(exact, key=lambda mark: mark["last"])["name"],
-           {"answer": answer, "session": session, "call": call, "at": now})
-    return None
+    name = max(exact, key=lambda mark: mark["last"])["name"]
+    kept = _press(directory, name, {"answer": answer, "session": session, "call": call, "at": now})
+    return None if kept else "a later answer to this question stands"
 
 
 # --- the one place that decides --------------------------------------------------------------------------------------
