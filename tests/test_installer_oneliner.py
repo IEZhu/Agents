@@ -216,6 +216,15 @@ def test_a_model_cache_on_another_disk_is_counted_there(tmp_path, upstream, bina
     assert "disk space" not in result.stderr
 
 
+def test_an_own_model_needs_no_room_for_a_download(tmp_path, upstream, binaries):
+    """With AGENTS_MODEL_PATH the server reads that directory only and downloads no model."""
+    fake_df(binaries, 1050)
+    result = run_install(tmp_path, upstream, extra_env={"AGENTS_MODEL_PATH": "/models/own"}, path=str(binaries))
+    assert "disk space" not in result.stderr
+    result = run_install(tmp_path, upstream, extra_env={"AGENTS_MODEL_PATH": ""}, path=str(binaries))
+    assert "needs about 2100 MB, and / has 1050 MB free" in result.stderr
+
+
 def test_disks_whose_names_differ_after_a_space_are_two_disks(tmp_path, upstream, binaries):
     """Two external disks named "Work A" and "Work B" hold their own part each, not the sum."""
     disks = [tmp_path / "Work A", tmp_path / "Work B"]
