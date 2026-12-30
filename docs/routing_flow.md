@@ -349,14 +349,15 @@ which both texts spend alike. Only the workspace file decides, since a global fi
 may belong to a different profile than the client's.
 
 Over stdio, `route_and_load`, `get_agent_context`, `refresh_persona_context`,
-`log_interaction` and `describe_repo` (`SINGLE_ENCODED_TOOLS` in `src/server.py`)
-return their JSON object as structured content, with the same JSON text
-unchanged as text content (#734). FastMCP would give a handler that returns text
-the structured content `{"result": <text>}`, and Claude Code shows the model
-`JSON.stringify` of the structured content, so a bundle's Markdown would arrive
-escaped twice: every quote, backslash and newline once for the object and again
-for the text inside it. The five tools list the output schema of any object, which
-the object and the former wrapper both satisfy. The shared service keeps the
+`log_interaction`, `describe_repo`, the three work-map tools and the two decision
+tools (`SINGLE_ENCODED_TOOLS` in `src/server.py`) return their JSON object as
+structured content, with the same JSON text unchanged as text content (#734).
+FastMCP would give a handler that returns text the structured content
+`{"result": <text>}`, and Claude Code shows the model `JSON.stringify` of the
+structured content, so a bundle's Markdown would arrive escaped twice: every
+quote, backslash and newline once for the object and again for the text inside it.
+These ten tools list the output schema of any object, which the object and the
+former wrapper both satisfy. The shared service keeps the
 `{"result": <text>}` form, because its clients reach a restarted process without
 listing the tools again and one holding the former schema would reject a result
 without `result`; a text that is not one finite JSON object keeps the wrapper too

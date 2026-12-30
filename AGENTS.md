@@ -82,9 +82,11 @@ plans and catalogs out of tracked repository files.
   the current model to continue the work; it is not a completion result. Apply a
   `persona_activation` that `run_flow` returns as a switch before executing.
   Personal (`user:`) and repository (`repo:`) flows live in the installation's
-  git-ignored `flows/.user`; `get_flow`, `save_flow` and `delete_flow` manage
-  them, and `set_flow_persona` stores a flow's agent and components there,
-  without touching tracked flows or the caller's working tree.
+  git-ignored `flows/.user` and in
+  [attached libraries](flows/README.md#attached-libraries); `get_flow`,
+  `save_flow` and `delete_flow` manage them, and `set_flow_persona` stores a
+  flow's agent and components there, without touching tracked flows or the
+  caller's working tree.
 - Write all repository documentation in English, including AI instructions,
   plans, and reports. Retain other languages only for necessary passages such as
   verbatim quotations, language-specific examples or test data, and original

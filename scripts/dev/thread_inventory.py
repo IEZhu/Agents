@@ -127,6 +127,7 @@ KEYWORD_PREFIX = re.compile(r"^(?:(?:if|then|elif|else|while|until|do|!|\{)\s+)+
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=")  # NAME=value before a program, a quoted value with spaces too
 # Tags the client writes into user entries; a prompt can start with `<` too, as <pasted_content> does.
 QUOTED_TILDE = re.compile(r"(?<![^\s=])(?:(['\"])|\\)~")  # a quoted or escaped ~ starting a word
+QUOTED_OPERATOR = re.compile(r"(?<!\S)(?:(['\"])|\\)(?=\d*[<>&])")  # the same for a redirection's operator
 LEADING_REMINDERS = re.compile(r"\s*(?:<system-reminder>.*?</system-reminder>\s*)+", re.DOTALL)
 CLIENT_TAG = re.compile(r"<(?:command-|local-command-|bash-|task-notification|system-reminder|artifact-content-)")
 ARRAY_ASSIGNMENT = re.compile(r"(?:^|\s)[A-Za-z_]\w*\+?=$")  # NAME=( starts array elements, which are data
@@ -380,6 +381,7 @@ def _text(value) -> str:
 
 def _tokens(segment: str) -> list[str]:
     segment = QUOTED_TILDE.sub(lambda match: (match.group(1) or "") + "./~", segment)  # '~/x' is ./~/x
+    segment = QUOTED_OPERATOR.sub(lambda match: (match.group(1) or "") + "./", segment)  # and '>x' is ./>x
     try:
         return shlex.split(segment, posix=True)
     except ValueError:  # a quote opened on an earlier line: keep quoted words together anyway
@@ -619,7 +621,8 @@ def _parse(command: str, index: int, depth: int, context: str | None) -> tuple[l
         reads = bool(tokens) and tokens[0] in SHELLS and _shell_input(tokens)[0] == "stdin"
         for entry in piped:  # `cat <<'EOF' | bash`: the body reaches this shell, unless it has its own
             entry[2] = entry[2] or (reads and not undecided)
-        passes = tokens[:1] == ["tee"] or (tokens[:1] == ["cat"] and set(_positional(tokens[1:], set())) <= {"-"})
+        passes = tokens[:1] == ["tee"] or (tokens[:1] == ["cat"] and set(_positional(tokens[1:], set())) <= {"-"}
+                                           and not any(map(REDIRECTION.match, tokens[1:])))
         carried = piped[:] if passes else []  # `| cat |` and `| tee log |` pass their input on
         piped.clear()
         for entry in undecided:  # decided once per simple command, from its whole text
@@ -829,8 +832,16 @@ def _dry_run(sub: str, args: list[str]) -> bool:
     return sub in GIT_DRY_RUN_N and any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", arg) for arg in args)
 
 
+def _after_redirections(args: list[str]) -> list[str]:
+    """``args`` from the first word that is not part of a redirection: `2>/dev/null add ../wt` begins with add."""
+    index = 0
+    while index < len(args) and _redirection_words(args[index]):
+        index += _redirection_words(args[index])
+    return args[index:]
+
+
 def _git_subcommand_kind(sub: str, args: list[str]) -> str:
-    first = args[0] if args else ""
+    first = next(iter(_after_redirections(args)), "")  # `git notes 2>/dev/null` names no subcommand
     if sub in GIT_READ_ONLY:
         return "read"
     if sub in GIT_WRITES:
@@ -862,7 +873,7 @@ def _git_subcommand_kind(sub: str, args: list[str]) -> str:
     if sub == "hash-object":
         return "write" if "-w" in args else "read"
     if sub == "symbolic-ref":
-        return "write" if len([a for a in args if not a.startswith("-")]) >= 2 else "read"
+        return "write" if len(_positional(args, set())) >= 2 else "read"
     return "unknown"
 
 
@@ -909,13 +920,24 @@ def _list_or_create(args: list[str], writes: set, reads: set, values: set) -> st
     return "write" if _positional(args, values) else "read"
 
 
+def _redirection_words(word: str) -> int:
+    """How many words a redirection beginning at ``word`` takes: 2 for an operator before its
+    target (`>` or `2>`), 1 for a joined one (`2>&1`, `>file`), 0 when ``word`` is none."""
+    if word in ("<<", "<<-", "<<<") or REDIRECTION.fullmatch(word):
+        return 2
+    return 1 if REDIRECTION.match(word) else 0
+
+
 def _positional(args: list[str], values: set) -> list[str]:
     """Arguments that are not options, skipping the value of each option in ``values``; after
-    `--` every argument is an operand, as in `cd -- -repo`."""
+    `--` every argument is an operand, as in `cd -- -repo`. A redirection is the shell's, not an
+    operand: `git clone <url> 2>&1` names no destination and `git tag 2>/dev/null` only lists."""
     found, skip, options = [], False, True
     for arg in args:
         if skip:
             skip = False
+        elif _redirection_words(arg):
+            skip = _redirection_words(arg) == 2
         elif options and arg == "--":
             options = False
         elif options and arg in values:
@@ -1085,9 +1107,9 @@ def _git_paths(tokens: list[str], current: str | None, ts, sink: dict) -> None:
         if path:
             sink["directories"].setdefault(path, ts)
             current = path  # git resolves the remaining relative paths from -C
-    target = None
-    if sub == "worktree" and args[:1] == ["add"]:
-        names = _positional(args[1:], {"-b", "-B", "--reason"})
+    target, own = None, _after_redirections(args)
+    if sub == "worktree" and own[:1] == ["add"]:
+        names = _positional(own[1:], {"-b", "-B", "--reason"})
         target = names[0] if names else None
     elif sub == "clone":
         names = _positional(args, GIT_CLONE_VALUES)

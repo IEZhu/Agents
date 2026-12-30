@@ -931,6 +931,142 @@ def test_an_older_scans_activity_replaces_a_carry_the_newer_scan_saved(tmp_path)
     assert [(r["first"], r["prompts"]) for r in interleaved["records"]] == [(f"{DAY}T09:00:00Z", 1)]
 
 
+def _status_after_two_saves(state: Path, *, older_first: bool, seen: tuple, title: tuple,
+                            carried: tuple = ("working", None)) -> tuple:
+    """The status of thread 1 on ``DAY``. The scan of 12:00 read its activity with the status ``seen``; the one
+    of 13:00 could not read that transcript, only ``title`` in the thread's file of another project."""
+    yesterday = DAY - timedelta(days=1)
+    counted = {"headless": {"threads": 0, "out_tokens": 0}, "scheduled": {"threads": 0, "out_tokens": 0}}
+    enabled(state)
+    bounds = settings_module.load(state).bounds
+    before = {**active(yesterday), "status": carried[0], "status_at": carried[1]}
+    store.save(state, [Result(yesterday, [before], counted)], [(yesterday, *bounds(yesterday))],
+               noon(yesterday, 23), b"k" * 32)
+    record = {**active(DAY), "status": seen[0], "status_at": seen[1]}
+    older = ([Result(DAY, [record], counted)], [(DAY, *bounds(DAY))], noon(DAY, 12), b"k" * 32)
+    newer = ([Result(DAY, [], counted, statuses={record["thread"]: title} if title else {})],
+             [(DAY, *bounds(DAY))], noon(DAY, 13), b"k" * 32)
+    for save in ((older, newer) if older_first else (newer, older)):
+        store.save(state, *save)
+    [after] = store.load_days(state, [DAY])[DAY]["records"]
+    assert (after["first"], after["prompts"]) == (f"{DAY}T09:00:00Z", 1)  # the activity is kept in either order
+    return after["status"], after["status_at"]
+
+
+@pytest.mark.parametrize("older_first", [True, False])
+@pytest.mark.parametrize(("seen", "title", "expected"), [
+    # CodeRabbit on #1143: the thread was closed after the older scan read it, in a file of another project
+    (("working", f"{DAY}T10:00:00Z"), ("closed", f"{DAY}T12:30:00Z"), ("closed", f"{DAY}T12:30:00Z")),
+    (("working", None), ("closed", f"{DAY}T12:30:00Z"), ("closed", f"{DAY}T12:30:00Z")),
+    # the title the newer scan could read was set before the one it could not
+    (("working", f"{DAY}T10:00:00Z"), ("review", f"{DAY}T08:00:00Z"), ("working", f"{DAY}T10:00:00Z")),
+    # a title without a status or without a time cannot be placed after the activity's own
+    (("working", f"{DAY}T10:00:00Z"), (None, None), ("working", f"{DAY}T10:00:00Z")),
+], ids=["closed-later", "closed-later-than-an-untimed-title", "set-earlier", "no-time"])
+def test_a_threads_activity_keeps_the_status_set_later_in_the_day(tmp_path, older_first, seen, title, expected):
+    assert _status_after_two_saves(tmp_path / "state", older_first=older_first, seen=seen, title=title) == expected
+
+
+@pytest.mark.parametrize("carried_at", [f"{DAY - timedelta(days=1)}T10:00:00Z", None])
+def test_a_status_carried_from_the_day_before_never_replaces_one_read_with_the_days_activity(tmp_path, carried_at):
+    after = _status_after_two_saves(tmp_path / "state", older_first=False, seen=(None, None), title=None,
+                                    carried=("needs_user", carried_at))
+    assert after == (None, None)
+
+
+def _bounds_at(hour: int, day: date) -> tuple:
+    return tuple(datetime(d.year, d.month, d.day, hour, tzinfo=timezone.utc) for d in (day, day + timedelta(days=1)))
+
+
+@pytest.mark.parametrize("hour", [2, 4, 6])
+def test_a_filled_day_never_overlaps_one_that_got_other_bounds_meanwhile(tmp_path, monkeypatch, capsys, hour):
+    """CodeRabbit on #1143: a scan fills in two skipped days, each from 04:00 to 04:00. While it reads the
+    transcripts, another scan, started after the day's start hour became ``hour``, saves the first of them up to
+    that hour and stops. The second one waits for the next scan, and today with it, unless it starts where the first
+    one now ends."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    config.mkdir()
+    counted = {"headless": {"threads": 0, "out_tokens": 0}, "scheduled": {"threads": 0, "out_tokens": 0}}
+    earlier, other, waits = (DAY - timedelta(days=n) for n in (3, 2, 1))
+    for day in (earlier, DAY):
+        store.save(state, [Result(day, [], counted)], [(day, *_bounds_at(4, day))], noon(day, 5), b"k" * 32)
+    real_save, start_hour = store.save, [4]
+
+    def save(*args):
+        monkeypatch.setattr(store, "save", real_save)
+        real_save(state, [Result(other, [], counted)], [(other, _bounds_at(4, other)[0], _bounds_at(hour, waits)[0])],
+                  noon(DAY, 5), b"k" * 32)
+        start_hour[0] = hour
+        return real_save(*args)
+
+    monkeypatch.setattr(store, "save", save)
+    monkeypatch.setattr(settings_module.Settings, "bounds", lambda self, day: _bounds_at(start_hour[0], day))
+    first = run(state, config, hour=13)
+    assert (first.left, first.beside) == (([], []) if hour == 4 else ([other], [waits, DAY]))
+    assert (f"{waits}.json" in saved(state)) is (hour == 4)
+    second = run(state, config, hour=14)
+    files = [saved(state)[f"{day}.json"] for day in (earlier, other, waits, DAY)]
+    assert second.beside == [] and [f["end"] for f in files[:-1]] == [f["start"] for f in files[1:]]
+
+
+def test_a_day_is_saved_when_it_starts_where_the_one_with_other_bounds_ends(tmp_path):
+    state, other = enabled(tmp_path / "state"), DAY - timedelta(days=1)
+    counted = {"headless": {"threads": 0, "out_tokens": 0}, "scheduled": {"threads": 0, "out_tokens": 0}}
+    start, end = _bounds_at(4, other)
+    store.save(state, [Result(other, [], counted)], [(other, start + timedelta(hours=1), end)], noon(DAY), b"k" * 32)
+    after = store.save(state, [Result(day, [], counted) for day in (other, DAY)],
+                       [(other, start, end), (DAY, *_bounds_at(4, DAY))], noon(DAY, 13), b"k" * 32)
+    assert after.left == [other] and after.beside == [] and [f["day"] for f in after] == [str(DAY)]
+
+
+@pytest.mark.parametrize("last_day_has_a_file", [False, True])
+def test_the_days_after_one_that_waits_wait_with_it(tmp_path, last_day_has_a_file):
+    """CodeRabbit on #1191: the middle day waits and closes a thread. The last day, saved at once, carried the thread
+    as working from the first day, and no later scan took that back, since a day's own records are kept."""
+    state, (first, middle) = enabled(tmp_path / "state"), (DAY - timedelta(days=n) for n in (2, 1))
+    counted = {"headless": {"threads": 0, "out_tokens": 0}, "scheduled": {"threads": 0, "out_tokens": 0}}
+    working = {**active(first), "status": "working", "status_at": f"{first}T09:00:00Z"}
+    closed = {**active(middle), "status": "closed", "status_at": f"{middle}T09:00:00Z"}
+    late = (_bounds_at(4, first)[0], _bounds_at(6, middle)[0])  # another scan saved the first day until 06:00
+    if last_day_has_a_file:
+        store.save(state, [Result(DAY, [], counted)], [(DAY, *_bounds_at(4, DAY))], noon(DAY, 5), b"k" * 32)
+    store.save(state, [Result(first, [working], counted)], [(first, *late)], noon(DAY, 6), b"k" * 32)
+    results = [Result(first, [working], counted), Result(middle, [closed], counted), Result(DAY, [], counted)]
+    waits = store.save(state, results, [(day, *_bounds_at(4, day)) for day in (first, middle, DAY)], noon(DAY), b"k" * 32)
+    assert (list(waits), waits.left, waits.beside) == ([], [first], [middle, DAY])
+    after = store.save(state, results, [(first, *late), (middle, late[1], _bounds_at(4, DAY)[0]),
+                                        (DAY, *_bounds_at(4, DAY))], noon(DAY, 13), b"k" * 32)
+    assert [day["day"] for day in after] == [str(day) for day in (first, middle, DAY)] and after.beside == []
+    assert [record["status"] for record in after[1]["records"]] == ["closed"] and after[2]["records"] == []
+
+
+def test_scan_names_the_day_it_did_not_save_beside_one_with_other_bounds(tmp_path, monkeypatch, capsys):
+    state, other = enabled(tmp_path / "state"), DAY - timedelta(days=1)
+    monkeypatch.setattr("src.daymap.scan.scan", lambda state_dir, days: store.Saved([], [other], beside=[DAY]))
+    assert cli.main(["--state", str(state), "scan"]) == 0
+    assert f"day {DAY}: not saved, another scan saved a day before it meanwhile" in capsys.readouterr().out
+
+
+def test_an_interrupted_removal_says_so_when_the_repository_is_back_on_the_list(tmp_path, monkeypatch, capsys):
+    """CodeRabbit on #1143: the retry rewrote the days of another repository and reported success, although a
+    command had put the repository back on the list meanwhile, so the saved days still name it."""
+    from src.daymap import store as store_module
+    state, config = enabled(tmp_path / "state", REPO), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    run(state, config, git=lambda folder: REPO)
+    settings_module.update(state, lambda s: settings_module.with_repository(s, REPO, present=False))
+    real = store_module.forget_repository
+
+    def added_meanwhile(*args):
+        settings_module.update(state, lambda s: settings_module.with_repository(s, REPO, present=True))
+        return real(*args)
+
+    monkeypatch.setattr(store_module, "forget_repository", added_meanwhile)
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 1
+    told = capsys.readouterr()
+    assert f"{REPO} was added to the open list again" in told.err and "saved days rewritten" not in told.out
+
+
 @pytest.mark.parametrize("windows", [False, True])
 def test_an_entry_under_a_skipped_days_name_stops_only_the_fill(tmp_path, monkeypatch, capsys, windows):
     """#950: an entry that is not a regular file under the name of a day a scan would fill in no longer

@@ -63,15 +63,16 @@ Agents/
 │   ├── claims/           # Validated-claims store: verdicts filtered into a confidence (claim_record, claim_lookup)
 │   ├── decisions/        # The decision queue: a tamper-evident log of questions and signed answers, and the gate that holds an action about a person until it is signed
 │   ├── workmap/          # Per-task work maps of delegated stages, folded from events (workmap_update, workmap_view, workmap_submit; web.py backs the read-only Work map tab)
-│   ├── safe_store.py     # Private append-only JSON-lines files under data/ that claims/ and workmap/ share
+│   ├── safe_store.py     # Private append-only JSON-lines files under data/ that claims/, workmap/ and decisions/ share
 │   ├── actuality.py      # The server clock and each row's as_of, as_of_source and age_days in read_history, read_shared_memory and claim_lookup
+│   ├── daymap/           # The day map: reader of the local Claude Code transcripts, saved days and command line
 │   ├── estimation/       # Scalar Kalman filter and the drifting-rate estimator
 │   ├── schemas/          # protocol.py (request, response, persona), tool_args.py (MCP argument types)
 │   └── utils/
 │       ├── prompt_loader.py
 │       ├── debug_logger.py     # Optional JSON debug logging
 │       └── langfuse_compat.py  # Optional Langfuse layer
-├── bridge/               # Node stdio bridge to the shared HTTP service
+├── bridge/               # Stdio bridges to the shared HTTP service: Node, else standard-library Python
 ├── scripts/              # Setup, validation, test, and maintenance commands
 ├── scripts/templates/    # Versioned client instruction templates and the issue-agent bridge workflow
 ├── tests/                # Deterministic and opt-in integration tests
@@ -99,4 +100,5 @@ Agents/
 | **Memory** | Per-project summary and action history with optional [turn records](turn-records.md), and a read-only view of what the AI clients keep in their own memory ([shared memory](shared-memory.md)) |
 | **Validated claims** | Per-workspace verdicts about factual claims, filtered into the probability that each still holds ([validated claims](validated-claims.md)) |
 | **Work map** | A per-task, append-only map of delegated stages in the workspace, on which bound workers record their results so that the parent reads one line per stage ([work map](workmap-plan.md)) |
+| **Decision queue** | A per-workspace, tamper-evident log of questions for the user and their answers, signed with a passkey once one is enrolled ([decision queue](decisions.md)) |
 | **Day map** | One closed record per Claude Code thread and day, read from the local transcripts without titles or text ([day map](day-map.md)) |

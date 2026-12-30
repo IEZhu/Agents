@@ -5,11 +5,12 @@ The roadmap map is a static page on the repository's GitHub Pages site that show
 each wave and task is, what waits for the owner, and what the cloud autodev pipeline is doing. It
 looks like the Agents-Core web UI, in both themes, because it is drawn with that UI's own styles.
 
-A workflow rebuilds it from `docs/roadmap.md` and read-only GitHub REST calls on most events that
-change what it shows, such as an issue's state, title or labels, a pipeline comment or a push, and
-every 20 minutes as a fallback, which also picks up the rest, such as a pull request's title or
-draft state changed without a push ([deployment](#deployment)). The page itself fetches only its
-own `data.json`; it never calls the GitHub API.
+A workflow rebuilds it from `docs/roadmap.md` and read-only GitHub requests on most events that
+change what it shows, such as an issue's state, title or labels, a pipeline comment, a push or the
+end of a pull request's checks. A schedule picks up the rest, such as a review thread resolved or a
+pull request's title changed without a push; it is set to every 20 minutes, and GitHub starts it
+every few hours ([deployment](#deployment)). The page itself fetches only its own `data.json`; it
+never calls the GitHub API.
 
 ## Zoom levels
 
@@ -17,7 +18,7 @@ Each level is a hash link, so any view can be bookmarked or shared, and the head
 
 | Level | Link | What it shows |
 |---|---|---|
-| 1 Map | `#map` | The summary card (stacked progress bar, a tile per stage, what waits for the owner, led by the count of the [For you](#for-you) level, which opens it, and followed by [the owner's pull requests](#pull-requests-waiting-for-you) that are ready to merge, what is in work, what is next) and the waves W0 to W9 on a month axis, each bar filled with the wave's stacked progress, with a line for today. W6 is drawn as dashed capacity: it has no issues of its own. Open issues that no theme names are counted in an Unplaced row. |
+| 1 Map | `#map` | The summary card (stacked progress bar and a tile per stage, which count the issues of the waves and the unplaced ones together, what waits for the owner, led by the count of the [For you](#for-you) level, which opens it, and followed by [the owner's pull requests](#pull-requests-waiting-for-you) that are ready to merge, what is in work, what is next) and the waves W0 to W9 on a month axis, each bar filled with the wave's stacked progress, with a line for today. W6 is drawn as dashed capacity: it has no issues of its own. Open issues that no theme names are counted in an Unplaced row. |
 | 2 Wave | `#wave/W3`, `#wave/unplaced` | The wave's issues as Work map cards in pipeline columns: Queued, Ready/Next, In work, In review, Waiting for you, In dev, Done, then Blocked and Dropped when they hold a card. A tile dims every other stage. |
 | 3 Issue | `#issue/640` | The wave with the issue's panel open: its stage and the rule that decided it, with a link to the pipeline comment when rule 4 decided, its pipeline steps with the current one outlined, its pull requests, autodev state, close report and risk issues, and its links. Escape closes the panel. |
 | 4 Server | `#server` | What the cloud autodev shows in public: the newest trusted pipeline comment and state comment, the pipeline Gate, Selection, Implementation, Review rounds, State, Close report with the current step outlined, recent selections with their score tables, close reports, open risk issues, and the count of each autodev label. |
@@ -44,7 +45,7 @@ decides; the issue's panel names the rule.
 | 1 | Closed as not planned | dropped |
 | 2 | Closed | done |
 | 3 | Open, and a pull request that closes it is merged into `dev` | in_dev |
-| 4 | Open, and a linked open pull request waits for the owner: its pipeline says the review is complete, or holds a self-development pull request for the owner's decision | waiting_for_owner |
+| 4 | Open, and a linked open pull request waits for the owner: its pipeline says the review is complete, or holds a self-development pull request for the owner's decision | waiting_for_owner, or blocked while something [stops the merge](#what-stops-a-merge) |
 | 5 | Open, and a linked pull request is open and not a draft | in_review |
 | 6 | Open, and a linked pull request is a draft, or the issue has `autodev:in-progress` | in_progress |
 | 7 | Label `autodev:blocked` | blocked |
@@ -103,13 +104,61 @@ a ready mark, in_progress as running, in_review as validated, waiting_for_owner 
 the `you` badge, in_dev as accepted, done as verified, dropped as superseded and blocked as
 blocked. An open `autodev:risk` issue that names an issue adds the risk mark to its card.
 
+### What stops a merge
+
+A pull request that rule 4 picks waits for the owner only while it can be merged. For every open
+pull request toward `dev` the build asks GitHub's GraphQL API whether it merges, which of its review
+threads are resolved and how the checks on its head ended. While something stops the merge, the
+issue is blocked and does not count as waiting for the owner. Its card, its panel and the summary
+say why; the Blocked slot of the summary begins with these issues and names every one of them:
+
+- `conflicts with dev`: GitHub says that it does not merge into its base. A stacked pull request
+  names the one below it, as in `conflicts with #950`;
+- `2 threads open`: the review threads that nobody has resolved, wherever their lines are now. A
+  resolved thread never counts;
+- `checks failed:` and their names: the checks that ended in anything but success, skipped or
+  neutral, a cancelled one included, as GitHub's own summary of a head counts them. Three are named
+  and the rest counted. When a workflow ran again on the same head, only its newer run counts;
+- `checks running`: a check has not ended yet, or still waits for a machine;
+- `no check ran`: nothing ran on the head. GitHub starts no pull request workflow for a head that
+  conflicts, so there only the conflict is named;
+- `a review asks for changes`: GitHub's decision over the reviews is changes requested;
+- `it is a draft`: the pipeline is done with it, and nobody has marked it ready for review;
+- `merge state not known yet`: GitHub had not said whether it merges when the build stopped asking.
+
+The ruleset of `dev` also asks for one approving review. The map does not name it: the owner is the
+one to give it or to pass over it, so it is part of what a pull request waits for.
+
+What the map could not read never passes for good. `not every thread was read` and `not every check
+was read` stand for what lies past a page of 100 or what GitHub refused, `GitHub gave no answer for
+it` for a pull request it refused whole, and a pull request pushed
+to, retargeted, closed or merged between the reads says so. A note on the Map names what GitHub left
+out of its answer. When that is the workflow of a check, re-runs cannot be told apart, so every check
+on the head counts, a failed one that a later run passed included. Of several pull requests that rule 4
+picks for an issue, one that can be merged decides.
+
+A pull request that the pipeline holds for the owner's decision is no exception: while something
+stops its merge, its issue is blocked on the map. The decision itself stays under
+[For you](#for-you) and in its count.
+
+GitHub works out whether a pull request merges only once it is asked, answers `UNKNOWN` until then,
+and starts over for every pull request after each push to `dev`. So while one is unknown the build
+asks again after 4, 8, 15 and 30 seconds, at most 5 requests, each for all pull requests, and it
+starts no pause that would end more than 90 seconds after the first request. On 2026-12-26 a push to
+`dev` left 22 open pull requests unknown, and the next question, five seconds later, found all of
+them known. One still unknown at the end is blocked with those words, no list calls it ready to
+merge, a note on the Map names it, and from the next promotion on the same run builds once more
+([deployment](#deployment)). A failed request is made again after the same pauses. A refused one is
+not, since asking again changes nothing, and the note gives its reason.
+
 ## For you
 
 The For you level, `#owner`, gathers what waits for the owner in five groups, and the Map's
 Waiting for you slot leads with the count of the first four, a chip that opens the level:
 
 - **Decisions**: the pull requests that [rule 4](#stages) holds for the owner's decision, each with
-  its reason, the state comment and the issues it links, then the open issues on the map labelled
+  its reason, what [stops its merge](#what-stops-a-merge), the state comment and the issues it
+  links, then the open issues on the map labelled
   `autodev:blocked`, which the pipeline sets when it stops on blockers and needs the owner. The
   card says that 3 is the default bot-round limit the map assumes, and that a limit the state
   comment names is used instead.
@@ -133,16 +182,17 @@ publishes no login and matches none but Copilot's review bot, so it cannot tell 
 from another member's: every member's pull request that is not a self-development one counts as the
 owner's.
 
-Each is listed with its base and, once it is [checked](#what-a-run-reads) (a draft never is), its
-check runs, whether each review bot finished on its head, its open threads, and whether it is
-ready to merge or why not. The Map's Waiting for you slot lists the ones ready to merge after its
+Each is listed with its base, what [stops its merge](#what-stops-a-merge) and, once it is
+[checked](#what-a-run-reads) (a draft never is), its check runs, whether each review bot finished on
+its head, and whether it is ready to merge or why not. The Map's Waiting for you slot lists the ones ready to merge after its
 issues, as `PR #N` links to the pull requests on GitHub.
 
 ### Ready to merge
 
 A checked pull request is ready to merge when it is not a draft, goes into `dev` itself (a stacked
-one waits for the one below it), the pipeline does not hold it for a decision, neither its head nor
-its base changed while the map read it, and on that head:
+one waits for the one below it), the pipeline does not hold it for a decision, nothing
+[stops its merge](#what-stops-a-merge), neither its head nor its base changed while the map read it,
+and on that head:
 
 - at least one check run ran, and every check run concluded `success` or `skipped`. A `cancelled`,
   `neutral`, `failure`, `queued` or `in_progress` one is not green, and a head with more check runs
@@ -155,7 +205,7 @@ its base changed while the map read it, and on that head:
   CodeRabbit's own run passes the rule above when it concluded `skipped`, as `Review paused` and
   `Review skipped` do, but only `success` is a review, so a head CodeRabbit skipped or paused is not
   ready (`bot_state` in `scripts/roadmap_map.py`);
-- no review thread is open on its current lines.
+- every review thread is resolved, also one whose lines a push has outdated.
 
 The owner's merge rule ([pr-review](../flows/pr-review.md#5-merge-when-ready)) also accepts a
 contract-validated review by a model of another family in place of Copilot's. That review is
@@ -170,29 +220,17 @@ target branch unchanged, while the map wants Copilot's review of the current hea
 ready.
 
 GitHub's REST answers do not say whether a review thread is resolved; its GraphQL API does, and the
-build makes only REST `GET` requests. The closest signal they give is whether a thread is outdated:
-a thread starts with a review comment that replies to none, and GitHub sets that comment's `line`
-to null once a push changes the lines it was on. So a thread counts as open while its first comment
-has a `line`, and a comment on a whole file, which never has one, always counts as open. A resolved
-thread on lines that no push changed therefore still holds a pull request back, and an unresolved
-one that a push outdated does not. On 2026-12-15 the null `line` matched GraphQL's `isOutdated` for
-all 55 threads of four open pull requests, one of which had six resolved threads on current lines.
-Review comments that do not fit one page make a pull request not ready.
+build asks it for every open pull request. That answer decides the last rule: a thread is open until
+it is resolved, also once a push has outdated its lines, and a resolved one on current lines no
+longer holds a pull request back, as it did while the map read REST alone. On 2026-12-26 that had
+shown 2 open threads on #1053 and 3 on #1052, which had none. Whose comment is a thread's last is
+still not seen, although [pr-review](../flows/pr-review.md#5-merge-when-ready) checks it before it
+calls a pull request ready, so the map can list one as ready to merge while that check holds it back.
 
-Whether a thread is resolved, and whose comment is its last, is therefore not seen, although
-[pr-review](../flows/pr-review.md#5-merge-when-ready) checks both before it calls a pull request
-ready. The map can list a pull request as ready to merge while that check still holds it back.
-
-The check runs and reviews read are those of the head the open pull requests listed, but the
-review comments place each thread on the lines of whatever head the pull request has when they are
-read, so a push during the reads would put one head's checks and reviews next to another's threads.
-Once every checked pull request is read, the build therefore reads the open pull requests again,
-one page with the most recently updated first, where a pull request pushed since comes first. One
-whose head there is not the head read for, or that the page does not hold, is not ready, and its
-reason says so. The same page gives each one's base again: a pull request retargeted during the
-reads, such as onto the branch of the one it now stacks on, keeps its head, so one whose base
-there is not `dev`, or is not given, is not ready either, and its reason names the new base. This
-costs no request of its own.
+The check runs and reviews read are those of the head that the list of open pull requests gave.
+GitHub's answer on the merge comes after them and names the head and the base it is about, so a pull
+request pushed to or retargeted during the reads, such as onto the branch of the one it now stacks
+on, is not ready, and its reason says which of the two happened.
 
 A self-development pull request is ready only when the map read a state comment of its pipeline
 and could parse it: a hold older than the comments read, or one in a state that does not parse,
@@ -207,9 +245,9 @@ stacked on one that is not a self-development pull request, starts a chain; the 
 follow depth first, lower numbers first, each with its `depth`.
 
 Each shows its base branch and the pull request it is stacked on, the stage that rules 4 to 6
-would give its issue from this pull request alone, its checks and open threads when it was
-checked, its autodev state with a link to the state comment, the issues it links, and a notice
-when its newest trusted pipeline comment says that:
+would give its issue from this pull request alone, its checks when it was checked, what
+[stops its merge](#what-stops-a-merge), its autodev state with a link to the state comment, the
+issues it links, and a notice when its newest trusted pipeline comment says that:
 
 - a stack update was held: the comment's first line after the marker, and after a state or
   selection line, starts with `**Autodev: stack update held` or `Stack update held`, as the
@@ -287,11 +325,11 @@ The Review rounds level, `#rounds`, has a row for each open pull request toward 
 `data.json`: those with a repeated path first, then those with more rounds; a pull request whose
 reviews were not read says why, and a draft's never are.
 
-A round is a head that a trusted review bot reviewed: CodeRabbit or Copilot left a review of that
-head with a body, or a finding on it. Copilot's answer that it "was unable to review this pull
-request" is no review, as for [ready to merge](#ready-to-merge). Each head counts once, in the
-order the bots first reviewed it, as the
-[review flow](../flows/pr-review.md#keep-the-cycle-converging) counts rounds. The two
+A round is a head that a trusted review bot reviewed: CodeRabbit, Copilot or Gemini Code Assist left
+a review of that head with a body, or a finding on it. Copilot's answer that it "was unable to
+review this pull request" is no review, as for [ready to merge](#ready-to-merge). Each head counts
+once, in the order the bots first reviewed it, as the
+[review flow](../flows/pr-review.md#keep-the-cycle-converging) counts rounds. The three
 bots are matched by their numeric account ids, the accounts `src/schedules/gate.py` allowlists:
 GitHub names Copilot's account one way on a review and another on an inline comment, and an id
 does not change.
@@ -306,7 +344,8 @@ The findings of a round are:
 
 Each finding has the severity its bot gave it, in four bands: high is CodeRabbit's Critical or
 Major and Copilot's high, medium is CodeRabbit's Minor and Copilot's medium, low is CodeRabbit's
-Trivial or Nitpick and Copilot's low, and unrated is a finding whose severity was not read.
+Trivial or Nitpick and Copilot's low, and unrated is a finding whose severity was not read, as every
+finding of Gemini Code Assist is.
 CodeRabbit writes its label at the head of each inline comment, and a badge or a severity comment
 in its review body; Copilot names each finding's severity in its review body, beside the link to
 the finding's thread.
@@ -380,9 +419,11 @@ requests and checks: read):
   back into `dev`. A stacked pull request never waits for you, since it waits for the one below it;
   its issue is in_review, or in_progress while it is a draft, and the rule names the pull request it
   is stacked on;
-- the newest closed pull requests into `main`, most recently updated first, until a page holds the
-  last promotion and reaches back past the seven days of [Changes](#changes), which takes its merges
-  into `main` from them;
+- the newest closed pull requests into `main`, most recently updated first, one page of 30, for
+  [Changes](#changes), which takes its merges into `main` from them;
+- the last promotion, by a request of its own: the closed pull requests of `dev` into `main`, newest
+  first, one page of 5. The list above cannot give it: on 2026-12-26 a sweep over old pull requests
+  had pushed #836, the last release, off its page, and the map named no release;
 - the repository's issue comments of the last 14 days, newest first, up to ten pages of 100;
 - the `autodev:close-report` issues, newest first, one page of 100, and the open `autodev:risk`
   issues, one page of 50;
@@ -392,41 +433,47 @@ requests and checks: read):
   (`commits/{sha}/check-runs`), its reviews (`pulls/{number}/reviews`) and its review comments
   (`pulls/{number}/comments`). These come before the second visibility check, like the lists, and
   serve the [stack](#the-autodev-stack), [the owner's pull requests](#pull-requests-waiting-for-you),
-  [ready to merge](#ready-to-merge) and [Review rounds](#review-rounds) alike.
+  [ready to merge](#ready-to-merge) and [Review rounds](#review-rounds) alike;
+- [what stops the merge](#what-stops-a-merge) of every open pull request toward `dev`, up to 100, in
+  one GraphQL query, asked again while GitHub has not worked one out. It is a `POST`, since GraphQL
+  answers no `GET`, and a query, which changes nothing.
 
-Commit statuses are not read: every check this repository runs is a check run, and the combined
-status of a head reads `total_count` 0, `state` `pending`.
+The check runs above leave commit statuses out: every check this repository runs is a check run. The
+checks in GitHub's answer on the merge are its own summary of a head and include them.
 
 Every list has a page bound, and a run stays within a budget of 80 requests: at every bound it
-makes 68: 31 for the repository and the lists, 36 for twelve checked pull requests, three reads
-for each, and one that reads the open pull requests again, before the second visibility check, to
-confirm that each checked pull request still has the head its three reads were made for. The other
-twelve stay spare for redirects, which count as requests; a bound raised past them needs another
-lowered or a larger budget. The
+makes 73: 32 for the repository and the lists, 36 for twelve checked pull requests, three reads
+for each, and 5 for what stops the merges. The other 7 stay spare for redirects, which count as
+requests; a bound raised past them needs another lowered or a larger budget. The
 [Changes](#changes) and [Review rounds](#review-rounds) levels add no request: they are built from
-these reads. On 2026-12-15 a run took 51: 18 for the repository and the lists and 33 for the eleven
-pull requests it checked, and a later run with both levels took 54, 18 and 36 for twelve, before the
-read again was added, far below the token's 1,000 requests an hour. On 2026-12-24 the repository
+these reads. On 2026-12-26 a run took 62: 25 for the repository and the lists, 36 for twelve pull
+requests, and one for the merges of 26, which took 2 seconds and cost 1 of the 1,000 GraphQL points
+that GitHub gives the token in an hour. That is as many as before the map read merge states: the
+last promotion adds one request, and GitHub's answer on the merge replaced the one that read the
+open pull requests again to confirm each head. The token's 1,000 REST requests an hour are for all
+builds together, which decides the [events](#deployment) that start one. On 2026-12-24 the repository
 had 545 issue comments in the last 14 days and 32 close reports, more than the five pages of
 comments and the one page of 30 close reports read until then, and the comments grew by about 90 a
 week. The budget
 then rose from 64 to 80: ten pages hold 1,000 comments, about five weeks at that growth, and a page
 holds 100 close reports. A list cut at its bound is named on the map, and so are a checked pull
 request's check runs, reviews or review comments when one page does not hold them all; a head with
-more check runs or review comments than the page holds is not ready to merge, since what lies past
+more check runs or threads than one page holds is not ready to merge, since what lies past
 it is not seen. When more than twelve pull requests could be checked, the map's notes say how many
 were not. The token is sent only to `https://api.github.com`, and a redirect is followed only
 within it and counts as a request.
 
 ## What data.json holds
 
-The page reads `data.json` and nothing else. Its `schema` is 2: in schema 1, `owner_pulls` held
+The page reads `data.json` and nothing else. Its `schema` is 3: in schema 2, a blocked issue was one
+with the label `autodev:blocked`, while now what stops the merge of its pull request blocks it too,
+which a page of schema 2 would explain by the label. In schema 1, `owner_pulls` held
 only the owner's pull requests that were ready to merge, and a page of schema 1 lists each of them
-as ready, while schema 2 lists every one with its `ready`. A page draws only the schema it was
+as ready, while schema 2 and later list every one with its `ready`. A page draws only the schema it was
 written for: given another, a page already open keeps its last view and its sync chip says the
 refresh failed, and a page opened afresh says that `data.json` does not have the shape it reads.
 A page of schema 1 still open after a deployment therefore never takes every listed pull request
-as ready, nor a page of schema 2 the list of an older build as none ready.
+as ready, nor a later page the list of an older build as none ready.
 
 Besides the roadmap, its waves and issues with their stages, the unplaced issues and the autodev
 view the levels above describe, `data.json` holds:
@@ -434,9 +481,10 @@ view the levels above describe, `data.json` holds:
 | Field | What it holds |
 |---|---|
 | `issues.N.rule.url` | The comment that decided rule 4: a state comment, or the pipeline comment of the fallback |
-| `issues.N.prs[]` | Each linked pull request, now with `hold` (the pipeline holds it for the owner), `owner_review_url` (the comment that says it waits), `self_development` and `notice` |
+| `issues.N.rule.blocked` | What [stops the merge](#what-stops-a-merge) of the pull request that rule 4 picked: its number, `pull`, and its `reasons` in words; absent when nothing does |
+| `issues.N.prs[]` | Each linked pull request, now with `hold` (the pipeline holds it for the owner), `owner_review_url` (the comment that says it waits), `self_development`, `notice` and `merge` (an open one's `state`, `reasons` and `threads`, as in a pull request record; null for any other) |
 | `owner_pulls` | [The owner's pull requests](#pull-requests-waiting-for-you), as pull request records |
-| `owner.decisions` | The held pull requests (`kind` `pull`, with `number`, `title`, `url`, `why`, `comment` and `issues`), then the issues on hold (`kind` `issue`, with `number`, `title`, `url`, `why`, `stage` and `wave`) |
+| `owner.decisions` | The held pull requests (`kind` `pull`, with `number`, `title`, `url`, `why`, `comment`, `issues` and `merge`, the reasons that stop its merge), then the issues on hold (`kind` `issue`, with `number`, `title`, `url`, `why`, `stage` and `wave`) |
 | `owner.ready` | The checked pull requests ready to merge, as pull request records |
 | `owner.close_reports`, `owner.risks`, `owner.risk_days` | The open close reports, the risk issues opened in the last `risk_days` days, and that number of days, 7 |
 | `owner.bot_round_limit` | The bot-round limit [rule 4](#stages) assumes for a state comment that names no `max_bot_rounds`, 3 |
@@ -444,6 +492,7 @@ view the levels above describe, `data.json` holds:
 | `stack` | The self-development pull requests from `dev` upward, as pull request records with their `depth` |
 | `autodev.gate` | The newest GATE line: `seven_day`, `five_hour`, `line`, `limit`, `reset`, `stage`, `reported` and `unknown`, with its `text`, `url`, `number` and `when`; null when no comment read has one |
 | `autodev.risks[].created_at` | When each risk issue was opened |
+| `source.merge_pending` | The open pull requests of which GitHub had not said whether they merge when the build stopped asking; the workflow builds once more while there are any |
 | `changes` | The [Changes](#changes) feed: `days` (7), `windows` (1, 3 and 7), `since`, `until` (the build's time), `counts` of each kind over the seven days, `cut`, and `events`, newest first, each with `kind` (`pull_merged`, `pull_opened`, `issue_opened`, `issue_closed`, `close_report`, `risk`, `pipeline`, `state_report` or `decision`), `at`, `number`, `title`, `url` and `pull` (true for a pull request: one the map read, or any other that a comment's own link names), and by kind `base` and `self_development` (pull requests), `draft` (opened ones), `reason` (closed issues), `issue` (close reports), `issues` (risk issues), `status`, `from` and `rounds` (pipeline changes and unverified state reports) or `text` (decisions) |
 | `rounds` | A row per open pull request toward `dev` ([Review rounds](#review-rounds)) with `number`, `title`, `url`, `base`, `stacked_on`, `draft`, `self_development`, `autodev`, `read`, `complete`, `why`, `limit` (on a self-development pull request the `max_bot_rounds` its state comment names, else 3; null on any other), `pipeline_rounds` (on a self-development pull request the `rounds` the newest readable state comment of its pipeline names, the count the gate compares with `limit`; null on any other, or when none names it), `count` (the rounds read), `repeat` (`path`, `kind` `file` or `directory`, `rounds`, `findings`, `first` and `last`, or null) and `rounds`, each round with `n`, `head`, `at`, `bots`, `findings` by band (`high`, `medium`, `low` and `unrated`), `total` and `files` (the findings in each file, for the 20 files with the most findings) |
 
@@ -456,12 +505,14 @@ A pull request record has `number`, `title`, `url` (its own page on GitHub, or n
 gives its issue), `hold` and `comment` (the comment that decided rule 4), `autodev`
 (`review_status`, `rounds`, `url` and `unreadable` of its newest state comment, or null), `notice`
 (`kind` `held` or `conflict`, `url` and `when`, or null), `issues` (the issues it links),
-`checked`, `ci`, `bots`, `threads`, `ready` and `why`. `ci` counts the check runs on the head as
+`checked`, `ci`, `bots`, `threads`, `merge`, `ready` and `why`. `ci` counts the check runs on the head as
 `success`, `skipped`, `failed`, `cancelled`, `running`, `queued` and `other` (neutral or unknown),
 with `total`, `complete` and `read`, and sums them up as a `state`: `unread`, `none`, `failing`,
 `pending`, `cancelled`, `other` or `green`. `bots` has `coderabbit` and `copilot`, each true when
 that bot finished on the head, false when it did not, and null when its answer was not read.
-`threads` has `read`, `total`, `open` and `complete`.
+`threads` has `read`, `total`, `open`, those that nobody has resolved, and `complete`. `merge` has
+`reasons`, what [stops the merge](#what-stops-a-merge) in words, and `state`: `clean` without any,
+`blocked`, or `unknown` when only something not known stands against it.
 
 ## Build it locally
 
@@ -474,7 +525,8 @@ python3 scripts/roadmap_map.py --repo IEZhu/Agents --out /tmp/roadmap-site
 ```
 
 The script needs only the standard library. `tests/test_roadmap_map.py` covers the parser, the
-stage rules with rule 4's hold, the trust rule, the For you groups, the owner's pull requests and
+stage rules with rule 4's hold, what stops a merge with each reason and the pauses on a clock of the
+test's own, the last promotion, the trust rule, the For you groups, the owner's pull requests and
 the ready-to-merge rule with each way a head falls short of it, the checked pull requests and
 their cap, the stack with its held updates, the shapes of the GATE line, the Changes feed with each
 kind, its window and the stored choice, the review rounds with each bot's severities and the
@@ -494,22 +546,43 @@ needs another permission or another command line has to keep working with `main`
 next promotion. A build that fails publishes nothing, and a page that draws wrongly is taken back by
 a revert on `dev`. A manual run on another branch builds that branch and deploys nothing.
 
-The schedule is only a fallback: GitHub may start a scheduled run hours late or drop it, and on
-2026-12-06 none of the 20-minute slots ran in the six hours after the workflow reached `main`.
-The map therefore also rebuilds on the events that change what it shows: an issue opened,
-edited, deleted, closed, reopened, labeled or unlabeled, a pipeline comment created, edited or
-deleted, a
-finished run of the Documentation workflow, which follows every push to a pull request and to
-`dev` or `main`, so a merge too, and a successful CodeRabbit check run, often the last step before a
-pull request [waits for you](#pull-requests-waiting-for-you). GitHub runs these events from the
-default branch's copy of the workflow too, so their runs deploy. A pipeline comment is one whose body opens with the whole
+The schedule is only a fallback, and far slower than its 20 minutes: GitHub starts a scheduled run
+hours late or drops it. In the two days to 2026-12-26, 22:00 UTC, it started 8 of the 144 slots, four
+to eight hours apart. The other 175 of the 183 builds came from events, and from one build to the
+next it took 8 minutes in the median and 138 at the longest. After a push to `dev` it took 4 minutes
+in the median, and 39 at the longest, until the page was built again.
+
+| What changes | What starts a build |
+|---|---|
+| An issue opened, edited, deleted, closed, reopened, labeled or unlabeled | The event itself |
+| A pipeline comment created, edited or deleted | The event itself |
+| `dev` or `main` moves, a merge included, or a pull request is pushed to | The end of the Documentation run that follows |
+| The checks of a pull request | The end of its Documentation run and of its Full suite run |
+| CodeRabbit's review, often the last step before a pull request [waits for you](#pull-requests-waiting-for-you) | The success of its check run |
+| Any other review, a thread resolved, a pull request closed without a merge, or its title, body or draft state | None: the next build picks it up, the schedule's at the latest |
+
+GitHub runs these events from the default branch's copy of the workflow too, so their runs deploy.
+For the last row it has no such event. It starts no workflow for a check run that GitHub Actions
+created, so Copilot's review starts none; a review starts one only on the pull request's own merge
+ref, from which the deploy job publishes nothing; and a resolved thread starts none at all.
+
+Content checks, Release version and Vulnerability scan check a pull request too and start no build.
+On all 34 heads of those two days whose Full suite finished, it ended after every one of them, and
+most had ended before Documentation. The busiest hour of those days had 10 builds, about 620 of the
+1,000 requests the token has in an hour, and a second build of a run costs as much as the first, so
+there is no room for events that change nothing on the page.
+
+A build that still has a merge state [unknown](#what-stops-a-merge) when it stops asking publishes
+the page as it is, and its run then builds and publishes once more, a few minutes after the first
+time. A shorter schedule would not do that: GitHub's shortest is five minutes, and it starts one slot
+in eighteen. It happens once in a run whatever the second build finds, since the builds of later
+events wait behind it.
+
+A pipeline comment is one whose body opens with the whole
 marker line, as the trust rule above reads it. Any other comment, from a bot or from a reader,
-a cancelled Documentation run, which a newer one replaced, and any other check run start a run that
-builds nothing; that run takes a concurrency group of its own, so it never replaces a build that
-waits. GitHub starts no workflow for a check run that GitHub Actions created, so Copilot's review
-and the other workflows' checks start none of these events. Nor does a pull request closed without a
-merge, or one whose title, body or draft state changes without a push; the schedule or the next
-event picks these up. The build job only reads; the deploy job alone holds `pages: write` and
+a cancelled Documentation or Full suite run, which a newer one replaced, and any other check run
+start a run that builds nothing; that run takes a concurrency group of its own, so it never replaces
+a build that waits. The build jobs only read; the deploy jobs alone hold `pages: write` and
 `id-token: write`, in the `github-pages` environment.
 
 The owner does this once: Settings > Pages > Build and deployment > Source: GitHub Actions. The

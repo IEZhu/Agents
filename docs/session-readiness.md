@@ -76,7 +76,9 @@ Repeated installation updates the owned hook without duplicating it. Existing
 hooks, permissions, models and Claude's custom status line remain in place. Changed
 configuration files receive an exclusively created adjacent `.backup.<unique-suffix>`
 copy through the shared backup helper; existing snapshots are never overwritten.
-A failed backup stops before runtime or configuration changes.
+A failed backup stops before runtime or configuration changes. When a later write fails, the
+copy is deleted if the configuration still has its original content; if another program changed
+the configuration meanwhile, the copy stays and the error names it.
 The main Agents-Core installers offer this option, and `--yes` (including the one-command install) accepts it. Use `--skip-readiness` to skip only readiness, or `--skip-hooks` / `--skip-mcp` to skip every hook option. The standalone command above still supports an explicit client selection.
 
 Start a fresh client session after installation. In Codex, open `/hooks` and review
@@ -90,6 +92,13 @@ An existing Code-tab setup is covered by the Claude Code profile. Cursor reloads
 its hook configuration; start a new conversation. In Antigravity, use a fresh
 conversation and check Customizations > Hooks. Older clients that do not implement
 the documented event need upgrading; installing configuration alone cannot add it.
+
+The runtime and the Desktop helper are copies and do not follow later updates of the
+checkout: run the installer again after an update that changes them. Its `--dry-run`
+reports `changed: true` while a copy is out of date. A Desktop helper installed before the
+fix of [#1110](https://github.com/IEZhu/Agents/issues/1110) needs this once: until then it
+does not start where `PYTHONSAFEPATH=1` is set, and the chat has no `Agents-Readiness`
+server.
 
 ## Output and limits
 

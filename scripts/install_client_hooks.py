@@ -116,7 +116,7 @@ def main(argv=None) -> int:
                 if installer is readiness.install:
                     readiness_clients.add(client)
             except (OSError, ValueError, TypeError) as error:
-                print(f'ERROR: {label} for {client} failed ({type(error).__name__}); inspect its hook configuration.', file=sys.stderr)
+                print(f'ERROR: {label} for {client} failed ({type(error).__name__}: {error}); inspect its hook configuration.', file=sys.stderr)
                 failed = True
     if codex_changed:
         print('Codex: start a fresh session and review/trust the new definitions in /hooks. '

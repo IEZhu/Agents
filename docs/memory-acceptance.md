@@ -38,7 +38,10 @@ described in [turn records](turn-records.md), the optional `actuality` argument 
   [results and retries](#results-and-retries).
 - `revises=true` replaces what the earlier call under that key wrote, instead of refusing
   the changed payload: a turn a Stop hook sends back keeps one entry, holding the text the
-  user finally read, and the result names the entry it `replaced`. Without a key the call
+  user finally read, and the result names the entry it `replaced`. When the new outcome is
+  a short note (under 25% of a substantive earlier entry of at least 200 characters,
+  footers aside), the earlier entry is preserved non-destructively (`history.status: kept`)
+  and `write_warnings` explains why. Without a key the call
   is refused and nothing is written, and a turn logged unkeyed because no project resolved
   cannot be revised: its fallback entry has no key to replace it under.
 - `journal=false` keeps the turn out of the journal: nothing is validated, written or
@@ -81,6 +84,11 @@ indexing or Git sync. `history` returns `status: recorded` (or the legacy
   answer and do not retry logging in a loop.
 - The attribution (`attribution`, `persona`, `persona_action`), with `warnings` and
   an `instruction` when it was incomplete.
+- `write_warnings` (omitted when clean) when pre-write safety checks trigger: secret-like
+  content redacted via `src/memory/turn_redaction.py` before writing to `history.md` and
+  Langfuse (or withheld when redaction cannot verify the field clean in time), tool-call XML
+  parameter markup (`<parameter name=...>`) detected in a field, or a short-note
+  `revises=true` call that preserved a longer earlier entry (`history.status: kept`).
 - `record: {status, bytes}` when the call carried a valid record. An invalid record
   is refused before anything is written: `status: ERROR`, `record_errors` and
   `record: {status: not_written}` ([turn records](turn-records.md)).

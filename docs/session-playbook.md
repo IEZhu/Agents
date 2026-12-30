@@ -135,8 +135,8 @@ record the evidence and the next attempt time, pause that bot instead of
 re-requesting it on every push, and continue with the available bots. Use the
 flow's current-head review, validation, and merge conditions before finishing:
 no merge without a CodeRabbit review of the final head and one second
-independent review, Copilot's or a contract-validated one by a model of another
-family ([merge when ready](../flows/pr-review.md#5-merge-when-ready)); a
+independent review, Copilot's, Gemini Code Assist's or a contract-validated one
+by a model of another family ([merge when ready](../flows/pr-review.md#5-merge-when-ready)); a
 `CodeRabbit` check concluded skipped or paused on the head is not a review. Keep
 the branch current with the target before each review request and the final
 report; resolve conflicts keeping both sides' intent, and after a rebase push

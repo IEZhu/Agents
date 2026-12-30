@@ -66,9 +66,15 @@ from src.engine.config import SESSION_CACHE_MAX_SIZE, SESSION_CACHE_TTL_SECONDS,
 from src.utils.prompt_loader import load_agent_prompt, get_agent_metadata
 from src.utils.debug_logger import debug_log
 from src.utils import debug_logger
-from src.memory.describer import RepoDescriber, describable_project
+from src.memory.describer import (
+    RepoDescriber,
+    describable_project,
+    in_git_work_tree,
+    needs_summary_instruction,
+)
 from src.memory import entry_actuality
 from src.memory import fallback
+from src.memory import log_safety
 from src.memory import record as turn_record
 from src.memory.history import (ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected, RangeError,
                                 range_bounds)
@@ -223,6 +229,26 @@ def _resource_output_schema(name: str) -> dict:
                            f"agents-core://cooperation/schema/{model}."}
 
 
+# Subagent tools validate their own StrictModel responses before returning them; listing their
+# closed output schemas (additionalProperties: false) breaks stateless-HTTP clients across
+# rolling daemon updates whenever a later release adds an optional additive field (such as
+# instruction, warnings or hints), because connected clients do not re-list tools. Publish an
+# open object schema while keeping server-side model validation and result_schema closed.
+OPEN_OUTPUT_SCHEMA_TOOLS = {
+    "get_subagent_context": "PreparationResponse",
+    "validate_subagent_result": "ValidationResponse",
+}
+
+
+def _open_output_schema(name: str) -> dict:
+    """The listed output schema of a strict-model tool kept open for rolling-upgrade compatibility."""
+    model = OPEN_OUTPUT_SCHEMA_TOOLS[name]
+    return {"type": "object", "title": f"{name}Output",
+            "description": f"The agents-core/subagent/1 {model} JSON object, validated server-side; "
+                           "listed as an open object so stateless-HTTP clients accept additive "
+                           "optional fields across daemon updates."}
+
+
 def _reject_constant(constant: str):
     raise ValueError(f"non-finite JSON number {constant}")
 
@@ -252,6 +278,8 @@ def _listed(tool):
         return tool.model_copy(update={"outputSchema": _object_output_schema(tool.name)})
     if tool.name in SCHEMA_IN_RESOURCE_TOOLS:
         return tool.model_copy(update={"outputSchema": _resource_output_schema(tool.name)})
+    if tool.name in OPEN_OUTPUT_SCHEMA_TOOLS:
+        return tool.model_copy(update={"outputSchema": _open_output_schema(tool.name)})
     return tool
 
 
@@ -282,19 +310,24 @@ class _WorkerInputMCP(ProxyToolsMixin, FastMCP):
                     "cooperation_request_status", "cooperation_request_update", "cooperation_wait"):
             # FastMCP otherwise drops unknown wrapper keys and may coerce JSON
             # before the strict cooperation parser sees the original request.
+            diagnostic = None
             try:
-                if type(arguments) is not dict or set(arguments) - {"request", "workspace"}:
-                    raise ValueError()
-                if "request" not in arguments:
-                    raise ValueError()
-                workspace = arguments.get("workspace")
-                if workspace is not None and (type(workspace) is not str or len(workspace) > 4000):
-                    raise ValueError()
-                encoded = json.dumps(arguments, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-                if len(encoded.encode("utf-8")) > 32768:
-                    raise ValueError()
+                if type(arguments) is not dict or "request" not in arguments or set(arguments) - {"request", "workspace"}:
+                    diagnostic = ("Invalid cooperation tool arguments: pass only 'request' "
+                                  "(object or JSON string) and optional 'workspace' (string).")
+                else:
+                    workspace = arguments.get("workspace")
+                    if workspace is not None and (type(workspace) is not str or len(workspace) > 4000):
+                        diagnostic = ("Invalid cooperation tool arguments: 'workspace' must be "
+                                      "a string up to 4000 characters.")
+                    else:
+                        encoded = json.dumps(arguments, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+                        if len(encoded.encode("utf-8")) > 32768:
+                            diagnostic = "Invalid cooperation tool arguments: request exceeds 32768 UTF-8 bytes."
             except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
-                response = _cooperation_error("invalid_request", "Invalid cooperation request.")
+                diagnostic = "Invalid cooperation tool arguments: request must be finite JSON within 32768 UTF-8 bytes."
+            if diagnostic is not None:
+                response = _cooperation_error("invalid_request", diagnostic)
                 return [TextContent(type="text", text=json.dumps(response))], response
             return await super().call_tool(name, arguments)
         if name not in ("get_subagent_context", "validate_subagent_result", "workmap_submit"):
@@ -756,7 +789,7 @@ def cooperation_schema() -> str:
 
 @mcp.resource("agents-core://cooperation/schema/{name}", name="cooperation-schema-model",
               title="One cooperation protocol schema", mime_type="application/json",
-              description="One named agents-core/cooperation/1 schema and everything it references, in the layout of agents-core://cooperation/schema. Read this instead of the whole document when one request or action is what you need: RegisterRequest is about 1,700 characters against the whole document's 47,708. The whole document remains the shorter read for the responses. No workspace or enabled coordinator is required.")
+              description="One named agents-core/cooperation/1 schema and everything it references, in the layout of agents-core://cooperation/schema. Read this instead of the whole document when one request or action is what you need: RegisterRequest is about 1,700 characters against the whole document's 47,800 or so. The whole document remains the shorter read for the responses. No workspace or enabled coordinator is required.")
 def cooperation_schema_model(name: str) -> str:
     from src.cooperation.models import json_schema_closure
     document = json_schema_closure(name)
@@ -765,17 +798,29 @@ def cooperation_schema_model(name: str) -> str:
     return json.dumps(document, ensure_ascii=False, separators=(",", ":"))
 
 
+#: The header in which a session's bridge process names its lease key (bridge/stdio.py, bridge/stdio.mjs).
+COOPERATION_LEASE_HEADER = "x-agents-lease"
+
+
 async def _cooperation_call(operation, request, ctx, workspace):
     from src.cooperation import models
     from src.cooperation.identity import IdentityError, resolve_identity
     from src.cooperation.store import CooperationError
     try:
         if workspace is not None and (type(workspace) is not str or len(workspace) > 4000):
-            raise ValueError()
+            raise models.InvalidRequest("workspace must be a string up to 4000 characters")
         parsed = getattr(models, "parse_" + operation)(request)
-    except ValueError as error:
-        code = "unsupported_version" if getattr(error, "code", None) == "unsupported_version" else "invalid_request"
-        return _cooperation_error(code, "Invalid cooperation request.")
+    except models.InvalidRequest as error:
+        if error.code == "unsupported_version":
+            return _cooperation_error(
+                "unsupported_version",
+                f"Unsupported cooperation protocol; set protocol to '{models.PROTOCOL}'.",
+            )
+        return _cooperation_error("invalid_request", str(error))
+    except ValidationError as error:
+        return _cooperation_error("invalid_request", models.format_validation_error(error, operation=operation))
+    except ValueError:
+        return _cooperation_error("invalid_request", "Invalid cooperation request.")
     try:
         http_request = ctx.request_context.request if ctx is not None else None
     except (AttributeError, ValueError):
@@ -794,6 +839,11 @@ async def _cooperation_call(operation, request, ctx, workspace):
                                           authority_path=authority, repository_id=repository)
         if operation == "wait":
             return await coordinator.wait(parsed, identity)
+        if operation in ("register", "apply"):
+            # The session process that carried this call holds the participant's lease and
+            # renews it on a timer of its own (#900); a client without one sends no key.
+            return await asyncio.to_thread(getattr(coordinator, operation), parsed, identity,
+                                           lease=http_request.headers.get(COOPERATION_LEASE_HEADER))
         return await asyncio.to_thread(getattr(coordinator, operation), parsed, identity)
     except IdentityError as error:
         return _cooperation_error(error.code, str(error))
@@ -2336,6 +2386,24 @@ async def log_interaction(
     # Issued once; shown by the model in the answer and stored in both sinks.
     timestamp = datetime.datetime.now().strftime("%Y.%m.%d %H:%M:%S")
 
+    # Pre-write safety checks run once before both history.md and Langfuse so secrets
+    # never reach either sink; diagnostics stay under write_warnings (separate from
+    # persona attribution warnings).
+    sanitized = await asyncio.to_thread(log_safety.sanitize_log_fields, {
+        "query": query,
+        "response_content": response_content,
+        "reasoning": reasoning,
+        "intent": intent,
+        "action": action,
+        "outcome": outcome,
+    })
+    safe_query = sanitized.values["query"] if isinstance(sanitized.values["query"], str) else ""
+    safe_response = sanitized.values["response_content"] if isinstance(sanitized.values["response_content"], str) else ""
+    safe_reasoning = sanitized.values["reasoning"] if isinstance(sanitized.values["reasoning"], str) else ""
+    safe_intent = sanitized.values["intent"]
+    safe_action = sanitized.values["action"]
+    safe_outcome = sanitized.values["outcome"]
+
     # --- Langfuse trace (best-effort, skipped when keys absent) ---
     def _send_langfuse() -> None:
         if not is_langfuse_configured():
@@ -2354,13 +2422,13 @@ async def log_interaction(
                 with langfuse.start_as_current_observation(
                     as_type="generation",
                     name="response",
-                    input=query[:2000],
+                    input=safe_query[:2000],
                     metadata={
-                        "agent": agent_name, "reasoning": reasoning or "",
+                        "agent": agent_name, "reasoning": safe_reasoning,
                         "answer_timestamp": timestamp, **attribution,
                     },
                 ) as gen:
-                    gen.update(output=response_content[:5000])
+                    gen.update(output=safe_response[:5000])
             langfuse.flush()
         except Exception as e:
             logger.error("Langfuse logging failed: %s", e, exc_info=True)
@@ -2370,8 +2438,8 @@ async def log_interaction(
         history_path = str(root / "history.md")
         try:
             writer = HistoryWriter(history_path, str(root / "history"))
-            eff_intent = (intent or query or "").strip()
-            eff_action = (action or f"Agent: {agent_name}").strip()
+            eff_intent = (safe_intent or safe_query or "").strip()
+            eff_action = (safe_action or f"Agent: {agent_name}").strip()
             dedupe_action = eff_action
             if unresolved is not None:
                 # One fallback journal holds every claim: the same turn in two directories is two
@@ -2379,25 +2447,31 @@ async def log_interaction(
                 dedupe_action = json.dumps([eff_action, unresolved.claimed], ensure_ascii=False)
             if line := persona_history_line(logged, persona_action):
                 eff_action += "\n" + line
-            eff_outcome = (outcome or response_content or "").strip()
+            eff_outcome = (safe_outcome or safe_response or "").strip()
             metadata = {"answer_timestamp": timestamp}
             client_app = getattr(client, "client", None)  # the app named by X-Agents-Client (#187)
             if client_app:
                 metadata["client"] = client_app
             if unresolved is not None:
                 metadata.update(unresolved.metadata())
+            if sanitized.withheld:
+                metadata["redaction"] = {"withheld": list(sanitized.withheld)}
             if stored_record is not None:
                 # Its own key, never merged: the server's keys beside it are trusted on read.
                 metadata[turn_record.RECORD_KEY] = stored_record
             if stored_actuality:
                 # Its own key as well: what the entry says of itself, never the server's word.
                 metadata[entry_actuality.KEY] = stored_actuality
+            supersede = (
+                (lambda earlier: not log_safety.is_destructive_revision(eff_outcome, earlier.outcome)
+                 if isinstance(getattr(earlier, "outcome", None), str) else True)
+                if revises else None
+            )
             result = writer.append_entry(
                 eff_intent, eff_action, eff_outcome, files, tags,
                 metadata, dedupe_action=dedupe_action,
                 idempotency_key=idempotency_key, payload_fingerprint=payload_fingerprint,
-                # The caller declared the revision, so every entry under the key gives way to it.
-                supersede=(lambda earlier: True) if revises else None,
+                supersede=supersede,
             )
             if result.get("status") == "error":
                 logger.error("History append failed: %s", result.get("error"))
@@ -2434,8 +2508,21 @@ async def log_interaction(
         **workspace_report,
         **attribution,
     }
+    write_warnings = list(sanitized.write_warnings)
+    if revises and history_result.get("status") == "kept":
+        write_warnings.append(
+            "revises_kept: preserved the substantially longer earlier entry under this "
+            "idempotency_key instead of replacing it with a much shorter note."
+        )
+    if write_warnings:
+        payload["write_warnings"] = write_warnings
     instructions = []
     written = history_result.get("status")
+    if revises and written == "kept":
+        instructions.append(
+            "The earlier substantive entry under this idempotency_key was kept; resend the full "
+            "revised answer or use a fresh idempotency_key for a separate turn."
+        )
     # An uncertain write is uncertain for what it carries too; a keyed retry settles both.
     carried = ("written" if written == "recorded" else "duplicate" if written == "duplicate"
                else "unknown" if history_result.get("state") == "unknown" else "not_written")
@@ -2544,19 +2631,12 @@ async def describe_repo(
             "repo_hash": decision.current_hash,
             "repo_path": describer.repo_path,
             "prompt": prompt,
-            "instruction": (
-                f"{write_rejection} Generate the overview for your answer only, or use a "
-                "separate worktree with repo_path inside the authorized workspace. "
-                "For an external worktree, first set a per-project AGENTS_CLIENT_REPO_ROOT "
-                "to its physical path and reconnect MCP, or register that physical root "
-                "over HTTP. Call describe_repo again to obtain that target's own hash. "
-                "Do not persist a summary in this checkout."
-                if write_rejection else
-                "Generate the repository overview by "
-                "following the prompt above, then call write_repo_summary("
-                f'summary=<your output>, repo_hash="{decision.current_hash}", '
-                f'repo_path={json.dumps(repo_path)}, workspace_id={json.dumps(client.workspace_id)}'
-                ") to persist it."
+            "instruction": needs_summary_instruction(
+                repo_hash=decision.current_hash,
+                repo_path=describer.repo_path,
+                workspace_id=client.workspace_id,
+                write_rejection=write_rejection,
+                is_git=in_git_work_tree(describer.repo_path),
             ),
         }
         debug_log("describe_repo", "res", payload)

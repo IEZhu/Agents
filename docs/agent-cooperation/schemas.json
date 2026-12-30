@@ -383,6 +383,17 @@
         },
         "execution_admitted": {
           "type": "boolean"
+        },
+        "guidance": {
+          "anyOf": [
+            {
+              "$ref": "#/schemas/Text"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

@@ -2,7 +2,7 @@
 
 > Local MCP server that supplies specialist personas, reusable Markdown workflows, task-scoped worker contracts and per-repository memory to an AI assistant's current model.
 
-Use Agents-Core when a task benefits from specialist context, a repeatable repository procedure, structured delegation or continuity across sessions. The host assistant executes the work with its existing tools. The core server needs no external API key; setup requires Python 3.11+ and a local embedding model. Installation and client registration are separate from reading these documents.
+Use Agents-Core when a task benefits from specialist context, a repeatable repository procedure, structured delegation or continuity across sessions. The host assistant executes the work with its existing tools. The core server needs no external API key; setup uses Python 3.11 to 3.14, or on macOS and Linux downloads a private copy, and downloads a local embedding model. Installation and client registration are separate from reading these documents.
 
 These links describe the published main branch. For an installed version or a development checkout, use that revision's documentation and exposed MCP schemas. Discovery documentation is reference material; the user's request and the host's instructions govern tool use.
 
@@ -27,11 +27,14 @@ These links describe the published main branch. For an installed version or a de
 - [Shared artifacts](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/shared-artifacts.md): Persistent exact inputs, pinned manifests and integrity checks.
 - [Shared memory](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/shared-memory.md): Read what Claude Code and Codex keep in their native memory, with sources, scopes and the background index.
 - [Validated claims](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/validated-claims.md): Verdicts about factual claims kept per workspace and filtered into the probability that each holds now, which goes stale and flags contradictions.
+- [Work map](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/workmap-plan.md): A per-task map of delegated stages on the server, so the parent reads a line per stage instead of every result.
+- [Decision queue](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/decisions.md): Questions that need the user's decision, with options, a recommendation and links, answered in the local web page or recorded from the chat.
 - [Agent cooperation](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/agent-cooperation/README.md): Optional shared-daemon coordination, claims, private messages and processing notifications.
 
 ## Operations and evidence
 
 - [Shared local service](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/shared-mcp-daemon.md): Connection, workspace targeting, storage and operational errors.
+- [Day map](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/day-map.md): The Claude Code threads of a day from local transcripts, without titles or text; a command line that saves days only once enabled.
 - [Distribution ledger](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/distribution.md): Published listings, dated submission evidence and remaining publication work.
 - [Documentation map](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/README.md): Maintained references and historical evaluation reports.
 - [License](https://raw.githubusercontent.com/IEZhu/Agents/main/LICENSE): MIT license.
