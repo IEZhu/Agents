@@ -86,14 +86,15 @@ print("%s %d.%d" % ((state,) + version))' "$PYTHON_MIN_VERSION" "$PYTHON_MAX_VER
 
 # Prints the first command $2 on PATH that is not in an environment of installation $1: setup may
 # have to remove that one, also while it is active. Directories are compared by what they are, since
-# the installation can be named with a link or a slash at the end.
+# the installation can be named with a link or a slash at the end, and .venv can be a link out of it.
 command_outside_environments() {
-    local root found directory
+    local root venv found directory
     root="$(cd "$1" 2>/dev/null && pwd -P)" || root="$1"
+    venv="$(cd "$1/.venv" 2>/dev/null && pwd -P)" || venv="$root/.venv"
     while IFS= read -r found; do
         [ -n "$found" ] && directory="$(cd "${found%/*}" 2>/dev/null && pwd -P)" || continue
         case "$directory" in
-            "$root"/.venv/*|"$root"/.venvs/*) ;;
+            "$venv"/*|"$root"/.venv/*|"$root"/.venvs/*) ;;
             *) echo "$found"; return 0 ;;
         esac
     done <<< "$(type -aP "$2")"
