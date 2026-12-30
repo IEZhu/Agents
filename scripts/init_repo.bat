@@ -333,7 +333,12 @@ echo   %GREEN%^>%NC% Creating fresh virtual environment using %SELECTED_PYTHON%.
 
 :venv_create
 %SELECTED_PYTHON% -m venv "%VENV_PATH%"
-if exist "%VENV_PATH%\Scripts\activate.bat" type nul > "%PACKAGES_PENDING%"
+if !errorlevel! neq 0 (
+    set "_FATAL_EC=!errorlevel!"
+    set "_FATAL_CTX=Failed to create the virtual environment"
+    goto :fatal_exit
+)
+type nul > "%PACKAGES_PENDING%"
 
 :venv_activate
 if not exist "%VENV_PATH%\Scripts\python.exe" (
