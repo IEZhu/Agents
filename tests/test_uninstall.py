@@ -863,6 +863,29 @@ def test_without_a_system_python_the_uninstaller_runs_on_a_copy_of_the_private_o
     assert list((tmp_path / "tmp").iterdir()) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="requires bash on Unix")
+def test_the_uninstaller_finds_the_python_that_setup_took(tmp_path):
+    """Setup takes python3.12 where python3 is too old, and so must the uninstaller, or it cannot run at all.
+    The installation's own environment, active here, is passed over: it goes away while the uninstaller runs."""
+    installation = tmp_path / "home/.agents-core"
+    write(installation / "scripts/uninstall.sh", (ROOT / "scripts/uninstall.sh").read_text(encoding="utf-8"))
+    tools, active = tmp_path / "bin", installation / ".venvs/py312-0123456789ab/bin"
+    ran = f'#!/bin/sh\n[ "$1" = -c ] && exit 0\necho "$0" > "{tmp_path}/ran"\nexit 3\n'
+    for path in (tools / "python3.12", active / "python3", active / "python3.12"):
+        write(path, ran).chmod(0o755)
+    write(tools / "python3", "#!/bin/sh\nexit 1\n").chmod(0o755)
+    (installation / ".venv").symlink_to(".venvs/py312-0123456789ab")
+    for command in ("bash", "dirname", "uname"):
+        (tools / command).symlink_to(shutil.which(command))
+    (tmp_path / "link").symlink_to(installation)
+    for named in (installation, tmp_path / "link"):
+        result = subprocess.run([shutil.which("bash"), str(named / "scripts/uninstall.sh"), "--dry-run"],
+                                env={"PATH": f"{named}/.venv/bin:{tools}", "HOME": str(tmp_path / "home")},
+                                capture_output=True, text=True, timeout=60)
+        assert result.returncode == 3, result.stderr
+        assert (tmp_path / "ran").read_text() == f"{tools}/python3.12\n"
+
+
 def test_updater_environment_names_are_the_ones_src_environments_makes(tmp_path):
     """The uninstaller's standard-library copy of the names accepts what auto-update creates, nothing else."""
     from src import environments
