@@ -871,6 +871,82 @@ def test_a_contract_that_already_has_a_result_is_not_prepared_again(store):
     assert prepare(store, revision=SECOND, attempt="2") > 0  # a new attempt is still welcome
 
 
+NEW_ATTEMPT = "call get_subagent_context for the node with a new attempt_id"
+
+
+@pytest.mark.parametrize("held", ["needs_attention", "planned", "blocked", "disputed"])
+def test_a_refusal_on_a_spent_unsettled_node_names_the_new_attempt(store, held):
+    """The parent cannot accept such a node or mark it done, whichever parent status it moved to, and
+    its contract takes no other result, so each refusal names the one way on, which then works."""
+    plan(store)
+    prepare(store)
+    store.record_result(TASK, "map-code", contract_revision=FIRST, attempt_id="1", text="mapped code",
+                        sha256=MAPPED, outcome=OUTCOME if held == "disputed" else ATTENTION, handback="line")
+    if held == "disputed":
+        verify(store, {"high": 1}, revision="9" * 64)
+    elif held != "needs_attention":
+        store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": held,
+                            **({"reason": "Decided"} if held == "blocked" else {})}])
+    assert target(store)["status"] == held
+    first = "set the node back to planned, " if held == "blocked" else ""
+    way = f"a new attempt, which the parent prepares: {first}{NEW_ATTEMPT}"
+    for operation in ({"op": "update_node", "id": "map-code", "status": "accepted"},
+                      {"op": "update_node", "id": "map-code", "status": "accepted", "level": "V4"}, DONE):
+        with pytest.raises(WorkmapError) as raised:
+            store.apply(TASK, [operation])
+        assert raised.value.code == "invalid_transition" and way in str(raised.value)
+    with pytest.raises(WorkmapError) as raised:
+        submit(store, text="corrected map")
+    assert raised.value.code == "already_submitted" and way in str(raised.value)
+    if held == "blocked":
+        store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "planned"}])
+    prepare(store, revision=SECOND, attempt="2")
+    assert submit(store, revision=SECOND, text="corrected map")["status"] == "validated"
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "accepted"}])
+    assert target(store)["status"] == "accepted" and store.result_text(TASK, "map-code") == "corrected map"
+
+
+def test_a_refusal_on_a_closed_map_names_no_new_attempt(store):
+    """A closed map takes no package, so the way on that an open one names would be refused there."""
+    plan(store)
+    prepare(store)
+    submit(store)
+    store.apply(TASK, [{"op": "close"}])
+    with pytest.raises(WorkmapError) as raised:
+        submit(store, text="corrected map")
+    assert raised.value.code == "already_submitted" and str(raised.value).endswith(
+        "the first is final; the map is closed, so the node takes no other")
+
+
+def test_a_node_past_the_invalid_limit_is_told_of_a_new_attempt_and_a_running_one_is_not(store):
+    plan(store)
+    accept = [{"op": "update_node", "id": "map-code", "status": "accepted"}]
+    for prepared in (False, True):  # planned with no result, then with its worker still at work
+        if prepared:
+            prepare(store)
+        with pytest.raises(WorkmapError) as raised:
+            store.apply(TASK, accept)
+        assert str(raised.value) == "ops[0]: only a validated, verified or accepted node can be accepted"
+    for _ in range(INVALID_LIMIT):
+        store.record_invalid(TASK, "map-code", contract_revision=FIRST, codes=["string_too_long"])
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(TASK, accept)
+    assert NEW_ATTEMPT in str(raised.value)
+
+
+def test_an_input_that_needs_attention_names_the_new_attempt(store):
+    plan(store)
+    prepare(store)
+    with pytest.raises(WorkmapError) as raised:
+        store.check_preparable(TASK, "write", ["map-code"])
+    assert str(raised.value) == "node map-code has no validated result yet"
+    store.record_result(TASK, "map-code", contract_revision=FIRST, attempt_id="1", text="mapped code",
+                        sha256=MAPPED, outcome=ATTENTION, handback="line")
+    with pytest.raises(WorkmapError) as raised:
+        store.check_preparable(TASK, "write", ["map-code"])
+    assert raised.value.code == "input_not_ready" and NEW_ATTEMPT in str(raised.value)
+
+
 def test_a_contract_that_reached_the_invalid_limit_is_not_prepared_again(store):
     plan(store)
     prepare(store)

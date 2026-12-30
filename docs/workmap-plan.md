@@ -120,7 +120,7 @@ goal, which never settles.
 | `planned` | parent | Defined, not yet prepared |
 | `prepared` | server, on a preparation bound to the node | A package exists; the server does not know whether a worker runs |
 | `validated` | server, on a valid submission with status `completed` and no failed check | Level V2 when at least one check passed, V1 when none did; V2 is the worker's own report, since the server reruns no check |
-| `needs_attention` | server, on a valid submission with status `partial`, `failed` or `input_required` or with a failed check, or on the fifth invalid submission for the node's current, still `prepared` attempt | The parent decides: new attempt, re-plan or ask the user |
+| `needs_attention` | server, on a valid submission with status `partial`, `failed` or `input_required` or with a failed check, or on the fifth invalid submission for the node's current, still `prepared` attempt | The parent decides: new attempt, re-plan or ask the user. A node that holds a result is not accepted, verified or marked `done` from here; a new attempt leads to those |
 | `verified` | server, as the verdict of a verifier's `validated` submission without a `critical` or `high` finding | Level V3 |
 | `disputed` | server, as the verdict of a verifier's `validated` submission with a `critical` or `high` finding | A finding is not a refutation; the parent decides |
 | `accepted` | parent, only on a `validated`, `verified` or already `accepted` node (`invalid_transition` otherwise) | Level stays; V4 only when the user accepted it, and accepting an `accepted` node again with V4 is how a later acceptance by the user is recorded |
@@ -447,24 +447,32 @@ read-only annotation and records nothing on a map: its only write is a line of t
 installation's own [usage ledger](subagent-model-tiers.md#ledger). When the contract `workmap_submit` loaded by
 `contract_revision` is bound to a node, a valid result is also stored and recorded on the
 node, and the response adds the receipt
-`workmap: {task_id, node, status, level, revision, duplicate, refused}`: the node's status
-and level, the map's revision, `duplicate` true when this contract's
+`workmap: {task_id, node, status, level, revision, duplicate, refused, reason}`: the node's
+status and level, the map's revision, `duplicate` true when this contract's
 identical result (the same `result_sha256`) was already recorded and is accepted again
-without a new event, and `refused`, present only when the map did not take a valid
-result. A refusal keeps `valid: true`, since the result is structurally valid, and the
+without a new event, and `refused`, present only when the map did not take a valid result,
+with `reason` when that refusal is final. A refusal keeps `valid: true`, since the result is structurally valid, and the
 receipt then reports the node as the map holds it, when the map could be read. The
 refusal codes are `already_submitted` (a different result is already recorded for this
 contract), `stale_contract` (the node was prepared again since), `node_not_open` (the map
 is closed, or the node is neither `prepared` nor in `needs_attention` from this
 contract's own invalid submissions) and `workmap_unavailable` (the map could not be read
 or written), and the store's own `unknown_map`, `unknown_node`, `key_collision`,
-`store_full` and `unsafe_store`. The first three are final for the contract; after any
-other the worker submits once more and then hands back its full result. `workmap_submit`
+`store_full` and `unsafe_store`. The first three are final for the contract, and the receipt's
+`reason` says why the refusal stands and, for `already_submitted` on an open map, how the node
+takes another result; the other texts may name a path of the store, so the receipt leaves
+them out. After any other code the worker submits once more and then hands back its full
+result. `workmap_submit`
 takes no inline `contract`: a caller can fingerprint a contract it wrote itself, so only a
 contract the server stored at preparation may name the workspace to write to. Who calls it does not matter: the worker
 (preferred) or the parent by `result_ref` (fallback). The first valid submission for a
 contract is final, so a worker cannot change a result after the parent has read its node.
-A new attempt is a new package with a new `attempt_id`, as today. A bound contract's
+A new attempt is a new package with a new `attempt_id`, as today. So a correction round on a
+recorded result starts with that package: a text corrected under the spent contract is refused
+as `already_submitted`, and under the new contract as `valid: false` with `identity_mismatch`,
+because it still names the old attempt. The refusals of the spent node, `already_submitted`,
+`invalid_transition` for `accepted` and `done`, and `input_not_ready` for a `needs_attention`
+input, each name that way on. A bound contract's
 submissions are recorded on its node: a valid result once, and an invalid one counted
 toward the limit while the node still takes it. An invalid submission is counted against
 its contract with its diagnostic codes, not their text, and the fifth sends the node to

@@ -1891,12 +1891,13 @@ async def workmap_submit(
     Code transcript it was read from. It validates exactly as
     validate_subagent_result does (same limits and diagnostics) and answers its fields, valid,
     errors, escalation, result_sha256 and truncated, plus the receipt workmap: {task_id, node,
-    status, level, revision, duplicate, refused}. The first valid submission for a contract is
-    final: the same result again answers duplicate: true and records no second result, only
-    usage counters the node does not hold yet. A valid result
-    the map does not take keeps valid: true, and workmap.refused names the code:
-    already_submitted, stale_contract or node_not_open, which no resubmission changes, or
-    workmap_unavailable, store_full, unsafe_store, unknown_map, unknown_node or key_collision. An
+    status, level, revision, duplicate, refused, reason}. The first valid submission for a contract
+    is final: the same result again answers duplicate: true and records no second result, only
+    usage counters the node does not hold yet, and a corrected one needs a new attempt, prepared
+    first. A valid result the map does not take keeps valid: true, and workmap.refused names the
+    code: already_submitted, stale_contract or node_not_open, which no resubmission changes and
+    workmap.reason explains, or workmap_unavailable, store_full, unsafe_store, unknown_map,
+    unknown_node or key_collision. An
     invalid submission is counted on the node toward the limit of five while the node still takes
     one, and refused without a write once the contract has its result.
 
@@ -3308,7 +3309,7 @@ async def _store_call(tool: str, ctx: Context | None, workspace: Optional[str], 
 @mcp.tool(**TOOL_HINTS["workmap_update"])
 async def workmap_update(
     task_id: Annotated[str, Field(description="The map's task ID, the one its packages use.")],
-    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all. update_node's failure_class tags why a node's work failed (it needs attention, is disputed or stalled, or you refute or block it): specification_violation, step_repetition, context_loss, no_clarification, task_drift, reasoning_action_mismatch, premature_stop, no_verification, wrong_verification or infrastructure, defined in docs/workmap-plan.md#failure-classes. It is triage for a frequency report, never a gate. Set it before the node's next package, which clears it, as acceptance and done do; an accepted or done node takes none (invalid_transition). carry copies the open nodes of the map of task `from`, which is only read: each node not settled, refuted, superseded or named in except, with its id, kind, title, risk, summary and the edges between copied nodes, without contract or result. A copied node is planned, or blocked if it was blocked, waited for a decision or lost what it needs. One carry per call, which writes at most 1 MiB. The answer's carried counts it and names what it left out and, in replan and was, the copied nodes to look at before they run. Then close `from` with expected_revision=carried.revision, the first part's after a carry in parts.",
+    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all. update_node does not accept a needs_attention node: it takes a new attempt first. update_node's failure_class tags why a node's work failed (it needs attention, is disputed or stalled, or you refute or block it): specification_violation, step_repetition, context_loss, no_clarification, task_drift, reasoning_action_mismatch, premature_stop, no_verification, wrong_verification or infrastructure, defined in docs/workmap-plan.md#failure-classes. It is triage for a frequency report, never a gate. Set it before the node's next package, which clears it, as acceptance and done do; an accepted or done node takes none (invalid_transition). carry copies the open nodes of the map of task `from`, which is only read: each node not settled, refuted, superseded or named in except, with its id, kind, title, risk, summary and the edges between copied nodes, without contract or result. A copied node is planned, or blocked if it was blocked, waited for a decision or lost what it needs. One carry per call, which writes at most 1 MiB. The answer's carried counts it and names what it left out and, in replan and was, the copied nodes to look at before they run. Then close `from` with expected_revision=carried.revision, the first part's after a carry in parts.",
                          items={"type": "object"}),
     expected_revision: ta.unparsed_arg("integer", "Optional revision the map must be at.") = None,
     ctx: Context | None = None,
