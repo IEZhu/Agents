@@ -509,6 +509,14 @@ def test_a_redirection_is_not_an_operand_of_a_git_command():
     assert [w["files"] for w in teed["shell_writes"]] == [["/work/repo/out.txt"]]
 
 
+def test_a_quoted_word_that_begins_like_a_redirection_is_an_operand():
+    """CodeRabbit on #1191: the quotes were gone before the check, so the next word took the operand's place."""
+    inv = thread_inventory.inventory(bash(
+        "cd /w && git worktree add '>wt' main; git worktree add \\>two main; git branch '2>topic'; git tag \"<v1\"", "q"))
+    assert {"/w/>wt", "/w/>two"} <= set(inv["directories"]) and "/w/main" not in inv["directories"]
+    assert len(inv["git_mutations"]) == 4
+
+
 def test_cd_in_a_subshell_or_child_shell_stays_there():
     inv = thread_inventory.inventory(bash(
         "(cd /tmp/other); git init next && cd /a && (cd b && git init x) && git init y"
