@@ -3908,6 +3908,10 @@ if (scenario === "workmap_layout") {
     settles: [doneNode, { ...doneNode, risk: "load_bearing" }, doneBelow,
       { ...doneBelow, level: "V4", settled: true, attention: false },
       { ...doneNode, status: "accepted", level: "V1" }].map((item) => context.workmapSettledBelow(item)) };
+  // A node that needs attention: with a result, a critical one, and one without any (five invalid submissions).
+  const attention = { ...t, status: "needs_attention", level: "V0", settled: false, attention: true };
+  out.attention_next = [{ ...attention, risk: "routine" }, { ...attention, risk: "critical" },
+    { ...attention, risk: "routine", result_sha256: null }].map((item) => context.workmapNextSentence(alone(item), item));
   out.words = ["goal", "build", "audit", "old"].map((id) => context.workmapStatusWord(index.byId.get(id), data));
   out.closed_goal = context.workmapStatusWord(index.byId.get("goal"), { closed: true });
   out.closed_prepared = context.workmapStatusWord(index.byId.get("build"), { closed: true });
@@ -4119,6 +4123,13 @@ if (scenario === "workmap" || scenario === "workmap_signout" || scenario === "wo
   press("Escape");
   out.escaped = { panel: byId("wm-body").dataset.panel, hidden: byId("wm-d").hidden, pressed: cardOf("fix").attrs["aria-pressed"],
                   dialog: dialog.open };
+  // An accepted node names its reason only when it has one: its result needed attention.
+  out.accepted_notices = [null, "The failed check is the finding"].map((reason) => {
+    context.acceptedReason = reason;
+    vm.runInContext('wm.node = "triage"; wm.view.index.byId.get("triage").reason = acceptedReason; renderWorkmapNode();', context);
+    return classed(byId("wm-d"), "notice").map((notice) => texts(notice).join(""));
+  });
+  vm.runInContext("wm.node = null", context);
   fire(byId("tabs").children[0], "click");
   await sleep(50);
   out.left = { page_hidden: byId("workmap-page").classes.has("hidden"), main_hidden: byId("main").classes.has("hidden"),

@@ -1044,7 +1044,8 @@ def test_of_two_answers_whose_reports_cross_the_no_stays(desk):
     """CodeRabbit on #1139: the hook of an earlier Yes that wrote last put it in the place of the No."""
     asked, now = desk.ask()["ask_user_question"], time.time()
     assert heard(desk, asked, "reject", "toolu_01No", now) == ""
-    assert "a later answer to this question stands" in heard(desk, asked, "approve", "toolu_01Yes", now - 0.5)
+    for at in (now - 0.5, now):  # and of the same moment, which a coarse clock gives to both
+        assert "a later answer to this question stands" in heard(desk, asked, "approve", "toolu_01Yes", at)
     assert desk.call() == verdict("rejected")
     assert heard(desk, asked, "approve", "toolu_01New", now + 0.5) == ""  # the human's later Yes is one
     assert heard(desk, asked, "reject", "toolu_01Late", now + 0.2) == ""  # and a No that comes late is still a No

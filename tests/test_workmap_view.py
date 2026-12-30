@@ -209,6 +209,23 @@ def test_decisions_count_the_stages_they_feed_and_set_aside_nodes_are_counted(st
     assert line.endswith("; 2 parent decision nodes feed 2 stages; 4 set aside")
 
 
+def test_an_accepted_result_that_needed_attention_rests_on_the_parents_judgement(store):
+    store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    store.record_result(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", text="mapped",
+                        sha256=digest("mapped"), outcome={"status": "needs_attention", "level": "V0", "summary": "Mapped",
+                                                  "checks": {"passed": 2, "failed": 1, "not_run": 0},
+                                                  "findings": None, "limitations": 0},
+                        handback="line")
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "accepted", "reason": "The check is the finding"}])
+    text = render_map(store.load(TASK))
+    [line] = outcome_lines(text)
+    assert line.startswith("outcome: 0 of 1 accepted at their needed level") and "1 below it on the parent's" in line
+    assert "[accepted V0] map-code: " in text
+    assert text.splitlines()[-2:] == ["ready: write", "needs attention: none"]
+    record = render_node(store.load(TASK), "map-code")
+    assert "reason: The check is the finding" in record and "failed 1" in record
+
+
 def test_a_map_with_nothing_accepted_or_set_aside_has_no_outcome_line(store):
     validate(store, "map-code")  # validated and settled, but nobody accepted it
     store.apply(TASK, [{"op": "add_node", "id": "pick", "kind": "decision", "title": "Pick the format"},

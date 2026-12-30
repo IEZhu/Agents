@@ -43,7 +43,7 @@ def test_no_input_is_eof_and_early_exit_keeps_error_semantics(python_git):
 
 
 @pytest.mark.parametrize("network,kind", [(False, "local"), (True, "timeout")])
-def test_timeout_reaps_child(python_git, monkeypatch, network, kind):
+def test_timeout_reaps_child(python_git, network, kind):
     children = []
     original = subprocess.Popen
 
@@ -52,11 +52,12 @@ def test_timeout_reaps_child(python_git, monkeypatch, network, kind):
             super().__init__(*args, **kwargs)
             children.append(self)
 
-    monkeypatch.setattr(subprocess, "Popen", RecordingPopen)
-    monkeypatch.setattr(gitcmd, "LOCAL_TIMEOUT", 0.2)
-    monkeypatch.setattr(gitcmd, "NETWORK_TIMEOUT", 0.2)
-    with pytest.raises(gitcmd.GitError) as raised:
-        python_git.run("-c", "import time; time.sleep(60)", input=b"x", network=network, repository=False)
+    with pytest.MonkeyPatch.context() as patch:  # not monkeypatch, which outlives conftest.py's patient_git
+        patch.setattr(subprocess, "Popen", RecordingPopen)
+        patch.setattr(gitcmd, "LOCAL_TIMEOUT", 0.2)
+        patch.setattr(gitcmd, "NETWORK_TIMEOUT", 0.2)
+        with pytest.raises(gitcmd.GitError) as raised:
+            python_git.run("-c", "import time; time.sleep(60)", input=b"x", network=network, repository=False)
     assert raised.value.kind == kind
     assert raised.value.stderr == "timed out after 0.2 s"
     assert len(children) == 1 and children[0].returncode is not None

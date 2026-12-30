@@ -812,6 +812,31 @@ def test_passing_an_end_takes_a_check_read_after_it_and_levels_are_earned_anew()
     assert model.assess(same_day, noon + 7_200).level == "V3"
 
 
+def test_passing_an_end_starts_the_confidence_anew_with_the_level():
+    # The second model's release review: the one check read after the end was added to the belief of the
+    # check whose validity had ended, so a V3 alone read as fit for critical use, which takes two families.
+    until = START + 10 * DAY
+
+    def judged(verdict, level, at=until, **more):
+        return model.Verdict(at, verdict, level, "stable", "critical", **more)
+
+    ended = judged("confirmed", "V2", START, valid_until=until)
+    for verdict, level in (("confirmed", "V3"), ("confirmed", "V1"), ("refuted", "V2")):
+        alone = model.assess([judged(verdict, level)], until)
+        after = model.assess([ended, judged(verdict, level)], until)
+        assert after.confidence == pytest.approx(alone.confidence), (verdict, level)
+        assert (after.state, after.usable_for, after.contested) == (alone.state, alone.usable_for, False)
+    assert "critical" not in model.assess([ended, judged("confirmed", "V3")], until).usable_for
+    # The same two checks with no end between them still add up.
+    assert "critical" in model.assess([judged("confirmed", "V2", START), judged("confirmed", "V3")], until).usable_for
+    # A refutation whose end has passed holds nothing against a check read after it.
+    lifted = model.assess([judged("refuted", "V2", START, valid_until=until), judged("confirmed", "V2")], until)
+    assert lifted.state == "supported" and not lifted.contested
+    # Evidence read before the end keeps what stood then.
+    early = judged("confirmed", "V3", until + DAY, evidence_at=until - DAY)
+    assert model.assess([ended, early], until - DAY).confidence > 0.99
+
+
 def test_a_level_never_outlasts_its_own_verdicts_end():
     until = START + 3 * DAY
     accepted = dated(START, level="V4", valid_until=until)

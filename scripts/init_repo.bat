@@ -272,20 +272,24 @@ echo %CYAN%===============================%NC%
 
 set "SKIP_INSTALL=false"
 
+REM It stands in the environment from its creation until its packages are complete, so the next setup
+REM finishes them even when it keeps the environment.
+set "PACKAGES_PENDING=%VENV_PATH%\packages-pending"
+
 if exist "%VENV_PYTHON%" goto :venv_exists
 REM Auto-update makes .venv a junction to the active environment in .venvs
 REM (src\environments.py). One whose environment is gone would stop venv:
 REM rmdir without /S removes a junction, never its target, or an empty directory.
 rmdir "%VENV_PATH%" 2>nul
 echo   %GREEN%^>%NC% Creating virtual environment using %SELECTED_PYTHON%...
-%SELECTED_PYTHON% -m venv "%VENV_PATH%"
-goto :venv_activate
+goto :venv_create
 
 :venv_exists
 echo   %GREEN%+%NC% Virtual environment exists (%VENV_PY_VER%)
 if not defined VENV_PY_STATE echo   %YELLOW%WARNING:%NC% Could not verify existing virtual environment Python version
 if "%VENV_PY_STATE%"=="version" echo   %YELLOW%WARNING:%NC% Its Python %VENV_PY_VER% is not %PYTHON_MIN_VERSION% to %PYTHON_MAX_VERSION%
 if "%VENV_PY_STATE%"=="ok" if not "%VENV_PY_VER%"=="%PY_VER%" echo   %YELLOW%WARNING:%NC% Venv python version (%VENV_PY_VER%) differs from selected (%PY_VER%)
+if not exist "%VENV_PATH%\Scripts\activate.bat" echo   %YELLOW%WARNING:%NC% It is incomplete: an earlier setup stopped while it was being made
 
 echo(
 echo   %YELLOW%WARNING:%NC% Do you want to recreate it and reinstall all packages?
@@ -293,9 +297,17 @@ set "REPLY=N"
 set /p "REPLY=  Reinstall? [y/N]: "
 if /I "!REPLY!"=="y" goto :venv_recreate
 if not "%VENV_PY_STATE%"=="ok" goto :venv_unsupported
+REM venv writes this file last: without it an earlier setup stopped while it made the environment.
+if not exist "%VENV_PATH%\Scripts\activate.bat" goto :venv_incomplete
 echo   %GREEN%^>%NC% Using existing virtual environment
-set "SKIP_INSTALL=true"
+if exist "%PACKAGES_PENDING%" (
+    echo   %YELLOW%WARNING:%NC% An earlier setup did not finish its packages, so this one installs them
+) else set "SKIP_INSTALL=true"
 goto :venv_activate
+
+:venv_incomplete
+echo   %RED%x%NC% Existing virtual environment is incomplete: an earlier setup stopped while it was being made; rerun setup and choose to recreate it
+exit /b 1
 
 :venv_unsupported
 REM Exit outside a nested block so cmd /c preserves the nonzero process status.
@@ -321,7 +333,15 @@ REM A junction to the active environment goes without /S, keeping its target in 
 rmdir "%VENV_PATH%" 2>nul
 if exist "%VENV_PATH%" rmdir /S /Q "%VENV_PATH%"
 echo   %GREEN%^>%NC% Creating fresh virtual environment using %SELECTED_PYTHON%...
+
+:venv_create
 %SELECTED_PYTHON% -m venv "%VENV_PATH%"
+if !errorlevel! neq 0 (
+    set "_FATAL_EC=!errorlevel!"
+    set "_FATAL_CTX=Failed to create the virtual environment"
+    goto :fatal_exit
+)
+type nul > "%PACKAGES_PENDING%"
 
 :venv_activate
 if not exist "%VENV_PATH%\Scripts\python.exe" (
@@ -345,6 +365,7 @@ echo %BLUE%  Installing Dependencies%NC%
 echo %CYAN%===============================%NC%
 
 echo   %GREEN%^>%NC% Upgrading pip...
+"%VENV_PATH%\Scripts\python.exe" -c "import pip" 2>nul || "%VENV_PATH%\Scripts\python.exe" -m ensurepip --default-pip >nul 2>nul
 "%VENV_PATH%\Scripts\python.exe" -m pip install --upgrade pip
 if !errorlevel! neq 0 (
     set "_FATAL_EC=!errorlevel!"
@@ -362,6 +383,7 @@ if !errorlevel! neq 0 (
 )
 echo(
 
+del /q "%PACKAGES_PENDING%" 2>nul
 echo   %GREEN%+%NC% All dependencies installed
 
 :skip_deps

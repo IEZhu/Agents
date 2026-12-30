@@ -566,6 +566,27 @@ def _is_ref(value: object) -> bool:
             and (REF.fullmatch(value) is not None or _is_https(value)))
 
 
+def _accepts_attention(node: dict, status: object) -> bool:
+    """Whether ``status`` is the parent's acceptance of a result that did not validate: the node needs
+    attention and holds one, since five invalid submissions send a node there without any. The parent
+    judged that the result stands as recorded, for example because its failed check is the finding, so
+    the acceptance carries the reason, and the node keeps V0: no check or verifier brought it further."""
+    return status == "accepted" and node["status"] == "needs_attention" and "result_sha256" in node["refs"]
+
+
+def _ways_on(node: dict) -> str:
+    """The ways on for ``node``, as the refusals of a spent one name them. The first valid result of a
+    contract is final, so a corrected one goes under the contract of a new attempt; one that stands as
+    recorded is accepted. A worker reads this too, in the receipt of its submission, so the text says
+    whose step each is."""
+    first = "" if node["status"] in PREPARABLE else "set the node back to planned, "
+    stands = ("; a result that stands as recorded is accepted by the parent instead, with a reason"
+              if _accepts_attention(node, "accepted") else "")
+    return (f"a corrected result goes under a new attempt, which the parent prepares: {first}call "
+            "get_subagent_context for the node with a new attempt_id, then have the result submitted under "
+            f"that contract{stands}")
+
+
 def _done_problem(workmap: WorkMap, node: dict) -> str | None:
     """Why ``node`` cannot be marked done, or None. done records work no worker of the map did, so it
     goes only on a node that holds no result and that no worker may still submit to: a stage,
@@ -578,7 +599,9 @@ def _done_problem(workmap: WorkMap, node: dict) -> str | None:
         return ("the node verifies others: a check that never ran is set aside (refuted, superseded or "
                 "blocked), never marked done")
     if "result_sha256" in node["refs"]:
-        return "the node holds a worker's result: accept it, verify it or attempt it again instead"
+        if node["status"] in SETTLED:
+            return "the node holds a worker's result: accept it, verify it or attempt it again instead"
+        return f"the node holds a worker's result, so it is not work done outside the map; {_ways_on(node)}"
     if node["status"] not in PARENT_STATUSES:
         return "a worker may still submit to the node: set it aside (blocked) first, once that worker stopped"
     return None
@@ -586,20 +609,23 @@ def _done_problem(workmap: WorkMap, node: dict) -> str | None:
 
 # What the version an update may put back does with a write, for the refusal that names it.
 UPDATE_REFUSED = {"done": "cannot read done; mark the node done", "carry": "lets a dependant of a carried node "
-                  "start at V2 where this one asks for V3; carry the map"}
+                  "start at V2 where this one asks for V3; carry the map",
+                  "accepted": "cannot read an acceptance with a reason; accept the node"}
 
 
 def _refuse_during_update(where: str, write: str) -> None:
-    """Refuse done and carry while the shared service's update has not committed (UPDATE_FILES).
+    """Refuse done, carry and an acceptance with a reason while the shared service's update has not
+    committed (UPDATE_FILES).
 
-    A version before done cannot read a map that holds one: its fold stops at the revision before, and
-    what it writes to that map afterwards reuses revisions this version holds, so this version skips it
-    (docs/workmap-plan.md, "Rollout of done"). A version before carry reads a carried node without the
-    complexity it was prepared with elsewhere, so it readies a dependant at V2 that needs V3 here, and work
-    launched then is not undone when this version returns. Every other write keeps its meaning there. The
-    daemon names its state directory in AGENTS_SERVICE_DIR (src/daemon/bootstrap.py); no stdio server
-    of the installation serves beside an update, since one refuses to start while these files exist
-    (src/startup.py) and a running one holds the session lease the update takes exclusively."""
+    A version before done or that acceptance cannot read a map that holds one: its fold stops at the
+    revision before, and what it writes to that map afterwards reuses revisions this version holds, so
+    this version skips it (docs/workmap-plan.md, "Rollout of done"). A version before carry reads a
+    carried node without the complexity it was prepared with elsewhere, so it readies a dependant at V2
+    that needs V3 here, and work launched then is not undone when this version returns. Every other
+    write keeps its meaning there. The daemon names its state directory in AGENTS_SERVICE_DIR
+    (src/daemon/bootstrap.py); no stdio server of the installation serves beside an update, since one
+    refuses to start while these files exist (src/startup.py) and a running one holds the session lease
+    the update takes exclusively."""
     directory = os.environ.get("AGENTS_SERVICE_DIR")
     if directory and any(os.path.lexists(os.path.join(directory, name)) for name in UPDATE_FILES):
         raise WorkmapError("update_in_progress", f"{where}: the shared service is in an update that has not "
@@ -619,9 +645,10 @@ def ends_failure(event: dict) -> bool:
 
 def _check_update(workmap: WorkMap, event: dict) -> None:
     """The rules of workmap_update's update_node: text as _text leaves it, parent statuses only,
-    accepted only from a settled node, a critical node accepted below V3 only with V4, done only on a
-    node _done_problem lets through, a reason exactly with the statuses that need one, a reference
-    exactly with done, level V4 only together with accepted or done, and a failure class only on a
+    accepted only from a settled node or over a result that needs attention (_accepts_attention), a
+    critical node accepted below V3 only with V4, done only on a node _done_problem lets through, a
+    reason exactly with the statuses that need one and with that second acceptance, a reference exactly
+    with done, level V4 only together with accepted or done, and a failure class only on a
     node the event leaves in another status than accepted or done."""
     node = workmap.nodes[event["id"]]
     if ("title" in event and not _is_line(event["title"], TITLE_MAX)) or (
@@ -631,7 +658,8 @@ def _check_update(workmap: WorkMap, event: dict) -> None:
         status = event["status"]
         if status not in PARENT_STATUSES:
             raise ValueError(f"update_node status {status!r} is the server's")
-        if status == "accepted" and node["status"] not in SETTLED:
+        over_attention = _accepts_attention(node, status)
+        if status == "accepted" and node["status"] not in SETTLED and not over_attention:
             raise ValueError("update_node accepts a node that is not settled")
         if (status == "accepted" and event.get("risk", node["risk"]) == "critical" and event.get("level") != "V4"
                 and LEVELS.index(node["level"]) < LEVELS.index("V3")):
@@ -639,7 +667,7 @@ def _check_update(workmap: WorkMap, event: dict) -> None:
         if status == "done" and _done_problem(workmap, node):
             raise ValueError("update_node marks done a node that cannot be done")
         reason = event.get("reason")
-        if not (_is_line(reason, REASON_MAX) if status in REASONED else reason is None):
+        if not (_is_line(reason, REASON_MAX) if status in REASONED or over_attention else reason is None):
             raise ValueError("update_node reason")
         ref = event.get("ref")
         if not (_is_ref(ref) if status == "done" else ref is None):
@@ -807,6 +835,8 @@ def _apply_event(workmap: WorkMap, event: dict) -> None:
     node = workmap.nodes[event["id"]]
     if op == "update_node":
         was_done = node["status"] == "done"  # read before the node changes
+        # Accepted again, as when the user's V4 comes later, a node keeps why its result was accepted.
+        kept_reason = node["reason"] if node["status"] == event.get("status") == "accepted" else None
         for key in ("title", "summary", "risk", "status", "reason", "level", "failure_class"):
             if key in event:
                 node[key] = event[key]
@@ -815,6 +845,8 @@ def _apply_event(workmap: WorkMap, event: dict) -> None:
             # when this call carries it: a V4 given to earlier work never passes to new work. Nor does it
             # stay when the node leaves done: no result of the node ever reached it.
             node["ref"] = event.get("ref")
+            if kept_reason is not None:
+                node["reason"] = kept_reason
             if (event["status"] == "done" or was_done) and "level" not in event:
                 node["level"] = "V0"
         if "summary" in event:
@@ -1150,9 +1182,12 @@ def _parent_event(workmap: WorkMap, kind: str, op: dict, where: str) -> dict:
             if op["status"] in SERVER_STATUSES:
                 raise WorkmapError("status_reserved", f"{where}: only the server sets {op['status']}")
             status = _choice(f"{where}.status", op["status"], PARENT_STATUSES)
-            if status == "accepted" and node["status"] not in SETTLED:
+            over_attention = _accepts_attention(node, status)
+            if status == "accepted" and node["status"] not in SETTLED and not over_attention:
+                spent = node["status"] == "needs_attention" or "result_sha256" in node["refs"]
                 raise WorkmapError("invalid_transition",
-                                   f"{where}: only a validated, verified or accepted node can be accepted")
+                                   f"{where}: only a validated, verified or accepted node can be accepted, or a "
+                                   "needs_attention one that holds a result" + (f"; {_ways_on(node)}" if spent else ""))
             # An accepted node takes no verdict, so a critical one accepted below V3 would never settle.
             if (status == "accepted" and event.get("risk", node["risk"]) == "critical"
                     and op.get("level") != "V4" and LEVELS.index(node["level"]) < LEVELS.index("V3")):
@@ -1163,8 +1198,12 @@ def _parent_event(workmap: WorkMap, kind: str, op: dict, where: str) -> dict:
             if problem is not None:
                 raise WorkmapError("invalid_transition", f"{where}: {problem}")
             event["status"] = status
+            if over_attention and op.get("reason") is None:
+                raise WorkmapError("invalid_request",
+                                   f"{where}.reason is required text: a needs_attention node is accepted only with "
+                                   "why its recorded result stands; a corrected result goes under a new attempt")
             event["reason"] = (_text(f"{where}.reason", op.get("reason"), REASON_MAX)
-                               if status in REASONED else None)
+                               if status in REASONED or over_attention else None)
             if status == "done":
                 event["ref"] = _ref(f"{where}.ref", op.get("ref"))
             elif "ref" in op:
@@ -1720,8 +1759,9 @@ class WorkmapStore:
                     carry_at = where
                 else:
                     written = [_parent_event(draft, kind, op, where)]
-                    if written[0].get("status") == "done":
-                        _refuse_during_update(where, "done")
+                    status = written[0].get("status")
+                    if status == "done" or (status == "accepted" and written[0]["reason"] is not None):
+                        _refuse_during_update(where, status)
                     named.extend(written)
                 for event in written:
                     revision += 1
@@ -1791,7 +1831,9 @@ class WorkmapStore:
                                                       f"result to pass on; name its ref ({source['ref']}) in the "
                                                       "task instead")
             if text is None:
-                raise WorkmapError("input_not_ready", f"node {source['id']} has no validated result yet")
+                spent = source["status"] == "needs_attention"
+                raise WorkmapError("input_not_ready", f"node {source['id']} has no validated result yet"
+                                                      + (f"; {_ways_on(source)}" if spent else ""))
             texts.append((source["id"], text))
         return texts
 
@@ -1867,8 +1909,10 @@ class WorkmapStore:
                     raise WorkmapError("stale_contract", f"node {node['id']} was prepared again; this "
                                                          "contract is no longer its current attempt")
                 if earlier.get("result_sha256") != sha256:
+                    # A closed map takes neither a new package nor an acceptance: there is no way on to name.
+                    way = "the map is closed, so the node takes no other" if workmap.closed else _ways_on(node)
                     raise WorkmapError("already_submitted", "a different result is already recorded for this "
-                                                            "contract; a new result needs a new attempt")
+                                                            f"contract, and the first is final; {way}")
                 return {"task_id": task_id, "node": node["id"], "status": node["status"],
                         "level": node["level"], "revision": workmap.revision, "duplicate": True}
             _require_open(workmap, node, contract_revision)

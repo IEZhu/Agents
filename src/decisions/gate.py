@@ -274,8 +274,10 @@ def _press(directory: Path, name: str, answer: dict) -> bool:
     with file_lock(directory / FOLDER / "pressed.lock"):
         try:
             kept = _read(directory, "pressed", name)
-            later = kept is not None and kept["at"] > answer["at"] and (
-                answer["answer"] == action.APPROVE or kept["answer"] != action.APPROVE)
+            refused, approves = kept and kept["answer"] != action.APPROVE, answer["answer"] == action.APPROVE
+            # A clock can give both the same moment, and then the No is the last, as everywhere (``_when``).
+            later = kept is not None and (refused or approves) and (
+                kept["at"] > answer["at"] or (approves and refused and kept["at"] == answer["at"]))
         except (OSError, ValueError, KeyError, TypeError):  # what cannot be read is no answer
             later = False
         if not later:

@@ -80,10 +80,20 @@ def test_claude_prompt_adds_native_title_without_reading_transcript(tmp_path):
     assert "must/not/be/read" not in json.dumps(out)
 
 
-@pytest.mark.parametrize("event_name", ["SessionStart", "UserPromptSubmit"])
-def test_claude_desktop_points_to_app_title_tools_instead_of_cli_title(monkeypatch, tmp_path, event_name):
+def test_claude_desktop_prompt_gets_one_line_and_not_the_guidance(monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", runtime.DESKTOP_ENTRYPOINT)
-    fields = runtime.hook_output(event(event_name, session_title="Task", cwd=str(tmp_path)),
+    fields = runtime.hook_output(event(session_title="Task", cwd=str(tmp_path)), "claude")["hookSpecificOutput"]
+    assert "sessionTitle" not in fields
+    context = fields["additionalContext"]
+    assert len(context) < 600 and STATUS_GUIDANCE not in context
+    assert "mcp__ccd_session_mgmt__set_session_title" in context and "mark_chapter" in context
+    # Before a call that stops for the user only needs_user may be set; review and ready_to_close may not.
+    assert "Only 🙋 may come earlier" in context
+
+
+def test_claude_desktop_points_to_app_title_tools_instead_of_cli_title(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", runtime.DESKTOP_ENTRYPOINT)
+    fields = runtime.hook_output(event("SessionStart", session_title="Task", cwd=str(tmp_path)),
                                  "claude")["hookSpecificOutput"]
     assert "sessionTitle" not in fields
     context = fields["additionalContext"]
@@ -103,9 +113,8 @@ def test_other_claude_entrypoints_keep_cli_title_and_sdk_helper(monkeypatch, tmp
     assert "mcp__ccd_session_mgmt" not in fields["additionalContext"]
 
 
-@pytest.mark.parametrize("entrypoint", ["cli", "claude-desktop"])
-def test_claude_prompt_reminds_to_mark_a_new_phase(monkeypatch, tmp_path, entrypoint):
-    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entrypoint)
+def test_claude_prompt_reminds_to_mark_a_new_phase(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
     prompt = runtime.hook_output(event(cwd=str(tmp_path)), "claude")["hookSpecificOutput"]
     assert "mark_chapter" in prompt["additionalContext"]
     assert "If the client exposes a chapter tool" in prompt["additionalContext"]
@@ -430,11 +439,13 @@ def test_installed_runtime_in_claude_desktop_names_app_title_tool(monkeypatch, t
     result = subprocess.run([sys.executable, str(hook), "--client", "claude"], cwd=tmp_path,
                             input=json.dumps(event(event_name, session_title="Task", cwd=str(tmp_path))),
                             capture_output=True, text=True, check=True)
+    assert result.stdout.isascii()
     fields = json.loads(result.stdout)["hookSpecificOutput"]
-    assert "sessionTitle" not in fields
+    assert fields["hookEventName"] == event_name and "sessionTitle" not in fields
     context = fields["additionalContext"]
-    assert 'mcp__ccd_session_mgmt__set_session_title, both with session_id "self"' in context
+    assert "mcp__ccd_session_mgmt__set_session_title" in context and 'session_id "self"' in context
     assert "--set-status" not in context and str(hook) not in context
+    assert (STATUS_GUIDANCE in context) == (event_name == "SessionStart")
 
 
 @pytest.mark.parametrize("client", ["claude", "codex", "cursor"])

@@ -3033,6 +3033,22 @@ def test_an_unrelated_write_and_a_registration_leave_an_acquire_current(h):
     assert acquired["revision"] == h.read()["revision"] > seen + 1
 
 
+@pytest.mark.parametrize("kind", ["paused", "consumed"])
+def test_an_observation_of_an_allowance_keeps_an_older_revision_stale_for_its_acquire(h, kind):
+    """No claim shows a pause that somebody saw without holding the allowance, or a review that ran by itself, so an
+    acquire prepared before it was published would ask the reviewer inside the pause. Another allowance is no concern."""
+    rabbit, other = _allowance("coderabbitai[bot]"), _allowance(UNKNOWN_REVIEWER)
+    asking, observer = h.register("asking", scope=[rabbit, other]), h.register("observer", scope=[rabbit])
+    observation = _pause(h, "coderabbitai[bot]") if kind == "paused" else quota.consumed_observation(
+        rabbit["resource_key"], "CodeRabbit reviewed the push automatically.", observed_at=h.now)
+    seen = h.read()["revision"]
+    assert h.checkpoint(observer, external_quota=[observation])["status"] == "ok"
+    wants = {**_unit(), "resources": [rabbit]}
+    refused = h.apply(asking, wants, expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+    assert h.apply(asking, {**wants, "resources": [other]}, expected_revision=seen)["status"] == "ok"
+
+
 def test_a_stale_acquire_still_meets_a_peers_claim_on_the_same_file(h):
     holder, peer = h.register("holder"), h.register("peer")
     seen = h.read()["revision"]

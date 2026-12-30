@@ -237,7 +237,8 @@ recorded, after which the verdict no longer vouches for the claim: an expiry, th
 of an accepted exception. It must also be after the claim's newest verdict. Until then
 it only caps the due date (`revalidate_at` is the earlier of the two). From then on
 the claim is `expired`: usable for nothing, and `stale` where it would have read
-`supported` or `refuted`. The confidence stays the filter's and does not jump.
+`supported` or `refuted`. The confidence stays the filter's and does not jump while
+no further check is recorded.
 
 The end is the claim's. It stands until a later verdict states its own
 `valid_until`, which replaces it, or rests on evidence from at or after it, which is
@@ -248,8 +249,9 @@ later: a reading taken before the end and recorded after a check that passed it,
 that check's UTC day, counts as read after the end. Two things
 keep a weaker check from extending what a stronger one limited: the level and family
 that a verdict gives never outlast that verdict's own `valid_until`, so when a `V1`
-check names a later end the claim lives on at level `V1`; and passing an end takes
-the earlier levels away, so after it only the checks read since count for reuse.
+check names a later end the claim lives on at level `V1`; and a check that passes an
+end starts the claim anew, so the levels and the confidence rest on the checks read
+since, and a refutation read after the end contradicts nothing that stood before it.
 `revalidate_at` is the first of the confidence falling to the need, the verdicts that
 give the needed level ending, and the claim's own end, and it stays that moment after
 it has passed: once the verdicts that gave the needed level have all ended, the

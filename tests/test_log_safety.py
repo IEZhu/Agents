@@ -104,6 +104,19 @@ async def test_prewrite_redaction_protects_history_and_langfuse_and_uses_write_w
 
 
 @pytest.mark.asyncio
+async def test_a_secret_in_a_file_name_is_redacted_and_the_other_names_and_tags_stay(workspace):
+    cap = "cap_" + "".join(chr(65 + (i * 7) % 26) + chr(97 + (i * 11) % 26) for i in range(20))
+    files = ["src/server.py", f"notes/{cap}.md", "docs/память.md"]
+    response = await _log(files=files, tags=["#token-economy", "#release"])
+    assert response["history"]["status"] == "recorded"
+    assert any("redaction_applied" in item and "files[1]" in item for item in response["write_warnings"])
+    entry, = HistoryReader(str(workspace / "history.md")).read_all()
+    assert (entry.files[0], entry.files[2]) == (files[0], files[2]) and len(entry.files) == 3
+    assert cap not in (workspace / "history.md").read_text(encoding="utf-8")
+    assert entry.tags == ["#token-economy", "#release"]  # a tag filter matches the whole tag
+
+
+@pytest.mark.asyncio
 async def test_unclean_redaction_withholds_field_in_both_sinks(workspace, monkeypatch):
     from src.memory import log_safety
 

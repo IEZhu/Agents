@@ -274,10 +274,11 @@ The interactive script:
   indexes. When `.venv/` exists and you
   keep it (the default answer), dependencies are not reinstalled; answer `y` to
   recreate it, pass `--yes`, or run `.venv/bin/pip install -r requirements.txt`.
-  When pip fails, setup shows its error and stops. On macOS and Linux it leaves the
-  whole output in `.venv/pip.log`, and while that file is there the next run finishes
-  the dependencies whatever you answer. On Windows, answer `y` on the next run, or first
-  run `.venv\Scripts\python.exe -m pip install -r requirements.txt`;
+  When pip fails, setup shows its error and stops; on macOS and Linux the whole output
+  is in `.venv/pip.log`. The next run finishes the dependencies whatever you answer, also
+  after a setup that was interrupted before pip began. An environment that was
+  interrupted while it was being made cannot be kept: `--yes` makes it again on macOS and
+  Linux, otherwise answer `y`;
 - registers Agents-Core without asking as a standalone stdio server in each
   detected client's user-level configuration (Claude Code `~/.claude.json`, Cursor
   `~/.cursor/mcp.json`, Claude Desktop `claude_desktop_config.json` as
