@@ -85,16 +85,17 @@ does not mark is level 1.
    the facts, the risks and what is not known.
 2. The server writes the title, the question and the two options. The question shows the tool
    and every field of the input, so the addressee and the text are in it, and the SHA-256 of
-   the whole. A character that would not be seen is written out. The agent can change these
-   words later, as those of any open question. Then no answer to them is an approval, until
-   the question has the gate's words again. A signature on a question that the gate was never
-   asked for approves nothing, even when the agent worded it as the gate would. The question
-   also says what it does not hold:
+   the whole. A character that would not be seen is written out. Several spaces in a row are
+   shown as one, and the question says so. The agent can change these words later, as those of
+   any open question. Then no answer to them is an approval, until the question has the gate's
+   words again. A signature on a question that the gate was never asked for approves nothing,
+   even when the agent worded it as the gate would. The question also says what it does not hold:
    - A file the input names is shown with its whole path, its size and its SHA-256. A relative
      name is looked for in the folders the input names, in the workspace and, when the action
-     is done, in the session's directory. Every file found there is shown, because only the
-     tool knows which one it takes. A name that leads to no file is said to be not found, and
-     of a folder the question says that it does not hold what is in it.
+     is done, in the session's directory. A folder can be named below another one, one level
+     deep. Every file found there is shown, because only the tool knows which one it takes. A
+     name that leads to no file is said to be not found, and of a folder the question says that
+     it does not hold what is in it.
    - A file inside a longer value, such as the script in a command line, is not looked for,
      and the question does not say so.
    - A field that only points somewhere, such as the id of a draft or a thread, or an address

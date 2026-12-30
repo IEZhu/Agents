@@ -158,14 +158,17 @@ def _names_a_file(names: tuple[str, ...], text: str) -> bool:
 
 def files(value: object, bases: Iterable[Path | str]) -> dict[str, list[tuple[str, int, str]]]:
     """The local files the input names, by the text that names them: path, size and SHA-256 of each file it can mean. A
-    relative name is looked for under every folder the input names, as a page's files under its root, and under each of
-    ``bases``. Which of them the tool takes is the tool's to say, so all that are there count. A folder has size -1."""
+    relative name is looked for under every folder the input names, as a page's files under its root, a folder's name
+    among them, and under each of ``bases``. Which of them the tool takes is the tool's to say, so all that are there
+    count. A folder has size -1."""
     texts = dict.fromkeys(leaf for _, names, leaf in leaves(value) if isinstance(leaf, str) and 0 < len(leaf) <= PATH_MAX
                           and "\0" not in leaf and not _WEB.match(leaf)
                           and ("/" in leaf or "." in leaf or os.sep in leaf or _names_a_file(names, leaf)))
     bases = [os.path.abspath(base) for base in bases]
     places = {text: [os.path.join(base, _local(text)) for base in bases] for text in texts}
     folders = dict.fromkeys(os.path.realpath(path) for paths in places.values() for path in paths if os.path.isdir(path))
+    below = [os.path.join(folder, _local(text)) for text in places if not os.path.isabs(_local(text)) for folder in folders]
+    folders.update(dict.fromkeys(os.path.realpath(path) for path in below if os.path.isdir(path)))
     found, read, left = {}, {}, FILES_MAX_BYTES
     for text, paths in places.items():
         named = [os.path.join(folder, _local(text)) for folder in folders if not os.path.isabs(_local(text))]
@@ -233,6 +236,8 @@ def question(tool: str, value: dict, bases: Iterable[Path | str]) -> str:
                      f"point{'s' if len(elsewhere) == 1 else ''} to")
     elif not found and not any(isinstance(leaf, str) and " " in leaf.strip() for _, _, leaf in shown):
         lines.append("Not shown here: any text. What the tool sends is kept elsewhere and can still change")
+    if any("  " in line.lstrip(" ") for line in lines):  # as ``text`` below leaves them, and the queue keeps them
+        lines.append("Where several spaces stand in a row, this question shows one")
     lines += ["", f"Action: sha256:{digest(tool, value)}"]
     try:
         return v.text("action", "\n".join(lines), v.QUESTION_MAX, required=True)

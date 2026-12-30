@@ -1506,6 +1506,24 @@ def test_a_root_given_from_the_sessions_directory_is_followed(signing):
     assert signing.call("Artifact", value) == verdict("changed")
 
 
+def test_a_file_is_found_in_a_folder_that_is_named_below_another(tmp_path):
+    """CodeRabbit on #1139: the folder below the root was found and shown, and the file in it was said to be missing."""
+    site = tmp_path / "site"
+    (site / "drafts").mkdir(parents=True)
+    (site / "drafts" / "notice.txt").write_text("N. left us.")
+    text = action.question(MAIL, {"root": str(site), "folder": "drafts", "file": "notice.txt"}, [tmp_path / "elsewhere"])
+    assert "11 bytes, SHA-256 " in text and "no file of that name" not in text
+
+
+@pytest.mark.parametrize(("body", "shown"), [
+    ("keep  two", True), ("a list:\n  - one\n  - two", True), ("keep two", False), ("one\n\ntwo", False)])
+def test_the_question_says_when_it_shows_several_spaces_as_one(body, shown):
+    """CodeRabbit on #1139: the queue keeps one space of a row, so two different texts looked the same."""
+    text = action.question(MAIL, {"to": "jane@example.org", "body": body}, [])
+    assert ("Where several spaces stand in a row, this question shows one" in text) is shown
+    assert "  " not in text
+
+
 def test_a_relative_name_means_the_same_file_when_the_action_is_done(signing):
     """Asked at the workspace's root and done from a folder below it, where a file of that name may stand too."""
     letter, sub = signing.project / "letter.txt", signing.project / "sub"
