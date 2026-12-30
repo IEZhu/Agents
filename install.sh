@@ -28,6 +28,8 @@
 #                        never asks about it under --yes (README, "Sync between machines")
 #   AGENTS_GITHUB_TOKEN  for that setup on GitHub: passed to init_repo.sh only, never to git
 
+unset CDPATH  # an exported one makes cd print the directory, and its name is then read twice
+
 # >>> choosing Python: the same lines stand in install.sh, which runs before anything is
 # cloned and cannot source this file; tests/test_installer_python.py compares the two >>>
 PYTHON_MIN_VERSION="3.11"

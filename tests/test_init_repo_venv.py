@@ -27,6 +27,15 @@ echo 3.13
 """
 
 
+@pytest.mark.parametrize("script", ["scripts/init_repo.sh", "scripts/uninstall.sh"])
+def test_the_scripts_start_under_an_exported_cdpath(script, tmp_path):
+    """cd prints the directory it finds through CDPATH, so a script named by a relative path read its own
+    folder twice and found none of its files."""
+    result = subprocess.run([BASH, script, "--help"], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                            env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "CDPATH": "."})
+    assert result.returncode == 0, result.stderr
+
+
 def venv_step():
     source = (ROOT / "scripts/init_repo.sh").read_text(encoding="utf-8")
     start = source.index("SKIP_INSTALL=false\n")

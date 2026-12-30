@@ -11,6 +11,7 @@
 # --yes --include-credentials. --dry-run lists everything and changes nothing; --keep-data keeps
 # the user library and histories. The logic is src/uninstall.py; README "Uninstall".
 set -euo pipefail
+unset CDPATH  # an exported one makes cd print the directory, and its name is then read twice
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"

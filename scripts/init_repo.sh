@@ -64,6 +64,7 @@ set -o errtrace
 # The `pip | tee | while read` pipeline below would otherwise mask pip failures
 # behind the while-loop's zero exit — surface the failing command instead.
 set -o pipefail
+unset CDPATH  # an exported one makes cd print the directory, and its name is then read twice
 
 # A GitHub token for setting up sync between machines (AGENTS_GITHUB_TOKEN) goes to
 # the sync step only, as a prefix assignment on its own command: keep it in a
