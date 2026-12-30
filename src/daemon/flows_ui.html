@@ -9508,6 +9508,9 @@ function workmapNextSentence(view, item) {
     if (item.status === "done" && wmBelow(item)) return "Who acts: the orchestrator: mark it done again with the owner's V4, or set it back to planned for a new attempt.";
     return wmBelow(item) ? `Who acts: the orchestrator: a verifier for ${item.needs}, a new attempt, or acceptance`
       + (item.risk === "critical" ? " (a critical node only at V3, or with the owner's V4)." : " (which settles it at any level).")
+      : item.status === "needs_attention" && item.result_sha256
+      ? "Who acts: the orchestrator: a new attempt, acceptance with a reason when its result stands"
+        + (item.risk === "critical" ? " (a critical node only with the owner's V4)" : "") + ", or setting it aside."
       : "Who acts: the orchestrator: a new attempt, a verifier, or setting it aside.";
   }
   return null;
@@ -9598,7 +9601,8 @@ function renderWorkmapNode() {
   const rows = !hasResult ? [["Plan", plan || said]] : !plan ? [["Result", said]]
     : plan === said ? [["Summary", said]] : [["Plan", plan], ["Result", said]];
   wmFacts(summary, rows.map(([label, text]) => [label, text ? wmClamped(`${id}:${label}`, text) : ""]));
-  if (WM_SET_ASIDE.includes(item.status) || item.status === "blocked") {
+  // An accepted node has a reason only when the parent accepted a result that needed attention.
+  if (WM_SET_ASIDE.includes(item.status) || item.status === "blocked" || (item.status === "accepted" && item.reason)) {
     const reason = node("div", summary, null, "notice");
     node("strong", reason, wmCapital(WM_STATUS_WORD[item.status]) + ": ");
     reason.appendChild(document.createTextNode(item.reason || "no reason recorded"));

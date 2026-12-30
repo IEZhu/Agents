@@ -82,8 +82,8 @@ these calls takes its `expected_revision` from `workmap_view`, and each later on
 revision the previous call returned; launch nothing until the last call is written.
 
 **Decision nodes are records, not gates.** A `decision` node holds no worker result, and
-`workmap_update` accepts only a node that is already validated, verified or accepted, so
-a decision stays `planned` and the view keeps listing it as ready. Never draw a
+`workmap_update` accepts only a node that holds one, so a decision stays `planned` and the
+view keeps listing it as ready. Never draw a
 `depends_on` edge onto one: its dependants would never become ready. Write the decision
 into the node's `title` and `summary`, pass it in the `context` of the packages it
 concerns, and list it in the report. The gate a decision stands for is the parent's own

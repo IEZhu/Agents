@@ -436,9 +436,9 @@ async def test_a_failed_check_records_the_next_tier(worker_tree, served):
 
 @pytest.mark.asyncio
 async def test_a_correction_round_on_a_recorded_result_reaches_acceptance_through_a_new_attempt(worker_tree, served):
-    """The first valid result is final and a node that needs attention is not accepted, so a correction
-    under the same contract changes nothing. Every refusal says so and names the new attempt, and only a
-    result written under that attempt's contract is taken."""
+    """The first valid result is final, so a correction under the same contract changes nothing, and a node
+    that needs attention is accepted only with a reason its recorded result stands. Every refusal names the
+    new attempt, and only a result written under that attempt's contract is taken."""
     way = "which the parent prepares: call get_subagent_context for the node with a new attempt_id"
 
     async def accept():
@@ -453,7 +453,7 @@ async def test_a_correction_round_on_a_recorded_result_reaches_acceptance_throug
     assert refused["valid"] is True and refused["workmap"]["refused"] == "already_submitted"
     assert refused["workmap"]["status"] == "needs_attention" and way in refused["workmap"]["reason"]
     refused = await accept()
-    assert refused["code"] == "invalid_transition" and way in refused["error"]
+    assert refused["code"] == "invalid_request" and "a corrected result goes under a new attempt" in refused["error"]
 
     second = await call("get_subagent_context", request(workmap_node="map-code", attempt_id="2"))
     assert second["status"] == "prepared"
@@ -467,6 +467,31 @@ async def test_a_correction_round_on_a_recorded_result_reaches_acceptance_throug
     assert taken["workmap"]["status"] == "validated" and "reason" not in taken["workmap"]
     assert (await accept())["status"] == "applied"
     assert node_of(served)["status"] == "accepted"
+
+
+@pytest.mark.asyncio
+async def test_a_result_whose_failed_check_stands_is_accepted_with_a_reason_and_feeds_its_dependant(
+        artifact_worker_tree, served):
+    """A failed check can be the finding itself, which an honest second attempt would only repeat. The
+    parent accepts the result as recorded, and the next worker gets that very text as its input."""
+    receipt = await call("get_subagent_context", request(workmap_node="map-code"))
+    text = text_result_for(receipt).replace("- passed: Read the code.", "- failed: Read the code.")
+    assert (await submit_text(receipt, text))["workmap"]["status"] == "needs_attention"
+    dependant = request(workmap_node="write", workmap_inputs=["map-code"])
+    assert (await call("get_subagent_context", dependant))["errors"][0]["code"] == "input_not_ready"
+    accepted = json.loads(await server.workmap_update(task_id=TASK, ops=[
+        {"op": "update_node", "id": "map-code", "status": "accepted", "reason": "The failed check is the finding"}]))
+    assert accepted["status"] == "applied"
+    record = json.loads(await server.workmap_view(task_id=TASK, node="map-code"))["view"]
+    assert "[accepted V0]" in record and "reason: The failed check is the finding" in record
+    assert "failed 1" in record  # the check stays failed on the record
+    prepared = await call("get_subagent_context", dependant)
+    assert prepared["status"] == "prepared"
+    package = open(prepared["context_path"], encoding="utf-8").read()
+    assert "Stored result of work-map node map-code" in package
+    assert node_of(served, "write")["refs"]["inputs"] == {"map-code": hashlib.sha256(text.encode()).hexdigest()}
+    late = await submit_text(receipt, text_result_for(receipt))  # the recorded result is still final
+    assert late["workmap"]["refused"] == "already_submitted" and late["workmap"]["status"] == "accepted"
 
 
 @pytest.mark.asyncio

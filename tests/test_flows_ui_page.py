@@ -2328,6 +2328,14 @@ def test_a_node_done_outside_the_map_says_so_and_who_acts_on_it(workmap_layout):
                                " Accepted, which settles a routine node at any level."]
 
 
+def test_a_node_that_needs_attention_names_acceptance_only_when_it_holds_a_result(workmap_layout):
+    accept = "Who acts: the orchestrator: a new attempt, acceptance with a reason when its result stands"
+    held, critical, empty = workmap_layout["attention_next"]
+    assert held == f"{accept}, or setting it aside."
+    assert critical == f"{accept} (a critical node only with the owner's V4), or setting it aside."
+    assert "acceptance" not in empty
+
+
 def test_status_words_level_badges_and_links(workmap_layout):
     layout = workmap_layout
     assert layout["words"] == ["open", "running", "needs attention", "superseded"] and layout["closed_goal"] == "closed"
@@ -2441,6 +2449,10 @@ def test_the_panel_puts_the_ladder_first_and_the_full_result_in_a_dialog(workmap
     # result served, so the next Show full result fetches the new one, and the dialog says so.
     assert workmap_page["stale"] == {"kept": "0" * 64,
                                      "note": "A newer result replaced this one: close this and open the new one."}
+
+
+def test_the_panel_names_why_a_result_that_needed_attention_was_accepted(workmap_page):
+    assert workmap_page["accepted_notices"] == [[], ["Accepted: The failed check is the finding"]]
 
 
 def test_a_tile_dims_the_other_categories_and_the_theme_switch_is_remembered(workmap_page):
