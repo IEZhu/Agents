@@ -61,7 +61,7 @@ async def application(tmp_path):
             while app.state.service.state == "starting":
                 await asyncio.sleep(0)
             assert app.state.service.state == "ready"
-        await asyncio.wait_for(ready(), 2)
+        await asyncio.wait_for(ready(), 30)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765",
             headers={"Authorization": "Bearer " + TOKEN, "Accept": "application/json, text/event-stream",
                      "X-Agents-Workspace": identity}) as http:

@@ -1324,7 +1324,7 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
         <button id="persona-save" class="primary">Save persona</button>
       </div>
       <div class="persona-grid" id="persona-kinds"></div>
-      <p class="meta">An exact list loads only the chosen components (none chosen = none). “Agent default” keeps the agent's own selection. The choice is personal and does not change the flow's text.</p>
+      <p class="meta">An exact list loads only the chosen components (none chosen = none), plus any rule marked “always loads”. “Agent default” keeps the agent's own selection. The choice is personal and does not change the flow's text.</p>
     </details>
     <div id="panes" class="panes">
       <div class="pane"><label id="main-label">Flow</label><textarea id="content" spellcheck="false"></textarea></div>
@@ -2646,8 +2646,9 @@ async function personaCatalog() {
 
 function describePersona(persona) {
   if (!persona) return "none";
+  // An empty rules list still loads the mandatory rules, so it reads "none chosen", not "none".
   const parts = PERSONA_KINDS.filter((kind) => persona[kind])
-    .map((kind) => kind + " " + (persona[kind].length ? persona[kind].length : "none"));
+    .map((kind) => kind + " " + (persona[kind].length || (kind === "rules" ? "none chosen" : "none")));
   return persona.agent + (parts.length ? " · " + parts.join(", ") : " · agent defaults");
 }
 
@@ -2688,8 +2689,9 @@ async function renderPersona() {
     const chosen = new Set((persona && persona[kind]) || []);
     for (const item of catalog[kind]) {
       const unavailable = item.status === "error";
-      const option = new Option(item.id + (unavailable ? " (unavailable)" : item.enabled ? "" : " (off)"), item.id);
-      option.disabled = unavailable;
+      const option = new Option(item.id + (unavailable ? " (unavailable)" : item.mandatory ? " (always loads)"
+        : item.enabled ? "" : " (off)"), item.id);
+      option.disabled = unavailable || !!item.mandatory;  // a mandatory rule loads whatever is chosen
       option.title = item.description; option.selected = chosen.has(item.id);
       list.appendChild(option);
     }
@@ -2814,9 +2816,9 @@ function renderComponentDetail(kind) {
   // An agent is read-only: no switch, warning or bundle notice, its facts instead. Visibility goes
   // through `classList` on every render, so it holds after the switch's `className` is rewritten.
   const agent = kind === "agents";
-  const unavailable = item.status === "error";
+  const unavailable = item.status === "error", mandatory = !!item.mandatory;  // mandatory: a rule without a switch
   $("c-toggle").classList.toggle("hidden", agent);
-  $("c-notice").classList.toggle("hidden", agent);
+  $("c-notice").classList.toggle("hidden", agent || mandatory);
   $("c-facts").classList.toggle("hidden", !agent);
   $("c-body").value = item.body;
   setComponentView(state.cview || "rendered");
@@ -2836,14 +2838,15 @@ function renderComponentDetail(kind) {
   $("c-meta").textContent = parts.join(" · ");
   const core = item.declared_by.filter((d) => d.tier === "core").map((d) => d.agent);
   const warning = $("c-warning");
-  warning.textContent = unavailable ? "Repair or remove this cached rule before switching it on." : core.length
+  warning.textContent = unavailable ? "Repair or remove this cached rule before switching it on."
+    : mandatory ? "This rule has no switch: every bundle and every worker package carries it." : core.length
     ? "Core skill of " + core.join(", ") + ". Switching it off removes it from their bundles, and they work without it."
     : kind === "rules" ? "Rules are always-on for every agent. Switching one off removes it from every new bundle." : "";
   warning.classList.toggle("hidden", !warning.textContent);
   const toggle = $("c-toggle");
-  toggle.disabled = unavailable;
-  toggle.textContent = unavailable ? "Unavailable" : item.enabled ? "Switch off" : "Switch on";
-  toggle.className = item.enabled ? "danger" : "primary";
+  toggle.disabled = unavailable || mandatory;
+  toggle.textContent = unavailable ? "Unavailable" : mandatory ? "Always on" : item.enabled ? "Switch off" : "Switch on";
+  toggle.className = item.enabled && !mandatory ? "danger" : "primary";
 }
 
 // Built from text nodes only; a row without a value is left out (most agents have no aliases).
@@ -2871,7 +2874,7 @@ function renderAgentDetail(agent) {
 
 async function toggleItem() {
   const item = state.item, kind = state.tab;  // the tab can change while the request runs
-  if (!item || kind === "agents" || item.status === "error") return;
+  if (!item || kind === "agents" || item.status === "error" || item.mandatory) return;
   const body = { kind, id: item.id, enabled: !item.enabled };
   if (kind === "rules" && item.id.startsWith("user:")) body.expected_revision = item.revision;
   try {

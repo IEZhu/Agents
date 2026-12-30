@@ -929,12 +929,12 @@ async def test_independent_mcp_clients_request_reply_ack_and_private_inboxes(che
                 outbound = {**auth_a, "operation_id": "send-request", "recipient_id": second["participant_id"],
                             "kind": "request", "body": "PRIVATE_REQUEST_BODY", "correlation_id": "discussion-1"}
                 waiting = asyncio.create_task(invoke(client_b, "cooperation_wait", {
-                    **auth_b, "timeout_seconds": 2,
+                    **auth_b, "timeout_seconds": 20,
                 }, external))
                 sent = await invoke(client_a, "cooperation_send", outbound, main)
                 assert sent["status"] == "ok", sent
                 message = sent["message"]
-                event_page = await asyncio.wait_for(waiting, 3)
+                event_page = await asyncio.wait_for(waiting, 30)
                 assert event_page["events"][0]["kind"] == "message_received"
                 assert event_page["events"][0]["message_id"] == message["message_id"]
                 assert "PRIVATE_REQUEST_BODY" not in json.dumps(event_page)

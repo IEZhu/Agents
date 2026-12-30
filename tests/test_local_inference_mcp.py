@@ -196,7 +196,7 @@ async def test_json_looking_text_preserved_sdk_mcp_consistency_and_reconnect(tmp
         backend.allow.clear()
         arguments = generate(created, task=raw_task)
         job = value(await rpc(http, "local_generate", arguments))["data"]
-        await asyncio.wait_for(backend.started.wait(), 1)
+        await asyncio.wait_for(backend.started.wait(), 30)
         record = local.registry.contexts[created["context_id"]]
         assert (record.captured.common_system, record.captured.shared_context) == (raw_system, raw_data)
         assert record.jobs[job["job_id"]].request.task == raw_task

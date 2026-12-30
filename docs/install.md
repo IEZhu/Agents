@@ -40,6 +40,9 @@ checkout), then runs `scripts/init_repo.sh --yes` after a single confirmation.
   hooks are installed for the clients found, and on macOS the
   [shared service](#shared-macos-and-windows-service) with cooperation is installed too;
   the `--skip-*` options under [After Cloning](#after-cloning) leave each of them out;
+- for Claude Code the [gate for sends and for decisions about
+  people](human-gate.md#install-and-remove) is installed: an agent's send then asks you
+  first unless you allowed the tool. `--skip-human-gate` leaves it out;
 - sync between machines is not asked about: the summary says how to turn it on,
   and the `AGENTS_USER_SYNC_*` variables set it up without questions
   ([Sync between machines](user-sync.md)).
@@ -136,6 +139,9 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1 --dry-run   # Win
   `.venv`. Their copied runtimes are removed only when unchanged and no remaining handler
   references them. Modified entries, files and adapters from another installation are listed
   as kept so you can remove them manually. Thread-status turn records are retained and reported.
+  The [gate's](human-gate.md#install-and-remove) entries that run this installation's script, by
+  whatever path, are removed whatever else was changed in them, since the client would refuse
+  every send without it, and with them the copy of the settings the gate's installer kept.
 - **Instructions**: only the section between the routing-protocol markers in
   `~/.claude/CLAUDE.md` and Codex's `AGENTS.md`, and the generated routing reminder in Claude's
   memory. A file left empty is deleted.
@@ -291,7 +297,7 @@ The interactive script:
   configuration. When Codex is detected, it installs the same protocol in Codex's
   global instructions and registers its MCP connection without asking (see
   [Codex instruction installation](#codex-instruction-installation));
-- offers readiness/persona-restore hooks and emoji thread-status hooks separately for detected supported clients; `--yes` accepts both, with `--skip-hooks`, `--skip-readiness` and `--skip-thread-status` available to opt out;
+- offers readiness/persona-restore hooks, emoji thread-status hooks and, for Claude Code, the [gate for sends and for decisions about people](human-gate.md#install-and-remove) separately for detected supported clients; `--yes` accepts all of them, with `--skip-hooks`, `--skip-readiness`, `--skip-thread-status` and `--skip-human-gate` available to opt out;
 - offers the shared daemon and cross-client agent cooperation separately on macOS and Windows; `--yes` accepts both, while `--skip-daemon` and `--skip-cooperation` opt out independently;
 - targets another profile when `CLAUDE_CONFIG_DIR` (Claude Code),
   `AGENTS_CURSOR_MCP_CONFIG`, `AGENTS_CLAUDE_DESKTOP_CONFIG` or
@@ -305,9 +311,10 @@ The interactive script:
   unless it is set up already; with `--yes` or without a terminal it does not ask,
   and the summary says how to turn it on.
 
-`--skip-env` neither creates `.env` nor adds missing keys to it, and `--skip-index` skips
-the model download, the index build and writing the default model to `.env`; the one-time
-[model switch](configuration.md#model-switch-on-update) still runs with either.
+`--skip-env` skips the step that creates `.env` and adds missing keys to it, and
+`--skip-index` skips the model download, the index build and writing the default model to
+`.env`. With `--skip-env` alone, that last write still happens and creates `.env` where there
+is none. The one-time [model switch](configuration.md#model-switch-on-update) runs with either.
 `--skip-mcp` skips all client changes, the instruction updates included. With the
 [Claude plugin](#claude-plugin) installed and enabled, setup skips only Claude Code's
 `Agents-Core` entry; `--force-claude-code-mcp` (or `AGENTS_FORCE_CLAUDE_CODE_MCP=1`)
@@ -603,6 +610,10 @@ On Windows, use `.venv\Scripts\python.exe` in place of `.venv/bin/python`. Setup
 well, but do not rerun it while the service runs. A conversation's first activation warns
 about an outdated instruction section. Nothing warns about outdated hook copies: the two hook
 installers report `changed: true` with `--dry-run` while a copy is out of date.
+
+The [gate](human-gate.md#install-and-remove) runs from the installation, so its code follows
+an update by itself. `scripts/install_client_hooks.py` refreshes its entries in Claude Code's
+settings, and offers it to an installation that does not have it yet.
 
 ### Update channel
 

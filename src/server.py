@@ -89,11 +89,11 @@ from src.workmap import view as workmap_text
 from src.workmap import stalls as workmap_stalls
 from src.workmap.store import WorkmapError, WorkmapStore
 from src.decisions import fold as decisions_fold
+from src.decisions import gate as decisions_gate
+from src.decisions import installed as decisions_installed
 from src.decisions import validation as decisions_validation
 from src.decisions.heads import HeadBook
-from src.decisions.signers import SignerBook
-from src.decisions.store import DecisionStore, directory_changed
-from src.decisions.trust import Trust
+from src.decisions.store import DecisionStore
 from src.safe_store import StoreError
 from src.result_size import INLINE_LIMIT, RESULT_SIZE_CEILING, shown_size
 from src.daemon.workspaces import (resolve_client_context, workspace_inputs, desktop_started_hint,
@@ -1321,7 +1321,8 @@ async def set_flow_persona(
 
     Works for built-in, user: and repo: flows without copying their text; it
     replaces the persona in the flow's frontmatter. A list loads exactly those
-    components (empty = none); an omitted list keeps the agent's own selection.
+    components (empty = none; the rule human-decides always loads); an omitted list
+    keeps the agent's own selection.
     agent omitted: run the flow without a persona. reset=true (alone): drop this
     choice so the flow's frontmatter applies again; it also repairs a broken one.
     IDs: agent names as in list_agents; skills and implants by file ID
@@ -3451,7 +3452,11 @@ async def workmap_view(
 
 @mcp.tool(**TOOL_HINTS["decision_update"])
 async def decision_update(
-    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all.",
+    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all. To act about a person (rule "
+                                  "human-decides), ask {key, context, action: {tool, input}}: the exact call you want to "
+                                  "make, with no title, question or options, one per update. The server writes the "
+                                  "question from it, and the answer's action says how the human approves it and "
+                                  "whether a hook holds the call until then.",
                          items={"type": "object"}),
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
@@ -3475,29 +3480,17 @@ async def decision_update(
     outside the registered root is refused with workspace_mismatch, and nothing is written.
 
     Returns JSON: {status (applied or unchanged), results [{key, id, revision, status,
-    change}], workspace}. Errors: {status: error, code, error}.
+    change}], action?, workspace}. Errors: {status: error, code, error}.
     """
     debug_log("decision_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
     return await _store_call("decision_update", ctx, workspace, writing=True, make_store=_decision_store,
-                             work=lambda store: store.apply(ops, origin="agent", memory=_decision_memory(store)))
+                             work=lambda store: decisions_gate.update(store, ops, memory=_decision_memory(store)))
 
 
-def _decision_store(root) -> DecisionStore:
-    """A workspace's decision queue, read as the daemon reads it: with the passkey enrolled in this
-    installation (which signer is the owner's, ``signer_enrolled``, and what an opening shares) and
-    with the registry id this installation's registry holds for the workspace's root, and the ids it
-    keeps for the directory that stands there now, one of which every statement in the log must name,
-    with that directory's mark, read now, under which the daemon remembers the heads it saw of it: the store
-    opens that directory or nothing (``DecisionStore._bound``). A registered workspace whose mark could not be
-    read with its ids is refused (content_changed), never read or written unbound."""
-    from src.daemon.state import state_dir
-    from src.daemon.workspaces import WorkspaceRegistry
-    registry = WorkspaceRegistry(state_dir())
-    identity = registry.identity_of(root)
-    mark, earlier, _ = registry.lineage(identity) if identity else (None, (), None)
-    if identity and mark is None:
-        raise directory_changed()
-    return DecisionStore(root, trust=Trust.of(SignerBook(state_dir()).trusted(), identity, earlier, directory=mark))
+# How this installation opens a workspace's queue and holds the daemon's memory of heads for a write of it, shared with
+# the gate for decisions about people (src/decisions/gate.py), which reads the same queue in a process of its own.
+_decision_store = decisions_installed.open_queue
+_decision_memory = decisions_installed.memory
 
 
 def _decision_lineage_note(store: DecisionStore) -> str | None:
@@ -3526,14 +3519,6 @@ def _decision_head_warning(store: DecisionStore, state) -> tuple[dict | None, ob
     warning = HeadBook(state_dir()).check(store.trust.workspace, state, note=False, reread=reread,
                                           directory=store.trust.directory)
     return warning, folds[-1]
-
-
-def _decision_memory(store: DecisionStore):
-    """The daemon's memory of heads held for a write of decision_update: from before its append, inside the log's
-    lock, where the head the write will produce is noted before the append; the write is refused with
-    memory_unavailable, nothing appended, when the memory cannot be held or that note cannot be written."""
-    from src.daemon.state import state_dir
-    return lambda: HeadBook(state_dir()).held(store.trust.workspace, directory=store.trust.directory)
 
 
 # What decision_view returns stays under Claude Code's inline limit with room for the workspace

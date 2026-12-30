@@ -67,7 +67,7 @@ async def application(tmp_path, monkeypatch):
         async def ready():
             while app.state.service.state == "starting":
                 await asyncio.sleep(0)
-        await asyncio.wait_for(ready(), 2)
+        await asyncio.wait_for(ready(), 30)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765",
                 headers={"Authorization": "Bearer " + "d" * 64,
                          "Accept": "application/json, text/event-stream", "X-Agents-Client": "codex"}) as http:

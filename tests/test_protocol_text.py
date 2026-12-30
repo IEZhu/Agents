@@ -124,6 +124,10 @@ PINNED = {
     # The server instructions state the history errors in their tools paragraph, in their own words.
     ("history-errors", "compact"): (("bundle_instruction", "memory_reminder"), (
         "mention it once in the answer and do not retry logging in a loop.",)),
+    # Not on the surfaces that arrive with a bundle, whose rules_block holds the rule itself.
+    ("compatibility", "compact"): (("server_instructions", "server_pointer", "memory_reminder"), (
+        "read rules/rule-human-decides.mdc too",
+        "even without that file, leave every decision on a person's life, health or reputation to a human.")),
 }
 
 
