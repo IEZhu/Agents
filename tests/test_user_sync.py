@@ -803,13 +803,12 @@ def test_disconnect_keeps_the_files_and_git_directory(pair):
     assert (a.lib / ".git").is_dir() and (a.lib / "common/shared.md").exists()
 
 
-def test_a_settings_change_racing_disconnect_never_brings_the_settings_back(pair):
+def test_a_settings_change_racing_disconnect_never_brings_the_settings_back(pair, monkeypatch):
     a, _ = pair
-    done = threading.Event()
     with file_lock(a.state / "settings.lock"):  # a pause or approval between its read and its save
-        threading.Thread(target=lambda: (a.sync.disconnect(), done.set()), daemon=True).start()
-        assert not done.wait(0.3) and a.sync.settings_path.exists()
-    assert done.wait(5) and not a.sync.settings_path.exists()
+        disconnect, locked = start_at_lock(monkeypatch, engine_module, "settings.lock", a.sync.disconnect)
+        assert not locked.wait(0.3) and not disconnect.done() and a.sync.settings_path.exists()
+    assert disconnect.result(THREAD_WAIT_SECONDS)["status"] == "off" and not a.sync.settings_path.exists()
     with pytest.raises(SyncError) as error:
         a.sync.pause()
     assert error.value.reason == "not_set_up" and not a.sync.settings_path.exists()
