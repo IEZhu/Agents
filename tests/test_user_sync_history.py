@@ -1225,18 +1225,31 @@ def test_a_failed_listing_waits_for_a_save_and_never_discards_half_of_it(shared,
     assert len(search(writer)) == 3
     a.log("alpha")
     reading = threading.Thread(target=read)
-    dump = vector_store.json.dump
+    dump, lock = vector_store.json.dump, journal.file_lock
+    came, refused = threading.Event(), []
+
+    def watched(path, **options):
+        if threading.current_thread() is reading and path == reader._save_lock:
+            try:
+                with lock(path, blocking=False, **options):
+                    refused.append(False)
+            except BlockingIOError:
+                refused.append(True)
+            came.set()
+        return lock(path, **options)
 
     def halfway(*args, **options):  # the vectors are replaced, their documents are not
         if threading.current_thread() is not reading and not reading.ident:
             reading.start()
-            reading.join(0.5)
+            came.wait(30)
         return dump(*args, **options)
 
+    monkeypatch.setattr(journal, "file_lock", watched)
     monkeypatch.setattr(vector_store.json, "dump", halfway)
     assert len(search(writer)) == 4
     reading.join(30)
 
+    assert refused and refused[0], "the reader came during the save and could load"
     assert len(found) == 4 and found[0]["machine"] == "machine-b"
 
 
