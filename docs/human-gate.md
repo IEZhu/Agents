@@ -110,11 +110,12 @@ does not mark is level 1.
 A question shows at most 4,000 characters. A longer action is refused at step 1, because the
 human could not read what they sign.
 
-`decision_update` also says whether a hook saw this ask go by within the last hour (`held`). It
-is false in another client, where hooks are switched off, and where the hook keeps its state in
-another place than the server. Then nothing holds the action, and the agent is told to look at
-`decision_view` itself. It is a note for the agent and no proof: when a session with the hook
-asked about the same action within that hour, it is true in one without the hook as well.
+`decision_update` also says whether a hook saw an ask about this action within the last hour
+(`held`). When none did, as in another client, where hooks are switched off, or where the hook
+keeps its state in another place than the server, nothing holds the action, and the agent is
+told to look at `decision_view` itself. It is a note for the agent and no proof for its own
+session: an ask from a session with the hook within that hour makes it true in one without the
+hook as well.
 
 **Several questions about one action.** Each question has a mark of its own, so a new one
 never frees what an earlier one holds. The human's last answer counts: a No on any of them
@@ -380,7 +381,7 @@ entry left behind has the client refuse every send. It names a settings file tha
 gate and that it cannot edit. The gate keeps its state in `human-gate/` of the service's private
 state directory: which actions were asked about, which buttons were pressed, which approvals
 were used, and that a passkey was enrolled. It holds digests and names, never a text, for 90
-days. The note about the passkey stays: to go back to buttons for good after the passkey is
+days, and for longer where it still holds an action back. The note about the passkey stays: to go back to buttons for good after the passkey is
 gone, delete `human-gate/passkey` there yourself.
 
 Register Agents-Core for yourself (`user` or `local` scope) and not in a project's `.mcp.json`
