@@ -16,6 +16,7 @@ unset CDPATH  # an exported one makes cd print the directory, and its name is th
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 REAL_ROOT="$(cd "$REPO_ROOT" && pwd -P)"
+VENV="$(cd "$REPO_ROOT/.venv" 2>/dev/null && pwd -P)" || VENV="$REAL_ROOT/.venv"  # it can be a link out of here
 
 # The names with a version too: setup takes one of them where python3 is too old.
 PYTHON=""
@@ -24,7 +25,7 @@ for candidate in python3 python3.14 python3.13 python3.12 python3.11 python; do
         [ -n "$found" ] || continue
         case "$(cd "${found%/*}" 2>/dev/null && pwd -P)" in
             # The installation's own environment, when it is active: it goes away while this runs.
-            "$REAL_ROOT"/.venv/*|"$REAL_ROOT"/.venvs/*|"$REAL_ROOT"/.tools/*) continue ;;
+            "$VENV"/*|"$REAL_ROOT"/.venv/*|"$REAL_ROOT"/.venvs/*|"$REAL_ROOT"/.tools/*) continue ;;
         esac
         # Until Apple's Command Line Tools are installed, this file only opens a dialog that offers them.
         if [ "$found" = /usr/bin/python3 ] && [ "$(uname -s)" = Darwin ] && ! xcode-select -p >/dev/null 2>&1; then

@@ -203,6 +203,8 @@ def test_windows_does_not_keep_an_environment_that_an_interrupted_setup_left(run
     result, events = run_windows_installer("incomplete", "\n")
     assert result.returncode == 1 and events == [], result.stdout + result.stderr
     assert "is incomplete" in result.stdout and "choose to recreate it" in result.stdout
+    # Said before the question too, whose default answer ends the setup.
+    assert "It is incomplete" in result.stdout.split("Reinstall? [y/N]:")[0]
 
 def test_windows_takes_the_newest_supported_python(run_windows_installer):
     """`py -3` alone would take 3.15, for which onnxruntime publishes no build, and stop in pip."""

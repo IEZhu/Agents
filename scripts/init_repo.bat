@@ -289,6 +289,7 @@ echo   %GREEN%+%NC% Virtual environment exists (%VENV_PY_VER%)
 if not defined VENV_PY_STATE echo   %YELLOW%WARNING:%NC% Could not verify existing virtual environment Python version
 if "%VENV_PY_STATE%"=="version" echo   %YELLOW%WARNING:%NC% Its Python %VENV_PY_VER% is not %PYTHON_MIN_VERSION% to %PYTHON_MAX_VERSION%
 if "%VENV_PY_STATE%"=="ok" if not "%VENV_PY_VER%"=="%PY_VER%" echo   %YELLOW%WARNING:%NC% Venv python version (%VENV_PY_VER%) differs from selected (%PY_VER%)
+if not exist "%VENV_PATH%\Scripts\activate.bat" echo   %YELLOW%WARNING:%NC% It is incomplete: an earlier setup stopped while it was being made
 
 echo(
 echo   %YELLOW%WARNING:%NC% Do you want to recreate it and reinstall all packages?

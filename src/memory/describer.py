@@ -670,7 +670,7 @@ class RepoDescriber:
                 if not within and full is None:
                     break  # the rest of this directory is past the cap
                 marker = "/" if child.is_dir() else ""
-                text = f"{indent}{child.name}{marker}"
+                text = f"{indent}{_cut_backticks(child.name)}{marker}"
                 if full is not None:
                     full.append(text)
                     full_size += _cost(text) + _NEWLINE_COST
