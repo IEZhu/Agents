@@ -14,7 +14,8 @@ grafts hint (printed because of ``GIT_GRAFT_FILE``) out of standard error, and a
 the tail of standard error, where git puts its reason. Callers add more command-line
 configuration with ``config`` (the trusted repository adds ``transfer.fsckObjects=true``).
 ``git_bounded`` reads at most ``max_output`` bytes of standard output and feeds ``input`` from a
-file, for commands whose output untrusted objects size (#339).
+file, for commands whose output untrusted objects size (#339). With ``offline`` git opens no
+transport, for a repository that nobody vouches for (#1201).
 
 ``require_clean`` refuses a repository with an ``info/grafts`` or ``objects/info/alternates``
 file (``UntrustedRepository``): grafts rewrite parents, alternates add objects from elsewhere.
@@ -32,6 +33,9 @@ from src import executables
 
 GIT_TIMEOUT = 60
 STDERR_KEPT = 500
+# Any command fetches an object that a partial clone lacks, with the program that the repository's own
+# configuration names for it. GIT_NO_LAZY_FETCH came with git 2.45; before it no protocol is allowed.
+OFFLINE = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
 # Files of a repository that change what git reports: other parents, objects from elsewhere.
 UNTRUSTED_FILES = ("info/grafts", "objects/info/alternates")
 
@@ -89,19 +93,20 @@ class OutputTooLarge(GitError):
 
 
 def git_bounded(repository: Path, *args: str, max_output: int, input: bytes = b"", config: Sequence[str] = (),
-                timeout: float = GIT_TIMEOUT) -> bytes:
+                timeout: float = GIT_TIMEOUT, offline: bool = False) -> bytes:
     """Like ``git``, but kills git once standard output passes ``max_output`` bytes.
 
     ``input`` reaches git through a private temporary file and standard error goes to another,
     so no pipe but standard output is read and nothing can deadlock; a timer kills git at
-    ``timeout``.
+    ``timeout``. ``offline`` keeps git from every transport (``OFFLINE``).
     """
     with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as stderr:
         stdin.write(input)
         stdin.seek(0)
         try:
             process = subprocess.Popen(command(repository, args, config), stdin=stdin, stdout=subprocess.PIPE,
-                                       stderr=stderr, env=environment(repository))
+                                       stderr=stderr,
+                                       env={**environment(repository), **(OFFLINE if offline else {})})
         except OSError as error:
             raise GitError(f"git {args[0]} could not run: {error}") from None
         timer = threading.Timer(timeout, process.kill)

@@ -16,8 +16,9 @@ A link is a line of one file that points at another file or folder of the reposi
 The repository is untrusted. No text of a file enters the graph, only file names, line numbers,
 counts and the three words above. A name that could break out of its line is left out and
 counted. Only regular files below the described folder are read, never through a symlink or a
-junction, and ``.env`` files never; caps bound the files, the bytes and the references, and git runs with the
-clean configuration of ``src.schedules.gitsafe``.
+junction, and ``.env`` files never; caps bound the files, the bytes and the references. git runs with
+the clean configuration of ``src.schedules.gitsafe`` and without a transport, and what it lists is
+not trusted either.
 """
 
 from __future__ import annotations
@@ -283,17 +284,25 @@ def _tracked(tree: Path, prefix: str) -> list[str]:
     below = ("--", prefix) if prefix else ()
     try:
         output = gitsafe.git_bounded(tree, "ls-files", "-z", *below, max_output=_LISTING_MAX_BYTES,
-                                     timeout=_GIT_TIMEOUT)
+                                     timeout=_GIT_TIMEOUT, offline=True)
     except gitsafe.OutputTooLarge as error:
         raise GraphError("too_many_files", str(error)) from None
     except gitsafe.GitTimeout as error:
         raise GraphError("git_timeout", str(error)) from None
     except gitsafe.GitError as error:
         raise GraphError("git_failed", str(error)) from None
-    names = [name for name in output.decode("utf-8", "surrogateescape").split("\0") if name]
+    names = [name for name in output.decode("utf-8", "surrogateescape").split("\0") if _stays_inside(name)]
     if prefix:
         names = [name[len(prefix) + 1:] for name in names if name.startswith(prefix + "/")]
     return list(dict.fromkeys(names))  # an unmerged file is listed once for each stage
+
+
+def _stays_inside(name: str) -> bool:
+    """Whether a name that git printed leads below the work tree.
+
+    git writes no other one, but it prints what the index holds, and an unpacked archive brings its own.
+    """
+    return not Path(name).anchor and not {"", ".", ".."} & set(name.replace(os.sep, "/").split("/"))
 
 
 def _walked(root: Path) -> tuple[list[str], bool]:
@@ -704,20 +713,8 @@ def _side(links: list[Link], text: Callable[[Link], str], group: Callable[[Link]
 
 # --- One process's memory of the repositories it read ------------------------
 
-_Files = dict[str, tuple[_Signature, tuple[_Reference, ...]]]  # what each file that was read points at
-
-
-def _within(read: _Files, left_out: collections.Counter[str]) -> list[str]:
-    """The files whose references fit the cap together."""
-    used = []
-    count = 0
-    for name, (_signature, references) in read.items():
-        if count + len(references) > GRAPH_MAX_REFERENCES:
-            left_out["references"] += 1
-            continue
-        count += len(references)
-        used.append(name)
-    return used
+# What each file that was read points at. Of a file whose references pass the cap only their number stays.
+_Files = dict[str, tuple[_Signature, tuple[_Reference, ...] | int]]
 
 
 class _Repository:
@@ -746,14 +743,14 @@ class _Repository:
                 left_out["files"] = max(len(shown) - GRAPH_MAX_FILES, 1)
             present = _present(self.root, shown[:GRAPH_MAX_FILES])
             read, changed = self._read_changed(present, left_out)
-            used = _within(read, left_out)
             hidden = len(listed) - len(shown)
             files = tuple(present)
             graph = self.graph
             if (changed or graph is None or prefix != self.prefix
                     or (graph.files, graph.left_out, graph.hidden) != (files, dict(left_out), hidden)):
                 resolver = _Resolver(files, prefix)
-                links = tuple(link for name in used for link in resolver.links(name, read[name][1]))
+                links = tuple(link for name, (_signature, references) in read.items()
+                              if not isinstance(references, int) for link in resolver.links(name, references))
                 graph = RepoGraph(files, links, dict(left_out), hidden)
             self.read, self.prefix, self.graph = read, prefix, graph
             return graph
@@ -762,11 +759,12 @@ class _Repository:
                       left_out: collections.Counter[str]) -> tuple[_Files, bool]:
         """The references of every file that is read, and whether any of them is not the stored one.
 
-        A file that is no longer read shows in ``present`` or ``left_out``.
+        A file that is no longer read shows in ``present`` or ``left_out``. One whose references do not
+        fit the cap beside those before it is read again once they do.
         """
         read: _Files = {}
         changed = False
-        size = 0
+        size = count = 0
         for name, signature in present.items():
             if not _is_read(name):
                 continue
@@ -778,7 +776,8 @@ class _Repository:
                 continue
             size += signature.size
             stored = self.read.get(name)
-            if stored is None or stored[0] != signature:
+            if stored is None or stored[0] != signature or (
+                    isinstance(stored[1], int) and count + stored[1] <= GRAPH_MAX_REFERENCES):
                 # The signature is older than the content, so an edit in between is read next time.
                 data = _read(os.path.join(self.root, name))
                 if data is None:  # not stored, so the next question tries again
@@ -786,6 +785,12 @@ class _Repository:
                     continue
                 stored = (signature, _references(name, data))
                 changed = True
+            number = stored[1] if isinstance(stored[1], int) else len(stored[1])
+            if count + number > GRAPH_MAX_REFERENCES:
+                left_out["references"] += 1
+                stored = (signature, number)
+            else:
+                count += number
             read[name] = stored
         return read, changed
 

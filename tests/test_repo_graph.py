@@ -696,6 +696,42 @@ def test_no_command_of_the_repository_runs(tmp_path):
     assert not (tmp_path / "ran").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the program is a shell script")
+def test_no_program_of_the_repository_fetches_a_missing_object(tmp_path):
+    """A partial clone names the program that brings its objects, and listing a sparse index can need one."""
+    root = _track(tmp_path / "repo", {"in/a.md": "[top](../top.md)\n", "out/deep/b.md": "", "top.md": ""})
+    _git(root, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "-m", "x")
+    _git(root, "sparse-checkout", "init", "--cone", "--sparse-index")
+    _git(root, "sparse-checkout", "set", "in")
+    tree = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD:out"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+    (root / ".git" / "objects" / tree[:2] / tree[2:]).unlink()
+    program = tmp_path / "program.sh"
+    program.write_text(f"#!/bin/sh\ntouch '{tmp_path}/ran'\n")
+    program.chmod(0o755)
+    for key, value in {"core.repositoryformatversion": "1", "extensions.partialClone": "origin",
+                       "remote.origin.promisor": "true", "remote.origin.url": str(tmp_path / "nowhere"),
+                       "remote.origin.uploadpack": str(program)}.items():
+        _git(root, "config", key, value)
+    subprocess.run(["git", "-C", str(root), "ls-files"], check=False, capture_output=True)
+    assert (tmp_path / "ran").exists()  # an ordinary git command does run it
+    (tmp_path / "ran").unlink()
+    assert _pairs(root) == {("in/a.md", "top.md")}
+    assert not (tmp_path / "ran").exists()
+
+
+@pytest.mark.parametrize("name", ["../outside/private.md", "/outside/private.md", "a/../../outside/private.md", "./keep.md",
+                                  "a//b.md", ".."])
+def test_a_name_that_leads_out_of_the_repository_is_not_followed(tmp_path, monkeypatch, reads, name):
+    """git prints what the index holds, and an unpacked archive brings an index of its own."""
+    _write(tmp_path / "outside", {"private.md": "[keep](../repo/keep.md)\n"})
+    root = _track(tmp_path / "repo", {"keep.md": "", "a/b.md": ""})
+    listed = name if name != "/outside/private.md" else str(tmp_path / "outside" / "private.md")
+    monkeypatch.setattr(repo_graph.gitsafe, "git_bounded", lambda *args, **kwargs: f"{listed}\0keep.md\0".encode())
+    graph = repo_graph.load(root)
+    assert graph.files == ("keep.md",) and graph.links == () and reads == ["keep.md"]
+
+
 @pytest.mark.parametrize("files, count", [
     ({f"d{number}/a.md": "" for number in range(9)}, 1),  # folders alone can stop the walk
     ({**{f"a/{number}.md": "" for number in range(5)}, "b/c.md": ""}, 2),
@@ -721,6 +757,20 @@ def test_a_cap_that_is_reached_is_reported(tmp_path, monkeypatch, cap, value, re
     assert graph.overview()["truncated"] == {reason: count}
     assert graph.neighbours("a.md")["truncated"] == {reason: count}
     assert repo_graph.load(root) is graph  # and stays reported when nothing is read again
+
+
+def test_references_past_the_cap_are_not_kept_and_come_back_when_they_fit(tmp_path, monkeypatch, reads):
+    root = _track(tmp_path, {"a.md": "[b](b.md) [c](c.md)\n", "b.md": "[a](a.md) [c](c.md)\n", "c.md": ""})
+    monkeypatch.setattr(repo_graph, "GRAPH_MAX_REFERENCES", 5)  # each link also names its file
+    assert repo_graph.load(root).left_out == {"references": 1}
+    kept = {name: stored for name, (_signature, stored) in repo_graph._repositories[str(root)].read.items()}
+    assert len(kept["a.md"]) == 4 and kept["b.md"] == 4  # the number alone
+    reads.clear()
+    assert repo_graph.load(root).left_out == {"references": 1} and reads == []
+    (root / "a.md").write_text("Nothing\n", encoding="utf-8")
+    graph = repo_graph.load(root)
+    assert graph.left_out == {} and sorted(reads) == ["a.md", "b.md"]
+    assert {(link.source, link.target) for link in graph.links} == {("b.md", "a.md"), ("b.md", "c.md")}
 
 
 def test_a_file_that_could_not_be_opened_is_reported_and_tried_again(tmp_path, monkeypatch):
