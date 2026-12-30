@@ -982,7 +982,8 @@ def _bounds_at(hour: int, day: date) -> tuple:
 def test_a_filled_day_never_overlaps_one_that_got_other_bounds_meanwhile(tmp_path, monkeypatch, capsys, hour):
     """CodeRabbit on #1143: a scan fills in two skipped days, each from 04:00 to 04:00. While it reads the
     transcripts, another scan, started after the day's start hour became ``hour``, saves the first of them up to
-    that hour and stops. The second one waits for the next scan, unless it starts where the first one now ends."""
+    that hour and stops. The second one waits for the next scan, and today with it, unless it starts where the first
+    one now ends."""
     state, config = enabled(tmp_path / "state"), tmp_path / "config"
     config.mkdir()
     counted = {"headless": {"threads": 0, "out_tokens": 0}, "scheduled": {"threads": 0, "out_tokens": 0}}
@@ -1001,7 +1002,7 @@ def test_a_filled_day_never_overlaps_one_that_got_other_bounds_meanwhile(tmp_pat
     monkeypatch.setattr(store, "save", save)
     monkeypatch.setattr(settings_module.Settings, "bounds", lambda self, day: _bounds_at(start_hour[0], day))
     first = run(state, config, hour=13)
-    assert (first.left, first.beside) == (([], []) if hour == 4 else ([other], [waits]))
+    assert (first.left, first.beside) == (([], []) if hour == 4 else ([other], [waits, DAY]))
     assert (f"{waits}.json" in saved(state)) is (hour == 4)
     second = run(state, config, hour=14)
     files = [saved(state)[f"{day}.json"] for day in (earlier, other, waits, DAY)]
@@ -1018,11 +1019,32 @@ def test_a_day_is_saved_when_it_starts_where_the_one_with_other_bounds_ends(tmp_
     assert after.left == [other] and after.beside == [] and [f["day"] for f in after] == [str(DAY)]
 
 
+@pytest.mark.parametrize("last_day_has_a_file", [False, True])
+def test_the_days_after_one_that_waits_wait_with_it(tmp_path, last_day_has_a_file):
+    """CodeRabbit on #1191: the middle day waits and closes a thread. The last day, saved at once, carried the thread
+    as working from the first day, and no later scan took that back, since a day's own records are kept."""
+    state, (first, middle) = enabled(tmp_path / "state"), (DAY - timedelta(days=n) for n in (2, 1))
+    counted = {"headless": {"threads": 0, "out_tokens": 0}, "scheduled": {"threads": 0, "out_tokens": 0}}
+    working = {**active(first), "status": "working", "status_at": f"{first}T09:00:00Z"}
+    closed = {**active(middle), "status": "closed", "status_at": f"{middle}T09:00:00Z"}
+    late = (_bounds_at(4, first)[0], _bounds_at(6, middle)[0])  # another scan saved the first day until 06:00
+    if last_day_has_a_file:
+        store.save(state, [Result(DAY, [], counted)], [(DAY, *_bounds_at(4, DAY))], noon(DAY, 5), b"k" * 32)
+    store.save(state, [Result(first, [working], counted)], [(first, *late)], noon(DAY, 6), b"k" * 32)
+    results = [Result(first, [working], counted), Result(middle, [closed], counted), Result(DAY, [], counted)]
+    waits = store.save(state, results, [(day, *_bounds_at(4, day)) for day in (first, middle, DAY)], noon(DAY), b"k" * 32)
+    assert (list(waits), waits.left, waits.beside) == ([], [first], [middle, DAY])
+    after = store.save(state, results, [(first, *late), (middle, late[1], _bounds_at(4, DAY)[0]),
+                                        (DAY, *_bounds_at(4, DAY))], noon(DAY, 13), b"k" * 32)
+    assert [day["day"] for day in after] == [str(day) for day in (first, middle, DAY)] and after.beside == []
+    assert [record["status"] for record in after[1]["records"]] == ["closed"] and after[2]["records"] == []
+
+
 def test_scan_names_the_day_it_did_not_save_beside_one_with_other_bounds(tmp_path, monkeypatch, capsys):
     state, other = enabled(tmp_path / "state"), DAY - timedelta(days=1)
     monkeypatch.setattr("src.daymap.scan.scan", lambda state_dir, days: store.Saved([], [other], beside=[DAY]))
     assert cli.main(["--state", str(state), "scan"]) == 0
-    assert f"day {DAY}: not saved, another scan saved the day before it meanwhile" in capsys.readouterr().out
+    assert f"day {DAY}: not saved, another scan saved a day before it meanwhile" in capsys.readouterr().out
 
 
 def test_an_interrupted_removal_says_so_when_the_repository_is_back_on_the_list(tmp_path, monkeypatch, capsys):

@@ -72,7 +72,7 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
     """Scan the last ``days`` days, today included, and save them, with the days between them and the
     newest earlier saved day that no scan saved while that day can feed the carry; returns the saved
     day files (``store.Saved``, whose ``left`` holds the days another scan saved meanwhile with other
-    bounds, ``beside`` the day after one of those when it was not saved for that reason, ``refused`` the days whose file would have been too large to read back, and ``blocked``
+    bounds, ``beside`` the days from one after those on when they were not saved for that reason, ``refused`` the days whose file would have been too large to read back, and ``blocked``
     the days between whose name holds an entry that is not a regular file, which kept this scan from
     filling in any of them)."""
     now = now or datetime.now(timezone.utc)

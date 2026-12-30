@@ -390,7 +390,7 @@ def _write(days: Path, value: dict, spare: int = 0) -> None:
 
 class Saved(list):
     """The day files a save wrote, oldest first; ``left`` holds the days it left as they were, ``beside``
-    the days it did not save because another scan gave the day before them other bounds, ``refused``
+    the days it did not save because another scan gave the day before the first of them other bounds, ``refused``
     the days whose file would have been too large to read back, now or once ``forget_repository``
     replaced its open repositories by their digests, which it left as they were too, and ``blocked``
     the days a scan would have filled in whose name holds an entry that is not a regular file, which
@@ -418,7 +418,9 @@ def save(state: Path, results, spans, scanned: datetime, key: bytes) -> Saved:
     scan reads the day with the bounds stored in its file. When the day after it has no file yet and
     does not start where the stored day ends, the two would overlap or leave time between them in no
     day: that day is not saved and is listed in ``beside``, and the next scan fills it in from the
-    stored end. A day whose merged file would be too
+    stored end. The days after it wait with it, with a file or without one: each carries from the day
+    before it, and a record carried past the day that waits would stay when that day, saved later,
+    closes the thread. A day whose merged file would be too
     large to read back, now or once ``forget_repository`` replaced its open repositories by their
     digests, is not written and is listed in ``refused``, so every saved day can lose those names;
     its file stays as it was, and the later days are still saved, each carrying from the file it
@@ -437,7 +439,7 @@ def save(state: Path, results, spans, scanned: datetime, key: bytes) -> Saved:
                 written.left.append(day)
                 ends[day] = moment(old["end"])
                 continue
-            if old is None and ends.get(day - timedelta(days=1), start) != start:
+            if written.beside or (old is None and ends.get(day - timedelta(days=1), start) != start):
                 written.beside.append(day)
                 continue
             earlier = [d for d in _saved(days) if d < day]
