@@ -26,8 +26,8 @@ that holds for every later send with this tool. If none does, it has the client 
 permission mode and in runs without a screen, where the client turns the question into a
 refusal. The prompt says in plain words which tool is about to reach other people, whom it
 names, how its longest text begins, how many further fields it does not show, how many of
-those are addressees or texts, and that the agent did not mark the send as a decision about a
-person.
+those are addressees or texts of twelve characters or more, and that the agent did not mark
+the send as a decision about a person.
 
 A rule counts only when it is the human's own. One in the project's shared settings, in a
 local settings file that the repository brought along, or behind a linked `.claude` directory
@@ -42,16 +42,20 @@ one.
 
 A changed letter does not become an ordinary send. While the question is open, and for a day
 after it was asked or answered, another text to the same place is refused, and a call that
-only goes to the same addressee is asked about, whatever rule covers the tool. An address is
-the same however it is written: with a name, in angle brackets, among others. With another
-tool it counts where that tool sends by its name and names the address as whom it goes to. A
-name of several words, twelve characters or more, counts in any field. Where the marked call
-names its sender, the sender's own copy is no likeness. The message of the letter itself is
-refused through every other tool, also one that only reads or prepares a draft, until it has
-gone out or the question is withdrawn, for at most the 90 days the gate keeps its marks. The
-message is the longest text of the action. The gate knows it only as a whole: the same words
-in the same order, twelve characters or more with a space in them, whatever their case and
-spacing.
+only goes to the same addressee is asked about, whatever rule covers the tool. A mail address
+is the same however it is written: with a name, in angle brackets, among others. So is a
+telephone number, and a name stands for itself also among others that a comma or a semicolon
+parts. With another tool an addressee counts where that tool sends by its name and names them
+as whom it goes to. Who only gets a copy of the marked letter counts there when the other
+call goes to them. A name of several words, twelve characters or more, counts in any field but
+the sender's, there as the field's whole value. Where the marked call names its sender, the
+sender's own copy is no likeness.
+
+The message of the letter itself is refused through every other tool, also one that only
+reads or prepares a draft, until it has gone out or the question is withdrawn, for at most the
+90 days the gate keeps its marks. So is the same call in other case and spacing. The message
+is the longest text of the action. The gate knows it only as a whole: the same words in the
+same order, twelve characters or more with a space in them, whatever their case and spacing.
 
 **The files both levels stand on.** One rule in a settings file permits every ordinary send,
 and a few lines in the gate's state and in a session's transcript are a pressed button. So the
@@ -81,9 +85,10 @@ does not mark is level 1.
 2. The server writes the title, the question and the two options. The question shows the tool
    and every field of the input, so the addressee and the text are in it, and the SHA-256 of
    the whole. A character that would not be seen is written out. The agent can change these
-   words later, as those of any open question. Then no answer to them is an approval, and a
-   signature on a question that the agent worded, even word for word as the gate would,
-   approves nothing. The question also says what it does not hold:
+   words later, as those of any open question. Then no answer to them is an approval, until
+   the question has the gate's words again. A signature on a question that the gate was never
+   asked for approves nothing, even when the agent worded it as the gate would. The question
+   also says what it does not hold:
    - A file the input names is shown with its whole path, its size and its SHA-256. A relative
      name is looked for in the folders the input names, in the workspace and, when the action
      is done, in the session's directory. Every file found there is shown, because only the
@@ -95,8 +100,8 @@ does not mark is level 1.
      on the web, is named as one whose content is not shown and can still change.
 3. The human signs in the Decisions tab. Without an enrolled passkey, the answer of
    `decision_update` holds the input for `AskUserQuestion`. The agent passes it on unchanged,
-   the human presses a button, and the agent records the answer with `answer_from_chat`, so
-   the queue shows it. The record alone approves nothing.
+   the human presses a button, and the agent records the answer with `answer_from_chat`, as
+   option `approve` or `reject`, so the queue shows it. The record alone approves nothing.
 4. The agent makes exactly that call. The gate writes the question again from the call,
    compares it with the signed one and lets the call through once. The client does not ask a
    second time.
@@ -113,11 +118,26 @@ itself.
 never frees what an earlier one holds. The human's last answer counts: a No on any of them
 refuses the action until the human approves it on a later one. Only an approval has to be
 exact. Everything else the human answers is a No: the refusing button, also with a note, words
-of their own in the chat or in the tab, a comment after the approval, and any answer to a
-question that the agent reworded. What the agent does before or after changes nothing about
-that: an answer it records, an outcome, a withdrawal, a refused ask, or another action put
-under the same key. A pressed button belongs to the question it was pressed for and to no
-later one.
+of their own in place of a button in the chat or in the tab, a comment after the approval, and
+any answer to a question that the agent reworded in the queue. In the client it is every
+answer but the bare approving button, also where the agent put words of its own before the
+gate's, as long as the question still ends with the line that names the action by its SHA-256.
+A typed "yes" is a No too, until the human approves the gate's own question. What the agent
+does before or after changes nothing about a No: an answer it records, an outcome, a
+withdrawal, a refused ask, or another action put under the same key. A pressed button belongs
+to the question it was pressed for and to no later one.
+
+**What is no answer.** A comment the human writes in the Decisions tab under an open question,
+and a deferral, leave the question open. The action itself stays refused. But when the agent
+then withdraws the question, or asks about something else under its key, calls like the action
+are ordinary again. To say No, press the refusing button or answer in words.
+
+**When the human takes an answer back.** Reopening a question in the Decisions tab takes its
+answer away, a No too, and a button pressed under it before that counts no more. An unused
+approval of another question about the same action counts again. The tab asks for the passkey
+only when the passkey signed the answer. So a No without a signature, given in the tab or
+written down from the chat, is as safe as the tab: whoever clicks there can reopen it. A
+signed No, and one pressed in the client, outlive a reopening that nobody signed.
 
 When the agent asks again under the same key, because the human wants another text or a file
 changed, the new question takes the old one's place, and only the new one holds.
@@ -125,8 +145,8 @@ changed, the new question takes the old one's place, and only the new one holds.
 ## States and answers
 
 The gate checks in this order, and the first state that holds is the answer. Only where a call
-both reaches people and saves a file does a refusal further down come before a question. A
-refusal uses nothing up and says what to do next.
+saves a file and also reaches people or carries a marked message does a refusal further down
+come before a question. A refusal uses nothing up and says what to do next.
 
 | State | When | Answer |
 |---|---|---|
@@ -137,11 +157,11 @@ refusal uses nothing up and says what to do next.
 | `broken` | The log, the passkey file or the gate's own state cannot be read or does not verify, or a passkey signed or was enrolled here and is not enrolled any more | refuse |
 | `missing` | The queue no longer holds the question, or never took it | refuse |
 | `withdrawn` | The question was withdrawn, or the agent asked about something else under its key, and the human had given no No | refuse |
-| `changed` | The question on record is not this action: a file changed or stands somewhere else, or the question was revised | refuse |
+| `changed` | The question on record is not this action: a file changed or stands somewhere else, or the agent reworded the question, answered or not | refuse |
 | `rejected` | The human decided against it | refuse |
 | `used` | The approval let one action through already, or an outcome was recorded on it | refuse |
 | `unsigned` | The answer came from the chat, from the tab without the passkey, or from another key | refuse |
-| `corrected` | The human answered in words of their own, added some to the approval or commented after it, or the agent had reworded the question | refuse |
+| `corrected` | The human answered in words of their own, added some to the approval or commented after it | refuse |
 | `waiting` | The human has not decided | refuse |
 | `unproven` | The client's own record of this session does not show the pressed button | refuse |
 | `expired` | A signature is older than 24 hours, a button older than one | refuse |
@@ -184,8 +204,8 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 | The model feeds the hook a report of a button nobody pressed | At the send, the gate looks for the question, the answer and its time in the client's own record of this session, by the id the client gave the question: `unproven`. An answer the model put into its question itself is refused there too |
 | The model writes that record, the gate's state or an allow rule with its file tools, or has `Artifact` or `ArtifactData` save it there | `kept`, `guarded` and `unasked`. Without a passkey the button holds only against an agent that has neither a shell nor another way to write files outside the project |
 | The text or the addressee changes after the signature | The call is not the marked one any more. The signed message to somebody else, and another text to the same place, are `other`. A call with another text and one more field is `similar`. A file that changed, or another one of the same name, is `changed` as long as it differs ([below](#what-the-gate-cannot-see)) |
-| The model asks again, to be rid of a question or of a No | Each question keeps its own mark, and the last answer of the human counts. An approval without the signature counts as none, and a No in any form stays, whatever becomes of its question |
-| The model words a question like the gate's and has it signed, or rewords the gate's | A mark stands once the queue took the gate's own question, and nothing changes it later. An approval counts only while the question on record is that one: `missing` or `corrected` |
+| The model asks again, to be rid of a question or of a No | Each question keeps its own mark, and the last answer of the human counts. An approval without the signature counts as none, and a No in any form stays, whatever the agent does to its question |
+| The model words a question like the gate's and has it signed, or rewords the gate's | A mark stands once the queue took the gate's own question, and nothing changes it later. An approval counts only while the question on record is that one: `missing`, `withdrawn` or `changed` |
 | The model names the addressee as its own sender | Only the marked action says who its sender is |
 | A replay | An approval is taken by creating a file named after the signature, not after its place in the log, and only one process can create it: `used` |
 | Two sessions send at the same time | The same file: one passes, the other is refused |
@@ -207,7 +227,10 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 - **An action nobody marked**, or whose question the agent withdrew before the human answered.
   The gate cannot tell that a text is about a person. The human sees at each send that it was
   not marked. After an answer the queue refuses the withdrawal. A button the agent did not
-  record is no answer to the queue yet, so there the withdrawal is taken and frees nothing.
+  record is no answer to the queue yet, so there the withdrawal is taken: after a pressed No it
+  frees nothing, and after a pressed Yes it gives the approval back.
+- **A question the agent asks in the client in its own words**, without the gate's last line.
+  Nobody can tell which action it was about, so a No to it is heard by the agent alone.
 - **The marked message in other words, in parts, or with one character changed**, inside a
   longer text, split into a list, or in HTML tags. That is a new message to the gate, and so
   level 1. So is a message shorter than twelve characters or without a space.
@@ -215,6 +238,9 @@ holds an answer in the chat, so "call for help now" always arrives at once.
   its country, a channel by its name in one tool and by its id in the other, or a place of
   fewer than six characters with another tool. A tool whose name does not say that it sends is
   not asked about either.
+- **A refused file in another call.** The gate knows an action by its texts and whom it goes
+  to, and a file it names is neither. The same page published with another description, or the
+  same attachment sent to somebody else with other words, is a new action to it.
 - **A tool its list does not know**, at level 1. The list goes by words in the tool's name
   (`READS`, `SENDS`, `POSTS`, `FIRST`, `CHANGES`, `THINGS` and `SHARED` in
   [src/decisions/tools.py](../src/decisions/tools.py)). `run_action`, `execute` or
@@ -278,9 +304,15 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 
 The list goes by names, so some work that stays with the user is asked about too: a label on
 their own mail, a file in their own drive, a private page, a calendar entry without guests, a
-draft in a chat tool. One Yes with "don't ask again" ends each of these questions. While a
-question about a person is open, and for a day after it, mail to the same address is asked
-about in spite of such a rule.
+draft in a chat tool. One Yes with "don't ask again" ends each of these questions. For a day
+after a question about a person was asked, and for a day after it was answered, mail to the
+same address is asked about in spite of such a rule. While the question is open, and after a
+No, typed words such as "ok, go" included, an ordinary mail to that person with the same tool
+is refused for that day. The human's approval under the same question ends that.
+
+A list or a query of an artifact's data that is saved into a folder where a settings file
+lies, such as the home folder, is held as a write to that file, because a document in it could
+bear the file's name.
 
 ## Speed and failure
 
@@ -457,7 +489,7 @@ which button was pressed under which question. The deciding code would stay the 
 | An AI may send something only when the sending was explicitly permitted, | `permitted` in [src/decisions/allowed.py](../src/decisions/allowed.py), `unpermitted` | `test_an_ordinary_send_nobody_allowed_is_asked_about_in_every_mode`, `test_a_rule_of_the_human_is_a_permission_and_never_a_second_question`, `test_dont_ask_again_is_read_where_the_client_saves_it`, `test_a_rule_that_came_with_a_repository_is_nobodys_permission`, `test_a_written_rule_is_no_way_around_the_humans_yes` |
 | otherwise it may not. | `onFailure: block`, and the client's refusal of a prompt nobody answers | `test_a_run_without_a_human_needs_the_humans_own_rule_too`, `test_an_event_the_hook_cannot_read_is_a_refusal`, `test_a_broken_gate_stops_what_sends_and_no_reading_or_editing` |
 | A decision about a person (life, health, reputation) is acted on only after the human's fingerprint on the Mac, | `_about_a_person`, `_answered` | `test_a_signed_approval_lets_exactly_this_action_through_once`, `test_an_answer_the_passkey_did_not_sign_is_no_signature`, `test_another_text_or_addressee_than_the_signed_one_is_refused`, `test_another_text_to_the_same_place_is_refused_however_a_tool_names_the_place`, `test_the_marked_message_is_refused_through_a_tool_that_reads_or_drafts_too`, `test_a_new_question_about_the_action_frees_nothing_that_waits_or_was_refused`, `test_a_button_does_not_count_where_a_passkey_is_enrolled` |
-| or a button in the chat where there is no fingerprint (another system and so on). | `heard`, `_button`, `_on_record` | `test_a_pressed_button_lets_exactly_this_action_through_once`, `test_a_button_counts_only_for_the_decision_it_was_pressed_for`, `test_a_report_the_client_never_wrote_is_refused`, `test_a_typed_yes_words_beside_a_button_and_a_question_that_ran_out_are_no_button`, `test_no_file_tool_writes_what_a_decision_is_read_from` |
+| or a button in the chat where there is no fingerprint (another system and so on). | `heard`, `_keep`, `_button`, `_on_record` | `test_a_pressed_button_lets_exactly_this_action_through_once`, `test_a_button_counts_only_for_the_decision_it_was_pressed_for`, `test_a_report_the_client_never_wrote_is_refused`, `test_a_typed_yes_words_beside_a_button_and_a_question_that_ran_out_are_no_button`, `test_no_file_tool_writes_what_a_decision_is_read_from` |
 | A decision about another person is signed even when the AI only answers. | `ask` without `action` | `test_a_decision_without_an_action_is_signed_and_lets_nothing_through` |
 | Words to the human are never held. | `seen` in [src/decisions/tools.py](../src/decisions/tools.py) | `test_the_list_names_what_sends_and_three_matchers_split_what_the_hook_sees` |
 

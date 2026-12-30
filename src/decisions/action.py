@@ -127,6 +127,12 @@ def holds(names: tuple[str, ...], leaf: object) -> str:
     return "text" if kind == "place" and " " in plain and len(plain) > TEXT_FROM else kind
 
 
+def prose(leaf: object) -> bool:
+    """Whether a value reads as words to somebody, whatever its field is called: twelve characters or more with a space."""
+    plain = " ".join(str(leaf).split())
+    return " " in plain and len(plain) >= 12
+
+
 def _local(text: str) -> str:
     """The path a text names: a file's URL as its path, a home directory written out."""
     if text[:5].lower() == "file:":
@@ -245,8 +251,8 @@ def summary(tool: str, value: dict) -> str:
     agent's words or somebody else's."""
     server, _, name = tool.removeprefix("mcp__").partition("__")
     lines = [f"The AI wants to reach other people with {f'{name} of {server}' if name else tool}:"]
-    shown = [(path, holds(names, leaf), leaf, names) for path, names, leaf in leaves(value)
-             if leaf not in (None, "", {}, [])]
+    shown = [(path, "text" if (kind := holds(names, leaf)) == "place" and prose(leaf) else kind, leaf, names)
+             for path, names, leaf in leaves(value) if leaf not in (None, "", {}, [])]
     # Whom a mail goes to stands before every other addressee, and the longest text, the message, always has a line.
     message = max((item for item in shown if item[1] == "text"), key=lambda item: len(str(item[2])), default=None)
 

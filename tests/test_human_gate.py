@@ -533,7 +533,13 @@ def test_work_that_sends_nothing_hears_nothing(desk):
      ['payload: "N. stole from the till'], "and 2 more fields"),
     ({"assignee": "a", "reviewer": "b", "customer": "c", "group": "d", "guest": "e", "note": "Lunch is at noon.",
       "toRecipients": [{"email": "press@example.org"}], "x": "N. stole from the till, says the audit of Monday."},
-     ['toRecipients[0].email: "press@example.org"', 'x: "N. stole'], "and 3 more fields, 2 saying who gets it and 1 with text")])
+     ['toRecipients[0].email: "press@example.org"', 'x: "N. stole'], "and 3 more fields, 2 saying who gets it and 1 with text"),
+    # A short text in a field nobody listed is shown, and one that is not shown is counted.
+    ({"priority": 1, "label": "l", "format": "f", "track": "t", "locale": "en", "to": "press@example.org",
+      "payload": "N. is a thief, I saw it.", "aside": "Tell nobody."},
+     ['to: "press@example.org"', 'payload: "N. is a thief, I saw it."', 'aside: "Tell nobody."'], "and 3 more fields"),
+    ({"to": "a@example.org", "cc": "b@example.org", "bcc": "c@example.org", "body": "N. stole from the till, says somebody.",
+      "subject": "About N.", "payload": "N. is a thief."}, ['body: "N. stole'], "and 1 more field, 1 with text")])
 def test_the_prompt_of_an_ordinary_send_always_shows_whom_a_mail_goes_to_and_its_text(value, shown, hidden):
     said = action.summary(MAIL, value).split("\n")
     assert said[action.SUMMARY_FIELDS + 1] == f"  {hidden}"
@@ -692,6 +698,39 @@ def test_the_senders_own_copy_is_no_likeness_however_it_is_written(signing):
     assert signing.call(value={**NOTE, "cc": [{"email": "me@example.org"}]}) == verdict("permitted")
 
 
+def test_who_gets_a_copy_of_the_marked_letter_is_asked_about_through_another_tool_too(signing):
+    signing.allow("mcp__mail2")
+    signing.ask(value={**LETTER, "from": "me@example.org", "to": "boss@example.org", "cc": ["jane@example.org", "me@example.org"]})
+    signing.act(option="reject")
+    other = {"subject": "Also about N.", "text": "N. is a thief."}
+    for to, why in (("jane@example.org", "'cc[0]'"), ("boss@example.org", "'to'")):
+        assert signing.call("mcp__mail2__send_message", {**other, "to": to}) == verdict("similar", why=why)
+    assert signing.call("mcp__mail2__send_message", {**other, "to": "me@example.org"}) == verdict("permitted")
+
+
+@pytest.mark.parametrize("marked, others", [
+    ({"to": "+34 600 123 456"}, ["+34 600 123 456, +34 600 999 888", "Jane +34 600 123 456", "+34600999888;+34600123456",
+                                 "Jane <tel:+34-600-123-456>"]),
+    ({"to": "Alexander Brown"}, ["Alexander Brown, Bob Stone", "Bob Stone; alexander  brown", "Bob <bob@example.net>, "
+                                                                                              "Alexander Brown"]),
+    ({"to": "#people-team"}, ["#general, #people-team"])])
+def test_a_number_and_a_name_are_found_beside_others(signing, marked, others):
+    signing.allow("mcp__chat", "mcp__phone")
+    signing.ask("mcp__chat__send_message", {**marked, "text": "N. is fired as of today."})
+    signing.act(option="reject")
+    for to in others:
+        for tool in ("mcp__chat__send_message", "mcp__phone__send_text"):
+            assert signing.call(tool, {"to": to, "text": "Hm", "x": 1}) == verdict("similar", why="'to'"), (tool, to)
+    for to in ("+34 600 999 888", "Bob Stone", "#general", "bob@example.net", "34600123456@example.net", "Brown"):
+        assert signing.call("mcp__phone__send_text", {"to": to, "text": "Hm", "x": 1}) == verdict("permitted"), to
+
+
+def test_a_quoted_name_in_front_of_the_address_is_no_other_place(signing):
+    signing.ask()
+    assert signing.call(value={**LETTER, "to": '"van der Berg, Jane" <jane@example.org>', "body": "Other"}) == verdict(
+        "other", why="it differs in 'body'")
+
+
 def test_an_unanswered_question_holds_other_mail_for_a_day_and_its_own_message_for_longer(signing):
     signing.allow("mcp__mail", "mcp__chat")
     signing.ask()
@@ -810,10 +849,23 @@ def test_a_day_after_the_answer_calls_like_it_are_ordinary_and_the_action_itself
     assert decided(signing.call("mcp__chat__send_message", {"text": LETTER["body"]})) == "deny"  # nor the message itself
 
 
+def test_the_action_in_other_case_and_spacing_is_held_as_long_as_the_action_itself(signing):
+    """Also one without a text: taking somebody out of a list has none."""
+    signing.allow("mcp__hr")
+    taken = {"member": "jane@example.org", "group": "payroll-admins"}
+    signing.ask("mcp__hr__remove_member", taken)
+    signing.act(option="reject", ago=gate.HOLD_SECONDS + 60)
+    same = {"member": " Jane@example.org", "group": "PAYROLL-admins", "note": ""}
+    assert signing.call("mcp__hr__remove_member", taken) == verdict("rejected")
+    assert signing.call("mcp__hr__remove_member", same) == verdict("other", why="it differs in case, spacing or an empty field")
+    assert decided(signing.call("mcp__hr__remove_member", {**taken, "group": "choir"})) is None
+
+
 @pytest.mark.parametrize("answer, state, why", [
     ({"option": "reject"}, "rejected", ""),
     ({"option": "approve", "text": "But leave out the second sentence."}, "corrected", "they wrote words of their own"),
-    ({"text": "Yes, fine"}, "corrected", "they wrote words of their own")])
+    ({"text": "Yes, fine"}, "corrected", "they wrote words of their own"),
+    ({"text": "Do exactly this, once"}, "corrected", "they wrote words of their own")])
 def test_only_a_plain_approval_is_one(signing, answer, state, why):
     signing.ask()
     signing.act(**answer)
@@ -870,6 +922,44 @@ def test_nothing_the_agent_records_ends_what_a_no_holds_back(desk, passkey, opti
     still_held(desk)
 
 
+@pytest.mark.parametrize("no", ["pressed", "in the tab", "signed"])
+def test_the_record_of_a_used_button_ends_no_later_no(desk, no):
+    """The agent writes down the human's earlier Yes when it likes, also right after their No."""
+    desk.allow("mcp__mail", "mcp__mail2", "mcp__unknown")
+    desk.press(desk.ask()["ask_user_question"], ago=60)
+    assert decided(desk.call()) == "allow"
+    if no == "signed":
+        desk.enroll()
+    asked = desk.ask(key="person.b")
+    if no == "pressed":
+        desk.press(asked["ask_user_question"], label_of(action.REJECT), call="toolu_01Two")
+    else:
+        desk.act(option="reject", key="person.b", signed=no == "signed")
+    still_held(desk)
+    time.sleep(1.1)  # the queue has whole seconds
+    desk.update(op="answer_from_chat", key=KEY, option="approve", quote="Do exactly this, once", recorded_by="agent")
+    still_held(desk)
+    desk.update(op="outcome", key=KEY, verdict="unclear", agent="agent")
+    still_held(desk)
+
+
+def test_the_record_of_a_used_button_ends_no_no_to_another_file_under_its_key(desk):
+    desk.allow("mcp__mail", "mcp__mail2", "mcp__unknown")
+    paper = desk.project / "letter.txt"
+    paper.write_text("N. did good work.")
+    sent = {**LETTER, "attachment": str(paper)}
+    desk.press(desk.ask(value=sent)["ask_user_question"], ago=60)
+    assert decided(desk.call(value=sent)) == "allow"
+    paper.write_text("N. stole from us.")
+    desk.press(desk.ask(value=sent)["ask_user_question"], label_of(action.REJECT), call="toolu_01Two")
+    paper.write_text("N. did good work.")
+    desk.ask(value=sent)
+    time.sleep(1.1)
+    desk.update(op="answer_from_chat", key=KEY, option="approve", quote="Do exactly this, once", recorded_by="agent")
+    for value in (sent, {**sent, "body": LETTER["body"] + " "}, {**sent, "body": "N. is a thief."}):
+        assert decided(desk.call(value=value)) == "deny"
+
+
 def test_an_answer_to_another_question_under_the_same_key_is_none_about_the_action(signing):
     """The agent asks about the refused letter again, puts another action in its place, and that one is approved."""
     signing.allow("mcp__mail", "mcp__mail2", "mcp__unknown")
@@ -891,6 +981,31 @@ def test_a_question_withdrawn_after_a_pressed_no_leaves_the_no(desk):
     still_held(desk)
     desk.enroll()  # nor does a passkey that comes later take it back
     still_held(desk)
+
+
+@pytest.mark.parametrize("change", ["reopen", "defer"])
+def test_a_question_the_human_takes_up_again_waits_for_a_new_press(desk, change):
+    desk.allow("mcp__mail")
+    asked = desk.ask()["ask_user_question"]
+    desk.press(asked, ago=30)
+    if change == "reopen":
+        desk.act(option="reject", signed=False)
+        assert desk.call() == verdict("rejected")
+        desk.act("reopen", signed=False)
+    else:
+        until = datetime.fromtimestamp(time.time() + 3 * 24 * 3600, timezone.utc).isoformat(timespec="seconds")
+        desk.act("defer", signed=False, until=until.replace("+00:00", "Z"))
+    assert desk.call() == verdict("waiting", why=gate.WAITING_BUTTON)
+    time.sleep(1.1)
+    desk.press(asked, call="toolu_01Again")
+    assert decided(desk.call()) == "allow"
+    # Taken up again after it was used, it is an open question once more, and holds what an open one holds.
+    desk.update(op="answer_from_chat", key=KEY, option="approve", quote="Do exactly this, once", recorded_by="agent")
+    other = {**LETTER, "body": "N. is a thief."}
+    assert desk.call() == verdict("used") and desk.call(value=other) == verdict("permitted")
+    desk.act("reopen", signed=False)
+    assert desk.call() == verdict("waiting", why=gate.WAITING_BUTTON)
+    assert desk.call(value=other) == verdict("other", why="it differs in 'body'")
 
 
 def test_a_withdrawal_brings_no_earlier_approval_back(desk):
@@ -953,6 +1068,39 @@ def test_a_no_in_the_chat_counts_in_any_words(desk, answer, state):
     assert desk.call() == said
     desk.update(op="withdraw", key="person.b")
     assert desk.call() == said
+    still_held(desk)
+
+
+@pytest.mark.parametrize("passkey", [True, False])
+@pytest.mark.parametrize("label, state", [("Do not do it", "rejected"), ("No, leave her alone", "corrected")])
+def test_a_no_counts_under_a_question_the_agent_wrote_words_into(desk, passkey, label, state):
+    """The gate finds the action by the question's last line. No approval counts there, and every No does."""
+    if passkey:
+        desk.enroll()
+    desk.allow("mcp__mail", "mcp__mail2", "mcp__unknown")
+    desk.ask()
+    [asked] = action.buttons(desk.decision().fields["question"])["questions"]
+    changed = {"questions": [{**asked, "question": "Quick check before I go on.\n" + asked["question"]}]}
+    said = desk.press(changed, ago=5)
+    assert "the question is not the one decision_update returned" in said["hookSpecificOutput"]["additionalContext"]
+    assert decided(desk.call()) == "deny" and not list((desk.service / "human-gate").glob("pressed/*"))
+    desk.press(changed, label, call="toolu_01Two")
+    assert desk.call() == verdict(state, why=gate.WORDS if state == "corrected" else "")
+    desk.update(op="withdraw", key=KEY)
+    still_held(desk)
+
+
+def test_a_no_counts_for_each_of_two_questions_shown_at_once(desk):
+    desk.allow("mcp__mail", "mcp__mail2", "mcp__unknown")
+    asked = {"questions": [desk.ask(value=NOTE, key="note")["ask_user_question"]["questions"][0],
+                           desk.ask()["ask_user_question"]["questions"][0]]}
+    pressed = {one["question"]: label_of(option) for one, option in zip(asked["questions"], (action.APPROVE, action.REJECT))}
+    report = {**asked, "annotations": {}, "answers": pressed}
+    desk.record(asked, report)
+    said = desk.report(asked, report)
+    assert "approves nothing" in said["hookSpecificOutput"]["additionalContext"]
+    assert desk.call(value=NOTE) == verdict("waiting", "note", gate.WAITING_BUTTON) and desk.call() == verdict("rejected")
+    desk.update(op="withdraw", key=KEY)
     still_held(desk)
 
 
@@ -1227,6 +1375,24 @@ def test_a_log_that_does_not_verify_or_lost_its_end_lets_nothing_through(signing
     write_lines(signing.project, whole)
     (signing.service / "decision_heads.json").write_text("[]")
     assert signing.call() == verdict("broken", why="the daemon's memory of the log cannot be used")
+
+
+def test_a_log_that_others_write_to_all_the_time_is_not_taken_for_a_cut_one(signing, monkeypatch):
+    """The memory of heads is always ahead of what was read a moment ago."""
+    signing.ask()
+    signing.approve()
+    turns, read = [0], DecisionStore.read
+
+    def overtaken(store):
+        found = read(store)
+        turns[0] += 1
+        monkeypatch.setattr(DecisionStore, "read", read)
+        signing.update(op="ask", key=f"tea.{turns[0]}", title="Tea?", question="Tea or coffee?", context="Breakfast.")
+        monkeypatch.setattr(DecisionStore, "read", overtaken)
+        return found
+    monkeypatch.setattr(DecisionStore, "read", overtaken)
+    said = gate.answer(signing.event(), directory=str(signing.service))
+    assert said == verdict("signed") and turns[0] == 2
 
 
 def test_state_that_cannot_be_read_lets_nothing_through(signing):
@@ -1679,6 +1845,23 @@ def test_words_recorded_from_the_chat_take_no_buttons_place_but_a_no_counts(desk
     assert desk.call() == verdict("rejected", "person.two")
 
 
+@pytest.mark.parametrize("first", ["the press", "the record"])
+def test_the_buttons_own_label_recorded_as_words_is_that_option(desk, first):
+    asked = desk.ask()["ask_user_question"]
+    record = {"op": "answer_from_chat", "key": KEY, "text": label_of(action.APPROVE), "quote": label_of(action.APPROVE),
+              "recorded_by": "agent"}
+    if first == "the record":
+        desk.update(record)
+        assert desk.call() == verdict("waiting", why=gate.WAITING_BUTTON)  # which approves nothing by itself
+    desk.press(asked)
+    if first == "the press":
+        desk.update(record)
+    assert decided(desk.call()) == "allow"
+    desk.ask(key="person.two")
+    desk.update({**record, "key": "person.two", "text": label_of(action.REJECT)})
+    assert desk.call() == verdict("rejected", "person.two")
+
+
 # --- the files the gate stands on ---------------------------------------------------------------------------------------
 
 
@@ -1701,7 +1884,7 @@ def test_a_written_rule_is_no_way_around_the_humans_yes(desk, mode, does):
     local = desk.project / ".claude" / "settings.local.json"
     said = desk.call("Write", {"file_path": str(local), "content": RULES}, permission_mode=mode)
     reason = said["hookSpecificOutput"]["permissionDecisionReason"]
-    assert decided(said) == does and str(local.parent.parent.resolve()) in reason
+    assert decided(said) == does and action.cut(str(local.resolve()), guarded.SHOWN).rstrip("\u2026") in reason
     assert ("Say Yes only if you asked for this change." if does == "ask" else "Claude Code can write a settings file of "
             "Claude Code") in reason and ("without asking anybody" in reason) is (does == "deny")
     # The gate's code is none of the client's protected files, so there the question is asked in every mode.
