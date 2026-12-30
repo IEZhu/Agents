@@ -109,7 +109,7 @@ Submit the GitHub repository as a local MCP server through [Add Server](https://
 | Repository | `https://github.com/IEZhu/Agents` |
 | Name | `Agents-Core` |
 | Submitted description | Local MCP server for specialist personas, reusable Markdown workflows, task-scoped subagent contracts and per-repository memory. Runs on your own computer with Python 3.11+ and a locally installed embedding model; its Claude Code plugin launches that separate installation. |
-| Installation details, when available | Requires a local Python 3.11+ installation and embedding-model setup. The Claude Code plugin launches that separately installed server on macOS or Linux; Windows uses direct server setup. |
+| Installation details, when available | Uses a local Python 3.11 to 3.14, or on macOS and Linux downloads a private copy during setup, and needs the embedding-model setup. The Claude Code plugin launches that separately installed server on macOS or Linux; Windows uses direct server setup. |
 
 The root [glama.json](../glama.json) lists the individual GitHub maintainer `WonderMr`. `IEZhu` is the organization that owns the repository, rather than an individual maintainer. Glama's [ownership guide](https://glama.ai/blog/2025-07-08-what-is-glamajson) requires the file for organization repositories; GitHub sign-in alone does not automatically claim these listings. After the file reaches the default branch and the server is listed, complete **Claim ownership** to make Glama read it. Repeat that flow after changing the file.
 

@@ -294,7 +294,8 @@ execute [flows/documentation-refresh.md](flows/documentation-refresh.md).
 Keep reusable model task instructions in `flows/`; see the
 [workflow catalog and authoring guide](flows/README.md).
 `list_flows()` discovers built-in, personal (`user:`) and repository (`repo:`)
-workflows; `run_flow(...)` returns their instructions bound to the caller's
+workflows, those of [attached libraries](flows/README.md#attached-libraries)
+included; `run_flow(...)` returns their instructions bound to the caller's
 repository; a bare ID resolves `repo:`, then `user:`, then the built-in.
 `get_flow`/`save_flow`/`delete_flow` manage personal and repository flows and
 `set_flow_persona` chooses a flow's agent and components (`src/flow_persona.py`),

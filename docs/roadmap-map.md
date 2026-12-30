@@ -325,11 +325,11 @@ The Review rounds level, `#rounds`, has a row for each open pull request toward 
 `data.json`: those with a repeated path first, then those with more rounds; a pull request whose
 reviews were not read says why, and a draft's never are.
 
-A round is a head that a trusted review bot reviewed: CodeRabbit or Copilot left a review of that
-head with a body, or a finding on it. Copilot's answer that it "was unable to review this pull
-request" is no review, as for [ready to merge](#ready-to-merge). Each head counts once, in the
-order the bots first reviewed it, as the
-[review flow](../flows/pr-review.md#keep-the-cycle-converging) counts rounds. The two
+A round is a head that a trusted review bot reviewed: CodeRabbit, Copilot or Gemini Code Assist left
+a review of that head with a body, or a finding on it. Copilot's answer that it "was unable to
+review this pull request" is no review, as for [ready to merge](#ready-to-merge). Each head counts
+once, in the order the bots first reviewed it, as the
+[review flow](../flows/pr-review.md#keep-the-cycle-converging) counts rounds. The three
 bots are matched by their numeric account ids, the accounts `src/schedules/gate.py` allowlists:
 GitHub names Copilot's account one way on a review and another on an inline comment, and an id
 does not change.
@@ -344,7 +344,8 @@ The findings of a round are:
 
 Each finding has the severity its bot gave it, in four bands: high is CodeRabbit's Critical or
 Major and Copilot's high, medium is CodeRabbit's Minor and Copilot's medium, low is CodeRabbit's
-Trivial or Nitpick and Copilot's low, and unrated is a finding whose severity was not read.
+Trivial or Nitpick and Copilot's low, and unrated is a finding whose severity was not read, as every
+finding of Gemini Code Assist is.
 CodeRabbit writes its label at the head of each inline comment, and a badge or a severity comment
 in its review body; Copilot names each finding's severity in its review body, beside the link to
 the finding's thread.
