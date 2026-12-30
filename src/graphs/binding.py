@@ -17,6 +17,7 @@ from src.daemon.workspaces import WorkspaceError, WorkspaceMismatch, resolve_cli
 from src.engine import subagent_exchange
 from src.graphs import bridge
 from src.graphs.store import GraphError, GraphStore, graph_key
+from src.safe_store import StoreError
 from src.workmap.store import UNSETTLING, WorkmapStore, map_key
 
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -79,7 +80,11 @@ def _render_slices(base_root: Path, physical_root: Path | None, specs: list[tupl
             if graph is None or not graph.initialized:
                 raise GraphError("unknown_graph", f"no domain graph {gid}")
             loaded[gid] = graph
-            graph_roots[gid] = g_root
+            try:
+                graph_roots[gid] = graph_storage.resolve_workspace_root(
+                    base_root, physical_root, "domain", item_key=gkey, writing=True)
+            except StoreError:
+                pass  # Read-only reference (e.g. main-checkout tracked graph): pin slice, skip investigates write.
             overlays[gid] = bridge.build_overlay(
                 graph, g_root, claim_root=base_root, workmap_loader=wm_loader,
                 exclude_investigates=exclude_investigates,
@@ -182,10 +187,10 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
                          workmap_root: str | Path | None = None,
                          attempt_id: str | None = None,
                          workspace: str | None = None
-                         ) -> tuple[str, str, dict, list[tuple[str, str]], bool]:
+                         ) -> tuple[dict[str, Path], str, dict, list[tuple[str, str]], bool]:
     """Render and pin Domain Graph slices into an artifact manifest for a delegated worker.
 
-    Returns ``(workspace_root, effective_task_id, verified_manifest, resolved_targets, created_new)``.
+    Returns ``(graph_roots, effective_task_id, verified_manifest, resolved_targets, created_new)``.
     When ``base_manifest`` is provided (from ``workmap_inputs``), its non-graph entries are
     preserved in the combined manifest and any newly created intermediate ``base_manifest``
     (not already held by the work-map node's current contract) is released once replaced.
@@ -197,9 +202,14 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
     base_root = client.require_root()
     client.require_workspace_match()
     physical = client.report_root()
+    tkey = None
+    if isinstance(task_id, str) and task_id:
+        try:
+            tkey = map_key(task_id)
+        except UnicodeEncodeError:
+            tkey = None
     wm_root = (Path(workmap_root) if workmap_root is not None else graph_storage.resolve_workspace_root(
-        base_root, physical, "workmap",
-        item_key=map_key(task_id) if isinstance(task_id, str) else None))
+        base_root, physical, "workmap", item_key=tkey))
     existing_mid = (await asyncio.to_thread(_current_contract_manifest_id, wm_root, task_id, workmap_node)
                     if workmap_node and task_id else None)
 
@@ -250,7 +260,7 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
                 "required": item.get("required", True),
                 "purpose": purpose,
             })
-    targets = [(gid, cid) for gid, cid, _ in slices]
+    targets = [(gid, cid) for gid, cid, _ in slices if gid in graph_roots]
     expected_sig = [(e["purpose"], e["sha256"]) for e in base_entries] + [
         (f"Domain graph slice {gid}/{cid}", hashlib.sha256(text.encode("utf-8")).hexdigest())
         for gid, cid, text in slices

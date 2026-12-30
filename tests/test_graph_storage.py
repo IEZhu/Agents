@@ -1051,6 +1051,28 @@ async def test_linked_worktree_cross_store_claims_mixed_inputs_conflicts_and_lis
         assert GraphStore(main_repo).load("main-tracked-graph").revision == before_rev
         assert list((worktree / "studies").rglob(f"*{graph_key('main-tracked-graph')}.jsonl")) == []
 
+        # 5c. Preparing a worker in a linked worktree with graph_inputs referencing a main-only tracked graph
+        #     pins its slice read-only without appending an investigates link to main_repo.
+        await server.workmap_update(
+            task_id="tracked-map", ctx=ctx, workspace=str(worktree),
+            ops=[{"op": "add_node", "id": "s3", "title": "Stage 3 main-only input"}],
+        )
+        main_tracked_file = next((main_repo / "studies").rglob(f"*{graph_key('main-tracked-graph')}.jsonl"))
+        main_bytes_before = main_tracked_file.read_bytes()
+        wt_links_before = len(GraphStore(worktree).load("tracked-graph").workmap_links)
+        prep_ro = (await server.get_subagent_context(
+            agent_name="deep_researcher", task="Read main-only tracked graph safely",
+            acceptance_criteria=["Cite evidence"],
+            task_id="tracked-map", workmap_node="s3",
+            graph_inputs=["main-tracked-graph/m1@1", "tracked-graph/h1@1"],
+            result_type="research", ctx=ctx, workspace=str(worktree),
+        )).model_dump(mode="json")
+        assert prep_ro["status"] == "prepared", prep_ro
+        assert main_tracked_file.read_bytes() == main_bytes_before
+        assert GraphStore(main_repo).load("main-tracked-graph").revision == before_rev
+        assert GraphStore(main_repo).load("main-tracked-graph").workmap_links == []
+        assert len(GraphStore(worktree).load("tracked-graph").workmap_links) == wt_links_before + 1
+
         # 6. Unscoped list views merge both tracked worktree items and legacy main_repo items.
         w_list = json.loads(await server.workmap_view(ctx=ctx, workspace=str(worktree)))
         assert w_list["status"] == "ok" and w_list["total"] == 2
