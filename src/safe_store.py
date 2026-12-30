@@ -16,6 +16,7 @@ from pathlib import Path
 import stat
 import time
 from typing import Any, Callable
+import uuid
 
 from src.file_lock import file_lock
 
@@ -316,6 +317,17 @@ def open_relative(directory: int | Path, name: str, flags: int, *, mode: int = 0
     raise AssertionError("unreachable")
 
 
+def write_all(descriptor: int, data: bytes) -> None:
+    """Write every byte of ``data`` to ``descriptor``, retrying short writes."""
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        chunk = os.write(descriptor, view[written:])
+        if chunk <= 0:
+            raise OSError("short write: wrote 0 bytes")
+        written += chunk
+
+
 def ensure_file_once(directory: int | Path, name: str, content: bytes, *, mode: int = 0o644) -> bool:
     """Write ``content`` to ``name`` in ``directory`` unless an entry (file or link) already exists.
 
@@ -327,9 +339,61 @@ def ensure_file_once(directory: int | Path, name: str, content: bytes, *, mode: 
     except FileExistsError:
         return False
     try:
-        os.write(descriptor, content)
+        write_all(descriptor, content)
     finally:
         os.close(descriptor)
+    return True
+
+
+def sync_managed_file(directory: int | Path, name: str, content: bytes, *,
+                      known_variants: tuple[bytes, ...], mode: int = 0o644) -> bool:
+    """Create ``name`` with ``content``, or update it atomically only if its current content
+    exactly matches one of ``known_variants`` (never overwriting user-edited files or links)."""
+    if ensure_file_once(directory, name, content, mode=mode):
+        return True
+    max_len = max((len(v) for v in known_variants), default=0)
+    try:
+        fd = open_relative(directory, name, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not owned_by_caller(info):
+            return False
+        if info.st_size > max_len:
+            return False
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            existing = handle.read(max_len + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if existing == content or existing not in known_variants:
+        return False
+    tmp_name = f".{name}.{uuid.uuid4().hex[:8]}.tmp"
+    wfd = open_relative(directory, tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode=mode)
+    try:
+        write_all(wfd, content)
+        if isinstance(directory, int):
+            synchronize(wfd)
+        else:
+            os.fsync(wfd)
+    except BaseException:
+        os.close(wfd)
+        try:
+            if isinstance(directory, int):
+                os.unlink(tmp_name, dir_fd=directory)
+            else:
+                (directory / tmp_name).unlink()
+        except OSError:
+            pass
+        raise
+    os.close(wfd)
+    if isinstance(directory, int):
+        os.replace(tmp_name, name, src_dir_fd=directory, dst_dir_fd=directory)
+        synchronize(directory)
+    else:
+        os.replace(directory / tmp_name, directory / name)
     return True
 
 

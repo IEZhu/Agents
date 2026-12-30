@@ -1300,7 +1300,8 @@ def _replay_event(graph: DomainGraph, event: dict) -> None:
             # Concurrent merge adding the same node ID on two branches: merge non-destructively.
             cur = graph.nodes[nid]
             for alias in node.get("aliases") or ():
-                if alias not in cur["aliases"] and len(cur["aliases"]) < ALIASES_MAX:
+                owner = graph.find_alias_owner(normalize_token(alias))
+                if owner is None and alias not in cur["aliases"] and len(cur["aliases"]) < ALIASES_MAX:
                     cur["aliases"].append(alias)
             for ref in node.get("refs") or ():
                 if ref not in cur["refs"] and len(cur["refs"]) < REFS_MAX:
@@ -1319,62 +1320,109 @@ def _replay_event(graph: DomainGraph, event: dict) -> None:
             cur["changed"] = rev
             cur["updated"] = at
         else:
-            node["changed"] = rev
-            graph.nodes[node["id"]] = node
+            # Reject if node ID collides with another node's alias; strip any already-owned aliases
+            # so concurrent branch merges never assign one alias to two nodes.
+            if graph.find_alias_owner(normalize_token(node["id"])) is None:
+                clean_aliases: list[str] = []
+                seen_norms = {normalize_token(node["id"])}
+                for alias in node.get("aliases") or ():
+                    norm = normalize_token(alias)
+                    if norm not in seen_norms and graph.find_alias_owner(norm) is None:
+                        seen_norms.add(norm)
+                        clean_aliases.append(alias)
+                node["aliases"] = clean_aliases
+                node["changed"] = rev
+                graph.nodes[node["id"]] = node
     elif kind == "update_node":
         nid = graph.resolve_id(event["id"])
         if nid in graph.nodes:
-            graph.nodes[nid].update(copy.deepcopy(event["patch"]))
+            patch = copy.deepcopy(event["patch"])
+            if "aliases" in patch and isinstance(patch["aliases"], list):
+                seen_norms = {normalize_token(nid)}
+                clean_aliases = []
+                for alias in patch["aliases"]:
+                    norm = normalize_token(alias)
+                    if norm not in seen_norms and graph.find_alias_owner(norm) in (None, nid):
+                        seen_norms.add(norm)
+                        clean_aliases.append(alias)
+                patch["aliases"] = clean_aliases
+            graph.nodes[nid].update(patch)
             graph.nodes[nid]["changed"] = rev
             graph.nodes[nid]["updated"] = at
     elif kind == "merge_nodes":
         src = graph.resolve_id(event["source"])
         dst = graph.resolve_id(event["target"])
         if src != dst and src in graph.nodes and dst in graph.nodes:
-            _apply_one(graph, {"op": "merge_nodes", "source": src,
-                               "target": dst, "reason": event.get("reason", "")},
-                       where="replay", rev=rev, at=at, touched=[])
+            was_archived = graph.archived
+            graph.archived = False
+            try:
+                _apply_one(graph, {"op": "merge_nodes", "source": src,
+                                   "target": dst, "reason": event.get("reason", "")},
+                           where="replay", rev=rev, at=at, touched=[])
+            except GraphError:
+                pass  # Skip conflicting concurrent merge (e.g. DAG cycle) instead of bricking fold_records.
+            finally:
+                graph.archived = was_archived
     elif kind == "add_edge":
         edge = copy.deepcopy(event["edge"])
         efrom = graph.resolve_id(edge["from"])
         eto = graph.resolve_id(edge["to"])
         etype = edge["type"]
+        espec = graph.edge_types.get(etype) or {}
+        directed = espec.get("directed", True)
+        if not directed and efrom > eto:
+            efrom, eto = eto, efrom
+        if efrom == eto or efrom not in graph.nodes or eto not in graph.nodes:
+            pass  # Drop self-loop or dangling edge created by a concurrent merge.
+        else:
+            edge["from"], edge["to"] = efrom, eto
+            key = (efrom, eto, etype)
+            if key in graph.edges:
+                cur = graph.edges[key]
+                for ref in edge.get("refs") or ():
+                    if ref not in cur["refs"] and len(cur["refs"]) < REFS_MAX:
+                        cur["refs"].append(ref)
+                if edge.get("level") in LEVELS and LEVELS.index(edge["level"]) > LEVELS.index(cur["level"]):
+                    cur["level"] = edge["level"]
+                if not cur.get("summary") and edge.get("summary"):
+                    cur["summary"] = edge["summary"]
+                if not cur.get("claim_key") and edge.get("claim_key"):
+                    cur["claim_key"] = edge["claim_key"]
+                if cur.get("weight") is None and edge.get("weight") is not None:
+                    cur["weight"] = edge["weight"]
+                if edge.get("state") == "contested" or {cur["state"], edge.get("state")} == {"supported", "refuted"}:
+                    cur["state"] = "contested"
+                cur["changed"] = rev
+                cur["updated"] = at
+            elif graph.topology == "dag" and directed and graph.has_path(eto, efrom):
+                pass  # Drop conflicting concurrent edge that would introduce a cycle in a DAG graph.
+            else:
+                edge["changed"] = rev
+                graph.edges[key] = edge
+                graph.invalidate_index()
+    elif kind == "update_edge":
+        efrom = graph.resolve_id(event["from"])
+        eto = graph.resolve_id(event["to"])
+        etype = event["type"]
         if not (graph.edge_types.get(etype) or {}).get("directed", True) and efrom > eto:
             efrom, eto = eto, efrom
-        edge["from"], edge["to"] = efrom, eto
         key = (efrom, eto, etype)
-        if key in graph.edges:
-            cur = graph.edges[key]
-            for ref in edge.get("refs") or ():
-                if ref not in cur["refs"] and len(cur["refs"]) < REFS_MAX:
-                    cur["refs"].append(ref)
-            if edge.get("level") in LEVELS and LEVELS.index(edge["level"]) > LEVELS.index(cur["level"]):
-                cur["level"] = edge["level"]
-            if not cur.get("summary") and edge.get("summary"):
-                cur["summary"] = edge["summary"]
-            if not cur.get("claim_key") and edge.get("claim_key"):
-                cur["claim_key"] = edge["claim_key"]
-            if cur.get("weight") is None and edge.get("weight") is not None:
-                cur["weight"] = edge["weight"]
-            if edge.get("state") == "contested" or {cur["state"], edge.get("state")} == {"supported", "refuted"}:
-                cur["state"] = "contested"
-            cur["changed"] = rev
-            cur["updated"] = at
-        else:
-            edge["changed"] = rev
-            graph.edges[key] = edge
-            graph.invalidate_index()
-    elif kind == "update_edge":
-        key = (event["from"], event["to"], event["type"])
         if key in graph.edges:
             graph.edges[key].update(copy.deepcopy(event["patch"]))
             graph.edges[key]["changed"] = rev
             graph.edges[key]["updated"] = at
     elif kind == "remove_edge":
-        graph.edges.pop((event["from"], event["to"], event["type"]), None)
-        graph.invalidate_index()
+        efrom = graph.resolve_id(event["from"])
+        eto = graph.resolve_id(event["to"])
+        etype = event["type"]
+        if not (graph.edge_types.get(etype) or {}).get("directed", True) and efrom > eto:
+            efrom, eto = eto, efrom
+        if graph.edges.pop((efrom, eto, etype), None) is not None:
+            graph.invalidate_index()
     elif kind == "link_workmap":
         link = copy.deepcopy(event["link"])
+        link["targets"] = list(dict.fromkeys(graph.resolve_id(t) for t in link.get("targets") or ()))[:TARGETS_MAX]
+        link["revision"] = rev
         replaced = False
         for existing in graph.workmap_links:
             if (existing["task_id"] == link["task_id"] and existing["workmap_node"] == link["workmap_node"]
@@ -1385,7 +1433,7 @@ def _replay_event(graph: DomainGraph, event: dict) -> None:
                 if link.get("sha256"):
                     existing["sha256"] = link["sha256"]
                 existing["at"] = link["at"]
-                existing["revision"] = link["revision"]
+                existing["revision"] = rev
                 replaced = True
                 break
         if not replaced:
@@ -1399,6 +1447,7 @@ def _replay_event(graph: DomainGraph, event: dict) -> None:
                     node["updated"] = at
     elif kind == "stage_proposal":
         prop = copy.deepcopy(event["proposal"])
+        prop["revision"] = rev
         graph.proposals[prop["id"]] = prop
     elif kind == "accept_proposal":
         for sub in event.get("applied", ()):
@@ -1505,7 +1554,9 @@ def fold_records(graph_id: str, records: list[dict]) -> DomainGraph | None:
             _replay_event(graph, event)
             op = event.get("op")
             if op == "add_node" and isinstance(event.get("node"), dict):
-                last_touched.append(event["node"]["id"])
+                resolved_id = graph.resolve_id(event["node"]["id"])
+                if resolved_id in graph.nodes:
+                    last_touched.append(resolved_id)
             elif op == "update_node" and isinstance(event.get("id"), str):
                 last_touched.append(graph.resolve_id(event["id"]))
             elif op == "merge_nodes" and isinstance(event.get("target"), str):
@@ -1551,13 +1602,7 @@ class GraphStore:
             return self.root.joinpath(*loc.parts, name)
         return self.directory / self._file_name(graph_id)
 
-    def load(self, graph_id: str, *, project_dir: object = None) -> DomainGraph | None:
-        graph_id = _graph_id(graph_id)
-        found = graph_storage.resolve_target(
-            self.root, "domain", graph_id, graph_key(graph_id), project_dir=project_dir, create=False)
-        if found is None:
-            return None
-        loc, name = found
+    def _load_at(self, graph_id: str, loc: graph_storage.StoreLocation, name: str) -> DomainGraph | None:
         path = self.root.joinpath(*loc.parts, name)
         with safe_store.store_directory(self.root, loc.parts, create=False, private=False) as directory:
             if directory is None:
@@ -1572,6 +1617,15 @@ class GraphStore:
             folded.location = f"{loc.rel_dir}/{name}"
             folded.git_tracked = loc.tracked
         return folded
+
+    def load(self, graph_id: str, *, project_dir: object = None) -> DomainGraph | None:
+        graph_id = _graph_id(graph_id)
+        found = graph_storage.resolve_target(
+            self.root, "domain", graph_id, graph_key(graph_id), project_dir=project_dir, create=False)
+        if found is None:
+            return None
+        loc, name = found
+        return self._load_at(graph_id, loc, name)
 
     def list_graphs(self, *, limit: int = LIST_LIMIT, project_dir: object = None) -> tuple[list[DomainGraph], int]:
         """Return ``(graphs, total)``, newest modified first across all configured locations."""
@@ -1636,43 +1690,51 @@ class GraphStore:
         if expected_revision is not None and (isinstance(expected_revision, bool) or not isinstance(expected_revision, int)
                                               or expected_revision < 0):
             raise GraphError("invalid_request", "expected_revision must be a non-negative integer")
-        resolved = graph_storage.resolve_target(
-            self.root, "domain", graph_id, graph_key(graph_id), project_dir=project_dir, create=True)
-        assert resolved is not None
-        loc, name = resolved
-        if loc.tracked and graph_storage.find_existing(
-                self.root, "domain", graph_key(graph_id), extra_project_dir=project_dir) is None:
-            # Validate before creating tracked directories or updating .agents-graphs.json.
-            if expected_revision is not None and expected_revision != 0:
-                raise GraphError("revision_conflict", f"graph {graph_id} is at revision 0, not {expected_revision}")
-            if propose or proposal_meta is not None:
-                raise GraphError("not_initialized", f"graph {graph_id} must be initialized before staging proposals")
-            trial = DomainGraph(graph_id=graph_id)
-            trial_now = _iso(self.clock())
-            for idx, op in enumerate(ops):
-                _apply_one(trial, op, where=f"ops[{idx}]", rev=idx + 1, at=trial_now, touched=[])
-        if loc.tracked:
-            graph_storage.prepare_tracked_bundle(self.root, loc.base_parts, track_results=loc.track_results)
-        path = self.root.joinpath(*loc.parts, name)
-        private = not loc.tracked
-        git_ignore = None if loc.tracked else safe_store.IGNORE_TEXT
-        with safe_store.store_directory(self.root, loc.parts, create=True, private=private,
-                                        git_ignore=git_ignore) as directory, \
-                safe_store.store_file(directory, name, os.O_RDWR | os.O_CREAT | os.O_APPEND, "r+b",
-                                      private=private) as handle, \
-                safe_store.exclusive(handle, path):
-            handle.seek(0)
-            raw = handle.read(MAX_STORE_BYTES + 1)
-            records = safe_store.read_records(raw, MAX_STORE_BYTES, path, keep=lambda r: isinstance(r, dict))
-            current = fold_records(graph_id, records) if records else DomainGraph(graph_id=graph_id)
-            if expected_revision is not None and current.revision != expected_revision:
-                raise GraphError("revision_conflict", f"graph {graph_id} is at revision {current.revision}, "
-                                                      f"not {expected_revision}")
-            now = _iso(self.clock())
-            if propose or proposal_meta is not None:
-                res = self._stage_proposal(handle, path, current, ops, now, proposal_meta or {})
-            else:
-                res = self._apply_canonical(handle, path, current, ops, now)
+        gkey = graph_key(graph_id)
+        with graph_storage.item_creation_lock(self.root, "domain", gkey):
+            existing = graph_storage.find_existing(self.root, "domain", gkey, extra_project_dir=project_dir)
+            if existing is not None and expected_revision == 0:
+                ex_loc, ex_name = existing
+                ex_graph = self._load_at(graph_id, ex_loc, ex_name)
+                ex_rev = ex_graph.revision if ex_graph is not None else 0
+                if ex_rev != 0:
+                    raise GraphError("revision_conflict", f"graph {graph_id} is at revision {ex_rev}, not 0")
+            resolved = graph_storage.resolve_target(
+                self.root, "domain", graph_id, gkey, project_dir=project_dir, create=True)
+            assert resolved is not None
+            loc, name = resolved
+            if loc.tracked and existing is None:
+                # Validate before creating tracked directories or updating .agents-graphs.json.
+                if expected_revision is not None and expected_revision != 0:
+                    raise GraphError("revision_conflict", f"graph {graph_id} is at revision 0, not {expected_revision}")
+                if propose or proposal_meta is not None:
+                    raise GraphError("not_initialized", f"graph {graph_id} must be initialized before staging proposals")
+                trial = DomainGraph(graph_id=graph_id)
+                trial_now = _iso(self.clock())
+                for idx, op in enumerate(ops):
+                    _apply_one(trial, op, where=f"ops[{idx}]", rev=idx + 1, at=trial_now, touched=[])
+            if loc.tracked:
+                graph_storage.prepare_tracked_bundle(self.root, loc.base_parts, track_results=loc.track_results)
+            path = self.root.joinpath(*loc.parts, name)
+            private = not loc.tracked
+            git_ignore = None if loc.tracked else safe_store.IGNORE_TEXT
+            with safe_store.store_directory(self.root, loc.parts, create=True, private=private,
+                                            git_ignore=git_ignore) as directory, \
+                    safe_store.store_file(directory, name, os.O_RDWR | os.O_CREAT | os.O_APPEND, "r+b",
+                                          private=private) as handle, \
+                    safe_store.exclusive(handle, path):
+                handle.seek(0)
+                raw = handle.read(MAX_STORE_BYTES + 1)
+                records = safe_store.read_records(raw, MAX_STORE_BYTES, path, keep=lambda r: isinstance(r, dict))
+                current = fold_records(graph_id, records) if records else DomainGraph(graph_id=graph_id)
+                if expected_revision is not None and current.revision != expected_revision:
+                    raise GraphError("revision_conflict", f"graph {graph_id} is at revision {current.revision}, "
+                                                          f"not {expected_revision}")
+                now = _iso(self.clock())
+                if propose or proposal_meta is not None:
+                    res = self._stage_proposal(handle, path, current, ops, now, proposal_meta or {})
+                else:
+                    res = self._apply_canonical(handle, path, current, ops, now)
         res["location"] = f"{loc.rel_dir}/{name}"
         res["git_tracked"] = loc.tracked
         return res

@@ -53,25 +53,37 @@ def _validate_specs(raw: object) -> list[tuple[str, str, int]]:
     return parsed
 
 
-def _render_slices(root: Path, specs: list[tuple[str, str, int]], *,
-                   exclude_investigates: tuple[str, str] | None = None) -> list[tuple[str, str, str]]:
-    """Load each referenced Domain Graph once and render pinned epistemic slices.
+def _render_slices(base_root: Path, physical_root: Path | None, specs: list[tuple[str, str, int]], *,
+                   exclude_investigates: tuple[str, str] | None = None
+                   ) -> tuple[list[tuple[str, str, str]], dict[str, Path]]:
+    """Load each referenced Domain Graph once from its own resolved root and render pinned slices.
 
-    Deduplicates targets after resolving merge redirects (keeping the greatest requested depth)
-    so two specs resolving to the same canonical node never produce duplicate artifacts.
+    Resolves each ``graph_id`` independently across ``physical_root`` and ``base_root`` so mixed
+    tracked and legacy ``graph_inputs`` pin into one manifest regardless of order, while overlays
+    read claims from ``base_root`` and work maps across both roots.
     """
-    store = GraphStore(root)
     loaded = {}
     overlays = {}
+    graph_roots: dict[str, Path] = {}
     resolved_order: list[tuple[str, str]] = []
     resolved_depth: dict[tuple[str, str], int] = {}
+    wm_loader = bridge.workmap_loader_for_roots(physical_root or base_root, base_root)
     for gid, nid, depth in specs:
         if gid not in loaded:
-            graph = store.load(gid)
+            try:
+                gkey = graph_key(gid)
+            except UnicodeEncodeError:
+                raise GraphError("invalid_request", f"invalid graph_id {gid!r}") from None
+            g_root = graph_storage.resolve_workspace_root(base_root, physical_root, "domain", item_key=gkey)
+            graph = GraphStore(g_root).load(gid)
             if graph is None or not graph.initialized:
                 raise GraphError("unknown_graph", f"no domain graph {gid}")
             loaded[gid] = graph
-            overlays[gid] = bridge.build_overlay(graph, root, exclude_investigates=exclude_investigates)
+            graph_roots[gid] = g_root
+            overlays[gid] = bridge.build_overlay(
+                graph, g_root, claim_root=base_root, workmap_loader=wm_loader,
+                exclude_investigates=exclude_investigates,
+            )
         graph = loaded[gid]
         cid = graph.resolve_id(nid)
         if cid not in graph.nodes:
@@ -89,7 +101,7 @@ def _render_slices(root: Path, specs: list[tuple[str, str, int]], *,
         text = bridge.slice_subgraph(graph, [cid], depth=resolved_depth[(gid, cid)], budget=SLICE_BUDGET,
                                      overlay=overlays[gid], revision_override=rev_for_slice)
         slices.append((gid, cid, text))
-    return slices
+    return slices, graph_roots
 
 
 def _data(answer: dict) -> dict:
@@ -211,14 +223,10 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
         await _release_fresh_base()
         raise
 
-    root = base_root
-    if physical != base_root and graph_storage.has_tracked_storage(physical):
-        if any(graph_storage.find_existing(physical, "domain", graph_key(gid)) is not None for gid, _, _ in specs):
-            root = physical
-
     exclude = (task_id, workmap_node) if task_id and workmap_node else None
     try:
-        slices = await asyncio.to_thread(partial(_render_slices, root, specs, exclude_investigates=exclude))
+        slices, graph_roots = await asyncio.to_thread(
+            partial(_render_slices, base_root, physical, specs, exclude_investigates=exclude))
     except GraphError:
         await _release_fresh_base()
         raise
@@ -257,7 +265,7 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
             if reused is not None:
                 if not isinstance(base_manifest, dict) or base_manifest.get("manifest_id") != reused.get("manifest_id"):
                     await _release_fresh_base(service)
-                return str(root), effective_task_id, reused, targets, False
+                return graph_roots, effective_task_id, reused, targets, False
         entries: list[dict] = []
         seen_art_ids: set[str] = set()
         for entry in base_entries:
@@ -298,7 +306,7 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
         # Release a freshly created intermediate workmap_inputs manifest now superseded by the combined one.
         if (isinstance(base_manifest, dict) and base_manifest.get("manifest_id") != verified.get("manifest_id")):
             await _release_fresh_base(service)
-        return str(root), effective_task_id, verified, targets, True
+        return graph_roots, effective_task_id, verified, targets, True
     except (ArtifactError, WorkspaceError):
         await _release_fresh_base(service)
         raise
@@ -310,14 +318,19 @@ async def prepare_inputs(ctx, task_id: str | None, graph_inputs: object,
             await service.close()
 
 
-def record_investigates_links(root: str | Path, task_id: str, workmap_node: str,
+def record_investigates_links(root: str | Path | dict[str, Path], task_id: str, workmap_node: str,
                               targets: list[tuple[str, str]]) -> None:
     """Record ``investigates`` links on each Domain Graph targeted by a prepared work-map node."""
     by_graph: dict[str, list[str]] = {}
     for gid, cid in targets:
         by_graph.setdefault(gid, []).append(cid)
-    store = GraphStore(root)
+    stores: dict[Path, GraphStore] = {}
     for gid, nids in by_graph.items():
+        g_root = Path(root[gid]) if isinstance(root, dict) else Path(root)
+        store = stores.get(g_root)
+        if store is None:
+            store = GraphStore(g_root)
+            stores[g_root] = store
         try:
             existing = store.load(gid)
             if existing is not None and any(

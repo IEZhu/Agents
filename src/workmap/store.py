@@ -1128,17 +1128,18 @@ class WorkmapStore:
         return self._read_at(graph_storage.legacy_location("workmap"), name)
 
     @contextlib.contextmanager
-    def _locked_at(self, loc: graph_storage.StoreLocation, name: str):
+    def _locked_at(self, loc: graph_storage.StoreLocation, name: str, *, file_private: bool | None = None):
         """The open file under its exclusive lock."""
         if loc.tracked:
             graph_storage.prepare_tracked_bundle(self.root, loc.base_parts, track_results=loc.track_results)
         path = self.root.joinpath(*loc.parts, name)
-        private = not loc.tracked
+        dir_private = not loc.tracked
+        f_private = dir_private if file_private is None else file_private
         git_ignore = None if loc.tracked else safe_store.IGNORE_TEXT
-        with safe_store.store_directory(self.root, loc.parts, create=True, private=private,
+        with safe_store.store_directory(self.root, loc.parts, create=True, private=dir_private,
                                         git_ignore=git_ignore) as directory, \
                 safe_store.store_file(directory, name, os.O_RDWR | os.O_CREAT | os.O_APPEND, "r+b",
-                                      private=private) as handle, \
+                                      private=f_private) as handle, \
                 safe_store.exclusive(handle, path):
             yield handle, path
 
@@ -1410,43 +1411,51 @@ class WorkmapStore:
         if expected_revision is not None and (isinstance(expected_revision, bool)
                                               or not isinstance(expected_revision, int)):
             raise WorkmapError("invalid_request", "expected_revision is an integer")
-        resolved = graph_storage.resolve_target(
-            self.root, "workmap", task_id, map_key(task_id), project_dir=project_dir, create=True)
-        assert resolved is not None
-        loc, fname = resolved
-        if loc.tracked and graph_storage.find_existing(
-                self.root, "workmap", map_key(task_id), extra_project_dir=project_dir) is None:
-            # Validate before creating tracked directories or updating .agents-graphs.json.
-            if expected_revision is not None and expected_revision != 0:
-                raise WorkmapError("revision_conflict", f"the map is at revision 0, not {expected_revision}")
-            trial = WorkMap(task_id=task_id)
-            trial_rev = 1
-            for index, op in enumerate(ops):
-                event = _parent_event(trial, op, f"ops[{index}]")
-                if event.get("status") == "done":
-                    _refuse_done_during_update(f"ops[{index}]")
-                trial_rev += 1
-                event["rev"] = trial_rev
-                _apply_event(trial, event)
-        with self._writing_at(loc, fname) as (handle, path, records):
-            current = self._state(records, task_id, loc=loc, fname=fname)
-            revision = current.revision if current is not None else 0
-            if expected_revision is not None and expected_revision != revision:
-                raise WorkmapError("revision_conflict", f"the map is at revision {revision}, not {expected_revision}")
-            draft = copy.deepcopy(current) if current is not None else WorkMap(task_id=task_id)
-            events = []
-            if current is None:
-                revision += 1
-                events.append({"op": "open", "by": "parent", "task_id": task_id, "rev": revision})
-            for index, op in enumerate(ops):
-                event = _parent_event(draft, op, f"ops[{index}]")
-                if event.get("status") == "done":
-                    _refuse_done_during_update(f"ops[{index}]")
-                revision += 1
-                event["rev"] = revision
-                _apply_event(draft, event)
-                events.append(event)
-            self._commit(handle, path, events)
+        mkey = map_key(task_id)
+        with graph_storage.item_creation_lock(self.root, "workmap", mkey):
+            existing = graph_storage.find_existing(self.root, "workmap", mkey, extra_project_dir=project_dir)
+            if existing is not None and expected_revision == 0:
+                ex_loc, ex_fname = existing
+                ex_map = self._state(self._read_at(ex_loc, ex_fname), task_id, loc=ex_loc, fname=ex_fname)
+                ex_rev = ex_map.revision if ex_map is not None else 0
+                if ex_rev != 0:
+                    raise WorkmapError("revision_conflict", f"the map is at revision {ex_rev}, not 0")
+            resolved = graph_storage.resolve_target(
+                self.root, "workmap", task_id, mkey, project_dir=project_dir, create=True)
+            assert resolved is not None
+            loc, fname = resolved
+            if loc.tracked and existing is None:
+                # Validate before creating tracked directories or updating .agents-graphs.json.
+                if expected_revision is not None and expected_revision != 0:
+                    raise WorkmapError("revision_conflict", f"the map is at revision 0, not {expected_revision}")
+                trial = WorkMap(task_id=task_id)
+                trial_rev = 1
+                for index, op in enumerate(ops):
+                    event = _parent_event(trial, op, f"ops[{index}]")
+                    if event.get("status") == "done":
+                        _refuse_done_during_update(f"ops[{index}]")
+                    trial_rev += 1
+                    event["rev"] = trial_rev
+                    _apply_event(trial, event)
+            with self._writing_at(loc, fname) as (handle, path, records):
+                current = self._state(records, task_id, loc=loc, fname=fname)
+                revision = current.revision if current is not None else 0
+                if expected_revision is not None and expected_revision != revision:
+                    raise WorkmapError("revision_conflict", f"the map is at revision {revision}, not {expected_revision}")
+                draft = copy.deepcopy(current) if current is not None else WorkMap(task_id=task_id)
+                events = []
+                if current is None:
+                    revision += 1
+                    events.append({"op": "open", "by": "parent", "task_id": task_id, "rev": revision})
+                for index, op in enumerate(ops):
+                    event = _parent_event(draft, op, f"ops[{index}]")
+                    if event.get("status") == "done":
+                        _refuse_done_during_update(f"ops[{index}]")
+                    revision += 1
+                    event["rev"] = revision
+                    _apply_event(draft, event)
+                    events.append(event)
+                self._commit(handle, path, events)
         changed = sorted({value for event in events for key in ("id", "from", "to")
                           if isinstance(value := event.get(key), str)})
         result = {"status": "applied", "task_id": task_id, "revision": revision, "changed": changed}
@@ -1529,7 +1538,8 @@ class WorkmapStore:
     def _keep_text_at(self, loc: graph_storage.StoreLocation, log_fname: str,
                       task_id: str, node_id: str, contract_revision: str, sha256: str, text: str) -> None:
         res_fname = graph_storage.results_filename(log_fname)
-        with self._locked_at(loc, res_fname) as (handle, path):  # appending needs no parse
+        # Keep gitignored local worker results private (0600); only tracked result logs use 0644.
+        with self._locked_at(loc, res_fname, file_private=not (loc.tracked and loc.track_results)) as (handle, path):
             self._append_path(handle, path, [{"v": FORMAT_VERSION, "task_id": task_id, "node": node_id,
                                               "contract_revision": contract_revision, "sha256": sha256,
                                               "text": text}])

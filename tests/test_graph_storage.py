@@ -7,7 +7,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
+import threading
 from types import SimpleNamespace
 
 import httpx
@@ -17,17 +19,19 @@ import pytest_asyncio
 from src import graph_storage
 import src.server as server
 from src.artifacts.service import ArtifactService
+from src.claims.store import ClaimStore
 from src.daemon.app import create_app
 from src.daemon.workspaces import ClientContext, WorkspaceRegistry
 from src.engine import config as engine_config
 from src.engine import subagent_exchange
 from src.graphs import bridge as graph_bridge
 from src.graphs import web as graphs_web
-from src.graphs.store import GraphError, GraphStore, graph_key
+from src.graphs.store import GraphError, GraphStore, fold_records, graph_key
 from src.safe_store import StoreError, UnsafeStore
 from src.workmap import failure_report
+from src.workmap import view as workmap_view
 from src.workmap import web as workmap_web
-from src.workmap.store import WorkmapError, WorkmapStore, map_key
+from src.workmap.store import WorkMap, WorkmapError, WorkmapStore, map_key
 
 TOKEN = "t" * 48
 UI = {"X-Agents-UI": "1", "Origin": "http://127.0.0.1:8765"}
@@ -513,3 +517,434 @@ async def test_web_ui_http_serves_tracked_graphs_and_workmaps_with_git_metadata(
     dg_graph = (await http.get(f"/ui/api/graphs/graph?workspace={ws_id}&graph_id=cancer-kras", headers=UI)).json()
     assert dg_graph["git_tracked"] is True and dg_graph["location"].startswith("studies/cancer/.graphs/domain/")
     assert dg_graph["workmaps"][0]["task_id"] == "cancer-wave-1" and dg_graph["workmaps"][0]["exists"] is True
+
+
+def _raw_records(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def test_graph_replay_invariants_under_concurrent_merge(tmp_path):
+    # 1. Concurrent archive + merge_nodes, self-loop drop, redirect-aware update_edge / remove_edge
+    #    (both directed and undirected), unique alias ownership, and rebased link/proposal revisions.
+    (tmp_path / "base").mkdir()
+    dg_base = GraphStore(tmp_path / "base")
+    dg_base.apply("g-inv", [
+        {"op": "init", "title": "Invariants", "preset": "research"},
+        {"op": "add_node", "id": "a", "type": "entity", "title": "Node A"},
+        {"op": "add_node", "id": "b", "type": "entity", "title": "Node B"},
+        {"op": "add_node", "id": "c", "type": "entity", "title": "Node C"},
+        {"op": "add_node", "id": "z", "type": "entity", "title": "Node Z"},
+        {"op": "add_edge", "from": "a", "to": "c", "type": "supports"},
+        {"op": "add_edge", "from": "z", "to": "b", "type": "correlates"},  # undirected: stored as (b, z)
+    ], project_dir="studies/inv")
+    base_file = tmp_path / "base" / "studies" / "inv" / ".graphs" / "domain" / f"g-inv--{graph_key('g-inv')}.jsonl"
+
+    # Branch A: archives after merging a -> b and z -> y, and claims alias "shared" on x1.
+    branch_a = tmp_path / "branch-a"
+    shutil.copytree(tmp_path / "base", branch_a)
+    dg_a = GraphStore(branch_a)
+    dg_a.apply("g-inv", [
+        {"op": "add_node", "id": "x1", "type": "entity", "title": "X1", "aliases": ["shared"]},
+        {"op": "merge_nodes", "source": "a", "target": "b", "reason": "dup"},
+        {"op": "archive", "reason": "frozen on A"},
+    ])
+
+    # Branch B (from same base): merges z -> c (must still replay even after A archived!), adds edge a -> b
+    # (becomes self-loop b -> b and must drop), updates directed edge a -> c, removes undirected edge z <-> b,
+    # adds x2 trying to claim alias "shared", links a, and stages a proposal.
+    branch_b = tmp_path / "branch-b"
+    shutil.copytree(tmp_path / "base", branch_b)
+    dg_b = GraphStore(branch_b)
+    dg_b.apply("g-inv", [
+        {"op": "add_node", "id": "x2", "type": "entity", "title": "X2", "aliases": ["shared", "unique-2"]},
+        {"op": "merge_nodes", "source": "z", "target": "c", "reason": "merge z"},
+        {"op": "add_edge", "from": "a", "to": "b", "type": "supports"},
+        {"op": "update_edge", "from": "a", "to": "c", "type": "supports", "summary": "rebased-edge"},
+        {"op": "remove_edge", "from": "z", "to": "b", "type": "correlates"},
+        {"op": "link_workmap", "task_id": "t-inv", "workmap_node": "s1",
+         "targets": ["a"], "relation": "investigates"},
+    ])
+    dg_b.apply("g-inv", [
+        {"op": "add_node", "id": "prop-target", "type": "observation", "title": "Proposed"},
+    ], propose=True)
+
+    # Branch C (from same base): adds node ID "shared" colliding with Branch A's alias "shared" on x1.
+    branch_c = tmp_path / "branch-c"
+    shutil.copytree(tmp_path / "base", branch_c)
+    GraphStore(branch_c).apply("g-inv", [
+        {"op": "add_node", "id": "shared", "type": "entity", "title": "Colliding ID"},
+    ])
+
+    # Simulate Git merge=union: base lines + A's new lines + B's new lines + C's new lines.
+    base_lines = _raw_records(base_file)
+    a_file = branch_a / "studies" / "inv" / ".graphs" / "domain" / f"g-inv--{graph_key('g-inv')}.jsonl"
+    b_file = branch_b / "studies" / "inv" / ".graphs" / "domain" / f"g-inv--{graph_key('g-inv')}.jsonl"
+    c_file = branch_c / "studies" / "inv" / ".graphs" / "domain" / f"g-inv--{graph_key('g-inv')}.jsonl"
+    merged_records = (base_lines
+                      + _raw_records(a_file)[len(base_lines):]
+                      + _raw_records(b_file)[len(base_lines):]
+                      + _raw_records(c_file)[len(base_lines):])
+
+    folded = fold_records("g-inv", merged_records)
+    assert folded is not None
+    assert folded.archived is True
+    assert folded.resolve_id("a") == "b"
+    assert folded.resolve_id("z") == "c"
+    assert ("b", "b", "supports") not in folded.edges  # self-loop dropped
+    assert ("b", "c", "supports") in folded.edges
+    assert folded.edges[("b", "c", "supports")]["summary"] == "rebased-edge"
+    assert ("b", "c", "correlates") not in folded.edges  # undirected edge removed through redirect
+    assert ("b", "z", "correlates") not in folded.edges
+    assert "shared" in folded.nodes["x1"]["aliases"]
+    assert "shared" not in folded.nodes["x2"]["aliases"]
+    assert "unique-2" in folded.nodes["x2"]["aliases"]
+    assert "shared" not in folded.nodes  # node ID colliding with existing alias rejected
+    assert folded.workmap_links[0]["targets"] == ["b"]
+    assert folded.workmap_links[0]["revision"] > len(base_lines) + 3
+    prop = next(iter(folded.proposals.values()))
+    assert prop["revision"] > len(base_lines) + 3
+
+    # 2. Concurrent DAG cycle rejection on topology="dag".
+    dag_base = tmp_path / "dag-base"
+    dag_base.mkdir()
+    GraphStore(dag_base).apply("g-dag", [
+        {"op": "init", "title": "DAG", "preset": "causal", "topology": "dag"},
+        {"op": "add_node", "id": "n1", "type": "factor", "title": "N1"},
+        {"op": "add_node", "id": "n2", "type": "factor", "title": "N2"},
+    ], project_dir="studies/dag")
+    dag_a = tmp_path / "dag-a"
+    dag_b = tmp_path / "dag-b"
+    shutil.copytree(dag_base, dag_a)
+    shutil.copytree(dag_base, dag_b)
+    GraphStore(dag_a).apply("g-dag", [{"op": "add_edge", "from": "n1", "to": "n2", "type": "causes"}])
+    GraphStore(dag_b).apply("g-dag", [{"op": "add_edge", "from": "n2", "to": "n1", "type": "causes"}])
+    rel = Path("studies/dag/.graphs/domain") / f"g-dag--{graph_key('g-dag')}.jsonl"
+    dag_base_recs = _raw_records(dag_base / rel)
+    dag_merged = (dag_base_recs
+                  + _raw_records(dag_a / rel)[len(dag_base_recs):]
+                  + _raw_records(dag_b / rel)[len(dag_base_recs):])
+    dag_folded = fold_records("g-dag", dag_merged)
+    assert dag_folded is not None
+    assert ("n1", "n2", "causes") in dag_folded.edges
+    assert ("n2", "n1", "causes") not in dag_folded.edges
+    assert not dag_folded.has_path("n2", "n1")
+
+
+def test_storage_limits_gitignore_sync_readonly_project_dir_and_result_perms(tmp_path):
+    # 1. project_dir <= 240 raw chars that exceeds 240 after appending /.graphs must fail cleanly.
+    long_dir = f"{'a' * 118}/{'b' * 117}"  # 236 chars; + "/.graphs" = 244 > 240
+    assert len(long_dir) <= graph_storage.MAX_PROJECT_DIR_CHARS
+    with pytest.raises(StoreError) as long_err:
+        graph_storage.normalize_project_dir(long_dir)
+    assert long_err.value.code == "invalid_request"
+    with pytest.raises(StoreError) as wm_long:
+        WorkmapStore(tmp_path).apply(
+            "too-long", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "Long"}], project_dir=long_dir)
+    assert wm_long.value.code == "invalid_request"
+    assert not (tmp_path / ("a" * 118)).exists()
+
+    # 2. Oversized UTF-8 .agents-graphs.json (> MAX_CONFIG_BYTES) is rejected BEFORE creating directories
+    #    and preserves the existing config untouched.
+    cfg_root = tmp_path / "cfg-limit"
+    cfg_root.mkdir()
+    # Multi-byte UTF-8 entries (~750 bytes each) trimmed just below MAX_CONFIG_BYTES (64 KiB)
+    # while staying under MAX_DIRECTORIES (100), so adding one more exceeds 64 KiB.
+    dirs = [f"{'漢' * 110}/{i:03d}/{'🧪' * 100}/.graphs" for i in range(95)]
+    while len((json.dumps({
+        "version": 1, "git_tracked": False, "root_dir": ".graphs",
+        "track_results": False, "directories": dirs,
+    }, indent=2, ensure_ascii=False) + "\n").encode("utf-8")) > graph_storage.MAX_CONFIG_BYTES - 500:
+        dirs.pop()
+    assert len(dirs) < graph_storage.MAX_DIRECTORIES
+    cfg_path = cfg_root / graph_storage.CONFIG_FILE
+    initial_cfg = json.dumps({
+        "version": 1, "git_tracked": False, "root_dir": ".graphs",
+        "track_results": False, "directories": dirs,
+    }, indent=2, ensure_ascii=False) + "\n"
+    cfg_path.write_text(initial_cfg, encoding="utf-8")
+    extra_dir = f"{'🧪' * 110}/{'🧪' * 100}"  # ~850 UTF-8 bytes
+    with pytest.raises(StoreError) as sz_err:
+        graph_storage.prepare_tracked_bundle(cfg_root, graph_storage.normalize_project_dir(extra_dir))
+    assert sz_err.value.code == "invalid_config"
+    assert cfg_path.read_text(encoding="utf-8") == initial_cfg
+    assert not (cfg_root / ("🧪" * 110)).exists()
+
+    # 3. Direct read of an oversized .agents-graphs.json fails with invalid_config on all platforms.
+    big_root = tmp_path / "oversized-read"
+    big_root.mkdir()
+    (big_root / graph_storage.CONFIG_FILE).write_bytes(b" " * (graph_storage.MAX_CONFIG_BYTES + 10))
+    with pytest.raises(StoreError) as read_err:
+        graph_storage.load_config(big_root)
+    assert read_err.value.code == "invalid_config"
+
+    # 4. Toggling track_results updates managed .gitignore, while custom user edits are preserved.
+    gi_root = tmp_path / "gitignore-sync"
+    gi_root.mkdir()
+    wm = WorkmapStore(gi_root)
+    wm.apply("t1", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "G1"}], project_dir="studies/sync")
+    gi_path = gi_root / "studies" / "sync" / ".graphs" / ".gitignore"
+    assert gi_path.read_text(encoding="utf-8") == "*.results.jsonl\n*.lock\n"
+
+    cfg_file = gi_root / graph_storage.CONFIG_FILE
+    cfg_data = json.loads(cfg_file.read_text(encoding="utf-8"))
+    cfg_data["track_results"] = True
+    cfg_file.write_text(json.dumps(cfg_data, indent=2) + "\n", encoding="utf-8")
+    wm.apply("t2", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "G2"}], project_dir="studies/sync")
+    assert gi_path.read_text(encoding="utf-8") == "*.lock\n"
+
+    cfg_data["track_results"] = False
+    cfg_file.write_text(json.dumps(cfg_data, indent=2) + "\n", encoding="utf-8")
+    wm.apply("t3", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "G3"}], project_dir="studies/sync")
+    assert gi_path.read_text(encoding="utf-8") == "*.results.jsonl\n*.lock\n"
+
+    custom_gi = "*.results.jsonl\n*.lock\n# user custom rule\n*.tmp\n"
+    gi_path.write_text(custom_gi, encoding="utf-8")
+    cfg_data["track_results"] = True
+    cfg_file.write_text(json.dumps(cfg_data, indent=2) + "\n", encoding="utf-8")
+    wm.apply("t4", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "G4"}], project_dir="studies/sync")
+    assert gi_path.read_text(encoding="utf-8") == custom_gi
+
+    # 5. Read-only project_dir scopes strictly and returns None (never location_conflict).
+    dg = GraphStore(gi_root)
+    dg.apply("g1", [{"op": "init", "title": "G1", "preset": "research"}], project_dir="studies/sync")
+    assert wm.load("t1", project_dir="studies/other") is None
+    assert dg.load("g1", project_dir="studies/other") is None
+
+    # 6. Companion *.results.jsonl stays 0600 on POSIX when gitignored, 0644 when track_results=True.
+    if os.name != "nt":
+        for track_res, expected_mode in ((False, 0o600), (True, 0o644)):
+            p_root = tmp_path / f"perms-{track_res}"
+            p_root.mkdir()
+            if track_res:
+                (p_root / graph_storage.CONFIG_FILE).write_text(json.dumps({
+                    "version": 1, "git_tracked": False, "root_dir": ".graphs",
+                    "track_results": True, "directories": [],
+                }), encoding="utf-8")
+            p_wm = WorkmapStore(p_root)
+            p_wm.apply("perm-task", [
+                {"op": "add_node", "id": "goal", "kind": "goal", "title": "G"},
+                {"op": "add_node", "id": "s1", "title": "S1"},
+            ], project_dir="studies/perms")
+            txt = "Raw worker result text"
+            sha = hashlib.sha256(txt.encode("utf-8")).hexdigest()
+            p_wm.record_prepared("perm-task", "s1", contract_revision="c" * 64, attempt_id="1", complexity=None)
+            p_wm.record_result(
+                "perm-task", "s1", contract_revision="c" * 64, attempt_id="1",
+                text=txt, sha256=sha, handback="line",
+                outcome={"status": "validated", "level": "V2", "summary": "OK",
+                         "checks": {"passed": 1, "failed": 0, "not_run": 0}, "findings": None, "limitations": 0},
+            )
+            res_file = (p_root / "studies" / "perms" / ".graphs" / "workmap"
+                        / f"perm-task--{map_key('perm-task')}.results.jsonl")
+            assert stat.S_IMODE(res_file.stat().st_mode) == expected_mode
+
+
+def test_concurrent_create_across_different_project_dirs_serializes(tmp_path):
+    # Two concurrent creators racing with expected_revision=0 and distinct project_dirs must produce
+    # exactly one "applied", one "revision_conflict", and one file on disk (both WorkmapStore and GraphStore).
+    for i in range(4):
+        task_id = f"race-task-{i}"
+        barrier = threading.Barrier(2)
+        outcomes: list[str] = []
+        errors: list[Exception] = []
+
+        def _create_wm(pdir: str) -> None:
+            barrier.wait()
+            try:
+                res = WorkmapStore(tmp_path).apply(
+                    task_id, [{"op": "add_node", "id": "goal", "kind": "goal", "title": "Race"}],
+                    expected_revision=0, project_dir=pdir,
+                )
+                outcomes.append(res["status"])
+            except WorkmapError as exc:
+                outcomes.append(exc.code)
+            except Exception as exc:  # pragma: no cover - surfaces unexpected errors
+                errors.append(exc)
+
+        t1 = threading.Thread(target=_create_wm, args=("studies/dir-a",))
+        t2 = threading.Thread(target=_create_wm, args=("studies/dir-b",))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        assert errors == []
+        assert sorted(outcomes) == ["applied", "revision_conflict"]
+        created_files = list(tmp_path.rglob(f"*{map_key(task_id)}.jsonl"))
+        assert len(created_files) == 1
+
+    for i in range(4):
+        gid = f"race-graph-{i}"
+        barrier = threading.Barrier(2)
+        outcomes = []
+        errors = []
+
+        def _create_dg(pdir: str) -> None:
+            barrier.wait()
+            try:
+                res = GraphStore(tmp_path).apply(
+                    gid, [{"op": "init", "title": "Race", "preset": "research"}],
+                    expected_revision=0, project_dir=pdir,
+                )
+                outcomes.append(res["status"])
+            except GraphError as exc:
+                outcomes.append(exc.code)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        t1 = threading.Thread(target=_create_dg, args=("studies/dir-a",))
+        t2 = threading.Thread(target=_create_dg, args=("studies/dir-b",))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        assert errors == []
+        assert sorted(outcomes) == ["applied", "revision_conflict"]
+        created_files = list(tmp_path.rglob(f"*{graph_key(gid)}.jsonl"))
+        assert len(created_files) == 1
+
+
+@pytest.mark.asyncio
+async def test_linked_worktree_cross_store_claims_mixed_inputs_conflicts_and_list_merge(tmp_path, monkeypatch):
+    main_repo = tmp_path / "main-checkout"
+    worktree = tmp_path / "linked-worktree"
+    exchange = tmp_path / "exchange"
+    for p in (main_repo, worktree, exchange):
+        p.mkdir()
+    monkeypatch.setattr(subagent_exchange, "exchange_dir", lambda: exchange)
+
+    artifacts = ArtifactService(tmp_path / "artifacts")
+    ctx = SimpleNamespace(request_context=SimpleNamespace(request=SimpleNamespace(
+        state=SimpleNamespace(
+            client_context=ClientContext(
+                "req", "http", workspace_id="ws-cross", root=main_repo.resolve(),
+                cooperation_roots=(worktree.resolve(),),
+            ),
+            artifact_service=artifacts,
+        ))))
+
+    try:
+        # 1. Record a validated claim in main_repo and a legacy workmap + legacy domain graph in main_repo.
+        rec = ClaimStore(main_repo).record(
+            subject="KRAS G12C", claim="SHP2 co-inhibition delays adaptive reactivation",
+            verdict="confirmed", level="V2", evidence=["PMID:999999"],
+        )
+        ckey = rec["claim"]["key"]
+        WorkmapStore(main_repo).apply("legacy-map", [
+            {"op": "add_node", "id": "goal", "kind": "goal", "title": "Legacy goal"},
+        ])
+        GraphStore(main_repo).apply("legacy-graph", [
+            {"op": "init", "title": "Legacy Graph", "preset": "research"},
+            {"op": "add_node", "id": "e1", "type": "evidence", "title": "Legacy evidence"},
+        ])
+
+        # 2. Create a tracked workmap + tracked domain graph (referencing main_repo's claim_key) in worktree.
+        w_res = json.loads(await server.workmap_update(
+            task_id="tracked-map", project_dir="studies/cancer", ctx=ctx, workspace=str(worktree),
+            ops=[
+                {"op": "add_node", "id": "goal", "kind": "goal", "title": "Tracked goal"},
+                {"op": "add_node", "id": "s1", "title": "Stage 1"},
+                {"op": "add_node", "id": "s2", "title": "Stage 2"},
+            ],
+        ))
+        assert w_res["status"] == "applied" and w_res["git_tracked"] is True
+
+        g_res = json.loads(await server.graph_update(
+            graph_id="tracked-graph", project_dir="studies/cancer", ctx=ctx, workspace=str(worktree),
+            ops=[
+                {"op": "init", "title": "Tracked Graph", "preset": "research"},
+                {"op": "add_node", "id": "h1", "type": "hypothesis", "title": "SHP2 synergy", "claim_key": ckey},
+            ],
+        ))
+        assert g_res["status"] == "applied" and g_res["git_tracked"] is True
+
+        # 3. graph_view on tracked-graph overlays the live validated claim from main_repo!
+        node_view = json.loads(await server.graph_view(
+            graph_id="tracked-graph", mode="node", focus="h1", ctx=ctx, workspace=str(worktree)))
+        assert node_view["status"] == "ok"
+        assert "supported" in node_view["view"] and ckey in node_view["view"]
+
+        # 4. Mixed graph_inputs (tracked + legacy) work in BOTH orders and link investigates in each graph's root!
+        for stage, inputs in (("s1", ["tracked-graph/h1@1", "legacy-graph/e1@1"]),
+                              ("s2", ["legacy-graph/e1@1", "tracked-graph/h1@1"])):
+            prep = (await server.get_subagent_context(
+                agent_name="deep_researcher", task=f"Cross-store check {stage}",
+                acceptance_criteria=["Cite evidence"],
+                task_id="tracked-map", workmap_node=stage, graph_inputs=inputs,
+                result_type="research", ctx=ctx, workspace=str(worktree),
+            )).model_dump(mode="json")
+            assert prep["status"] == "prepared", prep
+        assert len(GraphStore(worktree).load("tracked-graph").workmap_links) == 2
+        assert len(GraphStore(main_repo).load("legacy-graph").workmap_links) == 2
+
+        # 5. Writing to an existing legacy item with project_dir refuses with location_conflict (no duplicate split).
+        w_conf = json.loads(await server.workmap_update(
+            task_id="legacy-map", project_dir="studies/cancer", ctx=ctx, workspace=str(worktree),
+            ops=[{"op": "add_node", "id": "dup", "title": "Should fail"}],
+        ))
+        assert w_conf["status"] == "error" and w_conf["code"] == "location_conflict"
+        assert list((worktree / "studies").rglob(f"*{map_key('legacy-map')}.jsonl")) == []
+
+        g_conf = json.loads(await server.graph_update(
+            graph_id="legacy-graph", project_dir="studies/cancer", ctx=ctx, workspace=str(worktree),
+            ops=[{"op": "add_node", "id": "dup", "type": "entity", "title": "Should fail"}],
+        ))
+        assert g_conf["status"] == "error" and g_conf["code"] == "location_conflict"
+        assert list((worktree / "studies").rglob(f"*{graph_key('legacy-graph')}.jsonl")) == []
+
+        # 6. Unscoped list views merge both tracked worktree items and legacy main_repo items.
+        w_list = json.loads(await server.workmap_view(ctx=ctx, workspace=str(worktree)))
+        assert w_list["status"] == "ok" and w_list["total"] == 2
+        assert "tracked-map" in w_list["view"] and "legacy-map" in w_list["view"]
+
+        g_list = json.loads(await server.graph_view(ctx=ctx, workspace=str(worktree)))
+        assert g_list["status"] == "ok" and g_list["total"] == 2
+        assert "tracked-graph" in g_list["view"] and "legacy-graph" in g_list["view"]
+
+        # 7. Read-only project_dir returns unknown_map / unknown_graph rather than location_conflict.
+        w_miss = json.loads(await server.workmap_view(
+            task_id="tracked-map", project_dir="studies/other", ctx=ctx, workspace=str(worktree)))
+        assert w_miss["status"] == "error" and w_miss["code"] == "unknown_map"
+
+        g_miss = json.loads(await server.graph_view(
+            graph_id="tracked-graph", project_dir="studies/other", ctx=ctx, workspace=str(worktree)))
+        assert g_miss["status"] == "error" and g_miss["code"] == "unknown_graph"
+    finally:
+        await artifacts.close()
+
+
+@pytest.mark.asyncio
+async def test_lone_surrogates_and_render_map_budget_with_long_tracked_path(served):
+    bad_id = "bad-\ud800-id"
+    w_upd = json.loads(await server.workmap_update(
+        task_id=bad_id, ops=[{"op": "add_node", "id": "goal", "kind": "goal", "title": "G"}]))
+    assert w_upd["status"] == "error" and w_upd["code"] == "invalid_request"
+
+    w_view = json.loads(await server.workmap_view(task_id=bad_id))
+    assert w_view["status"] == "error" and w_view["code"] == "invalid_request"
+
+    g_upd = json.loads(await server.graph_update(
+        graph_id=bad_id, ops=[{"op": "init", "title": "Bad", "preset": "research"}]))
+    assert g_upd["status"] == "error" and g_upd["code"] == "invalid_request"
+
+    g_view = json.loads(await server.graph_view(graph_id=bad_id))
+    assert g_view["status"] == "error" and g_view["code"] == "invalid_request"
+
+    # render_map must strictly respect budget even with max-length task_id and max-length tracked project_dir.
+    long_task = "t" * 128
+    long_loc = f"{'a' * 110}/{'b' * 105}/.graphs/workmap/t--{'0' * 16}.jsonl"
+    wm = WorkMap(
+        task_id=long_task,
+        revision=3,
+        nodes={
+            "goal": {"id": "goal", "kind": "goal", "title": "Main goal", "summary": "",
+                     "risk": "routine", "status": "planned", "level": "V0", "changed": 2, "refs": {}},
+            "s1": {"id": "s1", "kind": "stage", "title": "Stage 1", "summary": "",
+                   "risk": "routine", "status": "planned", "level": "V0", "changed": 3, "refs": {}},
+        },
+        location=long_loc,
+        git_tracked=True,
+    )
+    rendered_since = workmap_view.render_map(wm, budget=500, since=0)
+    assert len(rendered_since) <= 500
+    rendered_full = workmap_view.render_map(wm, budget=500)
+    assert len(rendered_full) <= 500

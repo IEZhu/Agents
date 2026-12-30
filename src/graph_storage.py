@@ -20,6 +20,7 @@ Project-tracked mode (activated by passing ``project_dir`` on creation or settin
 """
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 import hashlib
 import json
@@ -64,6 +65,8 @@ _BAD_SEGMENT_CHARS = re.compile(r'[\x00-\x1f\x7f<>:"|?*]')
 _WINDOWS_RESERVED = re.compile(r"^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?$", re.I)
 _SLUG_STRIP = re.compile(r"[^a-z0-9_-]+")
 _CONFIG_THREAD_LOCK = threading.Lock()
+_ITEM_LOCKS_GUARD = threading.Lock()
+_ITEM_THREAD_LOCKS: dict[str, list] = {}
 
 
 @dataclass(frozen=True)
@@ -141,7 +144,11 @@ def normalize_project_dir(raw: object, *, where: str = "project_dir") -> tuple[s
         return parts
     if len(parts) >= MAX_DEPTH:
         raise StoreError("invalid_request", f"{where} is too deep to append {DEFAULT_ROOT_DIR}")
-    return parts + (DEFAULT_ROOT_DIR,)
+    result = (*parts, DEFAULT_ROOT_DIR)
+    if len("/".join(result)) > MAX_PROJECT_DIR_CHARS:
+        raise StoreError("invalid_request",
+                         f"{where}: appending /{DEFAULT_ROOT_DIR} exceeds {MAX_PROJECT_DIR_CHARS} characters")
+    return result
 
 
 def tracked_filename(item_id: str, key: str) -> str:
@@ -198,7 +205,10 @@ def _read_config_bytes(root: Path) -> bytes | None:
                         raise StoreError("invalid_config", f"{CONFIG_FILE} exceeds {MAX_CONFIG_BYTES} bytes")
                     with os.fdopen(fd, "rb") as handle:
                         fd = -1
-                        return handle.read(MAX_CONFIG_BYTES + 1)
+                        raw = handle.read(MAX_CONFIG_BYTES + 1)
+                    if len(raw) > MAX_CONFIG_BYTES:
+                        raise StoreError("invalid_config", f"{CONFIG_FILE} exceeds {MAX_CONFIG_BYTES} bytes")
+                    return raw
                 finally:
                     if fd >= 0:
                         os.close(fd)
@@ -279,9 +289,52 @@ def _config_lock_path(root: Path) -> Path:
     return Path(tempfile.gettempdir()) / f"agents-graphs-cfg-{digest}.lock"
 
 
+def _item_lock_key(root: Path, kind: GraphKind, key: str) -> str:
+    uid = os.geteuid() if hasattr(os, "geteuid") else 0
+    return hashlib.sha256(f"{uid}:{root.resolve()}:{kind}:{key}".encode("utf-8")).hexdigest()[:24]
+
+
+@contextlib.contextmanager
+def item_creation_lock(root: Path, kind: GraphKind, key: str):
+    """Serialize creation/target resolution for one ``(root, kind, key)`` across threads and processes."""
+    token = _item_lock_key(root, kind, key)
+    with _ITEM_LOCKS_GUARD:
+        entry = _ITEM_THREAD_LOCKS.get(token)
+        if entry is None:
+            entry = [threading.Lock(), 0]
+            _ITEM_THREAD_LOCKS[token] = entry
+        entry[1] += 1
+        tlock = entry[0]
+    try:
+        lock_path = Path(tempfile.gettempdir()) / f"agents-graphs-item-{token}.lock"
+        with tlock, file_lock(lock_path):
+            yield
+    finally:
+        with _ITEM_LOCKS_GUARD:
+            entry[1] -= 1
+            if entry[1] == 0:
+                _ITEM_THREAD_LOCKS.pop(token, None)
+
+
+def _encode_config(cfg: GraphStorageConfig, directories: tuple[str, ...]) -> bytes:
+    payload = {
+        "version": CONFIG_VERSION,
+        "git_tracked": cfg.git_tracked,
+        "root_dir": cfg.root_dir,
+        "track_results": cfg.track_results,
+        "directories": list(directories),
+    }
+    encoded = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    if len(encoded) > MAX_CONFIG_BYTES:
+        raise StoreError("invalid_config", f"{CONFIG_FILE} would exceed {MAX_CONFIG_BYTES} bytes")
+    return encoded
+
+
 def register_directory(root: Path, base_parts: tuple[str, ...]) -> GraphStorageConfig:
     """Record ``base_parts`` in ``<workspace>/.agents-graphs.json`` so clones/UIs discover it."""
     entry = "/".join(base_parts)
+    if len(entry) > MAX_PROJECT_DIR_CHARS:
+        raise StoreError("invalid_request", f"directory path exceeds {MAX_PROJECT_DIR_CHARS} characters")
     with _CONFIG_THREAD_LOCK, file_lock(_config_lock_path(root)):
         cfg = load_config(root)
         if entry in cfg.directories or (cfg.git_tracked and entry == cfg.root_dir):
@@ -289,14 +342,7 @@ def register_directory(root: Path, base_parts: tuple[str, ...]) -> GraphStorageC
         if len(cfg.directories) >= MAX_DIRECTORIES:
             raise StoreError("invalid_config", f"{CONFIG_FILE} already lists {MAX_DIRECTORIES} directories")
         new_dirs = tuple(sorted(set(cfg.directories) | {entry}))
-        payload = {
-            "version": CONFIG_VERSION,
-            "git_tracked": cfg.git_tracked,
-            "root_dir": cfg.root_dir,
-            "track_results": cfg.track_results,
-            "directories": list(new_dirs),
-        }
-        encoded = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        encoded = _encode_config(cfg, new_dirs)
         _write_config_atomic(root, encoded)
         return GraphStorageConfig(
             git_tracked=cfg.git_tracked,
@@ -304,6 +350,19 @@ def register_directory(root: Path, base_parts: tuple[str, ...]) -> GraphStorageC
             track_results=cfg.track_results,
             directories=new_dirs,
         )
+
+
+def _check_directory_registerable(root: Path, base_parts: tuple[str, ...]) -> None:
+    """Validate before creating bundle directories that ``base_parts`` fits in ``.agents-graphs.json``."""
+    entry = "/".join(base_parts)
+    if len(entry) > MAX_PROJECT_DIR_CHARS:
+        raise StoreError("invalid_request", f"directory path exceeds {MAX_PROJECT_DIR_CHARS} characters")
+    cfg = load_config(root)
+    if entry in cfg.directories or (cfg.git_tracked and entry == cfg.root_dir):
+        return
+    if len(cfg.directories) >= MAX_DIRECTORIES:
+        raise StoreError("invalid_config", f"{CONFIG_FILE} already lists {MAX_DIRECTORIES} directories")
+    _encode_config(cfg, tuple(sorted(set(cfg.directories) | {entry})))
 
 
 def _write_config_atomic(root: Path, data: bytes) -> None:
@@ -323,7 +382,7 @@ def _write_config_atomic(root: Path, data: bytes) -> None:
                     raise UnsafeStore(f"{root / CONFIG_FILE} belongs to another user")
             fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | safe_store.NO_FOLLOW, 0o644, dir_fd=root_fd)
             try:
-                os.write(fd, data)
+                safe_store.write_all(fd, data)
                 safe_store.synchronize(fd)
             except BaseException:
                 os.close(fd)
@@ -348,7 +407,7 @@ def _write_config_atomic(root: Path, data: bytes) -> None:
     tmp_path = root / tmp_name
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | safe_store.NO_FOLLOW, 0o644)
     try:
-        os.write(fd, data)
+        safe_store.write_all(fd, data)
         os.fsync(fd)
     except BaseException:
         os.close(fd)
@@ -363,9 +422,14 @@ def _write_config_atomic(root: Path, data: bytes) -> None:
 
 def prepare_tracked_bundle(root: Path, base_parts: tuple[str, ...], *, track_results: bool = False) -> None:
     """Create ``<root>/<base_parts>`` with Git-tracked ``.gitignore``, ``.gitattributes`` and index entry."""
+    _check_directory_registerable(root, base_parts)
     ignore_bytes = TRACKED_GITIGNORE_WITH_RESULTS if track_results else TRACKED_GITIGNORE_NO_RESULTS
     with safe_store.store_directory(root, base_parts, create=True, private=False, git_ignore=None) as directory:
-        safe_store.ensure_file_once(directory, safe_store.IGNORE_FILE, ignore_bytes, mode=0o644)
+        safe_store.sync_managed_file(
+            directory, safe_store.IGNORE_FILE, ignore_bytes,
+            known_variants=(TRACKED_GITIGNORE_NO_RESULTS, TRACKED_GITIGNORE_WITH_RESULTS),
+            mode=0o644,
+        )
         safe_store.ensure_file_once(directory, GITATTRIBUTES_FILE, TRACKED_GITATTRIBUTES, mode=0o644)
     register_directory(root, base_parts)
 
@@ -437,12 +501,19 @@ def resolve_target(root: Path, kind: GraphKind, item_id: str, key: str, *,
                    project_dir: object = None, create: bool = False) -> tuple[StoreLocation, str] | None:
     """Resolve ``(StoreLocation, filename)`` for reading or writing ``item_id``.
 
-    - Existing items stay in their current location; passing a conflicting ``project_dir``
-      raises ``location_conflict`` so a graph never splits across two folders.
+    - On read (``create=False``) with ``project_dir`` given, scopes the lookup strictly to
+      ``project_dir`` (returning ``None`` when absent there, matching ``list_*``).
+    - On write (``create=True``), existing items stay in their current location; passing a
+      conflicting ``project_dir`` raises ``location_conflict`` so a graph never splits.
     - New items use ``project_dir`` when supplied, else ``root_dir`` when ``git_tracked`` is
       enabled in ``.agents-graphs.json``, else legacy ``data/workmap`` or ``data/graphs``.
     """
     requested_base = normalize_project_dir(project_dir) if project_dir is not None else None
+    if not create and requested_base is not None:
+        cfg = load_config(root)
+        loc = tracked_location(requested_base, kind, track_results=cfg.track_results)
+        fname = _find_in_location(root, loc, key)
+        return (loc, fname) if fname is not None else None
     existing = find_existing(root, kind, key, extra_project_dir=project_dir)
     if existing is not None:
         loc, fname = existing
@@ -472,17 +543,25 @@ def location_for_rel_dir(root: Path, kind: GraphKind, rel_dir: str) -> StoreLoca
 
 
 def resolve_workspace_root(root: Path, physical: Path | None, kind: GraphKind, *,
-                           item_key: str | None = None, project_dir: object = None) -> Path:
+                           item_key: str | None = None, project_dir: object = None,
+                           writing: bool = False) -> Path:
     """Choose between the main memory ``root`` and an active linked worktree ``physical``.
 
     Legacy untracked maps and graphs in a linked worktree stay in ``root`` (the main checkout),
     matching prior work-map behavior. When ``project_dir`` is requested or ``physical`` holds
     tracked project storage (``.agents-graphs.json``), operations target ``physical`` so tracked
-    files live in the active branch's worktree and never dirty the main checkout.
+    files live in the active branch's worktree and never dirty the main checkout — while still
+    checking ``root`` on writes so an existing legacy item raises ``location_conflict`` or
+    ``revision_conflict`` rather than splitting across checkouts.
     """
     if physical is None or physical == root:
         return root
     if project_dir is not None:
+        if item_key is not None:
+            if find_existing(physical, kind, item_key, extra_project_dir=project_dir) is not None:
+                return physical
+            if writing and find_existing(root, kind, item_key) is not None:
+                return root
         return physical
     if has_tracked_storage(physical):
         if item_key is not None:

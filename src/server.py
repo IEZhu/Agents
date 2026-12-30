@@ -79,11 +79,11 @@ from src import graph_storage
 from src.workmap import binding as workmap_binding
 from src.workmap import view as workmap_text
 from src.workmap import stalls as workmap_stalls
-from src.workmap.store import WorkmapError, WorkmapStore, map_key
+from src.workmap.store import LIST_LIMIT as WORKMAP_LIST_LIMIT, WorkmapError, WorkmapStore, map_key
 from src.graphs import binding as graph_binding
 from src.graphs import bridge as graph_bridge
 from src.graphs import view as graph_text
-from src.graphs.store import GraphError, GraphStore, graph_key
+from src.graphs.store import LIST_LIMIT as GRAPH_LIST_LIMIT, GraphError, GraphStore, graph_key
 from src.decisions import fold as decisions_fold
 from src.decisions import validation as decisions_validation
 from src.decisions.heads import HeadBook
@@ -2998,6 +2998,16 @@ PROJECT_DIR_DESC = (
 )
 
 
+def _safe_key(value: object, key_fn) -> str | None:
+    """Compute a routing key only for valid UTF-8 strings; leave malformed IDs to store validation."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return key_fn(value)
+    except UnicodeEncodeError:
+        return None
+
+
 async def _graph_store_call(tool: str, ctx: Context | None, workspace: Optional[str], *,
                             kind: str, writing: bool, make_store, work,
                             item_key: str | None = None, project_dir: object = None,
@@ -3011,7 +3021,7 @@ async def _graph_store_call(tool: str, ctx: Context | None, workspace: Optional[
             client.require_workspace_match()
         physical = client.report_root() if client.mismatch is None else base_root
         root = graph_storage.resolve_workspace_root(
-            base_root, physical, kind, item_key=item_key, project_dir=project_dir)
+            base_root, physical, kind, item_key=item_key, project_dir=project_dir, writing=writing)
         store = make_store(root)
         result = await asyncio.get_running_loop().run_in_executor(
             None, (lambda: work(store, client)) if pass_client else (lambda: work(store)))
@@ -3035,11 +3045,12 @@ async def _graph_store_call(tool: str, ctx: Context | None, workspace: Optional[
 
 
 async def _workmap_call(tool: str, ctx: Context | None, workspace: Optional[str], *, writing: bool,
-                        work, item_key: str | None = None, project_dir: object = None) -> str:
+                        work, item_key: str | None = None, project_dir: object = None,
+                        pass_client: bool = False) -> str:
     """Run ``work(store)`` in the registered workspace's work-map store and answer as JSON."""
     return await _graph_store_call(
         tool, ctx, workspace, kind="workmap", writing=writing, make_store=WorkmapStore,
-        work=work, item_key=item_key, project_dir=project_dir)
+        work=work, item_key=item_key, project_dir=project_dir, pass_client=pass_client)
 
 
 async def _store_call(tool: str, ctx: Context | None, workspace: Optional[str], *, writing: bool,
@@ -3112,7 +3123,7 @@ async def workmap_update(
     """
     debug_log("workmap_update", "req", {"ops": len(ops) if isinstance(ops, list) else None,
                                         "project_dir": project_dir is not None})
-    key = map_key(task_id) if isinstance(task_id, str) and task_id else None
+    key = _safe_key(task_id, map_key)
     return await _workmap_call("workmap_update", ctx, workspace, writing=True, item_key=key,
                                project_dir=project_dir,
                                work=lambda store: store.apply(task_id, ops, expected_revision,
@@ -3124,11 +3135,28 @@ async def workmap_update(
 _WORKSPACE_REPORT_ROOM = 16 * 1024
 
 
-def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget, project_dir=None) -> dict:
+def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget,
+                  project_dir=None, base_root: Path | None = None) -> dict:
     if task_id is None:
         if node is not None or detail is not None:
             raise WorkmapError("invalid_request", "node and detail need task_id")
         maps, total = store.list_maps(project_dir=project_dir)
+        if project_dir is None and base_root is not None and base_root != store.root:
+            base_store = WorkmapStore(base_root)
+            extra_maps, _ = base_store.list_maps(limit=WORKMAP_LIST_LIMIT)
+            seen = {map_key(m.task_id) for m in maps}
+            for item in extra_maps:
+                mk = map_key(item.task_id)
+                if mk not in seen:
+                    seen.add(mk)
+                    maps.append(item)
+            own_refs, _ = store.newest(limit=sys.maxsize)
+            base_refs, _ = base_store.newest(limit=sys.maxsize)
+            all_keys = {graph_storage.extract_key(r.rsplit("/", 1)[-1]) for r in (*own_refs, *base_refs)}
+            all_keys.discard(None)
+            total = len(all_keys)
+            maps.sort(key=lambda m: (m.updated, m.task_id), reverse=True)
+            maps = maps[:WORKMAP_LIST_LIMIT]
         return {"status": "ok", "mode": "list", "total": total,
                 "view": workmap_text.render_list(maps, total=total)}
     history = store.history(task_id, project_dir=project_dir)
@@ -3202,11 +3230,12 @@ async def workmap_view(
     """
     debug_log("workmap_view", "req", {"task": task_id is not None, "node": node is not None,
                                       "since": since, "detail": detail, "project_dir": project_dir is not None})
-    key = map_key(task_id) if isinstance(task_id, str) and task_id else None
+    key = _safe_key(task_id, map_key)
     return await _workmap_call("workmap_view", ctx, workspace, writing=False, item_key=key,
-                               project_dir=project_dir,
-                               work=lambda store: _workmap_read(store, task_id, node, since, detail,
-                                                                budget, project_dir=project_dir))
+                               project_dir=project_dir, pass_client=True,
+                               work=lambda store, client: _workmap_read(
+                                   store, task_id, node, since, detail, budget,
+                                   project_dir=project_dir, base_root=client.root))
 
 
 @mcp.tool(**TOOL_HINTS["decision_update"])
@@ -3558,7 +3587,7 @@ async def decision_view(
 
 
 def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, query, include_resolved, budget,
-                project_dir=None) -> dict:
+                project_dir=None, base_root: Path | None = None) -> dict:
     for name, value in (("depth", depth), ("since", since), ("budget", budget)):
         if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
             raise GraphError("invalid_request", f"{name} is an integer")
@@ -3573,6 +3602,15 @@ def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, query, i
         if focus is not None or mode not in (None, "list"):
             raise GraphError("invalid_request", "focus and modes other than list need graph_id")
         graphs, total = store.list_graphs(project_dir=project_dir)
+        if project_dir is None and base_root is not None and base_root != store.root:
+            own_all, _ = store.list_graphs(limit=sys.maxsize)
+            base_all, _ = GraphStore(base_root).list_graphs(limit=sys.maxsize)
+            merged = {graph_key(g.graph_id): g for g in own_all}
+            for item in base_all:
+                merged.setdefault(graph_key(item.graph_id), item)
+            total = len(merged)
+            graphs = sorted(merged.values(), key=lambda g: (g.updated, g.graph_id),
+                            reverse=True)[:GRAPH_LIST_LIMIT]
         return {"status": "ok", "mode": "list", "total": total,
                 "view": graph_text.render_list(graphs, budget=budget or graph_text.DEFAULT_BUDGET, total=total)}
     graph = store.load(graph_id, project_dir=project_dir)
@@ -3581,7 +3619,11 @@ def _graph_read(store: GraphStore, graph_id, mode, focus, depth, since, query, i
     chosen = (mode or ("focus" if focus is not None else "overview")).strip().lower()
     if chosen not in graph_text.MODES or chosen == "list":
         raise GraphError("invalid_request", "mode must be overview, focus, frontier, impact, links, proposals or node")
-    overlay = graph_bridge.build_overlay(graph, store.root) if chosen != "proposals" else None
+    overlay = (graph_bridge.build_overlay(
+        graph, store.root,
+        claim_root=base_root or store.root,
+        workmap_loader=graph_bridge.workmap_loader_for_roots(store.root, base_root),
+    ) if chosen != "proposals" else None)
     eff_budget = budget or (graph_text.NODE_BUDGET if chosen == "node" else graph_text.DEFAULT_BUDGET)
     if chosen == "overview":
         text = graph_text.render_overview(graph, overlay, budget=eff_budget, since=since, query=query)
@@ -3645,7 +3687,7 @@ async def graph_update(
                                       "project_dir": project_dir is not None})
     if not isinstance(propose, bool):
         return to_json({"status": "error", "code": "invalid_request", "error": "propose must be a boolean"})
-    key = graph_key(graph_id) if isinstance(graph_id, str) and graph_id else None
+    key = _safe_key(graph_id, graph_key)
     if contract_revision is not None:
         def _stage_contract(store: GraphStore, client) -> dict:
             roots = (client.root, *client.cooperation_roots) if client.root is not None else ()
@@ -3699,12 +3741,13 @@ async def graph_view(
     debug_log("graph_view", "req", {"graph": graph_id is not None, "mode": mode, "focus": focus is not None,
                                     "depth": depth, "since": since, "query": query is not None,
                                     "project_dir": project_dir is not None})
-    key = graph_key(graph_id) if isinstance(graph_id, str) and graph_id else None
+    key = _safe_key(graph_id, graph_key)
     return await _graph_store_call(
         "graph_view", ctx, workspace, kind="domain", writing=False, make_store=GraphStore,
-        item_key=key, project_dir=project_dir,
-        work=lambda store: _graph_read(store, graph_id, mode, focus, depth, since, query,
-                                       include_resolved, budget, project_dir=project_dir))
+        item_key=key, project_dir=project_dir, pass_client=True,
+        work=lambda store, client: _graph_read(
+            store, graph_id, mode, focus, depth, since, query, include_resolved, budget,
+            project_dir=project_dir, base_root=client.root))
 
 
 # --- MCP Prompts (slash commands for Claude Desktop) ---

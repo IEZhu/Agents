@@ -185,8 +185,8 @@ tracked in Git beside their topic files, pass `project_dir` (e.g. `studies/cance
 `workmap_update` or enable `"git_tracked": true` in `<workspace>/.agents-graphs.json`. Tracked
 maps live at `<project_dir>/.graphs/workmap/<slug>--<key>.jsonl` with a bundle `.gitattributes`
 (`*.jsonl merge=union text eol=lf`), `base`/`batch` stamps for conflict-free branch merges, and a
-bundle `.gitignore` keeping companion `*.results.jsonl` logs and `*.lock` files out of Git unless
-`"track_results": true`.
+bundle `.gitignore` that always excludes `*.lock` files and excludes companion `*.results.jsonl`
+logs unless `"track_results": true`.
 
 ### Tools
 

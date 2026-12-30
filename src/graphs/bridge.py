@@ -104,29 +104,42 @@ def _workmap_entry(workmap: WorkMap | None, task_id: str, w_node_id: str, relati
     }
 
 
+def workmap_loader_for_roots(primary: Path | str,
+                             fallback: Path | str | None = None) -> Callable[[str], WorkMap | None]:
+    """Load each work map from ``primary``, falling back to ``fallback`` when distinct."""
+    p_path = Path(primary)
+    f_path = Path(fallback) if fallback is not None else None
+    stores = [WorkmapStore(p_path)]
+    if f_path is not None and f_path != p_path:
+        stores.append(WorkmapStore(f_path))
+
+    def _load(tid: str) -> WorkMap | None:
+        for store in stores:
+            try:
+                loaded = store.load(tid)
+            except (StoreError, OSError):
+                continue
+            if loaded is not None:
+                return loaded
+        return None
+
+    return _load
+
+
 def build_overlay(graph: DomainGraph, root: Path | str, *,
+                  claim_root: Path | str | None = None,
                   workmap_loader: Callable[[str], WorkMap | None] | None = None,
                   exclude_investigates: tuple[str, str] | None = None,
                   now: float | None = None) -> Overlay:
     """Resolve live work-map and validated-claim state for every reference in ``graph``."""
     overlay = Overlay()
     root_path = Path(root)
+    claims_path = Path(claim_root) if claim_root is not None else root_path
 
     # 1. Load each referenced work map at most once.
     tasks = _collect_workmap_tasks(graph)
     if tasks:
-        if workmap_loader is None:
-            wm_store = WorkmapStore(root_path)
-
-            def _default_load(tid: str) -> WorkMap | None:
-                try:
-                    return wm_store.load(tid)
-                except (StoreError, OSError):
-                    return None
-
-            loader = _default_load
-        else:
-            loader = workmap_loader
+        loader = workmap_loader_for_roots(root_path) if workmap_loader is None else workmap_loader
         for task_id in sorted(tasks):
             overlay.workmaps[task_id] = loader(task_id)
 
@@ -134,7 +147,7 @@ def build_overlay(graph: DomainGraph, root: Path | str, *,
     claim_keys = _collect_claim_keys(graph)
     if claim_keys:
         try:
-            all_claims = ClaimStore(root_path).claims()
+            all_claims = ClaimStore(claims_path).claims()
             at = time.time() if now is None else now
             for key in claim_keys:
                 claim = all_claims.get(key)

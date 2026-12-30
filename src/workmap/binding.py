@@ -46,9 +46,14 @@ async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
     client = await resolve_client_context(ctx, workspace)
     base_root = client.require_root()
     client.require_workspace_match()
+    tkey = None
+    if isinstance(task_id, str) and task_id:
+        try:
+            tkey = map_key(task_id)
+        except UnicodeEncodeError:
+            tkey = None
     root = graph_storage.resolve_workspace_root(
-        base_root, client.report_root(), "workmap",
-        item_key=map_key(task_id) if isinstance(task_id, str) else None)
+        base_root, client.report_root(), "workmap", item_key=tkey, writing=True)
     try:
         texts = await asyncio.to_thread(partial(WorkmapStore(root).check_preparable, task_id, node, inputs or [],
                                                 result_type=arguments.get("result_type") or "generic"))
