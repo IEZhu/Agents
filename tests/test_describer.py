@@ -977,6 +977,15 @@ class TestRepositoryTextStaysInItsFence:
         blocks, outside = _split_fences(bundle)
         assert len(blocks) == len(sections) and not [line for line in outside if "`" in line]
 
+    @pytest.mark.parametrize("name", ["README.md", "pyproject.toml"])
+    @pytest.mark.parametrize("run", [17, 400, 4_000, 9_000])
+    def test_a_line_of_backticks_leaves_the_text_around_it(self, tmp_path, name, run):
+        # The second model's review: the fence of a run of 4,000 took the whole room, and the section was empty.
+        before, after = [f"line {number}" for number in range(20)], ["the end"]
+        (tmp_path / name).write_text("\n".join([*before, "`" * run, *after]) + "\n", encoding="utf-8")
+        blocks, _outside = _split_fences(RepoDescriber(repo_path=str(tmp_path)).build_context_bundle())
+        assert blocks[1].split("\n") == [*before, "`" * 16 + "…", *after]
+
     def test_a_body_that_fits_a_longer_fence_keeps_every_line(self, tmp_path):
         text = "\n".join(f"line {number} ````" for number in range(100))
         (tmp_path / "README.md").write_text(text)

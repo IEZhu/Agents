@@ -71,6 +71,8 @@ _HASH_EXCLUDED_FILES = frozenset({
 _SECTION_SEPARATOR = "\n\n"
 _FENCE = "```"
 _BACKTICKS = re.compile("`+")
+# A longer run is cut like a long line: its fence, longer still, would take the room of the text around it.
+_BACKTICKS_MAX = 16
 _ELLIPSIS = "…"
 
 # Bundle sizes are shown units (#434): what a text adds to the describe_repo
@@ -113,6 +115,12 @@ def _fenced(heading: str, body: str, fence: str = _FENCE) -> str:
 def _body_room(heading: str, max_chars: int, fence: str = _FENCE) -> int:
     """Shown units left for a fenced body once its heading and fences are counted."""
     return max_chars - _cost(_fenced(heading, "", fence))
+
+
+def _cut_backticks(text: str) -> str:
+    """``text`` with every backtick run over ``_BACKTICKS_MAX`` cut to it and an ellipsis."""
+    return _BACKTICKS.sub(lambda run: run[0] if len(run[0]) <= _BACKTICKS_MAX
+                          else run[0][:_BACKTICKS_MAX] + _ELLIPSIS, text)
 
 
 def _fitted_section(heading: str, max_chars: int, fit: Callable[[int], str]) -> str:
@@ -584,7 +592,7 @@ class RepoDescriber:
                     head = "".join(f.readline() for _ in range(DESCRIBE_README_HEAD_LINES))
                     continues = bool(f.read(1))
                 heading = "### README.md (head)"
-                lines = head.rstrip().split("\n")
+                lines = _cut_backticks(head.rstrip()).split("\n")
                 # A cut note counts the lines left out of the head, so it says when the file goes on.
                 tail = f" of the first {DESCRIBE_README_HEAD_LINES}; README.md continues" if continues else ""
                 sections.append(_fitted_section(
@@ -619,7 +627,7 @@ class RepoDescriber:
             share = min(DESCRIBE_MANIFEST_MAX_CHARS, budget // (len(by_size) - position))
             heading = f"### {manifest}"
             rendered[manifest] = _fitted_section(
-                heading, share - _cost(_SECTION_SEPARATOR), functools.partial(_fit_lines, text.split("\n")),
+                heading, share - _cost(_SECTION_SEPARATOR), functools.partial(_fit_lines, _cut_backticks(text).split("\n")),
             )
             budget -= _cost(rendered[manifest]) + _cost(_SECTION_SEPARATOR)
         return [rendered[manifest] for manifest, _text in manifests]
