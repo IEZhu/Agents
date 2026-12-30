@@ -1353,16 +1353,21 @@ def _replay_event(graph: DomainGraph, event: dict) -> None:
         src = graph.resolve_id(event["source"])
         dst = graph.resolve_id(event["target"])
         if src != dst and src in graph.nodes and dst in graph.nodes:
-            was_archived = graph.archived
-            graph.archived = False
+            trial = copy.deepcopy(graph)
+            trial.archived = False
             try:
-                _apply_one(graph, {"op": "merge_nodes", "source": src,
+                _apply_one(trial, {"op": "merge_nodes", "source": src,
                                    "target": dst, "reason": event.get("reason", "")},
                            where="replay", rev=rev, at=at, touched=[])
             except GraphError:
-                pass  # Skip conflicting concurrent merge (e.g. DAG cycle) instead of bricking fold_records.
-            finally:
-                graph.archived = was_archived
+                pass  # Discard partial mutation on conflicting concurrent merge (e.g. DAG cycle).
+            else:
+                graph.nodes = trial.nodes
+                graph.edges = trial.edges
+                graph.redirects = trial.redirects
+                graph.workmap_links = trial.workmap_links
+                graph.updated = trial.updated
+                graph.invalidate_index()
     elif kind == "add_edge":
         edge = copy.deepcopy(event["edge"])
         efrom = graph.resolve_id(edge["from"])

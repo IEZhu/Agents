@@ -560,15 +560,37 @@ def resolve_workspace_root(root: Path, physical: Path | None, kind: GraphKind, *
         if item_key is not None:
             if find_existing(physical, kind, item_key, extra_project_dir=project_dir) is not None:
                 return physical
-            if writing and find_existing(root, kind, item_key) is not None:
+            found = find_existing(root, kind, item_key) if writing else None
+            if found is not None and found[0].tracked:
+                raise StoreError(
+                    "location_conflict",
+                    f"{item_key} already lives in tracked storage of the main checkout at "
+                    f"{found[0].rel_dir}/{found[1]}; cannot update it from a linked worktree",
+                )
+            if found is not None:
                 return root
         return physical
     if has_tracked_storage(physical):
         if item_key is not None:
             if find_existing(physical, kind, item_key) is not None:
                 return physical
-            if find_existing(root, kind, item_key) is not None:
+            found = find_existing(root, kind, item_key)
+            if found is not None:
+                if writing and found[0].tracked:
+                    raise StoreError(
+                        "location_conflict",
+                        f"{item_key} already lives in tracked storage of the main checkout at "
+                        f"{found[0].rel_dir}/{found[1]}; cannot update it from a linked worktree",
+                    )
                 return root
         if load_config(physical).git_tracked or item_key is None:
             return physical
+    if writing and item_key is not None:
+        found = find_existing(root, kind, item_key)
+        if found is not None and found[0].tracked:
+            raise StoreError(
+                "location_conflict",
+                f"{item_key} already lives in tracked storage of the main checkout at "
+                f"{found[0].rel_dir}/{found[1]}; cannot update it from a linked worktree",
+            )
     return root

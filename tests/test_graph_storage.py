@@ -16,7 +16,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from src import graph_storage
+from src import graph_storage, safe_store
 import src.server as server
 from src.artifacts.service import ArtifactService
 from src.claims.store import ClaimStore
@@ -629,6 +629,37 @@ def test_graph_replay_invariants_under_concurrent_merge(tmp_path):
     assert ("n2", "n1", "causes") not in dag_folded.edges
     assert not dag_folded.has_path("n2", "n1")
 
+    # 3. Failed concurrent DAG merge_nodes rolls back cleanly (preserves all nodes, edges, and no redirect/cycle).
+    m_base = tmp_path / "dag-merge-base"
+    m_base.mkdir()
+    GraphStore(m_base).apply("g-dag-merge", [
+        {"op": "init", "title": "DAG Merge", "preset": "causal", "topology": "dag"},
+        {"op": "add_node", "id": "a", "type": "factor", "title": "A"},
+        {"op": "add_node", "id": "x", "type": "factor", "title": "X"},
+        {"op": "add_node", "id": "b", "type": "factor", "title": "B"},
+        {"op": "add_edge", "from": "a", "to": "x", "type": "causes"},
+    ], project_dir="studies/dag")
+    m_a = tmp_path / "dag-merge-a"
+    m_b = tmp_path / "dag-merge-b"
+    shutil.copytree(m_base, m_a)
+    shutil.copytree(m_base, m_b)
+    GraphStore(m_a).apply("g-dag-merge", [{"op": "add_edge", "from": "x", "to": "b", "type": "causes"}])
+    GraphStore(m_b).apply("g-dag-merge", [{"op": "merge_nodes", "source": "a", "target": "b", "reason": "dup"}])
+    m_rel = Path("studies/dag/.graphs/domain") / f"g-dag-merge--{graph_key('g-dag-merge')}.jsonl"
+    m_base_recs = _raw_records(m_base / m_rel)
+    m_merged = (m_base_recs
+                + _raw_records(m_a / m_rel)[len(m_base_recs):]
+                + _raw_records(m_b / m_rel)[len(m_base_recs):])
+    m_folded = fold_records("g-dag-merge", m_merged)
+    assert m_folded is not None
+    assert set(m_folded.nodes) == {"a", "x", "b"}
+    assert "a" not in m_folded.redirects
+    assert ("a", "x", "causes") in m_folded.edges
+    assert ("x", "b", "causes") in m_folded.edges
+    assert ("b", "x", "causes") not in m_folded.edges
+    assert not m_folded.has_path("b", "x")
+    assert not m_folded.has_path("x", "a")
+
 
 def test_storage_limits_gitignore_sync_readonly_project_dir_and_result_perms(tmp_path):
     # 1. project_dir <= 240 raw chars that exceeds 240 after appending /.graphs must fail cleanly.
@@ -647,9 +678,10 @@ def test_storage_limits_gitignore_sync_readonly_project_dir_and_result_perms(tmp
     #    and preserves the existing config untouched.
     cfg_root = tmp_path / "cfg-limit"
     cfg_root.mkdir()
-    # Multi-byte UTF-8 entries (~750 bytes each) trimmed just below MAX_CONFIG_BYTES (64 KiB)
-    # while staying under MAX_DIRECTORIES (100), so adding one more exceeds 64 KiB.
-    dirs = [f"{'漢' * 110}/{i:03d}/{'🧪' * 100}/.graphs" for i in range(95)]
+    # Multi-byte UTF-8 entries (5 segments of <=44 emoji = <=176 UTF-8 bytes/segment, valid on Linux ext4,
+    # macOS APFS, and Windows NTFS) trimmed just below MAX_CONFIG_BYTES (64 KiB) while staying < MAX_DIRECTORIES (100).
+    seg = "🧪" * 44
+    dirs = [f"{seg}/{seg}/{seg}/{i:03d}/{seg}/.graphs" for i in range(99)]
     while len((json.dumps({
         "version": 1, "git_tracked": False, "root_dir": ".graphs",
         "track_results": False, "directories": dirs,
@@ -662,12 +694,13 @@ def test_storage_limits_gitignore_sync_readonly_project_dir_and_result_perms(tmp
         "track_results": False, "directories": dirs,
     }, indent=2, ensure_ascii=False) + "\n"
     cfg_path.write_text(initial_cfg, encoding="utf-8")
-    extra_dir = f"{'🧪' * 110}/{'🧪' * 100}"  # ~850 UTF-8 bytes
+    extra_first = "🧪" * 40 + "z"
+    extra_dir = f"{extra_first}/{seg}/{seg}/{seg}/{seg}"  # 221 chars, ~880 UTF-8 bytes, <=176 bytes/segment
     with pytest.raises(StoreError) as sz_err:
         graph_storage.prepare_tracked_bundle(cfg_root, graph_storage.normalize_project_dir(extra_dir))
     assert sz_err.value.code == "invalid_config"
     assert cfg_path.read_text(encoding="utf-8") == initial_cfg
-    assert not (cfg_root / ("🧪" * 110)).exists()
+    assert not (cfg_root / extra_first).exists()
 
     # 3. Direct read of an oversized .agents-graphs.json fails with invalid_config on all platforms.
     big_root = tmp_path / "oversized-read"
@@ -703,6 +736,22 @@ def test_storage_limits_gitignore_sync_readonly_project_dir_and_result_perms(tmp
     cfg_file.write_text(json.dumps(cfg_data, indent=2) + "\n", encoding="utf-8")
     wm.apply("t4", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "G4"}], project_dir="studies/sync")
     assert gi_path.read_text(encoding="utf-8") == custom_gi
+
+    # 4b. sync_managed_file on a Path directory (Windows path) leaves symlinks untouched even if target matches.
+    if os.name != "nt":
+        sym_dir = tmp_path / "sym-managed"
+        sym_dir.mkdir()
+        target_gi = tmp_path / "outside-gitignore"
+        target_gi.write_bytes(graph_storage.TRACKED_GITIGNORE_NO_RESULTS)
+        link_gi = sym_dir / ".gitignore"
+        os.symlink(target_gi, link_gi)
+        changed = safe_store.sync_managed_file(
+            sym_dir, ".gitignore", graph_storage.TRACKED_GITIGNORE_WITH_RESULTS,
+            known_variants=(graph_storage.TRACKED_GITIGNORE_NO_RESULTS, graph_storage.TRACKED_GITIGNORE_WITH_RESULTS),
+        )
+        assert changed is False
+        assert link_gi.is_symlink()
+        assert target_gi.read_bytes() == graph_storage.TRACKED_GITIGNORE_NO_RESULTS
 
     # 5. Read-only project_dir scopes strictly and returns None (never location_conflict).
     dg = GraphStore(gi_root)
@@ -891,14 +940,68 @@ async def test_linked_worktree_cross_store_claims_mixed_inputs_conflicts_and_lis
         assert g_conf["status"] == "error" and g_conf["code"] == "location_conflict"
         assert list((worktree / "studies").rglob(f"*{graph_key('legacy-graph')}.jsonl")) == []
 
+        # 5b. Tracked graph existing only in main_repo must also refuse updates from linked worktree
+        #     with location_conflict (never dirty main_repo and never create a duplicate in worktree).
+        GraphStore(main_repo).apply("main-tracked-graph", [
+            {"op": "init", "title": "Main Tracked", "preset": "research"},
+            {"op": "add_node", "id": "m1", "type": "entity", "title": "Main node"},
+        ], project_dir="studies/cancer")
+        before_rev = GraphStore(main_repo).load("main-tracked-graph").revision
+        for pdir in ("studies/cancer", None):
+            mt_conf = json.loads(await server.graph_update(
+                graph_id="main-tracked-graph", project_dir=pdir, ctx=ctx, workspace=str(worktree),
+                ops=[{"op": "add_node", "id": "m2", "type": "entity", "title": "Must fail"}],
+            ))
+            assert mt_conf["status"] == "error" and mt_conf["code"] == "location_conflict"
+        assert GraphStore(main_repo).load("main-tracked-graph").revision == before_rev
+        assert list((worktree / "studies").rglob(f"*{graph_key('main-tracked-graph')}.jsonl")) == []
+
         # 6. Unscoped list views merge both tracked worktree items and legacy main_repo items.
         w_list = json.loads(await server.workmap_view(ctx=ctx, workspace=str(worktree)))
         assert w_list["status"] == "ok" and w_list["total"] == 2
         assert "tracked-map" in w_list["view"] and "legacy-map" in w_list["view"]
 
         g_list = json.loads(await server.graph_view(ctx=ctx, workspace=str(worktree)))
-        assert g_list["status"] == "ok" and g_list["total"] == 2
+        assert g_list["status"] == "ok" and g_list["total"] == 3
         assert "tracked-graph" in g_list["view"] and "legacy-graph" in g_list["view"]
+
+        # 6b. Worktree list deduplicates against ALL worktree map keys, even beyond WORKMAP_LIST_LIMIT (20).
+        dedup_main = tmp_path / "dedup-main"
+        dedup_wt = tmp_path / "dedup-wt"
+        dedup_main.mkdir()
+        dedup_wt.mkdir()
+        dedup_ctx = SimpleNamespace(request_context=SimpleNamespace(request=SimpleNamespace(
+            state=SimpleNamespace(
+                client_context=ClientContext(
+                    "req", "http", workspace_id="ws-dedup", root=dedup_main.resolve(),
+                    cooperation_roots=(dedup_wt.resolve(),),
+                ),
+                artifact_service=artifacts,
+            ))))
+        t = [1_765_000_000.0]
+
+        def _tick() -> float:
+            t[0] += 10.0
+            return t[0]
+
+        wt_store = WorkmapStore(dedup_wt, clock=_tick)
+        wt_store.apply("wt-oldest", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "Worktree copy"}],
+                       project_dir="studies/dedup")
+        old_file = next(dedup_wt.rglob(f"*{map_key('wt-oldest')}.jsonl"))
+        os.utime(old_file, (1_700_000_000, 1_700_000_000))
+        for idx in range(20):
+            tid = f"wt-newer-{idx:02d}"
+            wt_store.apply(tid, [{"op": "add_node", "id": "goal", "kind": "goal", "title": f"Newer {idx}"}],
+                           project_dir="studies/dedup")
+            f = next(dedup_wt.rglob(f"*{map_key(tid)}.jsonl"))
+            os.utime(f, (1_765_000_000 + idx * 10, 1_765_000_000 + idx * 10))
+        # Main checkout has a newer legacy copy of wt-oldest: must NOT displace a newer worktree map!
+        WorkmapStore(dedup_main, clock=lambda: 1_790_000_000.0).apply(
+            "wt-oldest", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "Main stale shadow"}])
+        dedup_list = json.loads(await server.workmap_view(ctx=dedup_ctx, workspace=str(dedup_wt)))
+        assert dedup_list["status"] == "ok" and dedup_list["total"] == 21
+        assert "Main stale shadow" not in dedup_list["view"]
+        assert "wt-oldest" not in dedup_list["view"]
 
         # 7. Read-only project_dir returns unknown_map / unknown_graph rather than location_conflict.
         w_miss = json.loads(await server.workmap_view(

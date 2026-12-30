@@ -3143,18 +3143,18 @@ def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget,
         maps, total = store.list_maps(project_dir=project_dir)
         if project_dir is None and base_root is not None and base_root != store.root:
             base_store = WorkmapStore(base_root)
+            own_refs, _ = store.newest(limit=sys.maxsize)
+            base_refs, _ = base_store.newest(limit=sys.maxsize)
+            own_keys = {k for r in own_refs if (k := graph_storage.extract_key(r.rsplit("/", 1)[-1])) is not None}
+            base_keys = {k for r in base_refs if (k := graph_storage.extract_key(r.rsplit("/", 1)[-1])) is not None}
+            seen = own_keys | {map_key(m.task_id) for m in maps}
             extra_maps, _ = base_store.list_maps(limit=WORKMAP_LIST_LIMIT)
-            seen = {map_key(m.task_id) for m in maps}
             for item in extra_maps:
                 mk = map_key(item.task_id)
                 if mk not in seen:
                     seen.add(mk)
                     maps.append(item)
-            own_refs, _ = store.newest(limit=sys.maxsize)
-            base_refs, _ = base_store.newest(limit=sys.maxsize)
-            all_keys = {graph_storage.extract_key(r.rsplit("/", 1)[-1]) for r in (*own_refs, *base_refs)}
-            all_keys.discard(None)
-            total = len(all_keys)
+            total = len(own_keys | base_keys)
             maps.sort(key=lambda m: (m.updated, m.task_id), reverse=True)
             maps = maps[:WORKMAP_LIST_LIMIT]
         return {"status": "ok", "mode": "list", "total": total,

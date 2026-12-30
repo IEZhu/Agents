@@ -351,6 +351,14 @@ def sync_managed_file(directory: int | Path, name: str, content: bytes, *,
     exactly matches one of ``known_variants`` (never overwriting user-edited files or links)."""
     if ensure_file_once(directory, name, content, mode=mode):
         return True
+    # On Windows, NO_FOLLOW is 0, so inspect the directory entry without following links first.
+    if not isinstance(directory, int):
+        try:
+            linfo = os.lstat(directory / name)
+        except OSError:
+            return False
+        if not stat.S_ISREG(linfo.st_mode):
+            return False
     max_len = max((len(v) for v in known_variants), default=0)
     try:
         fd = open_relative(directory, name, os.O_RDONLY)
