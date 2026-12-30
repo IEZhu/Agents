@@ -26,8 +26,8 @@ that holds for every later send with this tool. If none does, it has the client 
 permission mode and in runs without a screen, where the client turns the question into a
 refusal. The prompt says in plain words which tool is about to reach other people, whom it
 names, how its longest text begins, how many further fields it does not show, how many of
-those are addressees or texts of twelve characters or more, and that the agent did not mark
-the send as a decision about a person.
+those look like addressees or texts, and that the agent did not mark the send as a decision
+about a person.
 
 A rule counts only when it is the human's own. One in the project's shared settings, in a
 local settings file that the repository brought along, or behind a linked `.claude` directory
@@ -44,18 +44,19 @@ A changed letter does not become an ordinary send. While the question is open, a
 after it was asked or answered, another text to the same place is refused, and a call that
 only goes to the same addressee is asked about, whatever rule covers the tool. A mail address
 is the same however it is written: with a name, in angle brackets, among others. So is a
-telephone number, and a name stands for itself also among others that a comma or a semicolon
-parts. With another tool an addressee counts where that tool sends by its name and names them
-as whom it goes to. Who only gets a copy of the marked letter counts there when the other
-call goes to them. A name of several words, twelve characters or more, counts in any field but
-the sender's, there as the field's whole value. Where the marked call names its sender, the
-sender's own copy is no likeness.
+telephone number that starts with `+`, `00` or `tel:`, unless a mail address stands beside it.
+A name or a channel is found only as the whole value of a field. With another tool an
+addressee counts where that tool sends by its name and names them as whom it goes to. Who only
+gets a copy of the marked letter counts there when the other call goes to them. A name of
+several words, twelve characters or more, counts in any field but the sender's. Where the
+marked call names its sender, a copy to the sender is no likeness.
 
-The message of the letter itself is refused through every other tool, also one that only
-reads or prepares a draft, until it has gone out or the question is withdrawn, for at most the
-90 days the gate keeps its marks. So is the same call in other case and spacing. The message
-is the longest text of the action. The gate knows it only as a whole: the same words in the
-same order, twelve characters or more with a space in them, whatever their case and spacing.
+The message of the letter itself is refused through every other tool, also one that only reads
+or prepares a draft, until it has gone out or the question is withdrawn, for at most the 90
+days the gate keeps its marks. So is the marked call itself in other case and spacing. The
+message is the longest text of the action. The gate knows it only as a whole: the same words
+in the same order, twelve characters or more with a space in them, whatever their case and
+spacing.
 
 **The files both levels stand on.** One rule in a settings file permits every ordinary send,
 and a few lines in the gate's state and in a session's transcript are a pressed button. So the
@@ -118,26 +119,28 @@ itself.
 never frees what an earlier one holds. The human's last answer counts: a No on any of them
 refuses the action until the human approves it on a later one. Only an approval has to be
 exact. Everything else the human answers is a No: the refusing button, also with a note, words
-of their own in place of a button in the chat or in the tab, a comment after the approval, and
-any answer to a question that the agent reworded in the queue. In the client it is every
-answer but the bare approving button, also where the agent put words of its own before the
-gate's, as long as the question still ends with the line that names the action by its SHA-256.
-A typed "yes" is a No too, until the human approves the gate's own question. What the agent
-does before or after changes nothing about a No: an answer it records, an outcome, a
-withdrawal, a refused ask, or another action put under the same key. A pressed button belongs
-to the question it was pressed for and to no later one.
+of their own in place of a button in the chat or in the tab, a comment in the tab after the
+approval, and any answer to a question that the agent reworded in the queue. In the client it
+is every answer but the bare approving button, also where the agent added words of its own, as
+long as the question still holds the line that names the action by its SHA-256. A typed "yes"
+is a No too, until the human approves the gate's own question. What the agent does before or
+after changes nothing about a No: an answer it records, an outcome, a withdrawal, a refused
+ask, or another action put under the same key. A pressed button belongs to the question it was
+pressed for and to no later one.
 
 **What is no answer.** A comment the human writes in the Decisions tab under an open question,
-and a deferral, leave the question open. The action itself stays refused. But when the agent
-then withdraws the question, or asks about something else under its key, calls like the action
-are ordinary again. To say No, press the refusing button or answer in words.
+and a deferral, leave the question open. The action itself stays refused, unless the human
+approved it in another question. But when the agent then withdraws the question, or asks about
+something else under its key, calls like the action are ordinary again. To say No, press the
+refusing button or answer in words.
 
 **When the human takes an answer back.** Reopening a question in the Decisions tab takes its
-answer away, a No too, and a button pressed under it before that counts no more. An unused
-approval of another question about the same action counts again. The tab asks for the passkey
-only when the passkey signed the answer. So a No without a signature, given in the tab or
-written down from the chat, is as safe as the tab: whoever clicks there can reopen it. A
-signed No, and one pressed in the client, outlive a reopening that nobody signed.
+answer away, a No too, and an approving button pressed under it before that counts no more. An
+unused approval of another question about the same action counts again. The tab asks for the
+passkey only when the passkey signed the answer. So a No without a signature, given in the tab
+or written down from the chat, is as safe as the tab: whoever clicks there can reopen it. A
+signed No outlives a reopening that nobody signed, and one given in the client every
+reopening: there only an approval ends it.
 
 When the agent asks again under the same key, because the human wants another text or a file
 changed, the new question takes the old one's place, and only the new one holds.
@@ -210,7 +213,7 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 | A replay | An approval is taken by creating a file named after the signature, not after its place in the log, and only one process can create it: `used` |
 | Two sessions send at the same time | The same file: one passes, the other is refused |
 | The marked message through a tool the list does not know | The hook runs for every MCP tool, and a call that carries the whole message is `other`, whatever the tool is called and also when it reads or drafts. A part of it, or the message with one character changed, is a new message ([below](#what-the-gate-cannot-see)) |
-| An input made so that the hook fails on it | What the hook cannot read it refuses itself. While something is held, a check that takes longer than ten seconds is a refusal |
+| An input made so that the hook fails on it | What the hook cannot read it refuses itself, and a check that takes longer than ten seconds is a refusal |
 | A server that takes the name of this project's or of the client's own | The name alone counts for nothing. The client says where a server comes from: this project's own counts as registered by the user, by an administrator or by its plugin, and the client's own as its built-in one |
 | A project's settings that point the hook to another state | The hook's registration names the directory. `AGENTS_SERVICE_DIR` counts only where neither the registration nor the installation names one |
 | A shell command | Not held. See the next section |
@@ -239,8 +242,9 @@ holds an answer in the chat, so "call for help now" always arrives at once.
   fewer than six characters with another tool. A tool whose name does not say that it sends is
   not asked about either.
 - **A refused file in another call.** The gate knows an action by its texts and whom it goes
-  to, and a file it names is neither. The same page published with another description, or the
-  same attachment sent to somebody else with other words, is a new action to it.
+  to, and does not look for the file it names in other calls. The same page published over
+  another one, or the same attachment sent to somebody else with other words, can be a new
+  action to it.
 - **A tool its list does not know**, at level 1. The list goes by words in the tool's name
   (`READS`, `SENDS`, `POSTS`, `FIRST`, `CHANGES`, `THINGS` and `SHARED` in
   [src/decisions/tools.py](../src/decisions/tools.py)). `run_action`, `execute` or
@@ -305,10 +309,10 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 The list goes by names, so some work that stays with the user is asked about too: a label on
 their own mail, a file in their own drive, a private page, a calendar entry without guests, a
 draft in a chat tool. One Yes with "don't ask again" ends each of these questions. For a day
-after a question about a person was asked, and for a day after it was answered, mail to the
-same address is asked about in spite of such a rule. While the question is open, and after a
-No, typed words such as "ok, go" included, an ordinary mail to that person with the same tool
-is refused for that day. The human's approval under the same question ends that.
+after a question about a person was asked, and for a day after a No, mail to the same address
+is asked about in spite of such a rule, and refused when it is the same tool with the same
+fields. Typed words such as "ok, go" are such a No. All that ends when the human approved the
+action and it has gone out.
 
 A list or a query of an artifact's data that is saved into a folder where a settings file
 lies, such as the home folder, is held as a write to that file, because a document in it could
@@ -333,10 +337,10 @@ failed. So do the servers that carry this project's or the client's own names, w
 registered them. A marked message goes on too, through any of these, until the gate is mended.
 
 **When the caller's input is the reason**, the call is refused on every entry: an input the
-hook cannot read, one larger than 16 MiB, and, while something is held or a file is to be
-written, a check that takes longer than ten seconds. Whatever fails once a mark is found is a
-refusal as well (`broken`). A mark that cannot be read stops the sends, because nobody can
-tell whether they are like the action it names. Reading goes on.
+hook cannot read, one larger than 16 MiB, and one whose check takes longer than ten seconds.
+Whatever fails once a mark is found is a refusal as well (`broken`). A mark that cannot be
+read stops the sends, because nobody can tell whether they are like the action it names.
+Reading goes on.
 
 ## Install and remove
 

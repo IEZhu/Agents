@@ -34,6 +34,8 @@ QUESTION_TOOL = "AskUserQuestion"
 TOOL = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}")
 # The question ends with the action's digest, by which the client's report of a pressed button finds its action.
 MARK = re.compile(r"\nAction: sha256:([0-9a-f]{64})\Z")
+# The same line in a question into which the agent wrote words of its own.
+NAMED = re.compile(r"Action: sha256:([0-9a-f]{64})(?![0-9a-f])")
 INLINE_MAX = 100  # a longer value, or one of several lines, stands below its field's name
 FILES_MAX_BYTES = 64 * 1024 * 1024  # of all the files one action names
 PATH_MAX = 1024
@@ -52,6 +54,8 @@ ADDRESSEES = frozenset("to cc bcc recipient address email mail phone number chan
 FORMS = frozenset("id ids uuid key name ts handle number address slug".split())
 # and from whom, by any word: a value that stands in every call of one account.
 SENDERS = frozenset("from sender account author as my me own self".split())
+# of which these may name somebody else, to whom the answers go or whose words they are.
+ANSWERED = frozenset("reply author account".split())
 # The words that say that a value names a local file or folder, and those of one that only points to something.
 FILES = frozenset("file files filename filepath path paths attachment attachments folder directory dir root image "
                   "images".split())
@@ -251,22 +255,25 @@ def summary(tool: str, value: dict) -> str:
     agent's words or somebody else's."""
     server, _, name = tool.removeprefix("mcp__").partition("__")
     lines = [f"The AI wants to reach other people with {f'{name} of {server}' if name else tool}:"]
-    shown = [(path, "text" if (kind := holds(names, leaf)) == "place" and prose(leaf) else kind, leaf, names)
+    shown = [(path, "words" if (kind := holds(names, leaf)) == "place" and prose(leaf) else kind, leaf, names)
              for path, names, leaf in leaves(value) if leaf not in (None, "", {}, [])]
-    # Whom a mail goes to stands before every other addressee, and the longest text, the message, always has a line.
-    message = max((item for item in shown if item[1] == "text"), key=lambda item: len(str(item[2])), default=None)
+    # Whom a mail goes to stands before every other addressee, and the message always has a line: the longest text, or,
+    # where no field reads as one, the longest words in a field nobody listed.
+    kinds = [item[1] for item in shown]
+    message = max((item for item in shown if item[1] == ("text" if "text" in kinds else "words")),
+                  key=lambda item: len(str(item[2])), default=None)
 
     def rank(item):
         named = item[1] in ("to", "copy")
         mail = named and MAIL_TO.intersection(word for name in item[3] for word in words(name))
-        return item != message, not mail, not named, item[1] != "text"
+        return item != message, not mail, not named, item[1] not in ("text", "words")
 
     rows = sorted(shown, key=rank)[:SUMMARY_FIELDS]
     for path, _, leaf, _ in sorted(rows, key=shown.index):
         first, more, _ = str(leaf).strip().partition("\n") if isinstance(leaf, str) else (json.dumps(leaf), "", "")
         text = cut(printable(first[:SUMMARY_CHARS + 1]), SUMMARY_CHARS).replace('"', "'") + (" \u2026" if more else "")
         lines.append(f'  {cut(printable(path), INLINE_MAX)}: ' + (f'"{text}"' if isinstance(leaf, str) else text))
-    left = ["to" if item[1] == "copy" else item[1] for item in shown if item not in rows]
+    left = [{"copy": "to", "words": "text"}.get(item[1], item[1]) for item in shown if item not in rows]
     if left:
         which = [f"{left.count(kind)} {name}" for kind, name in (("to", "saying who gets it"), ("text", "with text"))
                  if left.count(kind)]

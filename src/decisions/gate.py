@@ -61,8 +61,8 @@ REWORDED = "the question they answered was no longer in the gate's words"
 TRANSCRIPT_SECONDS = 2.0
 # How often the daemon's memory of heads is asked for, whose lock another reader may hold for a moment.
 HEAD_TRIES = 4
-# While something is held, a check that takes longer is a refusal: past its own limit of 15 seconds the client would let a
-# tool go on whose name does not say that it sends.
+# A check that takes longer is a refusal: past its own limit of 15 seconds the client would let a tool go on whose name
+# does not say that it sends.
 CHECK_SECONDS = 10.0
 # How long the hook's sight of an ask stands for a hook that is there.
 SAW_SECONDS = 3600
@@ -70,9 +70,9 @@ SAW_SECONDS = 3600
 _MARK = re.compile(r"[0-9a-f]{64}\.[0-9a-f]{16}\.json")
 # The fields of a question that the gate words, and how an address and a telephone number are found in a value.
 WORDED = ("title", "question", "options", "recommended")
-_MAIL_ADDRESS = re.compile(r"[^\s<>\"'(),;:\[\]]+@[^\s<>\"'(),;:\[\]]+")
-_TELEPHONE = re.compile(r"(?<![\w.@+-])(?:tel:)?\+?[0-9][0-9 ().-]{5,}(?!\w)")
-_QUOTED_NAME = re.compile(r'"[^"]*"(?=\s*<)')
+_APART = re.compile(r"[\s<>\"'(),;:\[\]]+")
+_TELEPHONE = re.compile(r"(?:tel:)?\+?[0-9][0-9 ().-]{5,}")
+_DIALLED = re.compile(r"(?<![\w.@+-])(?:tel:\+?|\+|00)[0-9][0-9 ().-]{5,}(?![\w@])")
 
 # --- the table ------------------------------------------------------------------------------------------------------
 
@@ -297,7 +297,8 @@ def _fields(value: dict) -> dict[str, list]:
     for path, names, leaf in action.leaves(value):
         if leaf in (None, "", {}, []):  # as good as left out
             continue
-        plain, holds, prose = " ".join(str(leaf).casefold().split()), action.holds(names, leaf), action.prose(leaf)
+        plain, holds = " ".join(str(leaf).casefold().split()), action.holds(names, leaf)
+        prose = action.prose(plain)
         found[path] = [_hash(plain), (len(plain) >= 6) + prose, holds,
                        [_hash(place) for place in _addresses(plain)] if holds in ("to", "copy", "from") else []]
         if prose and holds in ("text", "place") and len(plain) > message[1]:
@@ -308,17 +309,12 @@ def _fields(value: dict) -> dict[str, list]:
 
 
 def _addresses(plain: str) -> list[str]:
-    """Whom a value names, one or several with a comma or semicolon between them: each mail address and the digits of
-    each telephone number, beside a name or in angle brackets, else the name itself, one word only where no address and no
-    longer name stands beside it."""
-    found, names = set(), []
-    for part in re.split("[,;]", _QUOTED_NAME.sub(" ", plain)):
-        mail = {address.strip(".") for address in _MAIL_ADDRESS.findall(part)}
-        numbers = {re.sub(r"\D", "", number).lstrip("0") for number in _TELEPHONE.findall(_MAIL_ADDRESS.sub(" ", part))}
-        found |= mail | numbers
-        if part.strip() and not mail | numbers:
-            names.append(part.strip())
-    return sorted(found.union(name for name in names if " " in name)) or sorted({*names}) or [plain]
+    """The mail addresses a value names, beside a name, in angle brackets or several in one; else the digits of its
+    telephone numbers, written with ``+``, ``00`` or ``tel:`` where something stands beside them; else the value itself.
+    Each look at a value is one pass over it, since a long one must not outlast the client's patience."""
+    mail = {word.strip(".") for word in _APART.split(plain) if "@" in word[1:-1]}
+    numbers = [plain] if _TELEPHONE.fullmatch(plain) else _DIALLED.findall(plain)
+    return sorted(mail) or sorted({re.sub(r"\D", "", number).lstrip("0") for number in numbers}) or [plain]
 
 
 # --- asking ---------------------------------------------------------------------------------------------------------
@@ -405,25 +401,26 @@ def heard(event: dict, now: float, directory: Path) -> dict | None:
     report = event.get("tool_response")
     questions = report.get("questions") if isinstance(report, dict) else None
     texts = [item.get("question") for item in questions if isinstance(item, dict)] if isinstance(questions, list) else []
-    about = filter(None, (action.MARK.search(text) for text in texts if isinstance(text, str)))
-    why = list(dict.fromkeys(filter(None, [_keep(found, report, event, now, directory) for found in about])))
+    about = [text for text in texts if isinstance(text, str) and action.NAMED.search(text)]
+    why = list(dict.fromkeys(filter(None, [_keep(text, report, event, now, directory) for text in about])))
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
                                    f"Gate for decisions about people: this answer approves nothing, because "
                                    f"{', and '.join(why)}."}} if why else None
 
 
-def _keep(found: re.Match, report: dict, event: dict, now: float, directory: Path) -> str | None:
-    """Keep the human's answer to one question that ends with an action's digest, and say why it approves nothing where
-    the agent should know."""
-    text, answer = found.string, action.said(report, found.string)
-    about = [_mark(directory, name) for name in _marks(directory) if name.startswith(found[1])]
+def _keep(text: str, report: dict, event: dict, now: float, directory: Path) -> str | None:
+    """Keep the human's answer to one question that names an action by its digest, and say why it approves nothing where
+    the agent should know. A No under words of the agent's counts for every action they name."""
+    answer, named = action.said(report, text), {*action.NAMED.findall(text)}
+    about = [_mark(directory, name) for name in _marks(directory) if name[:64] in named]
     about = [mark for mark in about if mark is not None and mark["stands"]]
     exact = [mark for mark in about if mark["question"] == _hash(text)]
     session, call = event.get("session_id"), event.get("tool_use_id")
     passkey = _passkey(directory) != "none"
     if answer in (action.REJECT, "words") and about:
-        _write(directory, "pressed", max(exact or about, key=lambda mark: mark["last"])["name"],
-               {"answer": answer, "session": str(session), "call": str(call), "at": now})
+        last = {mark["name"][:64]: mark["name"] for mark in sorted(exact or about, key=lambda mark: mark["last"])}
+        for name in last.values():
+            _write(directory, "pressed", name, {"answer": answer, "session": str(session), "call": str(call), "at": now})
         return None if answer == action.REJECT else (
             "only one of the two buttons counts, pressed with no words added. It is kept as a No until the human approves "
             "this action with " + ("their passkey" if passkey else "the button alone"))
@@ -446,13 +443,13 @@ def decide(event: dict, now: float, directory: Path) -> Verdict:
     tool, value = event.get("tool_name"), event.get("tool_input")
     if not isinstance(tool, str) or not isinstance(value, dict):
         return Verdict("unreadable", why="it names no tool with an input")
-    with _in_time() if tool in tools.FILE_TOOLS or "out_dir" in value else contextlib.nullcontext():
+    with _in_time():
         state, why = guarded.rule(tool, value, event, directory, FOLDER) or ("quiet", "")
-    written = Verdict(state, why=why)
-    if not tools.seen(tool) or STATES[state].answer == "deny":
-        return written
-    said = _reaches(tool, value, event, directory, now)
-    return said if state == "quiet" or STATES[said.state].answer == "deny" else written
+        written = Verdict(state, why=why)
+        if not tools.seen(tool) or STATES[state].answer == "deny":
+            return written
+        said = _reaches(tool, value, event, directory, now)
+        return said if state == "quiet" or STATES[said.state].answer == "deny" else written
 
 
 def _reaches(tool: str, value: dict, event: dict, directory: Path, now: float) -> Verdict:
@@ -467,16 +464,15 @@ def _reaches(tool: str, value: dict, event: dict, directory: Path, now: float) -
     except ValueError:  # JSON cannot carry it, so nobody could ask about it
         digest = None
     names = _marks(directory)
-    with _in_time() if names else contextlib.nullcontext():
-        mine = [name for name in names if digest and name.startswith(digest)]
-        if mine:
-            return _about_a_person(mine, tool, value, event, directory, now)
-        if tools.own(event):
-            if tool.endswith("__decision_update"):
-                _announce(directory, value, now)
-            return Verdict("quiet")
-        does = tools.kind(tool, value)
-        beside = _beside(names, directory, tool, fields, does, now)
+    mine = [name for name in names if digest and name.startswith(digest)]
+    if mine:
+        return _about_a_person(mine, tool, value, event, directory, now)
+    if tools.own(event):
+        if tool.endswith("__decision_update"):
+            _announce(directory, value, now)
+        return Verdict("quiet")
+    does = tools.kind(tool, value)
+    beside = _beside(names, directory, tool, fields, does, now)
     if beside is not None:
         return beside
     if does != "sends":
@@ -487,8 +483,7 @@ def _reaches(tool: str, value: dict, event: dict, directory: Path, now: float) -
 
 @contextlib.contextmanager
 def _in_time():
-    """While something is held, or a file is about to be written, a check that hangs or takes too long ends the process
-    with a refusal."""
+    """A check that hangs or takes too long ends the process with a refusal."""
     def refuse():
         print("The gate for decisions about people refuses this call, because checking it took too long.", file=sys.stderr,
               flush=True)
@@ -530,7 +525,7 @@ def _likeness(mark: dict, tool: str, mine: dict, does: str) -> tuple[str, str, b
     action's message, or is the very action in other case and spacing. ``other``: it carries the message or another text
     of the action, or it is the same call but for its texts and flags. ``similar``: it only goes to the same place. With
     another tool that is an address both calls name as whom they send to, one of them at most as a copy, or a name in
-    prose. Of a call that reads or prepares a draft only the message counts."""
+    prose. Of a call that reads or prepares a draft only the message counts, and the very action again."""
     theirs, same, nothing = mark["fields"], mark["tool"] == tool, ["", 0, "flag", []]
     pairs = {path: (mine.get(path, nothing), theirs.get(path, nothing)) for path in sorted({*mine, *theirs})}
     differs = {path: {one[2], two[2]} for path, (one, two) in pairs.items() if one[0] != two[0] and not (
@@ -538,29 +533,31 @@ def _likeness(mark: dict, tool: str, mine: dict, does: str) -> tuple[str, str, b
     values = {field[0] for field in mine.values()}
     shared = {path: field for path, field in sorted(theirs.items()) if field[1] and field[0] in values}
     message = any(field[1] == 3 for field in shared.values())
-    if does == "reads" and not message:
+    again = same and not differs
+    if does == "reads" and not (message or again):
         return None
     if message or any(field[1:3] == [2, "text"] for field in shared.values()) or (
             same and all("text" in holds or holds == {"flag"} for holds in differs.values())):
         return "other", ("another tool" if not same else f"it differs in {_quoted(differs)}" if differs
-                         else "it differs in case, spacing or an empty field"), message or (same and not differs)
+                         else "it differs in case, spacing or an empty field"), message or again
     # What stands in every call of one account is no likeness: its sender, and the copy that the sender of the marked
     # action gets. Whom the unmarked call names as its own sender says nothing, since that may be the very addressee.
     def places(fields: dict, *kinds: str) -> set[str]:
         return {place for field in fields.values() if field[2] in kinds for place in field[3]}
 
-    sender = places(theirs, "from")
+    sender = places({path: field for path, field in theirs.items() if not action.ANSWERED.intersection(
+        action.words(path))}, "from")
     reached = places(mine, "to") | (places(mine, "copy") - sender)
     beside = {field[0] for field in mine.values() if field[2] not in ("from", "to", "copy")}
 
     def goes_there(path: str, field: list) -> bool:
-        whom = {*field[3]} - sender if field[2] == "copy" else {*field[3]}
-        there = bool(reached & whom)
+        there = bool(reached.intersection(field[3]))
         if same:  # a short place, such as a channel's name, only in the same field
             return there and (field[1] > 0 or mine.get(path, nothing)[3] == field[3]) or (
                 field[1] > 0 and field[0] in beside)
-        return (field[1] == 2 and (there or field[0] in beside)) or (field[1] > 0 and does == "sends" and bool(
-            (reached if field[2] == "to" else places(mine, "to")) & whom))
+        if field[2] == "copy" and field[1] < 2:  # who only got a copy counts where the other call goes to them
+            there = bool((places(mine, "to") - sender).intersection(field[3]))
+        return (field[1] == 2 and (there or field[0] in beside)) or (there and field[1] > 0 and does == "sends")
 
     found = [path for path, field in sorted(theirs.items()) if field[2] in ("to", "copy") and goes_there(path, field)]
     return ("similar", _quoted(found), False) if found else None
@@ -708,6 +705,7 @@ def _standing(mark: dict, state, event: dict | None, directory: Path, now: float
     """Where the decision a mark points to stands: the human's last answer to the question the gate worded, from its
     queue's log (``_log``) or from the client. Nothing the agent can do to the queue takes a No away. Without ``event``
     nothing is asked of the client's record: only what the decision still holds back."""
+    from src.decisions import validation as v
     from src.decisions.signers import SignerBook
     if not mark["stands"]:
         return Standing("missing")
@@ -726,6 +724,13 @@ def _standing(mark: dict, state, event: dict | None, directory: Path, now: float
     passkey = book.enrolled()
     if passkey:
         book.signers()  # raises for a file that cannot be read, which then counts for nothing
+    if press and press["answer"] == action.APPROVE:
+        since = [entry for entry in decision.history if v.seconds(entry["at"]) >= int(press["at"])]
+        stops = [v.seconds(entry["at"]) for entry in since if entry["kind"] == "comment"]
+        if any(entry["kind"] == "reopen" for entry in since):  # they took the question up again: it waits for a new press
+            press = None
+        elif stops and not _taken(directory, _button_of(press)):
+            no = Standing("corrected", "they wrote a comment after it", at=max(stops), old=_aged(max(stops), now))
     worded = _worded(mark, decision, directory)
     given = _answered(state, decision, press, worded, passkey, directory, now) if (
         decision.status == "answered" and worded != "replaced") else None
@@ -763,7 +768,7 @@ def _answered(state, decision, press: dict | None, worded: str, passkey: bool, d
     from src.decisions import validation as v
     answer = decision.answer
     place = max(entry["seq"] for entry in decision.history if entry["kind"] == "answer")
-    after = {entry["kind"] for entry in decision.history if entry["seq"] > place}
+    after = {entry["kind"]: v.seconds(entry["at"]) for entry in decision.history if entry["seq"] > place}
     at, human = v.seconds(answer["at"]), answer["by"] == "ui"
     given = Standing("rejected", at=at, old=_aged(at, now))
     option, words = answer["option"], answer["text"]
@@ -780,8 +785,9 @@ def _answered(state, decision, press: dict | None, worded: str, passkey: bool, d
         return Standing("used", at=press["at"], old=_aged(press["at"], now))  # when it likes, also after a later No
     if worded == "ours" and _taken(directory, approval):
         return replace(given, state="used")
-    if after - {"reveal", "publish", "outcome"}:
-        return replace(given, state="corrected", why="they wrote a comment after it")
+    if after.keys() - {"reveal", "publish", "outcome"}:
+        stop = max(after[kind] for kind in after.keys() - {"reveal", "publish", "outcome"})
+        return replace(given, state="corrected", why="they wrote a comment after it", at=stop, old=_aged(stop, now))
     if not human or (passkey and answer["signer_enrolled"] is not True):  # no answer of the human's, as far as this shows
         return Standing("unsigned", "it was given in the chat" if not human else "it carries no signature"
                         if answer["signer"] is None else "another key signed it",
@@ -810,14 +816,10 @@ def _button(press: dict | None, decision, event: dict | None, directory: Path, n
     text, approval = decision.fields["question"], _button_of(press)
     given = Standing("used", at=press["at"], old=_aged(press["at"], now))
     since = [entry["kind"] for entry in decision.history if v.seconds(entry["at"]) >= int(press["at"])]
-    if {"reopen", "defer"}.intersection(since):  # they took the question up again, so it waits for a new press
+    if _taken(directory, approval) or "outcome" in since:
+        return given
+    if "defer" in since:  # put off after the press, so it waits for a new one
         return None
-    if _taken(directory, approval):
-        return given
-    if "comment" in since:
-        return replace(given, state="corrected", why="they wrote a comment after it")
-    if "outcome" in since:
-        return given
     if event is not None:
         if press["session"] != event.get("session_id"):
             return replace(given, state="unproven", why="it was pressed in another session")
