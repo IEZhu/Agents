@@ -107,9 +107,10 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
      new result needs a new attempt.
    - **A correction round on a recorded result starts with a new attempt.** The first valid
      result is final for its contract, so a text corrected under the old one has nowhere to
-     go. Prepare the node again first (a `validated` one is set back to `planned` before that),
-     then give the worker, the same one where the host can continue it, the new receipt's
-     `launch` text and what to correct. The worker writes the result under the new contract:
+     go. Prepare the node again first (a `validated`, `verified` or `accepted` one is set back
+     to `planned` before that), then give the worker, the same one where the host can continue
+     it, the new receipt's `launch` text and what to correct. The worker writes the result
+     under the new contract:
      its old text is refused there with `identity_mismatch`, and you never edit the identity
      lines yourself. The corrected result states its checks as they ran: one that still fails
      stays `failed`.
