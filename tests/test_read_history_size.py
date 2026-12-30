@@ -485,6 +485,28 @@ async def test_a_search_answers_while_the_index_is_refreshed(client_root, at_noo
     assert json.loads(await server.read_history(query="release plan"))["total"] == 4
 
 
+@pytest.mark.asyncio
+async def test_the_newest_entries_in_place_of_matches_are_paged_without_the_query(client_root, monkeypatch):
+    """Both reviewers of #1185: the answer said to repeat the call with another offset. With its query, the call
+    ranked the matches by then, and the page skipped entries that nobody had shown."""
+    import src.server as server
+
+    async def not_ready(_name):
+        return "warming_up"
+
+    monkeypatch.setattr(server, "_readiness_problem", not_ready)
+    texts = write_entries(client_root, 150)
+    first = json.loads(await server.read_history(query="plain words", limit=150, offset=2))
+    assert first["status"] == "warming_up" and first["omitted"] > 0
+    assert "without query and with offset 0" in first["instruction"] and "offset=" not in first["instruction"]
+    assert shown_size(to_json(first)) <= RESULT_BUDGET
+    seen, offset = [], 0
+    while (rows := json.loads(await server.read_history(limit=150, offset=offset)))["total"]:
+        seen += [entry["id"] for entry in rows["entries"]]
+        offset += rows["total"]
+    assert sorted(seen) == sorted(texts)
+
+
 def test_dated_rows_keep_a_listing_within_its_budget():
     rows = [dated(row, NOON) for row in entries(500)]
     payload = listing("recency", rows, {"now": actuality.utc(NOON), "pid": 1})

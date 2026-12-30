@@ -2850,10 +2850,10 @@ async def read_history(
         loop = asyncio.get_running_loop()
         reader = HistoryReader(str(root / "history.md"), str(root / "history"))
 
-        def page(mode, rows, **counts):
+        def page(mode, rows, stands_in=False, **counts):
             """The listing of ``rows``, each with its dates, under the server clock they are counted against."""
             return listing(mode, [dated(row, now) for row in rows],
-                           {**stamp, **bounds, **counts, **workspace_report}, offset)
+                           {**stamp, **bounds, **counts, **workspace_report}, offset, stands_in)
 
         def recent(**extra):
             entries = reader.read_recent(limit=offset + limit, since=since, machine=machine, tag=tag, until=until)
@@ -2864,7 +2864,7 @@ async def read_history(
             listing, which counts it in the answer's size, and put before the entries it explains."""
             status = {"status": "warming_up",
                       "error": f"{hint} The entries here are the newest ones, not matches of the query."}
-            return {**status, **recent(**status)}
+            return {**status, **recent(stands_in=True, **status)}
 
         if unresolved is not None and not entry_id:
             def unresolved_recent():
