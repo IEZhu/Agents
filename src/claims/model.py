@@ -291,18 +291,23 @@ class _Standing:
 
     The end of validity is the claim's: the newest stated one, standing until a verdict
     states another or rests on evidence from at or after it. Passing it takes the earlier
-    grants away, so levels are earned anew, and a grant never outlasts its own verdict's end,
-    so a weaker check cannot extend what a stronger one limited.
+    grants away, and ``assess`` drops the belief they left with them, so levels and confidence
+    are earned anew. A grant never outlasts its own verdict's end, so a weaker check cannot
+    extend what a stronger one limited.
     """
 
     grants: list[_Grant] = field(default_factory=list)
     contested: bool = False
     valid_until: float | None = None
 
+    def ended(self, evidence_time: float) -> bool:
+        """Whether evidence read at ``evidence_time`` passes the end of validity that stands."""
+        return self.valid_until is not None and evidence_time >= self.valid_until
+
     def apply(self, verdict: Verdict, evidence_time: float, surprising: bool) -> None:
         """Take one verdict, read at ``evidence_time``: the moment the filter folds it at."""
         self.contested = surprising
-        if self.valid_until is not None and evidence_time >= self.valid_until:
+        if self.ended(evidence_time):
             self.grants, self.valid_until = [], None
         if verdict.valid_until is not None:
             self.valid_until = verdict.valid_until
@@ -347,6 +352,11 @@ def assess(verdicts: list[Verdict], now: float) -> Assessment:
         # evidence is read at the newest evidence already folded, as if it had been read then.
         evidence_time = max(at, verdict.evidence_time)
         belief = predict(belief, (evidence_time - at) / SECONDS_PER_DAY, VOLATILITY[volatility])
+        if standing.ended(evidence_time):
+            # The verdicts under an end that has passed vouch for the claim no longer. Left in the
+            # belief, they would add their family to the one check read since and let it alone open
+            # critical use, or make a refutation a contradiction of what had already ended.
+            belief = prior_belief()
         at = evidence_time
         agrees = verdict.verdict == "confirmed"
         belief, predictive = update(belief, agrees, verdict.level)
