@@ -20,7 +20,11 @@ from src import client_instructions, personal_runtime
 from .execution import TrackedExecutor, request_jobs, finish_jobs
 from .overview import Overview
 from .usage import Usage, app_name, observing
+from .state import StateFileError
 from .workspaces import ClientContext, WorkspaceRegistry, WorkspaceError
+from src.hooks.engine import HookEngine, MAX_HOOK_BODY_BYTES
+from src.hooks.models import HookEvent, validate_session_id
+from pydantic import ValidationError as PydanticValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +127,7 @@ class Service:
         self.artifacts = artifact_service if artifact_service is not None else ArtifactService(self.directory / "artifacts")
         self.local_inference = (local_inference_service if local_inference_service is not None else
                                 LocalInferenceService(self.directory / "local-inference", artifact_service=self.artifacts))
+        self.hooks = HookEngine(self.directory, self.token)
 
     def health(self):
         import sys
@@ -139,7 +144,8 @@ class Service:
                 "cooperation": ("ready" if self.cooperation is not None else
                                 "unavailable" if os.environ.get("AGENTS_COOPERATION_ENABLED") == "1" else "disabled"),
                 "inflight": self.inflight, "streams": self.streams,
-                "idle_seconds": 0.0 if self.inflight else round(time.monotonic() - self.last_activity, 1),
+                "hook_inflight": self.hooks.inflight,
+                "idle_seconds": 0.0 if (self.inflight or self.hooks.inflight) else round(time.monotonic() - self.last_activity, 1),
                 # User sync's engine calls run in their own threads (sync_loop.py) and count here too.
                 "io_pending": (self.io.inflight if self.io else 0) + self.user_sync.pending + self.artifacts.pending,
                 "loop_lag_max_seconds": round(self.loop_lag_max, 6),
@@ -263,6 +269,7 @@ class Service:
             self.user_sync.drain()
             self.mcp_proxy.begin_drain()
             self.local_inference.begin_drain()
+            self.hooks.begin_drain()
             # Detached generation is fenced before any generic executor shutdown.
             try:
                 await self.local_inference.close()
@@ -270,7 +277,7 @@ class Service:
                 logger.warning("Optional local inference cleanup was not confirmed")
             await self.artifacts.close()
             deadline = time.monotonic() + 60
-            while (self.inflight or self.io.inflight or self.user_sync.pending) and time.monotonic() < deadline:
+            while (self.inflight or self.hooks.inflight or self.io.inflight or self.user_sync.pending) and time.monotonic() < deadline:
                 await asyncio.sleep(.05)
             await self.mcp_proxy.close()
             self.stop.set()
@@ -286,6 +293,7 @@ class Service:
             # before the process can exit.
             if self.server is not None:
                 await asyncio.to_thread(self.server.drain_pending_logs)
+            self.hooks.shutdown()
             self.io.shutdown(wait=True, cancel_futures=False)
 
     async def __call__(self, scope, receive, send):
@@ -296,9 +304,15 @@ class Service:
             return await self.flows_ui(scope, receive, send)
         request = Request(scope, receive)
         supplied = request.headers.get("authorization", "")
+        path = scope["path"]
+        if path == "/v1/hooks/evaluate":
+            if request.method != "POST":
+                return await JSONResponse({"error": "method_not_allowed"}, 405)(scope, receive, send)
+            if not self.hooks.authorize(supplied):
+                return await JSONResponse({"error": "unauthorized"}, 401)(scope, receive, send)
+            return await (await self.evaluate_hook(request))(scope, receive, send)
         if not hmac.compare_digest(supplied.encode(), ("Bearer " + self.token).encode()):
             return await JSONResponse({"error": "unauthorized"}, 401)(scope, receive, send)
-        path = scope["path"]
         if path == "/admin/mcp":
             if self.state != "ready":
                 return await JSONResponse({"error": self.state}, 503)(scope, receive, send)
@@ -322,6 +336,7 @@ class Service:
             self.user_sync.drain()
             self.mcp_proxy.begin_drain()
             self.local_inference.begin_drain()
+            self.hooks.begin_drain()
             return await JSONResponse(self.health())(scope, receive, send)
         if path == "/admin/exit" and request.method == "POST":
             # Windows has no SIGTERM from outside: Task Scheduler's /End terminates the process, and the
@@ -330,11 +345,14 @@ class Service:
             asyncio.get_running_loop().call_soon(signal.raise_signal, signal.SIGTERM)
             return await JSONResponse({"state": "exiting"})(scope, receive, send)
         if path == "/admin/resume" and request.method == "POST":
+            self.hooks.resume()
             if self.transport is not None:
                 self.state = "ready"
                 self.user_sync.resume()
                 self.mcp_proxy.resume()
                 self.local_inference.resume()
+            elif self.state == "draining":
+                self.state = "starting"
             return await JSONResponse(self.health())(scope, receive, send)
         if path.startswith("/admin/user-sync/"):
             response = await self.user_sync.handle(request, path[len("/admin/user-sync/"):])
@@ -375,6 +393,44 @@ class Service:
         request_jobs.reset(tracking)
         # A transport disconnect cannot cancel an already submitted mutation.
         await asyncio.shield(task)
+
+    async def evaluate_hook(self, request):
+        """Evaluate one canonical hook event before or after runtime readiness.
+
+        Accepts the derived ``hook_token`` (and master token), stays available while
+        ``self.state == "starting"`` so hooks do not stall on embedding warmup, and
+        returns 503 while draining or failed.
+        """
+        if self.state in ("draining", "failed") or self.hooks.draining:
+            return JSONResponse({"error": self.state}, 503)
+        chunks = []
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_HOOK_BODY_BYTES:
+                return JSONResponse({"error": "payload_too_large"}, 413)
+            chunks.append(chunk)
+        import json as _json
+
+        def _reject_const(_val):
+            raise ValueError("non-finite JSON constant")
+
+        try:
+            payload = _json.loads(b"".join(chunks).decode("utf-8"), parse_constant=_reject_const)
+            event = HookEvent.model_validate(payload)
+        except (ValueError, UnicodeDecodeError, PydanticValidationError) as error:
+            return JSONResponse({"error": "invalid_request", "detail": str(error)[:240]}, 400)
+        self.last_activity = time.monotonic()
+        try:
+            decision = await self.hooks.evaluate(event)
+        except RuntimeError:
+            return JSONResponse({"error": "busy"}, 503, headers={"Retry-After": "1"})
+        except (StateFileError, OSError) as error:
+            logger.warning("Hook policy could not be loaded (%s)", type(error).__name__)
+            return JSONResponse({"error": "policy_invalid"}, 500)
+        finally:
+            self.last_activity = time.monotonic()
+        return JSONResponse(decision.model_dump(mode="json"))
 
     async def register_workspace(self, request):
         """Register the project a session's bridge names and answer its workspace UUID (#253).
@@ -462,9 +518,23 @@ class Service:
         scope["state"]["mcp_proxy"] = self.mcp_proxy
         scope["state"]["cooperation_service"] = self.cooperation
         scope["state"]["cooperation_authority"] = self.directory / "cooperation"
+        session_header = request.headers.get("x-agents-session", "").strip()
+        hook_session = None
+        if ":" in session_header and len(session_header) <= 160:
+            s_client, raw_sid = session_header.split(":", 1)
+            if s_client in ("claude", "codex", "cursor", "antigravity"):
+                try:
+                    s_id = validate_session_id(raw_sid)
+                except ValueError:
+                    s_id = None
+                if s_id is not None:
+                    hook_session = (s_client, s_id)
+                    scope["state"]["hook_session"] = hook_session
         if request.method == "POST":
             # Only an initialize names the client (clientInfo); the transport still reads every byte.
             receive = observing(receive, self.usage.apps, app, identity if root else None)
+            if hook_session is not None:
+                receive = self._observe_hook_session(receive, hook_session, str(root) if root else None)
         # The stateless session starts inside this call and inherits the variable: its initialize
         # answer and the persona tools read the client's instruction files through it (#433).
         token = client_instructions.REQUEST_CLIENT.set(context)
@@ -472,6 +542,43 @@ class Service:
             await self.transport(scope, receive, send)
         finally:
             client_instructions.REQUEST_CLIENT.reset(token)
+
+    def _observe_hook_session(self, receive, hook_session, workspace_root):
+        """Record correlated MCP ``tools/call`` names into the session event ledger."""
+        import json as _json
+        chunks = []
+        total = 0
+        recorded = False
+        s_client, s_id = hook_session
+
+        async def wrapped():
+            nonlocal recorded, total
+            message = await receive()
+            if not recorded and message.get("type") == "http.request":
+                body = message.get("body", b"")
+                if body:
+                    total += len(body)
+                    if total <= MAX_HOOK_BODY_BYTES:
+                        chunks.append(body)
+                    else:
+                        chunks.clear()
+                        recorded = True
+                if not recorded and not message.get("more_body", False):
+                    recorded = True
+                    try:
+                        parsed = _json.loads(b"".join(chunks).decode("utf-8"))
+                        if isinstance(parsed, dict) and parsed.get("method") == "tools/call":
+                            name = (parsed.get("params") or {}).get("name")
+                            if isinstance(name, str) and name:
+                                self.hooks.ledger.record_mcp_tool(
+                                    client=s_client, session_id=s_id,
+                                    tool_name=name, workspace=workspace_root,
+                                )
+                    except (ValueError, UnicodeDecodeError, AttributeError):
+                        pass
+            return message
+
+        return wrapped
 
     async def stream(self, request, scope, receive, send, app=None):
         if self.streams >= MAX_STREAMS:
