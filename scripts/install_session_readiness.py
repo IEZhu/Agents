@@ -218,11 +218,12 @@ def configure(document: dict, client: str, script: Path) -> tuple[dict, dict[Pat
 
 def release_backup(target: Path, original: bytes | None, backup: Path) -> Path | None:
     """Remove a backup when the configuration still holds its original bytes; else return it to name."""
+    linked = target.is_symlink()  # one that took the file's place is a change, whatever stands behind it
     try:
         current = target.read_bytes() if target.is_file() else None
     except OSError:
         current = None
-    if current == original:
+    if current == original and not linked:
         try:
             backup.unlink(missing_ok=True)
             return None
