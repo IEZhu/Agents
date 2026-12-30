@@ -7,13 +7,14 @@ import hashlib
 
 from pydantic import ValidationError
 
+from src import graph_storage
 from src.artifacts import tools as artifact_tools
 from src.artifacts.store import ArtifactError
 from src.daemon.workspaces import WorkspaceError, resolve_client_context
 from src.engine import subagent_exchange
 from src.engine.subagent_validation import canonical_json, parsed_report
 from src.schemas.subagent import PreparationRequest, ValidationResponse, WorkmapReceipt
-from src.workmap.store import QUESTION_MAX, SUMMARY_MAX, WorkmapError, WorkmapStore
+from src.workmap.store import QUESTION_MAX, SUMMARY_MAX, WorkmapError, WorkmapStore, map_key
 
 TEXT_MEDIA_TYPE = "text/markdown"
 
@@ -43,8 +44,16 @@ async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
         raise WorkmapError("invalid_request", "workmap_inputs is a list of node IDs")
     PreparationRequest.model_validate({**arguments, "workmap_node": node, "workmap_inputs": inputs})
     client = await resolve_client_context(ctx, workspace)
-    root = client.require_root()
+    base_root = client.require_root()
     client.require_workspace_match()
+    tkey = None
+    if isinstance(task_id, str) and task_id:
+        try:
+            tkey = map_key(task_id)
+        except UnicodeEncodeError:
+            tkey = None
+    root = graph_storage.resolve_workspace_root(
+        base_root, client.report_root(), "workmap", item_key=tkey, writing=True)
     try:
         texts = await asyncio.to_thread(partial(WorkmapStore(root).check_preparable, task_id, node, inputs or [],
                                                 result_type=arguments.get("result_type") or "generic"))

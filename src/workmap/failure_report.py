@@ -35,6 +35,7 @@ import json
 from pathlib import Path
 import sys
 
+from src import graph_storage
 from src.safe_store import StoreError
 from src.workmap.store import DIRECTORY, WorkmapStore, _is_stamp, ends_failure, map_key
 
@@ -94,7 +95,8 @@ def read_failures(workspace: Path) -> tuple[list[Failure], int, list[str]]:
             unreadable.append(name)
             continue
         # A file holds the map of the task id it is named after, as in the list of maps.
-        if task_id is None or f"{map_key(task_id)}.jsonl" != name:
+        fname = name.rsplit("/", 1)[-1]
+        if task_id is None or graph_storage.extract_key(fname) != map_key(task_id):
             continue
         maps += 1
         failures += map_failures(task_id, commits)
@@ -168,7 +170,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--days is 1 to {MAX_PERIOD_DAYS}")
     try:  # a path the system refuses ends the run like a store that does, not in a traceback
         workspace = args.workspace.resolve()
-        if not workspace.joinpath(*DIRECTORY).is_dir():
+        if not any(workspace.joinpath(*loc.parts).is_dir()
+                   for loc in graph_storage.locations(workspace, "workmap")):
             parser.error(f"no work maps in {workspace}: no {'/'.join(DIRECTORY)} directory; a session in a "
                          "linked worktree keeps its maps in the main checkout")
         failures, maps, unreadable = read_failures(workspace)

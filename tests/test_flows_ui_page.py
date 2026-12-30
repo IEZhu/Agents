@@ -747,7 +747,7 @@ def test_the_agents_tab_comes_right_after_flows():
     html, _, _ = page_parts()
     assert re.findall(r'<button data-tab="([a-z]+)"[^>]*>([A-Za-z]+)</button>', html) == [
         ("flows", "Flows"), ("agents", "Agents"), ("rules", "Rules"), ("skills", "Skills"), ("implants", "Implants"),
-        ("history", "History"), ("memory", "Memory"), ("decisions", "Decisions")]
+        ("history", "History"), ("memory", "Memory"), ("decisions", "Decisions"), ("graphs", "Graphs")]
 
 
 def test_the_agents_tab_lists_display_names_with_their_roles_in_id_order(agents):

@@ -180,11 +180,19 @@ never stages a map or a worker's result; this repository ignores `data/` anyway.
 under it is part of the user-library sync, so a map of a work repository stays on the
 machine that made it.
 
+For projects that want work maps and [domain graphs](domain-graphs.md#storage-git-sync-and-web-view)
+tracked in Git beside their topic files, pass `project_dir` (e.g. `studies/cancer`) to
+`workmap_update` or enable `"git_tracked": true` in `<workspace>/.agents-graphs.json`. Tracked
+maps live at `<project_dir>/.graphs/workmap/<slug>--<key>.jsonl` with a bundle `.gitattributes`
+(`*.jsonl merge=union text eol=lf`), `base`/`batch` stamps for conflict-free branch merges, and a
+bundle `.gitignore` that always excludes `*.lock` files and excludes companion `*.results.jsonl`
+logs unless `"track_results": true`.
+
 ### Tools
 
 Two new tools and two changed ones.
 
-**`workmap_update(task_id, ops, expected_revision?, workspace?)`** applies up to 50
+**`workmap_update(task_id, ops, expected_revision?, project_dir?, workspace?)`** applies up to 50
 operations atomically: `add_node`, `update_node` (title, summary, risk, a parent-owned
 status with its reason, and with `done` its `ref`), `add_edge`, `remove_edge`, `close`. It returns the new
 `revision` and the changed node ids, not the map. The first call creates the map; with

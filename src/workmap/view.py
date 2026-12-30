@@ -201,16 +201,28 @@ def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | N
     edges = EdgeIndex(workmap)
     everything = ordered(workmap, edges)
     nodes = everything if since is None else [node for node in everything if node["changed"] > since]
-    header = [f"map {workmap.task_id} · revision {workmap.revision}" + (" · closed" if workmap.closed else "")]
-    if since is not None:
-        header.append(f"changed after revision {since}: {len(nodes)} of {len(everything)} nodes")
     ready = [node["id"] for node in everything if is_ready(workmap, node, edges)]
     attention = [node["id"] for node in everything if needs_attention(node)]
     note = f"… {len(nodes)} {MORE}"  # the longest note on nodes left out
     provenance = outcome(workmap, edges)
+    shortest = len("\n".join(_footer(ready, attention, 0, stalls)))
+    base_title = f"map {workmap.task_id} · revision {workmap.revision}" + (" · closed" if workmap.closed else "")
+    extra_lines = ([f"changed after revision {since}: {len(nodes)} of {len(everything)} nodes"]
+                   if since is not None else [])
+    if workmap.git_tracked and workmap.location:
+        rel_dir = workmap.location.rsplit("/", 1)[0]
+        # Reserve space for the minimum required header, optional delta/outcome, omission note and footer.
+        min_extra = extra_lines + ([OUTCOME_UNFIT] if provenance is not None else [])
+        min_used = len("\n".join([base_title, *min_extra, note])) + 1 + shortest
+        avail = budget - min_used
+        full_tag = f" · [{rel_dir}]"
+        if len(full_tag) <= avail:
+            base_title += full_tag
+        elif avail >= 14:  # " · […" (5) + >=8 chars + "]" (1)
+            base_title += f" · […{rel_dir[-(avail - 6):]}]"
+    header = [base_title, *extra_lines]
     if provenance is not None:
         # Given room at least as long as the lists _footer gives at room 0, it gives lists that fit.
-        shortest = len("\n".join(_footer(ready, attention, 0, stalls)))
         if len("\n".join(header + [provenance, note])) + 1 + shortest > budget:
             provenance = OUTCOME_UNFIT
         header.append(provenance)
@@ -313,8 +325,10 @@ def render_list(maps: list[WorkMap], *, budget: int = DEFAULT_BUDGET, total: int
         for node in workmap.nodes.values():
             counts[word(node["status"])] = counts.get(word(node["status"]), 0) + 1
         tally = ", ".join(f"{status} {count}" for status, count in sorted(counts.items())) or "empty"
+        loc_tag = (f" · [{_cut(workmap.location.rsplit('/', 1)[0], 60)}]"
+                   if workmap.git_tracked and workmap.location else "")
         lines.append(f"{workmap.task_id} · revision {workmap.revision}" + (" · closed" if workmap.closed else "")
-                     + f" · {goals[0] if goals else 'no goal'} · {tally}")
+                     + loc_tag + f" · {goals[0] if goals else 'no goal'} · {tally}")
     total = len(lines) if total is None else max(total, len(lines))
     if total == len(lines) and len("\n".join(lines)) <= budget:
         return "\n".join(lines)

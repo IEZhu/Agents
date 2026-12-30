@@ -41,6 +41,7 @@ When a flow is task material for a prepared worker, as [code-review-pass](code-r
 | [Review config rollout](review-config-rollout.md) | Install the shared CodeRabbit configuration and the review-discipline section in one repository, with its real base branches, then prove a review arrives | A pull request left for the owner, with the stacks installed and the first review's outcome |
 | [Open-source tuning](open-source-tuning.md) | Tune a skill, implant or agent, or create one, from free and legally available sources, or from a defect this installation's own run produced: probe the gap, extract only the delta, verify facts, wire it to its owners and hand probe cases to A/B eval | A tuned component with its `sources`, a probe case set and a pull request against `dev` |
 | [Orchestrate staged work](orchestrate.md) | Split a task into stages on a work map, delegate each stage to a prepared worker bound to its node, and keep only the map in the parent's context | A closed map whose nodes are validated, verified or accepted, and a report from its view |
+| [Research with a domain graph and work map](research-graph.md) | Build and evolve a bot-typed subject graph alongside execution work maps, passing pinned `graph_inputs` slices to workers, reviewing staged graph proposals and steering new stages from the epistemic frontier | An updated domain graph linked to settled work-map stages and claims, with a frontier synthesis report |
 | [Event Storming (Big Picture)](event-storming.md) | Run a Big Picture Event Storming on a work map: actors and evidence from the user's sources, one worker per confirmed role in the chaos rounds, merge and tally workers that check each round, a verified timeline with hot spots, and a vote by each role's pain | The stage results on a closed map, and in the user's folder a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that ran) beside the log of the workers launched |
 | [Legal reference refresh](legal-reference-refresh.md) | Re-verify a jurisdiction, labour or investment skill whose freshness test came due: one research line per skill from primary sources only, a separate line instructed to refute each claim, a gap critic, then new `as_of` and `review_on` dates | Refreshed skills with a per-claim record, an explicit limits-of-verification section and a pull request against `dev` |
 
@@ -64,8 +65,8 @@ bridge starts for the owner's `/agent` comments, not from a local request. See
 [issue agent setup](../docs/cloud-runs.md#issue-agent).
 
 `environment-autoconfigure` runs as `sysadmin`, `shared-kv-inference` as
-`software_engineer` and `pr-queue` as `code_reviewer`, each with that agent's
-default components.
+`software_engineer`, `pr-queue` as `code_reviewer` and `research-graph` as
+`deep_researcher`, each with that agent's default components.
 `environment-autoconfigure` audits and repairs the current host only when
 explicitly invoked; it is not an installation hook for ordinary conversations.
 The configured stack and platform determine versions and supported integrations.

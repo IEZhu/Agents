@@ -16,6 +16,7 @@ from pathlib import Path
 import stat
 import time
 from typing import Any, Callable
+import uuid
 
 from src.file_lock import file_lock
 
@@ -101,11 +102,13 @@ def real_directory(path: Path, *, private: bool = False) -> None:
     try:
         info = os.lstat(path)
     except FileNotFoundError:
-        path.mkdir(mode=0o700, exist_ok=True)  # another process may create it first; checked below
+        path.mkdir(mode=0o700 if private else 0o755, exist_ok=True)  # another process may create it first; checked below
         info = os.lstat(path)
     if not plain_directory(info):
         raise UnsafeStore(f"{path} is not a plain directory; the store does not follow links")
-    if not private or os.name == "nt":
+    if os.name == "nt":
+        return
+    if not private:
         return
     if not owned_by_caller(info):
         raise UnsafeStore(f"{path} belongs to another user; the store keeps only its own files")
@@ -136,8 +139,9 @@ def open_store(path: Path, flags: int, *, private: bool = False, _retry: bool = 
             raise
     if before is not None and not stat.S_ISREG(before.st_mode):
         raise UnsafeStore(f"{path} is not a regular file; the store does not follow links")
+    file_mode = 0o600 if private else 0o644
     try:
-        descriptor = os.open(path, flags | NO_FOLLOW | (os.O_EXCL if before is None else 0), 0o600)
+        descriptor = os.open(path, flags | NO_FOLLOW | (os.O_EXCL if before is None else 0), file_mode)
     except FileExistsError:
         if not _retry:
             raise UnsafeStore(f"{path} changed while it was opened") from None
@@ -146,10 +150,11 @@ def open_store(path: Path, flags: int, *, private: bool = False, _retry: bool = 
         opened = os.fstat(descriptor)
         if not stat.S_ISREG(opened.st_mode) or (before is not None and not os.path.samestat(before, opened)):
             raise UnsafeStore(f"{path} changed while it was opened")
-        if private and os.name != "nt":
+        writing = bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT))
+        if (private or writing) and os.name != "nt":
             if not owned_by_caller(opened):
                 raise UnsafeStore(f"{path} belongs to another user; the store keeps only its own files")
-            if opened.st_mode & 0o077:
+            if private and opened.st_mode & 0o077:
                 os.fchmod(descriptor, 0o600)
     except BaseException:
         os.close(descriptor)
@@ -178,14 +183,16 @@ def one_name(name: str) -> None:
 
 @contextlib.contextmanager
 def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private: bool,
-                    check: Callable[[int | Path], None] | None = None, above: list[int] | None = None):
+                    check: Callable[[int | Path], None] | None = None, above: list[int] | None = None,
+                    git_ignore: bytes | None = IGNORE_TEXT):
     """Yield ``root/<parts…>``: a descriptor on POSIX, the path on Windows, None when missing.
 
     On POSIX each component is opened from its parent's descriptor with ``O_NOFOLLOW``; the
-    workspace root itself is trusted. With ``create`` missing components are made (0700)
-    and the last one gets a ``.gitignore`` holding ``*`` unless it has one; with ``private``
-    the last component must be this user's and loses group and other permissions, which
-    ``mkdir``'s mode does not do for a directory that already exists.
+    workspace root itself is trusted. With ``create`` missing components are made (0700 when
+    ``private``, 0755 otherwise) and the last one gets a ``.gitignore`` holding ``git_ignore``
+    (default ``*``; pass ``None`` for Git-tracked directories) unless it already has one; with
+    ``private`` the last component must be this user's and loses group and other permissions,
+    which ``mkdir``'s mode does not do for a directory that already exists.
     A part that is empty, ``.``, ``..`` or holds a path separator raises ValueError.
     ``check`` is called with the root as it was opened (its descriptor on POSIX, so every component
     after it is of that directory; its path on Windows) before any component is opened or made, and
@@ -203,7 +210,8 @@ def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private
     opened: list[int] = []
     try:
         try:
-            found = _descend(root, parts, create=create, private=private, check=check, opened=opened)
+            found = _descend(root, parts, create=create, private=private, check=check, opened=opened,
+                             git_ignore=git_ignore)
         except (FileNotFoundError, NotADirectoryError):
             if check is not None:
                 check(root)
@@ -217,7 +225,8 @@ def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private
 
 
 def _descend(root: Path, parts: tuple[str, ...], *, create: bool, private: bool,
-             check: Callable[[int | Path], None] | None, opened: list[int]) -> int | Path | None:
+             check: Callable[[int | Path], None] | None, opened: list[int],
+             git_ignore: bytes | None = IGNORE_TEXT) -> int | Path | None:
     """``root/<parts…>`` as ``store_directory`` yields it, every descriptor it opens kept in ``opened`` for the caller
     to close; None for a reader that finds a component missing."""
     last = len(parts) - 1
@@ -235,8 +244,8 @@ def _descend(root: Path, parts: tuple[str, ...], *, create: bool, private: bool,
                         raise not_plain(path)
                 except FileNotFoundError:
                     return None
-        if create:
-            ignore_in_git(path)
+        if create and git_ignore is not None:
+            ensure_file_once(path, IGNORE_FILE, git_ignore, mode=0o600 if private else 0o644)
         return path
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     current = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
@@ -244,6 +253,7 @@ def _descend(root: Path, parts: tuple[str, ...], *, create: bool, private: bool,
     if check is not None:
         check(current)
     path = root
+    dir_mode = 0o700 if private else 0o755
     for index, name in enumerate(parts):
         path = path / name
         try:
@@ -252,7 +262,7 @@ def _descend(root: Path, parts: tuple[str, ...], *, create: bool, private: bool,
             if not create:
                 return None
             try:
-                os.mkdir(name, 0o700, dir_fd=current)
+                os.mkdir(name, dir_mode, dir_fd=current)
             except FileExistsError:  # another process may create it first
                 pass
             else:
@@ -270,10 +280,13 @@ def _descend(root: Path, parts: tuple[str, ...], *, create: bool, private: bool,
                 raise not_plain(path) from None
             raise
         opened.append(current)
-        if private and index == last:
-            private_descriptor(current, path, 0o700)
-    if create:
-        ignore_in_git(current)
+        if index == last:
+            if private:
+                private_descriptor(current, path, 0o700)
+            elif create and os.name != "nt" and not owned_by_caller(os.fstat(current)):
+                raise UnsafeStore(f"{path} belongs to another user; the store keeps only its own files")
+    if create and git_ignore is not None:
+        ensure_file_once(current, IGNORE_FILE, git_ignore, mode=0o600 if private else 0o644)
     return current
 
 
@@ -290,13 +303,13 @@ def synchronize(descriptor: int) -> None:
     os.fsync(descriptor)
 
 
-def open_relative(directory: int | Path, name: str, flags: int) -> int:
+def open_relative(directory: int | Path, name: str, flags: int, *, mode: int = 0o600) -> int:
     """Open ``name`` inside ``directory`` (a descriptor, or a path on Windows) without following a link."""
     for attempt in range(CREATE_ATTEMPTS):
         try:
             if isinstance(directory, Path):
-                return os.open(directory / name, flags | NO_FOLLOW, 0o600)
-            return os.open(name, flags | NO_FOLLOW, 0o600, dir_fd=directory)
+                return os.open(directory / name, flags | NO_FOLLOW, mode)
+            return os.open(name, flags | NO_FOLLOW, mode, dir_fd=directory)
         except FileNotFoundError:
             if not flags & os.O_CREAT or attempt == CREATE_ATTEMPTS - 1:
                 raise
@@ -304,19 +317,100 @@ def open_relative(directory: int | Path, name: str, flags: int) -> int:
     raise AssertionError("unreachable")
 
 
+def write_all(descriptor: int, data: bytes) -> None:
+    """Write every byte of ``data`` to ``descriptor``, retrying short writes."""
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        chunk = os.write(descriptor, view[written:])
+        if chunk <= 0:
+            raise OSError("short write: wrote 0 bytes")
+        written += chunk
+
+
+def ensure_file_once(directory: int | Path, name: str, content: bytes, *, mode: int = 0o644) -> bool:
+    """Write ``content`` to ``name`` in ``directory`` unless an entry (file or link) already exists.
+
+    ``O_EXCL`` never opens what is already there, so user-edited files and links stay untouched.
+    """
+    one_name(name)
+    try:
+        descriptor = open_relative(directory, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode=mode)
+    except FileExistsError:
+        return False
+    try:
+        write_all(descriptor, content)
+    finally:
+        os.close(descriptor)
+    return True
+
+
+def sync_managed_file(directory: int | Path, name: str, content: bytes, *,
+                      known_variants: tuple[bytes, ...], mode: int = 0o644) -> bool:
+    """Create ``name`` with ``content``, or update it atomically only if its current content
+    exactly matches one of ``known_variants`` (never overwriting user-edited files or links)."""
+    if ensure_file_once(directory, name, content, mode=mode):
+        return True
+    # On Windows, NO_FOLLOW is 0, so inspect the directory entry without following links first.
+    if not isinstance(directory, int):
+        try:
+            linfo = os.lstat(directory / name)
+        except OSError:
+            return False
+        if not stat.S_ISREG(linfo.st_mode):
+            return False
+    max_len = max((len(v) for v in known_variants), default=0)
+    try:
+        fd = open_relative(directory, name, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not owned_by_caller(info):
+            return False
+        if info.st_size > max_len:
+            return False
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            existing = handle.read(max_len + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if existing == content or existing not in known_variants:
+        return False
+    tmp_name = f".{name}.{uuid.uuid4().hex[:8]}.tmp"
+    wfd = open_relative(directory, tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode=mode)
+    try:
+        write_all(wfd, content)
+        if isinstance(directory, int):
+            synchronize(wfd)
+        else:
+            os.fsync(wfd)
+    except BaseException:
+        os.close(wfd)
+        try:
+            if isinstance(directory, int):
+                os.unlink(tmp_name, dir_fd=directory)
+            else:
+                (directory / tmp_name).unlink()
+        except OSError:
+            pass
+        raise
+    os.close(wfd)
+    if isinstance(directory, int):
+        os.replace(tmp_name, name, src_dir_fd=directory, dst_dir_fd=directory)
+        synchronize(directory)
+    else:
+        os.replace(directory / tmp_name, directory / name)
+    return True
+
+
 def ignore_in_git(directory: int | Path) -> None:
     """Write ``IGNORE_TEXT`` to ``IGNORE_FILE`` in ``directory`` unless a file or link of that name exists.
 
     ``O_EXCL`` never opens what is there, a link included, so an existing file stays the user's.
     """
-    try:
-        descriptor = open_relative(directory, IGNORE_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
-    except FileExistsError:
-        return
-    try:
-        os.write(descriptor, IGNORE_TEXT)
-    finally:
-        os.close(descriptor)
+    ensure_file_once(directory, IGNORE_FILE, IGNORE_TEXT, mode=0o600)
 
 
 def not_created(name) -> UnsafeStore:
@@ -341,8 +435,9 @@ def store_file(directory, name: str, flags: int, mode: str, *, private: bool):
             yield None
             return
     else:
+        file_mode = 0o600 if private else 0o644
         try:
-            descriptor = open_relative(directory, name, flags)
+            descriptor = open_relative(directory, name, flags, mode=file_mode)
         except FileNotFoundError:
             if flags & os.O_CREAT:
                 raise not_created(name) from None
@@ -353,10 +448,14 @@ def store_file(directory, name: str, flags: int, mode: str, *, private: bool):
                 raise UnsafeStore(f"{name} is not a regular file; the store does not follow links") from None
             raise
         try:
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode):
                 raise UnsafeStore(f"{name} is not a regular file; the store does not follow links")
+            writing = bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT))
             if private:
                 private_descriptor(descriptor, Path(name), 0o600)
+            elif writing and os.name != "nt" and not owned_by_caller(info):
+                raise UnsafeStore(f"{name} belongs to another user; the store keeps only its own files")
         except BaseException:
             os.close(descriptor)
             raise

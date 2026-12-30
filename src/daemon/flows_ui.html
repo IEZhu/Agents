@@ -436,6 +436,77 @@ details.persona summary { cursor: pointer; }
   .dq-card { padding: 10px; }
 }
 /* ==========================================================================================
+   DOMAIN GRAPHS — bot-authored research/domain graphs linked to work maps and claims.
+   ========================================================================================== */
+#graphs-page {
+  flex: 1; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: var(--edge);
+  padding: 0 var(--edge) var(--edge); overflow: hidden;
+}
+#graphs-page [hidden] { display: none !important; }
+.dg-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-text); background: var(--panel);
+}
+.dg-bar h2 { margin: 0; font-size: 16px; }
+.dg-bar select { max-width: 20rem; }
+.dg-bar input[type="search"] { width: 12rem; max-width: 100%; }
+.dg-meta { color: var(--muted); font-size: 12px; }
+.dg-error { color: var(--danger); font-size: 12px; width: 100%; }
+.dg-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.dg-chip {
+  padding: 3px 9px; border-radius: var(--r-pill); border: 1px solid var(--line); background: transparent;
+  color: var(--text); font-size: 12px; cursor: pointer;
+}
+.dg-chip.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.dg-body {
+  display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: var(--edge); min-height: 0;
+}
+.dg-canvas-wrap {
+  position: relative; border: 1px solid var(--line); border-radius: var(--r-text); background: var(--panel);
+  overflow: auto; min-height: 0;
+}
+.dg-svg { display: block; min-width: 100%; min-height: 100%; }
+.dg-band-bg { fill: var(--bg); stroke: var(--line); stroke-width: 1; rx: 8; }
+.dg-band-title { fill: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.dg-edge { fill: none; stroke: var(--muted); stroke-width: 1.5; opacity: .72; }
+.dg-edge[data-polarity="positive"] { stroke: var(--ok); }
+.dg-edge[data-polarity="negative"] { stroke: var(--danger); }
+.dg-edge[data-style="dashed"] { stroke-dasharray: 6 4; }
+.dg-edge[data-style="dotted"] { stroke-dasharray: 2 3; }
+.dg-edge[data-dim="1"] { opacity: .12; }
+.dg-edge[data-flag="1"] { stroke-width: 2.3; }
+.dg-node { cursor: pointer; }
+.dg-node:focus-visible { outline: none; }
+.dg-node:focus-visible rect { stroke: var(--accent); stroke-width: 2.5; }
+.dg-node rect { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; rx: 8; }
+.dg-node[data-selected="1"] rect { stroke: var(--accent); stroke-width: 2.5; }
+.dg-node[data-flag-contested="1"] rect { stroke: var(--danger); }
+.dg-node[data-flag-disputed="1"] rect { stroke: var(--warn); }
+.dg-node[data-flag-active="1"] rect { stroke: var(--accent); }
+.dg-node[data-dim="1"] { opacity: .22; }
+.dg-node-title { fill: var(--text); font-size: 12px; font-weight: 600; }
+.dg-node-sub { fill: var(--muted); font-size: 10.5px; font-family: var(--font-mono); }
+.dg-node-dot { fill: var(--accent); }
+.dg-panel {
+  border: 1px solid var(--line); border-radius: var(--r-text); background: var(--panel);
+  overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; min-height: 0;
+}
+.dg-panel h3 { margin: 0 0 4px; font-size: 14px; }
+.dg-panel h4 { margin: 8px 0 4px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+.dg-panel p { margin: 0; font-size: 13px; line-height: 1.45; }
+.dg-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.dg-list li { padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--r-field); font-size: 12px; }
+.dg-link { color: var(--accent); text-decoration: none; font-weight: 600; }
+.dg-link:hover { text-decoration: underline; }
+.dg-badge {
+  display: inline-block; padding: 1px 6px; border-radius: var(--r-item); font: 11px var(--font-mono);
+  border: 1px solid var(--line); margin-right: 4px;
+}
+.dg-empty { padding: 28px; text-align: center; color: var(--muted); font-size: 13px; }
+@media (max-width: 960px) {
+  .dg-body { grid-template-columns: minmax(0, 1fr); }
+}
+/* ==========================================================================================
    WORK MAP — the read-only view of a task's work map. The visual language (tokens, card
    anatomy, layout direction, motion) is the visual design's; what each mark encodes and what
    each state means is the information design's (docs/workmap-plan.md, "Web view and footer
@@ -1270,6 +1341,7 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
     <button data-tab="memory" aria-pressed="false">Memory</button>
     <button data-tab="workmap" aria-pressed="false">Work map</button>
     <button data-tab="decisions" aria-pressed="false">Decisions</button>
+    <button data-tab="graphs" aria-pressed="false">Graphs</button>
     <a href="/ui/mcp">MCP</a>
   </div>
   <button id="new">New flow</button>
@@ -1405,6 +1477,40 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
     <div class="wm-dialog-head"><h3 id="wm-result-title"></h3><span class="wm-dialog-note" id="wm-result-note"></span><button type="button" class="wm-close" id="wm-result-close" aria-label="Close the result"><svg class="wm-i" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#wm-i-cross"/></svg></button></div>
     <pre id="wm-result-text" tabindex="0"></pre>
   </dialog>
+</section>
+<!-- The Graphs tab: bot-authored domain and research graphs linked to work maps and claims. -->
+<section id="graphs-page" class="hidden" aria-labelledby="dg-title">
+  <div class="dg-bar">
+    <h2 id="dg-title" tabindex="-1">Domain graphs</h2>
+    <select id="dg-select" aria-label="Domain graph"></select>
+    <select id="dg-group" aria-label="Group nodes by">
+      <option value="type">Group: Type</option>
+      <option value="state">Group: State</option>
+      <option value="level">Group: Level</option>
+    </select>
+    <input type="search" id="dg-search" placeholder="Filter nodes…" aria-label="Filter domain graph nodes" autocomplete="off" spellcheck="false">
+    <span id="dg-meta" class="dg-meta" aria-live="polite"></span>
+    <div class="dg-chips" id="dg-filters" role="group" aria-label="Graph filters">
+      <button type="button" class="dg-chip active" data-filter="all">All</button>
+      <button type="button" class="dg-chip" data-filter="contested">Contested</button>
+      <button type="button" class="dg-chip" data-filter="evidence_disputed">Disputed</button>
+      <button type="button" class="dg-chip" data-filter="evidence_stale">Stale</button>
+      <button type="button" class="dg-chip" data-filter="unverified_hub">Unverified hubs</button>
+      <button type="button" class="dg-chip" data-filter="open_gap">Open gaps</button>
+      <button type="button" class="dg-chip" data-filter="active_work">Active work</button>
+      <button type="button" class="dg-chip" id="dg-focus-toggle" data-mode="focus">Focus 1-hop</button>
+      <button type="button" class="dg-chip" id="dg-only-match">Only matches</button>
+      <button type="button" class="dg-chip" id="dg-refresh">Refresh</button>
+    </div>
+    <div id="dg-error" class="dg-error" role="alert" hidden></div>
+  </div>
+  <div class="dg-body">
+    <div class="dg-canvas-wrap" id="dg-canvas-wrap">
+      <div class="dg-empty" id="dg-empty">Loading domain graphs…</div>
+      <svg id="dg-svg" class="dg-svg" hidden role="img" aria-label="Domain graph diagram"></svg>
+    </div>
+    <aside class="dg-panel" id="dg-panel" aria-live="polite"></aside>
+  </div>
 </section>
 <!-- The Decisions tab: the questions sessions put to the user, from every registered repository. -->
 <section id="decisions-page" class="hidden" aria-labelledby="dq-title">
@@ -8620,7 +8726,8 @@ function renderWorkmapSummary(view) {
   const ids = $("wm-ids");
   ids.replaceChildren();
   const where = [data.task_id, data.name].filter(Boolean).join(" in ");
-  ids.appendChild(document.createTextNode(`${where} · revision ${data.revision}`));
+  const trackedDir = data.git_tracked && data.location ? ` · git: ${data.location.split("/").slice(0, -1).join("/")}` : "";
+  ids.appendChild(document.createTextNode(`${where} · revision ${data.revision}${trackedDir}`));
   if (data.updated) {
     ids.appendChild(document.createTextNode(` · last change ${workmapClock(data.updated)} (`));
     wmAgeSpan(ids, data.updated, "", (iso) => workmapAge(iso) + " ago");
@@ -9739,6 +9846,20 @@ function renderWorkmapNode() {
     }
   }
 
+  // Domain graphs linked to this work-map stage.
+  if (record && Array.isArray(record.domain_graphs) && record.domain_graphs.length) {
+    const dgSec = wmSection(sheet, "Domain graphs");
+    const list = node("ul", dgSec, null, "wm-arts");
+    const ws = wm.open ? wm.open.workspace : "";
+    for (const hit of record.domain_graphs) {
+      const li = node("li", list);
+      const a = node("a", li, `${hit.graph_id}: ${hit.title}`, "dg-link");
+      a.href = graphsHref(ws, hit.graph_id);
+      const summaryNodes = hit.nodes.map((n) => `${n.id} (${n.relations.join("/")}, ${n.state} ${n.level})`).join(", ");
+      node("small", li, summaryNodes);
+    }
+  }
+
   // History: each status and level step, with its revision and its time, dated when not today's.
   if (record && record.history.length) {
     const history = wmSection(sheet, "History");
@@ -9832,6 +9953,525 @@ window.addEventListener("hashchange", () => {
   if (link && !(wm.open && link.task === wm.open.task && (!link.workspace || link.workspace === wm.open.workspace))) {
     openWorkmapLink(link).catch(workmapFailed);
   }
+});
+
+// --- Domain Graphs: bot-authored research/domain graphs linked to work maps ------------------
+const dg = { list: [], open: null, data: null, selected: null, filter: "all", focusMode: false,
+             onlyMatches: false, groupBy: "type", groupByManual: false, search: "", poll: null,
+             selectGen: 0, pollGen: 0, loadingExplicit: 0 };
+
+function dgSetSvgVisible(svg, visible) {
+  if (visible) svg.removeAttribute("hidden");
+  else svg.setAttribute("hidden", "");
+}
+
+function dgShowError(msg) {
+  const box = $("dg-error");
+  if (!msg) { box.hidden = true; box.textContent = ""; return; }
+  box.textContent = msg;
+  box.hidden = false;
+}
+
+function dgRestoreSelect() {
+  if (!dg.open) return;
+  const val = `${dg.open.workspace}\n${dg.open.graph}`;
+  if ([...$("dg-select").options].some((o) => o.value === val)) $("dg-select").value = val;
+}
+
+function dgSyncGroupOptions(data) {
+  const select = $("dg-group");
+  const attrCounts = new Map();
+  for (const n of (data && data.nodes) || []) {
+    for (const k of Object.keys(n.attrs || {})) attrCounts.set(k, (attrCounts.get(k) || 0) + 1);
+  }
+  const commonAttrs = [...attrCounts.entries()].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  select.replaceChildren();
+  const base = [["type", "Group: Type"], ["state", "Group: State"], ["level", "Group: Level"]];
+  for (const [val, label] of base) {
+    const opt = document.createElement("option");
+    opt.value = val; opt.textContent = label;
+    select.appendChild(opt);
+  }
+  for (const [k, c] of commonAttrs.slice(0, 8)) {
+    const opt = document.createElement("option");
+    opt.value = "attr:" + k; opt.textContent = `Group: ${k} (${c})`;
+    select.appendChild(opt);
+  }
+  // Auto-choose an attribute grouping once on initial load when >70% of nodes share one type.
+  if (!dg.groupByManual && dg.groupBy === "type" && data && data.nodes.length >= 24 && commonAttrs.length) {
+    const byType = new Map();
+    for (const n of data.nodes) byType.set(n.type, (byType.get(n.type) || 0) + 1);
+    const maxType = Math.max(...byType.values());
+    if (maxType / data.nodes.length > 0.7 && commonAttrs[0][1] >= data.nodes.length * 0.5) {
+      dg.groupBy = "attr:" + commonAttrs[0][0];
+    }
+  }
+  if ([...select.options].some((o) => o.value === dg.groupBy)) select.value = dg.groupBy;
+  else { dg.groupBy = "type"; select.value = "type"; }
+}
+
+function dgGroupKey(n, data) {
+  if (dg.groupBy === "state") return [n.state, n.state];
+  if (dg.groupBy === "level") return [n.level, n.level];
+  if (dg.groupBy.startsWith("attr:")) {
+    const key = dg.groupBy.slice(5);
+    const raw = n.attrs && n.attrs[key] !== undefined && n.attrs[key] !== null ? String(n.attrs[key]) : "(none)";
+    return [raw, raw];
+  }
+  const label = (data.node_types && data.node_types[n.type] && data.node_types[n.type].label) || n.type;
+  return [n.type, label];
+}
+
+function dgMatchesSearch(n) {
+  const q = (dg.search || "").trim().toLowerCase();
+  if (!q) return true;
+  const hay = [n.id, n.title, n.summary || "", (n.aliases || []).join(" "),
+               Object.entries(n.attrs || {}).map(([k, v]) => `${k}=${v}`).join(" ")].join(" ").toLowerCase();
+  return q.split(/\s+/).every((part) => hay.includes(part));
+}
+
+function graphsLink(hash) {
+  const match = /^#graphs(?:\/([^/]*))?(?:\/([^/]*))?$/.exec(hash || "");
+  if (!match) return null;
+  if (!match[1]) return { workspace: "", graph: "" };
+  try {
+    const a = decodeURIComponent(match[1]), b = match[2] ? decodeURIComponent(match[2]) : "";
+    return b ? { workspace: a, graph: b } : { workspace: "", graph: a };
+  } catch {
+    return null;
+  }
+}
+
+function graphsHref(workspace, graphId) {
+  return "#graphs/" + (workspace ? encodeURIComponent(workspace) + "/" : "") + encodeURIComponent(graphId);
+}
+
+function dgSvgEl(tag, attrs, text) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, String(v));
+  if (text !== undefined && text !== null) el.textContent = String(text);
+  return el;
+}
+
+function dgNeighbors(data, focusId) {
+  const kept = new Set([focusId]);
+  for (const e of data.edges || []) {
+    if (e.from === focusId) kept.add(e.to);
+    if (e.to === focusId) kept.add(e.from);
+  }
+  return kept;
+}
+
+function renderDomainGraph() {
+  const svg = $("dg-svg"), emptyBox = $("dg-empty"), panel = $("dg-panel");
+  const data = dg.data;
+  if (!data) {
+    dgSetSvgVisible(svg, false); emptyBox.hidden = false;
+    panel.replaceChildren();
+    return;
+  }
+  const pending = (data.proposals || []).filter((p) => p.status === "pending").length;
+  const trackedDir = data.git_tracked && data.location ? ` · git: ${data.location.split("/").slice(0, -1).join("/")}` : "";
+  $("dg-meta").textContent = `rev ${data.revision} · ${data.topology} · ${data.nodes.length} nodes · ${data.edges.length} edges`
+    + (pending ? ` · ${pending} proposals` : "") + (data.archived ? " · archived" : "") + trackedDir;
+
+  // Update filter counts.
+  for (const btn of $("dg-filters").querySelectorAll("[data-filter]")) {
+    const f = btn.dataset.filter;
+    btn.classList.toggle("active", dg.filter === f);
+    if (f !== "all" && data.frontier) {
+      const n = data.frontier[f] || 0;
+      const base = btn.dataset.label || btn.textContent;
+      btn.dataset.label = base;
+      btn.textContent = n ? `${base} (${n})` : base;
+    }
+  }
+  $("dg-focus-toggle").classList.toggle("active", dg.focusMode && Boolean(dg.selected));
+  $("dg-only-match").classList.toggle("active", dg.onlyMatches);
+
+  if (!data.nodes.length) {
+    dgSetSvgVisible(svg, false); emptyBox.hidden = false;
+    emptyBox.textContent = "This graph has a schema but no nodes yet.";
+    renderDomainPanel();
+    return;
+  }
+  emptyBox.hidden = true; dgSetSvgVisible(svg, true);
+
+  const focusSet = (dg.focusMode && dg.selected && data.nodes.some((n) => n.id === dg.selected))
+    ? dgNeighbors(data, dg.selected) : null;
+  const visibleNode = (n) => {
+    if (focusSet && !focusSet.has(n.id)) return false;
+    if (dg.filter !== "all" && !(n.flags || []).includes(dg.filter)) return false;
+    if (!dgMatchesSearch(n)) return false;
+    return true;
+  };
+  const drawnNodes = dg.onlyMatches ? data.nodes.filter(visibleNode) : data.nodes;
+  if (!drawnNodes.length) {
+    dgSetSvgVisible(svg, false); emptyBox.hidden = false;
+    emptyBox.textContent = "No nodes match the active filter.";
+    renderDomainPanel();
+    return;
+  }
+
+  // Group nodes into bands (by type, state, level, or domain attribute) and wrap tall bands
+  // into sub-columns (max 12 rows per sub-column) so 100-node graphs never form a single noodle.
+  const MAX_ROWS = 12;
+  const groups = new Map();
+  const labels = new Map();
+  for (const n of drawnNodes) {
+    const [gk, glabel] = dgGroupKey(n, data);
+    if (!groups.has(gk)) { groups.set(gk, []); labels.set(gk, glabel); }
+    groups.get(gk).push(n);
+  }
+  const bands = [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  for (const [, arr] of bands) arr.sort((a, b) => (b.degree - a.degree) || a.id.localeCompare(b.id));
+
+  const cardW = 196, cardH = 54, subGap = 14, colGap = 38, rowGap = 14, padX = 20, padY = 20, bandHead = 26;
+  const pos = new Map();
+  const bandRects = [];
+  let cursorX = padX, maxH = 240, colIndex = 0;
+  for (const [gk, arr] of bands) {
+    const subCols = Math.max(1, Math.ceil(arr.length / MAX_ROWS));
+    const rowsInBand = Math.min(MAX_ROWS, arr.length);
+    const bandW = subCols * cardW + (subCols - 1) * subGap + 16;
+    const bandH = bandHead + rowsInBand * (cardH + rowGap) + 6;
+    bandRects.push({ x: cursorX - 8, y: padY - 6, w: bandW, h: bandH, label: `${labels.get(gk)} (${arr.length})` });
+    arr.forEach((n, idx) => {
+      const sc = Math.floor(idx / MAX_ROWS), row = idx % MAX_ROWS;
+      const x = cursorX + sc * (cardW + subGap);
+      const y = padY + bandHead + row * (cardH + rowGap);
+      pos.set(n.id, { x, y, cx: x + cardW / 2, cy: y + cardH / 2, col: colIndex + sc });
+    });
+    if (padY + bandH + padY > maxH) maxH = padY + bandH + padY;
+    cursorX += bandW + colGap;
+    colIndex += subCols;
+  }
+  const activeEl = document.activeElement;
+  const focusedNodeId = (activeEl && activeEl.classList && activeEl.classList.contains("dg-node"))
+    ? activeEl.getAttribute("data-id") : null;
+  const totalW = Math.max(640, cursorX - colGap + padX);
+  svg.setAttribute("viewBox", `0 0 ${totalW} ${maxH}`);
+  svg.setAttribute("width", String(totalW));
+  svg.setAttribute("height", String(maxH));
+  svg.replaceChildren();
+
+  const defs = dgSvgEl("defs");
+  for (const [id, color] of [["dg-arr-neutral", "#888"], ["dg-arr-pos", "#1f8a4c"], ["dg-arr-neg", "#c63636"]]) {
+    const m = dgSvgEl("marker", { id, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: "auto-start-reverse" });
+    m.appendChild(dgSvgEl("path", { d: "M 0 1 L 10 5 L 0 9 z", fill: color }));
+    defs.appendChild(m);
+  }
+  svg.appendChild(defs);
+
+  // Band frames.
+  for (const b of bandRects) {
+    svg.appendChild(dgSvgEl("rect", { class: "dg-band-bg", x: b.x, y: b.y, width: b.w, height: b.h }));
+    svg.appendChild(dgSvgEl("text", { class: "dg-band-title", x: b.x + 10, y: b.y + 18 }, b.label));
+  }
+
+  const nodeMap = new Map(drawnNodes.map((n) => [n.id, n]));
+
+  // Curved edges (supports cycles and same-column arcs).
+  const edgeLayer = dgSvgEl("g");
+  for (const e of data.edges || []) {
+    const a = pos.get(e.from), b = pos.get(e.to);
+    if (!a || !b) continue;
+    let d;
+    if (a.col === b.col) {
+      const sx = a.x + cardW, sy = a.cy, tx = b.x + cardW, ty = b.cy;
+      const bow = 26 + Math.min(60, Math.abs(ty - sy) * 0.25);
+      d = `M ${sx} ${sy} C ${sx + bow} ${sy}, ${tx + bow} ${ty}, ${tx} ${ty}`;
+    } else if (a.col < b.col) {
+      const sx = a.x + cardW, sy = a.cy, tx = b.x, ty = b.cy, mx = (sx + tx) / 2;
+      d = `M ${sx} ${sy} C ${mx} ${sy}, ${mx} ${ty}, ${tx} ${ty}`;
+    } else {
+      // Back-edge (cycle): arc slightly upward/downward so forward & reverse edges stay distinct.
+      const sx = a.x, sy = a.cy + 8, tx = b.x + cardW, ty = b.cy + 8, mx = (sx + tx) / 2;
+      const lift = -28;
+      d = `M ${sx} ${sy} C ${mx} ${sy + lift}, ${mx} ${ty + lift}, ${tx} ${ty}`;
+    }
+    const visFrom = visibleNode(nodeMap.get(e.from)), visTo = visibleNode(nodeMap.get(e.to));
+    const dim = (focusSet ? (!visFrom || !visTo) : (!visFrom && !visTo)) ? "1" : "0";
+    const marker = e.directed === false ? "" : (e.polarity === "positive" ? "url(#dg-arr-pos)"
+      : e.polarity === "negative" ? "url(#dg-arr-neg)" : "url(#dg-arr-neutral)");
+    const attrs = {
+      class: "dg-edge", d,
+      "data-polarity": e.polarity || "neutral",
+      "data-style": e["style"] || "solid",
+      "data-dim": dim,
+      "data-flag": (e.flags && e.flags.length) ? "1" : "0",
+    };
+    if (marker) attrs["marker-end"] = marker;
+    const path = dgSvgEl("path", attrs);
+    path.appendChild(dgSvgEl("title", {}, `${e.from} -[${e.type} ${e.state} ${e.level}]-> ${e.to}${e.summary ? ": " + e.summary : ""}`));
+    edgeLayer.appendChild(path);
+  }
+  svg.appendChild(edgeLayer);
+
+  // Node cards (keyboard-focusable buttons with focus restoration across re-renders).
+  const nodeLayer = dgSvgEl("g");
+  let restoreFocusEl = null;
+  for (const n of drawnNodes) {
+    const p = pos.get(n.id);
+    if (!p) continue;
+    const flags = new Set(n.flags || []);
+    const isSel = dg.selected === n.id;
+    const g = dgSvgEl("g", {
+      class: "dg-node",
+      tabindex: "0",
+      role: "button",
+      "aria-pressed": isSel ? "true" : "false",
+      "aria-label": `${n.id}: ${n.title} (${n.type}, ${n.state} ${n.level})`,
+      "data-id": n.id,
+      "data-selected": isSel ? "1" : "0",
+      "data-dim": visibleNode(n) ? "0" : "1",
+      "data-flag-contested": flags.has("contested") ? "1" : "0",
+      "data-flag-disputed": (flags.has("evidence_disputed") || flags.has("evidence_stale")) ? "1" : "0",
+      "data-flag-active": flags.has("active_work") ? "1" : "0",
+    });
+    g.appendChild(dgSvgEl("rect", { x: p.x, y: p.y, width: cardW, height: cardH }));
+    const shortTitle = n.title.length > 26 ? n.title.slice(0, 25) + "…" : n.title;
+    g.appendChild(dgSvgEl("text", { class: "dg-node-title", x: p.x + 10, y: p.y + 21 }, shortTitle));
+    const sub = `${n.state} ${n.level} · d=${n.degree}` + (flags.size ? ` · ${[...flags].slice(0, 2).join(",")}` : "");
+    g.appendChild(dgSvgEl("text", { class: "dg-node-sub", x: p.x + 10, y: p.y + 40 }, sub.slice(0, 30)));
+    if (flags.has("active_work")) g.appendChild(dgSvgEl("circle", { class: "dg-node-dot", cx: p.x + cardW - 10, cy: p.y + 12, r: 4 }));
+    g.appendChild(dgSvgEl("title", {}, `${n.id} (${n.type}) [${n.state} ${n.level}]\n${n.title}${n.summary ? "\n" + n.summary : ""}`));
+    const toggleNode = () => {
+      dg.selected = dg.selected === n.id ? null : n.id;
+      renderDomainGraph();
+    };
+    g.addEventListener("click", toggleNode);
+    g.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        toggleNode();
+      }
+    });
+    if (focusedNodeId && focusedNodeId === n.id) restoreFocusEl = g;
+    nodeLayer.appendChild(g);
+  }
+  svg.appendChild(nodeLayer);
+  if (restoreFocusEl && restoreFocusEl.focus) restoreFocusEl.focus({ preventScroll: true });
+  renderDomainPanel();
+}
+
+function renderDomainPanel() {
+  const panel = $("dg-panel"), data = dg.data;
+  panel.replaceChildren();
+  if (!data) return;
+  const ws = dg.open ? dg.open.workspace : "";
+  const selected = dg.selected ? data.nodes.find((n) => n.id === dg.selected) : null;
+  if (selected) {
+    node("h3", panel, `${selected.id}: ${selected.title}`);
+    const badges = node("div", panel);
+    node("span", badges, selected.type, "dg-badge");
+    node("span", badges, `${selected.state} ${selected.level}`, "dg-badge");
+    for (const f of selected.flags || []) node("span", badges, f, "dg-badge");
+    if (selected.summary) node("p", panel, selected.summary);
+    if (selected.aliases && selected.aliases.length) {
+      node("h4", panel, "Aliases");
+      node("p", panel, selected.aliases.join(", "));
+    }
+    if (selected.attrs && Object.keys(selected.attrs).length) {
+      node("h4", panel, "Attributes");
+      node("p", panel, Object.entries(selected.attrs).map(([k, v]) => `${k}=${v}`).join(", "));
+    }
+    if (selected.claim) {
+      node("h4", panel, "Linked claim");
+      node("p", panel, `${selected.claim.key}: ${selected.claim.state} (p=${selected.claim.confidence}, ${selected.claim.level}, freshness=${selected.claim.freshness})`);
+    }
+    if (selected.workmaps && selected.workmaps.length) {
+      node("h4", panel, "Linked work maps");
+      const ul = node("ul", panel, null, "dg-list");
+      for (const w of selected.workmaps) {
+        const li = node("li", ul);
+        const a = node("a", li, `${w.task_id} / ${w.workmap_node}`, "dg-link");
+        a.href = workmapHash(ws, w.task_id);
+        node("span", li, ` · ${w.relation} · ${w.status}${w.level ? " " + w.level : ""}${w.disputed ? " !disputed" : ""}${w.sha_stale ? " !stale" : ""}`, "dg-meta");
+      }
+    }
+    const rels = (data.edges || []).filter((e) => e.from === selected.id || e.to === selected.id);
+    if (rels.length) {
+      node("h4", panel, `Connections (${rels.length})`);
+      const ul = node("ul", panel, null, "dg-list");
+      for (const e of rels) {
+        const li = node("li", ul);
+        const other = e.from === selected.id ? e.to : e.from;
+        const dir = e.from === selected.id ? `-[${e.type}]->` : `<-[${e.type}]-`;
+        const btn = node("button", li, `${dir} ${other}`, "dg-chip");
+        btn.type = "button";
+        btn.addEventListener("click", () => { dg.selected = other; renderDomainGraph(); });
+        if (e.summary) node("div", li, e.summary, "dg-meta");
+      }
+    }
+    return;
+  }
+
+  // Overview panel: schema, linked work maps, pending worker proposals.
+  node("h3", panel, data.title || data.graph_id);
+  if (data.summary) node("p", panel, data.summary);
+  if (data.git_tracked && data.location) node("p", panel, `Git-tracked: ${data.location}`, "dg-meta");
+  node("h4", panel, "Declared schema");
+  node("p", panel, "Nodes: " + Object.keys(data.node_types || {}).join(", "));
+  node("p", panel, "Edges: " + Object.keys(data.edge_types || {}).join(", "));
+
+  if (data.workmaps && data.workmaps.length) {
+    node("h4", panel, `Linked work maps (${data.workmaps.length})`);
+    const ul = node("ul", panel, null, "dg-list");
+    for (const wmItem of data.workmaps) {
+      const li = node("li", ul);
+      const a = node("a", li, wmItem.task_id, "dg-link");
+      a.href = workmapHash(ws, wmItem.task_id);
+      node("span", li, wmItem.exists ? (wmItem.closed ? " · closed" : ` · open r${wmItem.revision}`) : " · missing", "dg-meta");
+    }
+  }
+
+  const pending = (data.proposals || []).filter((p) => p.status === "pending");
+  node("h4", panel, `Pending worker proposals (${pending.length})`);
+  if (!pending.length) {
+    node("p", panel, "No pending proposals.", "dg-meta");
+  } else {
+    const ul = node("ul", panel, null, "dg-list");
+    for (const p of pending) {
+      const li = node("li", ul);
+      node("div", li, `${p.id} · ${p.workmap_task ? p.workmap_task + "/" + p.workmap_node : p.author} (${p.ops.length} ops)`);
+      if (p.summary) node("div", li, p.summary, "dg-meta");
+    }
+  }
+}
+
+async function loadGraphsList() {
+  const payload = await api("/ui/api/graphs/list");
+  dg.list = payload.workspaces || [];
+  const select = $("dg-select");
+  select.replaceChildren();
+  let first = null;
+  for (const repo of dg.list) {
+    const group = document.createElement("optgroup");
+    group.label = repo.name;
+    for (const g of repo.graphs || []) {
+      const opt = document.createElement("option");
+      opt.value = `${repo.workspace}\n${g.graph_id}`;
+      opt.textContent = `${g.graph_id} — ${g.title} (${g.nodes}n/${g.edges}e)`;
+      group.appendChild(opt);
+      if (!first) first = { workspace: repo.workspace, graph: g.graph_id };
+    }
+    if (group.children.length) select.appendChild(group);
+  }
+  return first;
+}
+
+async function openDomainGraph(workspace, graphId, pushHash = true, isPoll = false) {
+  const mySelectGen = isPoll ? dg.selectGen : ++dg.selectGen;
+  const myPollGen = isPoll ? ++dg.pollGen : dg.pollGen;
+  if (!isPoll) dg.loadingExplicit += 1;
+  try {
+    const params = new URLSearchParams({ graph_id: graphId });
+    if (workspace) params.set("workspace", workspace);
+    const data = await api("/ui/api/graphs/graph?" + params.toString());
+    if (mySelectGen !== dg.selectGen) return;
+    if (isPoll && (myPollGen !== dg.pollGen || state.tab !== "graphs")) return;
+    dgShowError("");
+    const switched = !dg.open || dg.open.workspace !== data.workspace || dg.open.graph !== data.graph_id;
+    if (switched) { dg.selected = null; dg.groupBy = "type"; dg.groupByManual = false; }
+    dg.open = { workspace: data.workspace, graph: data.graph_id };
+    dg.data = data;
+    dgSyncGroupOptions(data);
+    if (dg.selected && !data.nodes.some((n) => n.id === dg.selected)) dg.selected = null;
+    dgRestoreSelect();
+    if (pushHash) history.replaceState(null, "", graphsHref(data.workspace, data.graph_id));
+    renderDomainGraph();
+  } catch (error) {
+    if (mySelectGen !== dg.selectGen) return;
+    throw error;
+  } finally {
+    if (!isPoll) dg.loadingExplicit = Math.max(0, dg.loadingExplicit - 1);
+  }
+}
+
+async function showGraphsPage(link) {
+  $("graphs-page").classList.remove("hidden");
+  dgShowError("");
+  $("dg-empty").textContent = "Loading domain graphs…";
+  let first;
+  try {
+    first = await loadGraphsList();
+  } catch (error) {
+    dgShowError("Failed to load graphs: " + (error.message || error));
+    if (!dg.data) $("dg-empty").textContent = "Failed to load graphs: " + (error.message || error);
+    return;
+  }
+  const target = (link && link.graph) ? link : (dg.open || first);
+  if (!target) {
+    dg.data = null; dg.open = null;
+    $("dg-meta").textContent = "0 graphs";
+    $("dg-empty").textContent = "No domain graphs yet. Create one with graph_update(graph_id, [{op: 'init', ...}]).";
+    renderDomainGraph();
+    return;
+  }
+  try {
+    await openDomainGraph(target.workspace, target.graph, Boolean(link && link.graph), false);
+  } catch (error) {
+    dgShowError("Failed to load graph: " + (error.message || error));
+    if (!dg.data) $("dg-empty").textContent = "Failed to load graph: " + (error.message || error);
+    dgRestoreSelect();
+    return;
+  }
+  if (state.tab !== "graphs") return;
+  clearInterval(dg.poll);
+  dg.poll = setInterval(() => {
+    if (state.tab === "graphs" && dg.open && dg.loadingExplicit === 0) {
+      openDomainGraph(dg.open.workspace, dg.open.graph, false, true).catch(() => {});
+    }
+  }, 5000);
+}
+
+function hideGraphsPage() {
+  clearInterval(dg.poll);
+  dg.poll = null;
+  $("graphs-page").classList.add("hidden");
+}
+
+$("dg-select").addEventListener("change", () => {
+  const [ws, gid] = ($("dg-select").value || "").split("\n");
+  if (!gid) return;
+  dgShowError("");
+  openDomainGraph(ws, gid, true, false).catch((e) => {
+    dgShowError("Failed to load graph: " + (e.message || e));
+    dgRestoreSelect();
+    if (!dg.data) $("dg-empty").textContent = "Failed to load graph: " + (e.message || e);
+  });
+});
+$("dg-group").addEventListener("change", () => { dg.groupBy = $("dg-group").value || "type"; dg.groupByManual = true; renderDomainGraph(); });
+$("dg-search").addEventListener("input", (event) => { dg.search = event.target.value || ""; renderDomainGraph(); });
+for (const btn of $("dg-filters").querySelectorAll("[data-filter]")) {
+  btn.addEventListener("click", () => { dg.filter = btn.dataset.filter; renderDomainGraph(); });
+}
+$("dg-focus-toggle").addEventListener("click", () => { dg.focusMode = !dg.focusMode; renderDomainGraph(); });
+$("dg-only-match").addEventListener("click", () => { dg.onlyMatches = !dg.onlyMatches; renderDomainGraph(); });
+$("dg-refresh").addEventListener("click", () => {
+  dgShowError("");
+  if (dg.open) {
+    openDomainGraph(dg.open.workspace, dg.open.graph, false, false).catch((e) => {
+      dgShowError("Refresh failed: " + (e.message || e));
+    });
+  } else {
+    showGraphsPage().catch((e) => {
+      dgShowError("Refresh failed: " + (e.message || e));
+    });
+  }
+});
+async function openGraphsLink(link) {
+  hideSyncPage();
+  hideLanding();
+  hideAutodevPage();
+  if (state.tab !== "graphs") await showTab("graphs", link);
+  else if (link.graph) await openDomainGraph(link.workspace, link.graph, false);
+  else await showGraphsPage();
+}
+window.addEventListener("hashchange", () => {
+  const link = graphsLink(location.hash);
+  if (link) openGraphsLink(link).catch((e) => { dgShowError("Failed to load graph: " + (e.message || e)); });
 });
 
 // --- Decisions: the questions sessions put to the user, answered here ---------------------------
@@ -11231,6 +11871,7 @@ $("dq-search").addEventListener("input", renderDecisions);
 async function showTab(tab, link) {
   if (tab === state.tab) {
     if (tab === "workmap" && link && link.task) await openWorkmap(link.workspace, link.task, false, link.workspace ? null : "task");
+    if (tab === "graphs" && link && link.graph) await openDomainGraph(link.workspace, link.graph, false);
     return;
   }
   if (state.tab === "memory") {
@@ -11243,6 +11884,7 @@ async function showTab(tab, link) {
     state.current = null; state.draft = null; setDirty(false);
   }
   if (state.tab === "workmap") hideWorkmapPage();
+  if (state.tab === "graphs") hideGraphsPage();
   if (state.tab === "decisions") hideDecisionsPage();
   state.tab = tab;
   for (const button of $("tabs").children) {
@@ -11250,11 +11892,16 @@ async function showTab(tab, link) {
     button.setAttribute("aria-pressed", String(button.dataset.tab === tab));
   }
   $("new").classList.toggle("hidden", tab !== "flows");
-  // The Work map and Decisions tabs are pages of their own in place of the list and the item.
-  $("main").classList.toggle("hidden", tab === "workmap" || tab === "decisions");
+  // The Work map, Graphs and Decisions tabs are pages of their own in place of the list and the item.
+  $("main").classList.toggle("hidden", tab === "workmap" || tab === "graphs" || tab === "decisions");
   if (tab === "workmap") {
     $("item-actions").classList.add("hidden");
     await showWorkmapPage(link);
+    return;
+  }
+  if (tab === "graphs") {
+    $("item-actions").classList.add("hidden");
+    await showGraphsPage(link);
     return;
   }
   if (tab === "decisions") {
@@ -11317,13 +11964,14 @@ window.addEventListener("beforeunload", (event) => {
   // Decisions tab (the link a page at 127.0.0.1 gives to sign at localhost).
   const overviewLink = location.hash === "#overview", autodevLink = location.hash === "#autodev";
   const decisionsLink = location.hash === "#decisions";
-  const entryLink = historyLink(location.hash), mapLink = workmapLink(location.hash);
+  const entryLink = historyLink(location.hash), mapLink = workmapLink(location.hash), dgLink = graphsLink(location.hash);
   if (overviewLink || autodevLink || decisionsLink) history.replaceState(null, "", location.pathname);
-  if (overviewLink || (!entryLink && !autodevLink && !mapLink && !decisionsLink && !landingOff())) showLanding(false);
+  if (overviewLink || (!entryLink && !autodevLink && !mapLink && !dgLink && !decisionsLink && !landingOff())) showLanding(false);
   try {
     await login();
     if (entryLink) await openHistoryLink(entryLink);
     else if (mapLink) await openWorkmapLink(mapLink);
+    else if (dgLink) await openGraphsLink(dgLink);
     else if (decisionsLink) await showTab("decisions");
     else await loadList();
     if (autodevLink) showAutodevPage();
