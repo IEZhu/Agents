@@ -62,8 +62,9 @@ def _main_event(event: object) -> bool:
 DESKTOP_PROMPT_LINE = (
     "Thread status: a user turn is beginning. If it starts or resumes work, set 🔄 with "
     f"{DESKTOP_TOOLS[1]} (session_id \"self\", same title body) before the first command or edit. "
-    "🙋, 👀 and 🏁 go last, right before the answer, or just before a call that is known to stop for "
-    "the user. The full rules came at session start. If the request moves the work to a different "
+    "🙋, 👀 and 🏁 go last, right before the answer or a closing call that shows no text after it. "
+    "Only 🙋 may come earlier, just before a call that is known to stop for the user; set 🔄 again when "
+    "it returns. The full rules came at session start. If the request moves the work to a different "
     "phase, call mark_chapter first, never for the session's first message.")
 
 

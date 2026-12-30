@@ -87,6 +87,8 @@ def test_claude_desktop_prompt_gets_one_line_and_not_the_guidance(monkeypatch, t
     context = fields["additionalContext"]
     assert len(context) < 600 and STATUS_GUIDANCE not in context
     assert "mcp__ccd_session_mgmt__set_session_title" in context and "mark_chapter" in context
+    # Before a call that stops for the user only needs_user may be set; review and ready_to_close may not.
+    assert "Only 🙋 may come earlier" in context
 
 
 def test_claude_desktop_points_to_app_title_tools_instead_of_cli_title(monkeypatch, tmp_path):
@@ -426,7 +428,8 @@ def test_installed_runtime_runs_outside_checkout_with_sibling_core(tmp_path, cli
     assert result.stdout.isascii()
 
 
-def test_installed_runtime_in_claude_desktop_names_app_title_tool(monkeypatch, tmp_path):
+@pytest.mark.parametrize("event_name", ["SessionStart", "UserPromptSubmit"])
+def test_installed_runtime_in_claude_desktop_names_app_title_tool(monkeypatch, tmp_path, event_name):
     # Claude Code hands its own environment, with the entrypoint the desktop app set, to hook processes.
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", runtime.DESKTOP_ENTRYPOINT)
     hook = tmp_path / "hooks/agents-core-thread-status.py"
@@ -434,13 +437,15 @@ def test_installed_runtime_in_claude_desktop_names_app_title_tool(monkeypatch, t
     shutil.copyfile(ROOT / "scripts/thread_status.py", hook)
     shutil.copyfile(ROOT / "src/thread_status.py", hook.with_name("agents_core_thread_titles.py"))
     result = subprocess.run([sys.executable, str(hook), "--client", "claude"], cwd=tmp_path,
-                            input=json.dumps(event("SessionStart", session_title="Task", cwd=str(tmp_path))),
+                            input=json.dumps(event(event_name, session_title="Task", cwd=str(tmp_path))),
                             capture_output=True, text=True, check=True)
+    assert result.stdout.isascii()
     fields = json.loads(result.stdout)["hookSpecificOutput"]
-    assert "sessionTitle" not in fields
+    assert fields["hookEventName"] == event_name and "sessionTitle" not in fields
     context = fields["additionalContext"]
-    assert 'mcp__ccd_session_mgmt__set_session_title, both with session_id "self"' in context
+    assert "mcp__ccd_session_mgmt__set_session_title" in context and 'session_id "self"' in context
     assert "--set-status" not in context and str(hook) not in context
+    assert (STATUS_GUIDANCE in context) == (event_name == "SessionStart")
 
 
 @pytest.mark.parametrize("client", ["claude", "codex", "cursor"])
