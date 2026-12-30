@@ -1382,6 +1382,28 @@ def test_the_content_of_a_file_is_part_of_what_is_signed(signing):
     assert decided(signing.call("Artifact", value)) == "allow"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows allows no line break in a name")
+@pytest.mark.parametrize("name", ["about\nN", "sub.folder/" * 150 + "letter.txt"], ids=["a line break", "a long path"])
+def test_an_odd_name_does_not_keep_a_file_out_of_what_is_signed(tmp_path, name):
+    """CodeRabbit on #1139: the question held neither the size nor the hash of such a file, and nobody was told."""
+    file = tmp_path / name
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("About N.")
+    except OSError:  # the system allows no path of that length
+        pytest.skip("no such name here")
+    value = {"attachment": name, "body": "See the letter about N."}
+    signed = action.question(MAIL, value, [tmp_path])
+    assert ", 8 bytes, SHA-256 " in signed and "no file of that name" not in signed
+    file.write_text("About M.")
+    assert action.question(MAIL, value, [tmp_path]) != signed
+
+
+def test_a_message_of_several_lines_is_no_file_that_was_not_found(tmp_path):
+    text = action.question("mcp__x__post", {"file_note": "/remind me\nof the letter about N."}, [tmp_path])
+    assert "no file of that name" not in text
+
+
 def test_the_file_that_is_published_is_the_file_that_is_signed(signing):
     """A page's files stand under its root, and a file of the same name in the session's directory hides none of them."""
     site, cwd = signing.project.parent / "site", signing.project

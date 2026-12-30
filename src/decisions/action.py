@@ -38,7 +38,7 @@ MARK = re.compile(r"\nAction: sha256:([0-9a-f]{64})\Z")
 NAMED = re.compile(r"Action: sha256:([0-9a-f]{64})(?![0-9a-f])")
 INLINE_MAX = 100  # a longer value, or one of several lines, stands below its field's name
 FILES_MAX_BYTES = 64 * 1024 * 1024  # of all the files one action names
-PATH_MAX = 1024
+PATH_MAX = 4_096  # no longer path fits a question
 # What a call may hold for the gate to read it: far more than any message, and little enough to be read at once.
 VALUES_MAX, PLACE_MAX = 100_000, 1_000
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9_-]+")
@@ -148,8 +148,9 @@ def _local(text: str) -> str:
 
 
 def _names_a_file(names: tuple[str, ...], text: str) -> bool:
-    """Whether a value says that it names a local file, by its own form or by its field's name."""
-    if "\n" in text or len(text) > PATH_MAX or _WEB.match(text):
+    """Whether a value says that it names a local file, by its own form or by its field's name. A name may hold a line
+    break, but a text of several lines is a file's name only where there is such a file (``files``)."""
+    if len(text) > PATH_MAX or _WEB.match(text):
         return False
     found = [word for name in names for word in words(name)]
     return _LOCAL_PATH.match(text) is not None or (bool(FILES.intersection(found)) and found[-1] not in POINTERS)
@@ -160,7 +161,7 @@ def files(value: object, bases: Iterable[Path | str]) -> dict[str, list[tuple[st
     relative name is looked for under every folder the input names, as a page's files under its root, and under each of
     ``bases``. Which of them the tool takes is the tool's to say, so all that are there count. A folder has size -1."""
     texts = dict.fromkeys(leaf for _, names, leaf in leaves(value) if isinstance(leaf, str) and 0 < len(leaf) <= PATH_MAX
-                          and "\n" not in leaf and "\0" not in leaf and not _WEB.match(leaf)
+                          and "\0" not in leaf and not _WEB.match(leaf)
                           and ("/" in leaf or "." in leaf or os.sep in leaf or _names_a_file(names, leaf)))
     bases = [os.path.abspath(base) for base in bases]
     places = {text: [os.path.join(base, _local(text)) for base in bases] for text in texts}
@@ -222,7 +223,7 @@ def question(tool: str, value: dict, bases: Iterable[Path | str]) -> str:
         text = leaf if isinstance(leaf, str) else ""
         if text in found:
             lines += [_of_file(text, *item, len(found[text])) for item in found[text]]
-        elif text and _names_a_file(names, text):
+        elif text and "\n" not in text and _names_a_file(names, text):
             lines.append("  (no file of that name was found here, so this question does not hold what is in it)")
         elif _WEB.match(text) or (leaf not in (None, "") and not isinstance(leaf, (bool, dict, list)) and names
                                   and POINTERS.intersection(words(names[-1])[-1:])):
