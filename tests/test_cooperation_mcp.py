@@ -18,6 +18,7 @@ from src.cooperation.models import PROTOCOL
 from src.daemon.app import create_app
 from tests.test_cooperation_identity import checkouts
 from tests.test_cooperation_mailbox import RECENCY
+from tests.service_ready import service_ready
 
 
 TOKEN = "x" * 48
@@ -93,10 +94,7 @@ def coordinator(monkeypatch):
 
 
 async def ready(app):
-    for _ in range(200):
-        if app.state.service.state != "starting":
-            break
-        await asyncio.sleep(.01)
+    await service_ready(app.state.service)
     assert app.state.service.state == "ready"
 
 

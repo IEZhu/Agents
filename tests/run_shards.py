@@ -4,8 +4,9 @@
 with these arguments, one for each shard of the `tests.ci_shard` plugin, so that together they run
 what one process would. The Full suite workflow starts the suite this way on each of its runners.
 
-While the shards run it prints their progress. Each shard's log follows in a group of its own when
-the shard ends, and a closing summary names every failed test. The exit status is 0 only when every
+While the shards run it prints their progress, and as soon as one ends how it ended and its failed tests, so
+that a launcher that is killed has named them. Once all have ended, each shard's log follows in a group
+of its own, and a closing summary names every failed test. The exit status is 0 only when every
 shard's pytest came to its own end with every selected test run to its end and nothing failed; a shard
 that a test ended with ``os._exit(0)`` or ``pytest.exit(returncode=0)`` did not.
 
@@ -44,6 +45,7 @@ POLL_SECONDS, PROGRESS_SECONDS, SCAN_SECONDS = 0.2, 60, 5
 # together and leave time for the logs. Windows only has to wait for its kernel.
 STOP_SECONDS = 30 if os.name == "nt" else 3
 LAST_LINES, LAST_BYTES = 15, 64 * 1024
+NAMED_AT_ONCE = 50  # failed tests that a shard's end names before the logs; the summary names every one
 STOP_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)]
 
 
@@ -217,6 +219,13 @@ def last_lines(log: Path) -> str:
     return "\n".join(["  its last lines:", *(f"    {line}" for line in lines)])
 
 
+def show_end(shard: Shard) -> None:
+    """How the shard ended and its failed tests, before any log: a few lines, which hold nothing else up."""
+    failed = list(shard.seen()["failed"])
+    more = [f"  and {len(failed) - NAMED_AT_ONCE} more"] if len(failed) > NAMED_AT_ONCE else []
+    print("\n".join([shard.outcome(), *(f"  failed: {nodeid}" for nodeid in failed[:NAMED_AT_ONCE]), *more]), flush=True)
+
+
 def show_log(shard: Shard) -> None:
     """The shard's whole log in a group, with the failures that pytest did not come to print. Workflow
     commands in it, such as a failed test's captured ``::warning::`` or ``::endgroup::``, stay text."""
@@ -280,7 +289,7 @@ def run(count: int, arguments: list[str], *, minutes: float | None = None, now=t
     with tempfile.TemporaryDirectory(prefix="agents-shards-", ignore_cleanup_errors=True) as directory:
         shards = [Shard(index, count, Path(directory)) for index in range(count)]
         running: list[Shard] = []
-        stopped: list[Shard] = []  # and their logs not shown yet
+        over: list[Shard] = []  # in the order they ended
         try:
             for shard in shards:
                 if received:
@@ -301,13 +310,13 @@ def run(count: int, arguments: list[str], *, minutes: float | None = None, now=t
                 stop(ended, why)
                 # Out of the list before anything else can go wrong: stopped twice, a shard's process
                 # number may be another process's by now.
-                running, stopped = [shard for shard in running if shard not in ended], ended
+                running, over = [shard for shard in running if shard not in ended], over + ended
                 for shard in ended:
                     shard.seconds, shard.end = now() - started, time.time()
-                while stopped:
-                    show_log(stopped.pop(0))
                 if received:
                     continue  # no second for anything but the other shards
+                for shard in ended:
+                    show_end(shard)
                 if running and os.name != "nt" and now() - scanned >= SCAN_SECONDS:
                     scanned, rows = now(), process_table()
                     for shard in running:
@@ -317,11 +326,11 @@ def run(count: int, arguments: list[str], *, minutes: float | None = None, now=t
                     print(progress(shards, running, elapsed), flush=True)
         finally:
             try:
-                # Something is left in either list only after an error of the launcher itself.
-                stop(running, "stopped with its launcher")
+                stop(running, "stopped with its launcher")  # there are any only after an error of its own
                 for shard in running:
                     shard.seconds, shard.end = now() - started, time.time()
-                for shard in [*stopped, *running]:
+                # Only now: while a log is copied, nobody watches the time limit and the signals.
+                for shard in over + running:
                     show_log(shard)
             finally:
                 for number, handler in previous.items():

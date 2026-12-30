@@ -16,6 +16,7 @@ from src.daemon.app import create_app
 from src.daemon.workspaces import WorkspaceRegistry
 from src.workmap import web
 from src.workmap.store import WorkmapStore, _iso, map_key
+from tests.service_ready import service_ready
 
 TOKEN = "s" * 48
 UI = {"X-Agents-UI": "1", "Origin": "http://127.0.0.1:8765"}
@@ -67,10 +68,7 @@ async def daemon(tmp_path):
 
     app = create_app(registry.directory, TOKEN, runtime_loader=runtime)
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if app.state.service.state != "starting":
-                break
-            await asyncio.sleep(.01)
+        await service_ready(app.state.service)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
                                      base_url="http://127.0.0.1:8765") as http:
             http.roots = {"project": project, "other": other, "empty": empty}
@@ -252,10 +250,10 @@ def test_artifacts_follow_the_result_format_and_cost_linear_time():
     assert artifacts(text) == [{"ref": m1, "purpose": "the report - a sub-bullet of its purpose"},
                                {"ref": "docs/a — b.md", "purpose": "a dash inside the code span"},
                                {"ref": m2, "purpose": ""}]
-    started = time.perf_counter()
+    started = time.process_time()
     assert artifacts("# a" + " " * 150_000 + "b\n## artifacts\n- x — y\n" + "# " * 300_000) == [
         {"ref": "x", "purpose": "y"}]
-    assert time.perf_counter() - started < 1  # was 4.5 s for 32,000 spaces, quadratic in the run
+    assert time.process_time() - started < 1  # was 4.5 s for 32,000 spaces, quadratic in the run
 
 
 def test_the_artifact_scan_is_linear_in_every_crafted_shape():
@@ -264,7 +262,7 @@ def test_the_artifact_scan_is_linear_in_every_crafted_shape():
     workmap_submit accepts (30 items of 3,940 spaces) 2.3 s. Continuation lines and citations are
     joined and cut once, not rebuilt per line or per citation."""
     from src.workmap.web import ARTIFACT_SCAN_CHARS, artifacts
-    started = time.perf_counter()
+    started = time.process_time()
     for separator, found in (("", {"ref": "x yz", "purpose": ""}), (" -- ", {"ref": "x y", "purpose": "z"}),
                              (" — ", {"ref": "x y", "purpose": "z"})):
         text = "## artifacts\n- x" + " " * (ARTIFACT_SCAN_CHARS - 40) + "y" + separator + "z\n"
@@ -273,7 +271,7 @@ def test_the_artifact_scan_is_linear_in_every_crafted_shape():
     assert artifacts(accepted) == [{"ref": f"out/f{index}.md x", "purpose": f"purpose {index}"} for index in range(30)]
     assert artifacts("## artifacts\n- a\n" + "  b\n" * 60_000) == [{"ref": "a" + " b" * 249 + "…", "purpose": ""}]
     assert artifacts("## artifacts\n- out/a.md" + "[^e1]" * 39_000 + " — cited\n") == [{"ref": "out/a.md", "purpose": "cited"}]
-    assert time.perf_counter() - started < 1  # milliseconds each; a quadratic step takes seconds to minutes
+    assert time.process_time() - started < 1  # milliseconds each; a quadratic step takes seconds to minutes
 
 
 @pytest.mark.asyncio

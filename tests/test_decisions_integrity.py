@@ -107,8 +107,15 @@ def rechain(lines: list[dict], start: int) -> list[dict]:
 
 
 def enroll(ui: DecisionsUI, passkey: Authenticator, label: str = "owner") -> None:
-    options = ui.enroll_challenge(SESSION)
-    ui.enroll(passkey.register(options, label=label), SESSION)
+    """The passkey enrolled an hour ago: within one second of the signature, a time taken from the clock in
+    place of the enrollment's would pass for it."""
+    clock = ui.clock
+    ui.clock = lambda: clock() - 3600
+    try:
+        options = ui.enroll_challenge(SESSION)
+        ui.enroll(passkey.register(options, label=label), SESSION)
+    finally:
+        ui.clock = clock
 
 
 def material(passkey: Authenticator, statement: dict, origin: str = ORIGIN) -> dict:
@@ -129,8 +136,12 @@ def owner_signs(setup, passkey: Authenticator, key: str, *, option: str = "a", r
     item = statements.item(decision, payload=payload)
     statement = statements.build("answer", setup.workspace, [item], store.state().head, v.iso(store.clock()),
                                  {"reveal": True} if reveal else None)
+    # The enrollment time comes from the signer file, as the route takes it. Read from the clock again, it differed
+    # whenever a second had passed since, and the export refused the log's signer event: one run in a thousand.
+    enrolled = next((record["created_at"] for record in setup.ui.signers.signers()
+                     if record["key_id"] == passkey.key_id), v.iso(store.clock()))
     signer = {"key_id": passkey.key_id, "public_key": b64url_encode(passkey.spki), "label": "owner",
-              "created_at": v.iso(store.clock()), "origin": ORIGIN}
+              "created_at": enrolled, "origin": ORIGIN}
     context = Signed(signature=material(passkey, statement), statement=statement, items={decision.id: item},
                      signer=signer)
     context.origin = ORIGIN  # where the route checked the assertion
