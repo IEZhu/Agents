@@ -203,6 +203,8 @@ changes. [Calendar releases](docs/releases.md) covers branches, versions and the
 focused selections, and [docs/development.md](docs/development.md) the
 vulnerability gate and debug logging. New agents, skills and tiers are described
 in the [agent catalog](agents/README.md#creating-a-new-agent).
+The co-authors whose ideas shaped the project are named in
+[CONTRIBUTORS.md](CONTRIBUTORS.md).
 
 ## 📝 License
 

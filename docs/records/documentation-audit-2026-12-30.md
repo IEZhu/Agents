@@ -4,8 +4,10 @@
 promotion. It covers `7bdeeb49`, a trial merge of `origin/dev` at `d1507d34` with the
 pull requests then planned for the release. It is evidence for that revision; repeat the
 [documentation refresh](../../flows/documentation-refresh.md) for a later one, and see
-[Before the promotion](#before-the-promotion) for what a later head still needs. The
-[documentation map](../README.md) lists the current reader entry points.
+[Before the promotion](#before-the-promotion) for what a later head still needs. A
+[delta](#delta-for-1139-1185-1187-1199-and-1208) covers what `dev` took after that tree, up to
+the head `d1d73e52` of #1208. The [documentation map](../README.md) lists the current reader
+entry points.
 
 The previous record is the [audit of 2026-12-06](documentation-audit-2026-12-06.md),
 whose last delta ends at the promotion head `82075867`.
@@ -136,3 +138,46 @@ Run from the worktree root on macOS with Python 3.11, on this branch:
   without #1139, and `check_docs.py` finds no error there.
 - Not run here: the full regular suite, whose run on this tree the description of
   [#1191](https://github.com/IEZhu/Agents/pull/1191) reports, external URLs and live clients.
+
+## Delta for #1139, #1185, #1187, #1199 and #1208
+
+The reviewed tree held [#1187](https://github.com/IEZhu/Agents/pull/1187) and
+[#1139](https://github.com/IEZhu/Agents/pull/1139) as planned. `dev` then took #1187, unchanged
+for the guides, at `e0650d9e`, [#1185](https://github.com/IEZhu/Agents/pull/1185) at `a9ef373c`,
+and #1139 at `e57cc8cb` with [#1199](https://github.com/IEZhu/Agents/pull/1199), the findings of
+its last reviews. [#1208](https://github.com/IEZhu/Agents/pull/1208) followed at `6bd63c6a`,
+its head `d1d73e52`. It holds the fixes of the release review and
+[#1189](https://github.com/IEZhu/Agents/pull/1189),
+[#1190](https://github.com/IEZhu/Agents/pull/1190),
+[#1193](https://github.com/IEZhu/Agents/pull/1193),
+[#1197](https://github.com/IEZhu/Agents/pull/1197),
+[#1200](https://github.com/IEZhu/Agents/pull/1200) and
+[#1210](https://github.com/IEZhu/Agents/pull/1210). The changed passages of the guides were read
+against the code named here, and the commits that change no guide were read for a guide that
+should have changed.
+
+| Surface (pull requests) | Maintained reference | Source and test evidence | Disposition |
+|---|---|---|---|
+| Gate: no time ends a No, a used approval is noted for good, `held` speaks for one hour, linked settings and folders (#1139, #1199) | [Human gate](../human-gate.md) | `KEEP_SECONDS` and `SAW_SECONDS` in `src/decisions/gate.py`, `src/decisions/allowed.py`, `tests/test_human_gate.py` | Changed with the code; verified. That a No wins when both answers have one moment (#1208) needs no passage: the guide already says that a No stays |
+| History index: a refresh beside the search, its progress kept, a listing of machines that fails (#1185) | [Memory specification](../memory-subsystem-spec.md#42-historymd-append-only-repo-root), [routing reference](../routing_flow.md), [shared service](../shared-mcp-daemon.md), [library sync](../user-sync.md#repository-history) | `src/memory/history.py`, `src/server.py`, `src/user_sync/history.py`, `tests/test_history.py`, `tests/test_user_sync_history.py` | Changed with the code; verified |
+| Work map: `needs_attention` accepted with a reason, the reason of a final refusal, the rollout of both (#1190, #1193) | [Work map](../workmap-plan.md), [subagent contract](../subagent-contract.md#work-map-binding), [tool index](../mcp-tools.md), [orchestrate flow](../../flows/orchestrate.md), [event storming](../../flows/event-storming.md) | `src/workmap/store.py`, `src/workmap/binding.py`, `tests/test_workmap_store.py`, `tests/test_workmap_binding.py` | Changed with the code; verified. An installation that has accepted a node this way must not go back to an older version: that version skips the entry and all later ones of the map |
+| Short status line on prompts of the desktop app (#1197) | [Thread status](../thread-status.md) | `scripts/thread_status.py`, `tests/test_thread_status.py` | Changed with the code; verified. The installed copy changes only when the hook's installer runs, as [session readiness](../session-readiness.md) says |
+| Setup: an environment that was interrupted, one that Windows cannot make, Python behind an active environment, `CDPATH` (#1208) | [Install](../install.md#after-cloning) | `scripts/init_repo.sh`, `scripts/init_repo.bat`, `scripts/_helpers/python_bootstrap.sh`, `tests/test_init_repo_venv.py`, `tests/test_installer_windows.py` | Changed with the code; verified. The uninstaller's choice of a Python needs no passage: the guide names no version for it |
+| Journal and `describe_repo`: file names redacted, repository text inside its fence, paging while a refresh runs (#1208) | [Repository memory](../memory.md) | `src/server.py`, `src/memory/describer.py`, `src/memory/history_results.py`, `tests/test_log_safety.py`, `tests/test_describer.py`, `tests/test_read_history_size.py` | Changed with the code; verified. The advice on paging stands in the answer itself |
+| Validated claims: the confidence starts anew after an end of validity (#1208) | [Validated claims](../validated-claims.md) | `src/claims/model.py`, `tests/test_claims.py` | Changed with the code; verified |
+| Cooperation: an acquire reads again when an allowance was seen paused (#1208) | [Protocol](../agent-cooperation/protocol.md) | `src/cooperation/service.py`, `tests/test_cooperation_service.py` | Changed with the code; verified |
+| Bridge and service state: a renewal ends with its client, a state file replaced while it is read (#1208) | [Shared service](../shared-mcp-daemon.md) | `bridge/stdio.py`, `src/daemon/state.py`, `tests/test_python_stdio_bridge.py`, `tests/test_daemon_state.py` | Verified unchanged: no guide described the faults that these fixes end |
+| Tests and one repository script (#1189, #1200, #1210) | [Test guide](../../tests/README.md) | `tests/`, `scripts/clean_whitespace.py` | Verified unchanged |
+| Gate: a new page that only the user can open is not asked about, unless a decision about a person was asked about or refused within a day (the pull request of this delta) | [Human gate](../human-gate.md#a-new-page-of-the-users-own) | `new_page` in `src/decisions/tools.py`, `_anything_held` in `src/decisions/gate.py`, `tests/test_human_gate.py` | Changed with the code; verified. Unverified: the behaviour of the client's own server for pages, which the guide takes from its tools' descriptions and says so |
+| Journal: footers and links to artifacts and scheduled runs stay (the pull request of this delta) | [Repository memory](../memory.md) | `src/memory/turn_redaction.py`, `tests/test_turn_redaction.py` | Changed with the code; verified |
+| Setup of a cloud environment: a server whose answer came after the timeout (the pull request of this delta) | [Cloud runs](../cloud-runs.md) | `scripts/setup_cloud_env.sh`, `tests/test_setup_cloud_env.py` | Verified unchanged: the guide promises no text for this failure |
+| Installer hotfix of `main` (#1186), merged back by the pull request of this delta | [Install](../install.md) | Each line that `main` added was looked up in `dev` | Verified unchanged: `dev` had all of it, some of it corrected by #1208, and the merge changes no file |
+| Repository graph: the overview and the neighbours that `describe_repo` returns, its limits and the reasons it can be missing for ([#1213](https://github.com/IEZhu/Agents/pull/1213), read on its branch at `4a2e3ecd`) | [Repository memory](../memory.md), [tool index](../mcp-tools.md), [agent guide](../agent-guide.md), [test guide](../../tests/README.md) | `src/memory/repo_graph.py`, `src/server.py`, `src/schedules/gitsafe.py`, `tests/test_repo_graph.py`, `tests/test_server_describe.py`, all on that branch | Changed with the code; verified. The row counts from the merge of #1213 on |
+| Co-authors and the line that credits an idea (the pull request of this delta) | [CONTRIBUTORS.md](../../CONTRIBUTORS.md), [CONTRIBUTING.md](../../CONTRIBUTING.md) | Issue [#1212](https://github.com/IEZhu/Agents/issues/1212) | Added |
+
+The same pull request settles two points above: `VERSION` and the plugin manifest have the next
+calendar version, and the repository memory block of `CLAUDE.md` describes this tree again.
+
+Checks of this delta: `python scripts/check_docs.py` on this branch. The suite on three systems
+passed on #1208 at `d1d73e52`. A pull request that merges after this one and before the head is
+frozen needs a delta of its own.

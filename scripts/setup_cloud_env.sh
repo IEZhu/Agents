@@ -182,6 +182,7 @@ import json
 import os
 import sys
 
+from anyio import BrokenResourceError
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.shared.exceptions import McpError
@@ -291,9 +292,10 @@ try:
 except BaseException as error:
     if stop := find(error, (SystemExit,)):
         sys.exit(stop.code)
-    if not (found := find(error, (McpError, OSError))):
+    # An answer after the timeout meets a closed stream, and only that error, without a text, comes out.
+    if not (found := find(error, (McpError, OSError, BrokenResourceError))):
         raise
-    sys.exit(f"Agents-Core server did not start or answer: {found}")
+    sys.exit(f"Agents-Core server did not start or answer: {str(found) or 'no answer in time, or the connection broke'}")
 PY
 
     log "Ready: $(git -C "$home_dir" log -1 --format='%h %s'), EMBEDDING_MODEL=$persisted"

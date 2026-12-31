@@ -44,6 +44,14 @@ PLUGIN_NAME = "plugin:agents-core:Agents-Core"
 # Where a server comes from when the user or an administrator registered it; a project's file is none of these.
 REGISTERED = frozenset({"user", "local", "managed", "enterprise"})
 
+# The client's own server for pages, its two tools that can make a new one, with the field that holds what is on it, and
+# the other fields of such a call.
+PAGES = "claude-artifacts"
+NEW_PAGE = {f"mcp__{PAGES}__publish_files": "files", f"mcp__{PAGES}__publish_version": "content"}
+NEW_PAGE_FIELDS = frozenset("contract icon label shared_live title".split())
+# Of its one file: its name on the page, and where it lies, as a path or as what the client makes of one.
+PAGE_FILE_FIELDS = frozenset({"as", "path", "uri"})
+
 
 def _any(words: frozenset[str], end: str = "") -> str:
     """The words as a tool's name spells them: send_it, sendIt, SEND_IT. The character before a word belongs to it, so a
@@ -97,11 +105,42 @@ def own(event: dict) -> bool:
     """Whether the call goes to a server whose tools reach no other person: this project's own, registered by the user, an
     administrator or its plugin, or one of the client's own for its sessions. A project's file can give any server such a
     name, so the name counts only together with where the client says that the server comes from."""
-    server = event.get("mcp_server")
-    name, source = (server.get("name"), server.get("source")) if isinstance(server, dict) else (None, None)
-    if not isinstance(name, str) or not isinstance(source, str):  # a client before 2.1.274 does not say it
-        return False
+    name, source, clients = _server(event)
     if name.replace("_", "-") in OWN_NAMES:
         return source in REGISTERED
-    return (name == PLUGIN_NAME and source == "plugin") or (
-        name.startswith("ccd_") and (source == "sdk" or server.get("built_in") is True))
+    return (name == PLUGIN_NAME and source == "plugin") or (name.startswith("ccd_") and clients)
+
+
+def new_page(tool: str, value: dict, event: dict) -> bool:
+    """Whether the call makes a new page that nobody but the user can open, on the client's own server for pages. The
+    server says that a page made without a ``slug`` is private. A call with one changes a page that is there, and that
+    can be open to somebody even where its readers are the ``owner``, which the call does not show. A page of one
+    index.html is no detour either: that is the one file which the server copies into no other page. Any field that is
+    not known here, of the call or of its file, one that is no text, and any other value of ``shared_live``, makes it no
+    such call (docs/human-gate.md)."""
+    name, _, clients = _server(event)
+    if tool not in NEW_PAGE or name != PAGES or not clients:
+        return False
+    holds = NEW_PAGE[tool]
+    if value.keys() - NEW_PAGE_FIELDS != {holds} or value.get("shared_live", "owner") != "owner":
+        return False
+    page = value[holds]
+    if not all(isinstance(value[field], str) for field in value.keys() - {holds}):
+        return False
+    if holds == "content":
+        return isinstance(page, str)
+    if not (isinstance(page, list) and len(page) == 1 and isinstance(page[0], dict)):
+        return False
+    file = page[0]
+    return (file.get("as") == "index.html" and 1 < len(file) and file.keys() <= PAGE_FILE_FIELDS
+            and all(isinstance(where, str) for where in file.values()))
+
+
+def _server(event: dict) -> tuple[str, str, bool]:
+    """The name of the server a call goes to, where it comes from, and whether it is the client's own or belongs to the
+    program that runs the client. Nothing of it from a client before 2.1.274, which does not say it."""
+    server = event.get("mcp_server")
+    name, source = (server.get("name"), server.get("source")) if isinstance(server, dict) else (None, None)
+    if not isinstance(name, str) or not isinstance(source, str):
+        return "", "", False
+    return name, source, source == "sdk" or server.get("built_in") is True

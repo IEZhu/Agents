@@ -10,7 +10,9 @@ index GitHub shows.
   checkout the daemon runs from. Cut a linked worktree from `origin/dev` and open
   the pull request against `dev` ([AGENTS.md](AGENTS.md#make-changes)).
 - **Commits**: Conventional Commits (`type(scope): subject`), imperative subject,
-  body wrapped at 72 characters, one change per commit.
+  body wrapped at 72 characters, one change per commit. A commit that builds
+  another person's idea names them in a `Co-authored-by` line
+  ([CONTRIBUTORS.md](CONTRIBUTORS.md)).
 - **Tests**: `LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/ -q`;
   the [test guide](tests/README.md) covers the environment and focused selections.
 - **Documentation**: every committed document is in English. The

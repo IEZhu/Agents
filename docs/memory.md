@@ -579,7 +579,8 @@ prose 7 lose their tail, five a word that names a secret before `is` ("The token
 model is generous.") and two after a seed phrase or a passphrase. Placeholders and expressions
 after a label go too (`password=<your password>`, `api_key=os.environ["KEY"]`), and so do the lines
 below a label line that read as a value. Anthropic API ids (`toolu_01…`, `msg_01…`, `req_01…`,
-`session_01…`), GitHub node ids, a Google document's id in its link, subresource integrity
+`session_01…`, `trig_01…`), GitHub node ids, the id of a Google document or of a
+`claude.ai/artifact/` page in its link, subresource integrity
 digests, the payload of a `data:` URI, a W3C `traceparent`, UUIDs, commit names, SHA-256 digests
 and paths stay.
 
