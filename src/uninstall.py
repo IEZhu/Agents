@@ -1027,6 +1027,14 @@ def remove_readiness(content: bytes, client: str, script: Path, installation: Pa
     return remove_json_members(content, removals, drop_if_empty=empty, delete_when=[{}])
 
 
+def _runs_a_gate(handler: dict) -> bool:
+    """An entry as scripts/install_human_gate.py writes it, of any installation. The client starts its
+    interpreter without a shell, so an apostrophe in that path is a letter and no quote left open."""
+    arguments = handler.get("args")
+    return (isinstance(arguments, list) and arguments[:2] == ["-I", "-c"] and isinstance(arguments[-1], str)
+            and arguments[-1].replace("\\", "/").endswith("/" + HUMAN_GATE_SCRIPT))
+
+
 def _readiness_referenced(content: bytes | None, path: Path) -> bool:
     """Decode quoted commands without running them; uncertain references keep the runtime."""
     if content is None:
@@ -1041,7 +1049,8 @@ def _readiness_referenced(content: bytes | None, path: Path) -> bool:
     def refers(value, *, command=False) -> bool:
         """Scan nested values for the runtime path, treating uncertain commands as references."""
         if isinstance(value, dict):
-            return any(refers(child, command=key == "command") for key, child in value.items())
+            shell = not _runs_a_gate(value)
+            return any(refers(child, command=shell and key == "command") for key, child in value.items())
         if isinstance(value, list):
             return any(refers(child, command=command) for child in value)
         if isinstance(value, str):
@@ -1244,6 +1253,8 @@ def remove_merge_guard(content: bytes, client: str, script: Path, installation: 
     document = json.loads(content.decode("utf-8-sig"))
     if not isinstance(document, dict):
         raise ValueError("the file's root is not a JSON object; edit it yourself")
+    if client == "cursor" and (type(document.get("version")) is not int or document["version"] != 1):
+        return content  # as in remove_thread_status: ownership of a different format is unverified
     hooks = document.get("hooks")
     if not isinstance(hooks, dict):
         return content
@@ -1300,7 +1311,8 @@ def _thread_status_referenced(content: bytes | None, configuration: Path,
 
     def refers(value, *, command=False) -> bool:
         if isinstance(value, dict):
-            return any(refers(child, command=key == "command") for key, child in value.items())
+            shell = not _runs_a_gate(value)
+            return any(refers(child, command=shell and key == "command") for key, child in value.items())
         if isinstance(value, list):
             return any(refers(child, command=command) for child in value)
         if isinstance(value, str):

@@ -1,9 +1,11 @@
 """The merge-protection guard's installation and removal, in temporary client profiles."""
 import json
+import shlex
 import subprocess
 
 import pytest
 
+from scripts import install_human_gate as human_gate
 from scripts import install_merge_guard as installer
 from src import uninstall
 
@@ -108,6 +110,55 @@ def test_uninstall_restores_every_profile(machine):
         assert json.loads(target.read_text(encoding="utf-8")) == OTHER[client]
         assert not script.exists()
     assert remove(ctx) == []
+
+
+def test_uninstall_beside_the_gate_removes_the_copy_and_leaves_the_gate(machine, monkeypatch):
+    """The gate names its interpreter and its arguments apart, so an apostrophe in its path is no open quote."""
+    ctx, paths = machine
+    target, script = paths["claude"]
+    monkeypatch.setattr(human_gate, "ROOT", ctx.source_root)
+    document = json.loads(target.read_text(encoding="utf-8"))
+    for event, groups in human_gate.entries().items():
+        document["hooks"].setdefault(event, []).extend(groups)
+    target.write_text(json.dumps(document), encoding="utf-8")
+    installer.install("claude")
+    assert "keep" not in {item.action for item in remove(ctx)}
+    assert not script.exists()
+    assert json.loads(target.read_text(encoding="utf-8")) == document
+
+
+@pytest.mark.parametrize("handler", [
+    {"command": "python3 'unclosed"},  # a line for a shell that nobody can read may name the script
+    {"command": "python3", "args": ["{script}"]},
+    {"command": "{script}", "args": []},
+    {"command": "{quoted}", "args": []},
+    # A client that knows no `args` gives these to a shell; nobody can read them, so they may name it too.
+    {"command": "python3 {quoted} # don't", "args": []},
+    {"command": "powershell.exe -NoProfile -NonInteractive -EncodedCommand AAAA", "args": []},
+])
+def test_uninstall_keeps_a_script_that_another_hook_may_run(machine, handler):
+    ctx, paths = machine
+    target, script = paths["claude"]
+    fill = lambda text: text.replace("{script}", str(script)).replace("{quoted}", shlex.quote(str(script)))
+    handler = {"command": fill(handler["command"]), **({"args": list(map(fill, handler["args"]))} if "args" in handler else {})}
+    document = json.loads(target.read_text(encoding="utf-8"))
+    document["hooks"]["Stop"] = [{"hooks": [{"type": "command", **handler}]}]
+    target.write_text(json.dumps(document), encoding="utf-8")
+    installer.install("claude")
+    remove(ctx)
+    assert script.exists()
+    assert json.loads(target.read_text(encoding="utf-8")) == document
+
+
+def test_uninstall_leaves_another_version_of_cursor_hooks_alone(machine):
+    ctx, paths = machine
+    target, script = paths["cursor"]
+    installer.install("cursor")
+    document = json.loads(target.read_text(encoding="utf-8"))
+    target.write_text(json.dumps({**document, "version": 2}), encoding="utf-8")
+    before = target.read_bytes()
+    assert {item.action for item in remove(ctx)} == {"keep"}
+    assert target.read_bytes() == before and script.exists()
 
 
 @pytest.mark.parametrize("client", installer.CLIENTS)
