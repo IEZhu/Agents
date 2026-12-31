@@ -643,6 +643,8 @@ def test_a_new_page_is_free_again_when_nothing_is_held(signing):
     assert signing.call(FILES, NEW_FILES, mcp_server=PAGES) is None  # nobody answered for a day
     signing.ask(value={**LETTER, "subject": "Another"}, key="person.other")
     assert decided(signing.call(FILES, NEW_FILES, mcp_server=PAGES)) == "ask"
+    signing.allow("mcp__claude-artifacts__publish_files")  # the human's own rule covers it meanwhile, as any send
+    assert signing.call(FILES, NEW_FILES, mcp_server=PAGES) == verdict("permitted")
     signing.update(op="withdraw", key="person.other", reason="Not needed.")
     assert signing.call(FILES, NEW_FILES, mcp_server=PAGES) is None
 

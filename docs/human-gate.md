@@ -344,8 +344,9 @@ private to the user. The gate says nothing (`new_page` in
 - No decision about a person was asked about or refused within the last day, with whatever tool.
   `publish_files` names the page's file by its path, and the gate does not read it. So the text of
   a refused letter or page can come back in such a file and look like nothing that was marked. For
-  a day after the question, and for a day after a No, every new page is asked about. It ends
-  earlier when the action went out or the question was withdrawn.
+  a day after the question, and for a day after a No, a new page is a send like any other: it is
+  asked about, unless a rule of the human covers the tool. It ends earlier when the action went out
+  or the question was withdrawn.
 
 What the agent marked, and what is visibly like it, is looked at before that, and a marked page is
 held as any other action. Two things pass without a question. A new private page about a person
