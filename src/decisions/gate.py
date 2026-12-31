@@ -522,7 +522,7 @@ def _reaches(tool: str, value: dict, event: dict, directory: Path, now: float) -
     beside = _beside(names, directory, tool, fields, does, now)
     if beside is not None:
         return beside
-    if does != "sends":
+    if does != "sends" or tools.new_page(tool, value, event):
         return Verdict("quiet")
     return Verdict("permitted") if allowed.permitted(tool, event) else Verdict("unpermitted",
                                                                                why=action.summary(tool, value))

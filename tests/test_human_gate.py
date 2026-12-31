@@ -476,7 +476,7 @@ mcp__notion__notion-create-pages mcp__claude_ai_Google_Drive__request_access mcp
 mcp__mail__SEND_MESSAGE mcp__mail__compose_email mcp__mail__deliver mcp__twilio__make_call mcp__phone__dial
 mcp__pager__page_oncall mcp__http__request mcp__http__http_request mcp__mail__get_and_send mcp__chat__check_and_reply
 mcp__x__readThenForward mcp__mail__get_or_send mcp__mail__preview_send mcp__mail__send__message mcp__mail___send
-mcp__jira__createJiraIssue""".split()
+mcp__jira__createJiraIssue mcp__claude-artifacts__publish_files mcp__claude-artifacts__publish_version""".split()
 READS = """mcp__mail__get_message mcp__mail__search_threads mcp__mail__create_draft mcp__mail__createEmailDraft
 mcp__chat__slack_read_channel
 mcp__github__get_issue_comments mcp__github__pull_request_read mcp__github__get_pull_request mcp__x__get_post
@@ -534,6 +534,77 @@ def test_an_action_the_agent_asked_about_is_held_on_the_projects_own_server_too(
     assert signing.call(tool, value, mcp_server=OURS) == verdict("waiting", why=gate.WAITING_PASSKEY)
     signing.approve()
     assert decided(signing.call(tool, value, mcp_server=OURS)) == "allow"
+
+
+# A page on the client's own server for pages, as its two tools that can make one take it.
+FILES, HTML = "mcp__claude-artifacts__publish_files", "mcp__claude-artifacts__publish_version"
+PAGES = {"name": "claude-artifacts", "source": "sdk"}
+NEW_FILES = {"title": "Lunch", "icon": "food", "files": [{"as": "index.html", "path": "/tmp/lunch/index.html"}]}
+NEW_HTML = {"title": "Lunch", "icon": "food", "content": "<h1>Lunch is at noon today.</h1>"}
+SLUG = "11111111-2222-4333-8444-555555555555"
+
+
+@pytest.mark.parametrize("server", [PAGES, {**PAGES, "source": "dynamic", "built_in": True}], ids=["sdk", "built in"])
+@pytest.mark.parametrize("readers", [{}, {"shared_live": "owner"}], ids=["no field", "owner"])
+@pytest.mark.parametrize("tool, value", [(FILES, NEW_FILES), (HTML, NEW_HTML)], ids=["files", "html"])
+def test_a_new_page_that_only_the_user_can_open_is_not_asked_about(desk, tool, value, readers, server):
+    assert desk.call(tool, {**value, **readers}, mcp_server=server) is None
+    assert desk.call(tool, {**value, **readers, "label": "first", "contract": "1"}, mcp_server=server) is None
+
+
+@pytest.mark.parametrize("change", [
+    # Whom the page is open to, as the call says it: the three values of the server's tools, and any other.
+    *({"shared_live": readers} for readers in ("users", "org", "public", "everybody", "Owner", "", None, ["owner"], True)),
+    # A page that is there can be open to people whom the call does not name, also where its readers are the ``owner``.
+    {"slug": SLUG, "base_version": "v1"}, {"slug": SLUG, "base_version": "v1", "shared_live": "owner"},
+    {"slug": None}, {"slug": ""}, {"base_version": "v1"}, {"mode": "patch"}, {"remove": []}, {"artifact_title": "Lunch"},
+    {"share_with": ["team@example.org"]}])
+def test_every_other_page_is_asked_about_as_before(desk, change):
+    for tool, value in ((FILES, {**NEW_FILES, **change}), (HTML, {**NEW_HTML, **change})):
+        assert desk.call(tool, value, mcp_server=PAGES) == asks(value, tool), tool
+
+
+@pytest.mark.parametrize("files", [
+    # Another tool of the server copies every file but index.html into a page that others can open, and is no send by name.
+    [*NEW_FILES["files"], {"as": "notes.txt", "path": "/tmp/lunch/notes.txt"}], [{"as": "notes.txt", "path": "/tmp/n"}],
+    [{"as": "INDEX.html", "path": "/tmp/n"}], [{"path": "/tmp/index.html"}], ["index.html"], [], "index.html", None,
+    {"as": "index.html"}])
+def test_a_new_page_of_other_files_is_asked_about(desk, files):
+    value = {**NEW_FILES, "files": files}
+    assert desk.call(FILES, value, mcp_server=PAGES) == asks(value, FILES)
+
+
+def test_a_new_page_without_its_own_content_is_asked_about(desk):
+    for tool, value in ((FILES, {"title": "Lunch"}), (HTML, {"title": "Lunch"}), (FILES, NEW_HTML), (HTML, NEW_FILES),
+                        (HTML, {**NEW_HTML, "content": None}), (FILES, {**NEW_HTML, **NEW_FILES}), (FILES, {})):
+        assert desk.call(tool, value, mcp_server=PAGES) == asks(value, tool), (tool, value)
+
+
+@pytest.mark.parametrize("tool, server", [
+    (FILES, None), (FILES, {**PAGES, "source": "project"}), (FILES, {**PAGES, "source": "user"}),
+    (FILES, {**PAGES, "source": "dynamic"}), (FILES, {**PAGES, "source": "claudeai", "built_in": "true"}),
+    (FILES, {"name": "claude-artifacts"}), (FILES, {**PAGES, "name": "claude-artifacts-2"}),
+    (FILES, {**PAGES, "name": "Claude-Artifacts"}),
+    ("mcp__claude-artifacts-2__publish_files", {**PAGES, "name": "claude-artifacts-2"}),
+    ("mcp__claude_artifacts__publish_files", PAGES), ("mcp__claude-artifacts__publish", PAGES),
+    ("mcp__claude-artifacts__publish_files_now", PAGES), ("mcp__claude-artifacts__Publish_Files", PAGES)])
+def test_a_new_page_elsewhere_than_on_the_clients_own_server_is_asked_about(desk, tool, server):
+    """The name proves nothing: a project's file can call its server claude-artifacts, and a tool there publish_files."""
+    assert desk.call(tool, NEW_FILES, **({"mcp_server": server} if server else {})) == asks(NEW_FILES, tool)
+
+
+def test_a_decision_about_a_person_is_held_on_a_new_private_page_too(signing):
+    """What the agent marked, and what is like it, comes before the question whether anybody else can open the page."""
+    page, other = {**NEW_HTML, "content": LETTER["body"]}, {**NEW_HTML, "content": "N. has to go by Friday."}
+    signing.ask()  # the letter
+    for tool, value in ((HTML, page), (FILES, {**NEW_FILES, "label": LETTER["body"]})):
+        assert signing.call(tool, value, mcp_server=PAGES) == verdict("other", why="another tool"), tool
+    signing.update(op="withdraw", key=KEY, reason="A page instead.")
+    signing.ask(HTML, page, key="person.page")
+    assert signing.call(HTML, page, mcp_server=PAGES) == verdict("waiting", "person.page", gate.WAITING_PASSKEY)
+    signing.approve(key="person.page")
+    assert signing.call(HTML, other, mcp_server=PAGES) == verdict("other", "person.page", "it differs in 'content'")
+    assert decided(signing.call(HTML, page, mcp_server=PAGES)) == "allow"
 
 
 def test_work_that_sends_nothing_hears_nothing(desk):
