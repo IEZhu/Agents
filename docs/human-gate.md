@@ -262,8 +262,9 @@ holds an answer in the chat, so "call for help now" always arrives at once.
   `set_status` does not say that others get something. An `ask` rule in Claude Code's own
   settings covers such a tool. The names of nine tools that change a page do not say it either.
   The gate knows them and goes by what the call says ([below](#a-change-of-a-page)). The
-  [MCP proxy](mcp-proxy.md) shortens a tool's name of more than 32 characters, and the word that
-  says it sends can be in the part that is cut.
+  [MCP proxy](mcp-proxy.md) cuts a tool's name to 27 characters when it has more than 32, or holds
+  another character than a letter, a digit, `_` and `-`. The word that says it sends can be in
+  the part that is cut.
 - **Who can open a page that the call calls the `owner`'s, or of which it says nothing.** Others
   can have access to it all the same, and the gate then lets a change of it pass without a
   question ([below](#a-change-of-a-page)).
@@ -385,8 +386,9 @@ the page's readers:
   asked about, unless a rule of the human covers the tool, and the prompt shows the value.
 - **It names none**: `shared_live` is absent or `owner`. The gate says nothing. Only while a
   decision about a person was asked about or refused within the last day, with whatever tool, it
-  asks about every such change, as it does about a new page and for the same reason: the call can
-  name a file, a picture or another page's file, and the gate does not read what is in it.
+  asks about every such change that no rule of the human covers, as it does about a new page and
+  for the same reason: the call can name a file, a picture or another page's file, and the gate
+  does not read what is in it.
 
 The name of the tool is enough here, whoever registered the server, since the rule only adds
 questions. These changes of a page that others read pass without a question:
@@ -426,9 +428,10 @@ for a send by its name, and the client's own publishing tools (`Artifact`, `Arti
 that entry carries `onFailure: block`. The client then shows the hook's error. Reading and
 editing files, the other MCP tools and the shell go on, and the client says that a hook
 failed. So do the servers that carry this project's or the client's own names, whoever
-registered them, and [the nine tools that change a page](#a-change-of-a-page), also where the
-call names other readers: the client chooses the entry by the tool's name alone. A marked message
-goes on too, through any of these, until the gate is mended.
+registered them, though not a program connected through this project's server, and [the nine
+tools that change a page](#a-change-of-a-page), also where the call names other readers: the
+client chooses the entry by the tool's name alone. A marked message goes on too, through any of
+these, until the gate is mended.
 
 **When the caller's input is the reason**, the call is refused on every entry: an input the
 hook cannot read, one larger than 16 MiB, and one whose check takes longer than ten seconds.

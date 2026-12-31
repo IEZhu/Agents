@@ -97,7 +97,9 @@ OTHER_MATCHER = f"^(?!{_sending(OWN)})mcp__"
 FILE_MATCHER = "|".join(sorted(FILE_TOOLS))
 
 _SENDS = re.compile(_sending())
-_PROGRAM = re.compile(f"mcp__{BEHIND}(?:(?!__).)+")
+# An alias can end with an underscore, and a name can begin with one. Of three in a row the first counts to the alias, so
+# a rule for the program ``mail`` never covers the program ``mail_``.
+_PROGRAM = re.compile(f"mcp__{BEHIND}(?:(?!__).)+_*?(?=__(?!_))")
 _READS = re.compile(f"mcp__{_PAST}{_SERVER}(?:.*{_any(DRAFT)}|(?:(?!{_any(POSTS | CHANGES)}).)*{_any(READS)})")
 
 

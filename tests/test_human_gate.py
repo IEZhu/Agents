@@ -25,8 +25,10 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import human_gate
+from src import mcp_registry
 import src.server as server
 from src.daemon.decisions_ui import DecisionsUI, shown_directory
+from src.daemon.mcp_proxy import exposure
 from src.daemon.workspaces import WorkspaceRegistry, directory_mark
 from src.decisions import action, allowed, fold, gate, guarded, tools
 from src.decisions import statement as statements
@@ -523,7 +525,8 @@ def test_a_program_behind_our_server_is_judged_like_a_server_of_its_own(ours):
         assert tools.kind(behind, {}) == tools.kind(name, {}), behind
         assert [bool(re.search(matcher, behind)) for matcher in matchers] == [
             bool(re.search(matcher, name)) for matcher in matchers], behind
-        assert tools.program(behind) == f"mcp__{ours}__{name.split('__')[1]}" and tools.program(name) == "", behind
+        alias = re.match(r"mcp__(.+?)__(?!_)", name)[1]  # mail_ in mcp__mail___send
+        assert tools.program(behind) == f"mcp__{ours}__{alias}" and tools.program(name) == "", behind
     assert not any(map(tools.program, NAMED_LIKE_OURS + OUTSIDE))
 
 
@@ -542,6 +545,16 @@ def test_a_send_of_a_program_behind_our_server_is_asked_about(desk, server):
     assert desk.call("mcp__Agents-Core__mail__get_message", {"id": "1"}, **fields) is None
     desk.ask()
     assert desk.call(tool, LETTER, **fields) == verdict("other", why="another tool")
+
+
+def test_an_alias_that_ends_with_an_underscore_is_another_program(desk):
+    """The registry takes ``mail_`` and ``mail`` for two aliases, and the tool's name is all that the gate sees."""
+    tool = f"mcp__Agents-Core__{exposure.tool_name(mcp_registry.validate_alias('mail_'), 'send_message')}"
+    desk.allow("mcp__Agents-Core__mail__*")
+    assert desk.call(tool, NOTE, mcp_server=OURS) == asks(NOTE, tool)
+    assert "with send_message of mail_, connected through Agents-Core:" in str(asks(NOTE, tool))
+    desk.allow("mcp__Agents-Core__mail___*")
+    assert desk.call(tool, NOTE, mcp_server=OURS) == verdict("permitted")
 
 
 @pytest.mark.parametrize("rule, covers", [
@@ -736,6 +749,12 @@ def test_the_prompt_says_whom_a_page_is_open_to(desk):
     for tool, value in ((CHANGES[0], {**CHANGE, **more}), (FILES, {**NEW_FILES, "slug": SLUG, "base_version": "v1"})):
         said = prompt(tool, {**value, "shared_live": "org"})
         assert '\n  shared_live: "org"\n' in said and "does not say who gets it" not in said, tool
+    # In whatever form it stands, and only as the field of that server's tools.
+    for readers, line in ((["public"], 'shared_live[0]: "public"'), ({"by": "org"}, 'shared_live.by: "org"'),
+                          ("", 'shared_live: ""'), (None, "shared_live: null"), ([], "shared_live: []")):
+        said = prompt(CHANGES[0], {**CHANGE, **more, "shared_live": readers})
+        assert f"\n  {line}\n" in said and "does not say who gets it" not in said, readers
+    assert "The call does not say who gets it." in prompt("mcp__other__send_message", {"text": "Hi", "shared_live": False})
     # The owner is nobody else, and others can have access to such a page all the same.
     assert "The call does not say who gets it." in prompt(FILES, {**NEW_FILES, "slug": SLUG, "shared_live": "owner"})
 

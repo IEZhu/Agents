@@ -260,14 +260,19 @@ def summary(tool: str, value: dict) -> str:
     and how many of both are left out. The values stand in quotes, which none of them can close, because they are the
     agent's words or somebody else's."""
     server, _, name = tool.removeprefix("mcp__").partition("__")
-    if tools.program(tool):
-        program, _, name = name.partition("__")
-        server = f"{program}, connected through {server}"
+    if program := tools.program(tool):
+        name = tool.removeprefix(f"{program}__")
+        server = f"{program.removeprefix(f'mcp__{server}__')}, connected through {server}"
     lines = [f"The AI wants to reach other people with {f'{name} of {server}' if name else tool}:"]
-    readers = tools.READERS if tools.names_readers(value) else None  # the field that says whom a page is open to
-    shown = [(path, "to" if path == readers else
+    page = (tool in tools.CHANGES_PAGE or tool in tools.NEW_PAGE) and tools.names_readers(value)
+
+    def reader(path: str) -> bool:
+        """Whether a value stands in the field that says whom a page is open to. It is shown also where it is empty."""
+        return page and re.split(r"[.\[]", path, maxsplit=1)[0] == tools.READERS
+
+    shown = [(path, "to" if reader(path) else
               "words" if (kind := holds(names, leaf)) == "place" and prose(leaf) else kind, leaf, names)
-             for path, names, leaf in leaves(value) if leaf not in (None, "", {}, [])]
+             for path, names, leaf in leaves(value) if reader(path) or leaf not in (None, "", {}, [])]
     # Whom a mail goes to stands before every other addressee, and the message always has a line: the longest text, or,
     # where no field reads as one, the longest words in a field nobody listed.
     kinds = [item[1] for item in shown]
