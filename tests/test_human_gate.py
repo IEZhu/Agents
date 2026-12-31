@@ -514,6 +514,48 @@ def test_the_list_names_what_sends_and_three_matchers_split_what_the_hook_sees()
         assert tools.kind(name, value) == does and re.search(tools.SENDING_MATCHER, name), (name, value)
 
 
+@pytest.mark.parametrize("ours", ["Agents-Core", "Agents_Core_Desktop", "plugin_agents-core_Agents-Core"])
+def test_a_program_behind_our_server_is_judged_like_a_server_of_its_own(ours):
+    """The daemon shows its tools as <alias>__<tool> under our name (docs/mcp-proxy.md)."""
+    matchers = (tools.SENDING_MATCHER, tools.OTHER_MATCHER)
+    for name in SENDS + READS + NEITHER:
+        behind = name.replace("mcp__", f"mcp__{ours}__", 1)
+        assert tools.kind(behind, {}) == tools.kind(name, {}), behind
+        assert [bool(re.search(matcher, behind)) for matcher in matchers] == [
+            bool(re.search(matcher, name)) for matcher in matchers], behind
+        assert tools.program(behind) == f"mcp__{ours}__{name.split('__')[1]}" and tools.program(name) == "", behind
+    assert not any(map(tools.program, NAMED_LIKE_OURS + OUTSIDE))
+
+
+def test_no_tool_of_our_own_server_looks_like_one_behind_it():
+    """The server hands a name with "__" to the program it names, so a tool of its own can hold none."""
+    listed = re.findall(r"^\| `(\w+)", (ROOT / "docs" / "mcp-tools.md").read_text(encoding="utf-8"), re.M)
+    assert "decision_update" in listed and not [name for name in listed if "__" in name]
+
+
+@pytest.mark.parametrize("server", [OURS, {**OURS, "source": "managed"}, {**OURS, "source": "project"}, None,
+                                    {"name": "plugin:agents-core:Agents-Core", "source": "plugin"}])
+def test_a_send_of_a_program_behind_our_server_is_asked_about(desk, server):
+    tool, fields = "mcp__Agents-Core__mail__send_message", {"mcp_server": server} if server else {}
+    assert desk.call(tool, NOTE, **fields) == asks(NOTE, tool)
+    assert "with send_message of mail, connected through Agents-Core:" in str(asks(NOTE, tool))
+    assert desk.call("mcp__Agents-Core__mail__get_message", {"id": "1"}, **fields) is None
+    desk.ask()
+    assert desk.call(tool, LETTER, **fields) == verdict("other", why="another tool")
+
+
+@pytest.mark.parametrize("rule, covers", [
+    ("mcp__Agents-Core__mail__send_message", True), ("mcp__Agents-Core__mail__*", True),
+    ("mcp__Agents-Core__mail__send_*", True), ("mcp__Agents-Core", False), ("mcp__Agents-Core__*", False),
+    ("mcp__Agents-Core__mail", False), ("mcp__Agents-Core__mail*", False), ("mcp__Agents-Core__chat__*", False),
+    ("mcp__mail", False), ("mcp__mail__*", False)])
+def test_a_rule_for_our_server_permits_no_program_behind_it(desk, rule, covers):
+    tool = "mcp__Agents-Core__mail__send_message"
+    desk.allow(rule)
+    assert desk.call(tool, NOTE, mcp_server=OURS) == (verdict("permitted") if covers else asks(NOTE, tool))
+    assert allowed._covers(rule, tool) is covers
+
+
 @pytest.mark.parametrize("tool, server, left_alone", [
     ("mcp__Agents-Core__send_message", OURS, True), ("mcp__Agents-Core__send_message", {**OURS, "source": "local"}, True),
     ("mcp__plugin_agents-core_Agents-Core__send_message",

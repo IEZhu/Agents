@@ -514,7 +514,7 @@ def _reaches(tool: str, value: dict, event: dict, directory: Path, now: float) -
     mine = [name for name in names if digest and name.startswith(digest)]
     if mine:
         return _about_a_person(mine, tool, value, event, directory, now)
-    if tools.own(event):
+    if tools.own(tool, event):
         if tool.endswith("__decision_update"):
             _announce(directory, value, now)
         return Verdict("quiet")

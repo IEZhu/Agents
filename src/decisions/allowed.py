@@ -166,12 +166,14 @@ def _rules(path: Path) -> list:
 def _covers(rule: object, tool: str, server: object = None) -> bool:
     """Whether an allow rule covers the whole tool, by the client's own syntax: the tool's name, its MCP server, or a
     pattern after a server written out. A rule for some of a tool's calls, in parentheses, matches no MCP tool. The
-    client's name for the ``server`` tells where it ends in a tool's name that holds more than one ``__``."""
+    client's name for the ``server`` tells where it ends in a tool's name that holds more than one ``__``. A rule for
+    this project's whole server says nothing about a program connected through it: that one needs a rule of its own."""
     if not isinstance(rule, str):
         return False
     if rule == tool or (tool in tools.BUILT_IN and rule == f"{tool}(*)"):
         return True
-    whole = "mcp__" + re.sub(r"[^A-Za-z0-9_-]", "_", server) if isinstance(server, str) else ""
+    whole = tools.program(tool) or (
+        "mcp__" + re.sub(r"[^A-Za-z0-9_-]", "_", server) if isinstance(server, str) else "")
     if not whole or not tool.startswith(f"{whole}__"):  # a client that does not say it, or spells it another way
         whole = tool.rpartition("__")[0]
     if not whole.startswith("mcp__"):

@@ -260,6 +260,9 @@ def summary(tool: str, value: dict) -> str:
     and how many of both are left out. The values stand in quotes, which none of them can close, because they are the
     agent's words or somebody else's."""
     server, _, name = tool.removeprefix("mcp__").partition("__")
+    if tools.program(tool):
+        program, _, name = name.partition("__")
+        server = f"{program}, connected through {server}"
     lines = [f"The AI wants to reach other people with {f'{name} of {server}' if name else tool}:"]
     readers = tools.READERS if tools.names_readers(value) else None  # the field that says whom a page is open to
     shown = [(path, "to" if path == readers else

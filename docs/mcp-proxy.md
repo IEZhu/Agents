@@ -1,6 +1,6 @@
 # MCP proxy
 
-Agents-Core exposes manually configured Streamable HTTP and stdio MCP servers through its existing daemon endpoint. Tool names use `<alias>__<tool>`, for example `blincho__get_status`. Reconnect MCP in open chats after connecting a server or changing its catalog.
+Agents-Core exposes manually configured Streamable HTTP and stdio MCP servers through its existing daemon endpoint. Tool names use `<alias>__<tool>`, for example `blincho__get_status`. Reconnect MCP in open chats after connecting a server or changing its catalog. The [gate for sends](human-gate.md) judges a connected server's tools like those of any other server.
 
 ## Connect a server
 

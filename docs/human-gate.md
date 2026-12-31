@@ -36,6 +36,11 @@ settings file that is a link itself. Whether the repository brought the file, th
 git's list of the very checkout the file lies in, a worktree's own included, and it takes the
 folder the session started in for what it is and not for the name of a link to it.
 
+A program connected through [the MCP proxy](mcp-proxy.md) counts as a server of its own, though
+its tools carry this project's name in front: `mcp__Agents-Core__mail__send_message` is asked
+about like `mcp__mail__send_message`. A rule for the whole `mcp__Agents-Core` server does not
+cover it. One that names the program does, such as `mcp__Agents-Core__mail__*`.
+
 **Level 2, a decision about a person.** The action is refused until the human has approved
 exactly this action. With an enrolled passkey only the signature in the Decisions tab
 counts. A button in the chat counts only where no passkey is enrolled and the gate never saw
@@ -177,7 +182,7 @@ come before a question. A refusal uses nothing up and says what to do next.
 | `similar` | Not marked, and within that day it only goes to the same addressee, channel or thread | the client asks, whatever rule covers the tool |
 | `unpermitted` | Not marked, a tool that sends, and no rule of the human covers it | the client asks |
 | `permitted` | Not marked, a tool that sends, and a rule of the human covers it | no decision; a note says that it was not marked |
-| `quiet` | Not marked, and the tool sends nothing, or it belongs to this project's own server or the client's own, or the call makes [a new page only the user can open](#a-new-page-of-the-users-own) or [changes a page](#a-change-of-a-page) and names no other reader | nothing |
+| `quiet` | Not marked, and the tool sends nothing, or it belongs to this project's own server or the client's own, and not to [a program connected through ours](mcp-proxy.md), or the call makes [a new page only the user can open](#a-new-page-of-the-users-own) or [changes a page](#a-change-of-a-page) and names no other reader | nothing |
 
 An approval is used up when the gate lets the call through, even if something else stops the
 call after that, such as plan mode. An agent that no longer wants a marked action withdraws
@@ -220,6 +225,7 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 | The marked message through a tool the list does not know | The hook runs for every MCP tool, and a call that carries the whole message is `other`, whatever the tool is called and also when it reads or drafts. A part of it, or the message with one character changed, is a new message ([below](#what-the-gate-cannot-see)) |
 | An input made so that the hook fails on it | What the hook cannot read it refuses itself, and a check that takes longer than ten seconds is a refusal |
 | A server that takes the name of this project's or of the client's own | The name alone counts for nothing. The client says where a server comes from: this project's own counts as registered by the user, by an administrator or by its plugin, and the client's own as its built-in one |
+| A send goes through a program connected to this project's own server, so that its tool carries this project's name | The program's alias stands in the tool's name, and no tool of this project has one. The tool is judged as `mcp__<alias>__<tool>` would be, and a rule for the whole server does not cover it |
 | A project's settings that point the hook to another state | The hook's registration names the directory. `AGENTS_SERVICE_DIR` counts only where neither the registration nor the installation names one |
 | A shell command | Not held. See the next section |
 
@@ -255,7 +261,9 @@ holds an answer in the chat, so "call for help now" always arrives at once.
   [src/decisions/tools.py](../src/decisions/tools.py)). `run_action`, `execute` or
   `set_status` does not say that others get something. An `ask` rule in Claude Code's own
   settings covers such a tool. The names of nine tools that change a page do not say it either.
-  The gate knows them and goes by what the call says ([below](#a-change-of-a-page)).
+  The gate knows them and goes by what the call says ([below](#a-change-of-a-page)). The
+  [MCP proxy](mcp-proxy.md) shortens a tool's name of more than 32 characters, and the word that
+  says it sends can be in the part that is cut.
 - **Who can open a page that the call calls the `owner`'s, or of which it says nothing.** Others
   can have access to it all the same, and the gate then lets a change of it pass without a
   question ([below](#a-change-of-a-page)).
