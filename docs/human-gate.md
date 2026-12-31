@@ -262,9 +262,9 @@ holds an answer in the chat, so "call for help now" always arrives at once.
   `set_status` does not say that others get something. An `ask` rule in Claude Code's own
   settings covers such a tool. The names of nine tools that change a page do not say it either.
   The gate knows them and goes by what the call says ([below](#a-change-of-a-page)). The
-  [MCP proxy](mcp-proxy.md) cuts a tool's name to 27 characters when it has more than 32, or holds
-  another character than a letter, a digit, `_` and `-`. The word that says it sends can be in
-  the part that is cut.
+  [MCP proxy](mcp-proxy.md) cuts a tool's name to 27 characters when it has more than 32, begins
+  with `_`, or holds another character than a letter, a digit, `_` and `-`. The word that says it
+  sends can be in the part that is cut.
 - **Who can open a page that the call calls the `owner`'s, or of which it says nothing.** Others
   can have access to it all the same, and the gate then lets a change of it pass without a
   question ([below](#a-change-of-a-page)).
@@ -436,7 +436,8 @@ these, until the gate is mended.
 **When the caller's input is the reason**, the call is refused on every entry: an input the
 hook cannot read, one larger than 16 MiB, and one whose check takes longer than ten seconds.
 Whatever fails once a mark is found is a refusal as well (`broken`). A mark that cannot be
-read stops the sends, because nobody can tell whether they are like the action it names.
+read stops the sends and [every change of a page](#a-change-of-a-page), because nobody can tell
+whether they are like the action it names.
 Reading goes on.
 
 ## Install and remove

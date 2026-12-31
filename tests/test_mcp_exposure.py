@@ -51,6 +51,16 @@ class FakeProxy:
         return {"servers": 0, "ready": 0, "failed": 0}
 
 
+def test_the_name_says_which_program_a_tool_belongs_to():
+    """An alias can end with one underscore, so no tool's name may begin with one."""
+    assert tool_name("mail", "send_message") == "mail__send_message"
+    assert tool_name("mail_", "send_message") == "mail___send_message"
+    for original in ("_send_message", "__send", ".send", "_", "_" * 40):
+        name = tool_name("mail", original)
+        assert name.startswith("mail__") and name[6] != "_" and len(name) <= 6 + 32, original
+    assert tool_name("mail", "_send") != tool_name("mail", "__send") != tool_name("mail", "send")
+
+
 @asynccontextmanager
 async def application(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTS_USER_FLOWS_DIR", str(tmp_path / "library"))

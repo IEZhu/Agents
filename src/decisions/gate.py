@@ -556,7 +556,8 @@ def _beside(names: list[str], directory: Path, tool: str, mine: dict, does: str,
         try:
             mark = _mark(directory, name)
         except (OSError, ValueError) as error:
-            if does == "sends":  # nobody can tell whether it is like the action that mark names
+            # Nobody can tell whether it is like the action that mark names.
+            if does == "sends" or tool in tools.CHANGES_PAGE:
                 return Verdict("broken", name[:12], f"the gate's own state cannot be read ({type(error).__name__})")
             continue
         if mark is not None and mark["stands"]:
@@ -573,14 +574,10 @@ def _beside(names: list[str], directory: Path, tool: str, mine: dict, does: str,
 
 def _anything_held(names: list[str], directory: Path, now: float) -> bool:
     """Whether any marked action was asked about or refused within a day, whatever its tool. A page's file is named by
-    its path, and nobody reads it here, so the text of a refused letter in it is like no marked action to ``_beside``.
-    A mark that cannot be read counts as one that holds."""
+    its path, and nobody reads it here, so the text of a refused letter in it is like no marked action to ``_beside``."""
     actions: dict[str, list[dict]] = {}
     for name in names:
-        try:
-            mark = _mark(directory, name)
-        except (OSError, ValueError):
-            return True
+        mark = _mark(directory, name)  # one that cannot be read has ended the call in ``_beside``
         if mark is not None and mark["stands"]:
             actions.setdefault(name[:64], []).append(mark)
     logs: dict = {}

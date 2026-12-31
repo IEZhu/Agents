@@ -553,8 +553,12 @@ def test_an_alias_that_ends_with_an_underscore_is_another_program(desk):
     desk.allow("mcp__Agents-Core__mail__*")
     assert desk.call(tool, NOTE, mcp_server=OURS) == asks(NOTE, tool)
     assert "with send_message of mail_, connected through Agents-Core:" in str(asks(NOTE, tool))
+    other = f"mcp__Agents-Core__{exposure.tool_name('mail', '_send_message')}"  # of mail, so the rule covers it
+    assert tools.program(other) == "mcp__Agents-Core__mail" and tools.kind(other, {}) == "sends"
+    assert desk.call(other, NOTE, mcp_server=OURS) == verdict("permitted")
     desk.allow("mcp__Agents-Core__mail___*")
     assert desk.call(tool, NOTE, mcp_server=OURS) == verdict("permitted")
+    assert desk.call(other, NOTE, mcp_server=OURS) == asks(NOTE, other)
 
 
 @pytest.mark.parametrize("rule, covers", [
@@ -807,14 +811,18 @@ def test_a_marked_change_of_a_page_waits_for_the_signature(signing):
     assert decided(signing.call(CHANGES[0], value, mcp_server=PAGES)) == "allow"
 
 
-def test_a_mark_that_cannot_be_read_has_a_change_of_a_page_asked_about(signing):
-    """Nobody can tell whether it holds anything. A failure of the hook would let the call through on this entry."""
+def test_a_mark_that_cannot_be_read_stops_every_change_of_a_page(signing):
+    """It can name this very text, and then the call is refused, whatever a rule of the human covers."""
     signing.ask()
     [mark] = marks(signing)
     mark.write_text("{")
-    assert signing.call(CHANGES[0], CHANGE, mcp_server=PAGES) == asks(CHANGE, CHANGES[0])
-    said = signing.call(CHANGES[0], {**CHANGE, "shared_live": "org"}, mcp_server=PAGES)  # as any other send
-    assert said == verdict("broken", mark.stem[:12], "the gate's own state cannot be read (StateFileError)")
+    broken = verdict("broken", mark.stem[:12], "the gate's own state cannot be read (StateFileError)")
+    for rules in ((), CHANGES):
+        signing.allow(*rules)
+        for tool in CHANGES:
+            for value in (CHANGE, {**CHANGE, "shared_live": "org"}):
+                assert signing.call(tool, value, mcp_server=PAGES) == broken, (rules, tool)
+    assert signing.call("mcp__claude-artifacts__read_file", {"slug": SLUG}, mcp_server=PAGES) is None
 
 
 def test_work_that_sends_nothing_hears_nothing(desk):
