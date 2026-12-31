@@ -2,7 +2,8 @@
 
 One expression says which MCP tools send. The gate asks it (``kind``), and the hook's registration carries it to the client
 (``SENDING_MATCHER``), which decides by a tool's name alone which hook it starts and what a hook that cannot run stops. So
-a broken gate stops the tools that a working one takes for a send, and no other (docs/human-gate.md).
+a broken gate stops the tools that a working one takes for a send by their names, and no other. The tools that change a
+page (``CHANGES_PAGE``) send by what the call says, so a broken gate lets them go on (docs/human-gate.md).
 """
 from __future__ import annotations
 
@@ -51,6 +52,12 @@ NEW_PAGE = {f"mcp__{PAGES}__publish_files": "files", f"mcp__{PAGES}__publish_ver
 NEW_PAGE_FIELDS = frozenset("contract icon label shared_live title".split())
 # Of its one file: its name on the page, and where it lies, as a path or as what the client makes of one.
 PAGE_FILE_FIELDS = frozenset({"as", "path", "uri"})
+# The server's tools that change a page which is there and whose names do not say that anybody else reads it.
+CHANGES_PAGE = frozenset(f"mcp__{PAGES}__{name}" for name in (
+    "edit_version copy_file upload_asset copy_asset delete_asset declare_capabilities db_write db_write_files "
+    "db_str_replace").split())
+# The field in which the server's tools say whom a page is open to, and its value for a page that is not shared.
+READERS, NOT_SHARED = "shared_live", "owner"
 
 
 def _any(words: frozenset[str], end: str = "") -> str:
@@ -90,10 +97,18 @@ _READS = re.compile(f"mcp__{_SERVER}(?:.*{_any(DRAFT)}|(?:(?!{_any(POSTS | CHANG
 
 def kind(tool: str, value: dict) -> str:
     """What a call the hook sees does, as far as the tool's name says: it ``sends``, publishes or changes something for
-    others, it only ``reads`` or prepares a draft, or its name says ``neither``."""
+    others, it only ``reads`` or prepares a draft, or its name says ``neither``. A change of a page sends when the call
+    names other readers, whoever registered the server: a name that is not the client's own only has the gate ask."""
     if tool in BUILT_IN:
         return "sends" if BUILT_IN[tool] is None or value.get("action") in BUILT_IN[tool] else "reads"
+    if tool in CHANGES_PAGE and names_readers(value):
+        return "sends"
     return "sends" if _SENDS.match(tool) else "reads" if _READS.match(tool) else "neither"
+
+
+def names_readers(value: dict) -> bool:
+    """Whether a call says that others can open the page it is about. A value that is not known counts as others."""
+    return value.get(READERS, NOT_SHARED) != NOT_SHARED
 
 
 def seen(tool: str) -> bool:
@@ -122,7 +137,7 @@ def new_page(tool: str, value: dict, event: dict) -> bool:
     if tool not in NEW_PAGE or name != PAGES or not clients:
         return False
     holds = NEW_PAGE[tool]
-    if value.keys() - NEW_PAGE_FIELDS != {holds} or value.get("shared_live", "owner") != "owner":
+    if value.keys() - NEW_PAGE_FIELDS != {holds} or names_readers(value):
         return False
     page = value[holds]
     if not all(isinstance(value[field], str) for field in value.keys() - {holds}):

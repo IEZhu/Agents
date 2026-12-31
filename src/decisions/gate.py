@@ -522,7 +522,11 @@ def _reaches(tool: str, value: dict, event: dict, directory: Path, now: float) -
     beside = _beside(names, directory, tool, fields, does, now)
     if beside is not None:
         return beside
-    if does != "sends" or tools.new_page(tool, value, event) and not _anything_held(names, directory, now):
+    if tools.new_page(tool, value, event) or does != "sends" and tool in tools.CHANGES_PAGE:
+        asks = _anything_held(names, directory, now)  # the call names nobody but the user who can open the page
+    else:
+        asks = does == "sends"
+    if not asks:
         return Verdict("quiet")
     return Verdict("permitted") if allowed.permitted(tool, event) else Verdict("unpermitted",
                                                                                why=action.summary(tool, value))
@@ -569,10 +573,14 @@ def _beside(names: list[str], directory: Path, tool: str, mine: dict, does: str,
 
 def _anything_held(names: list[str], directory: Path, now: float) -> bool:
     """Whether any marked action was asked about or refused within a day, whatever its tool. A page's file is named by
-    its path, and nobody reads it here, so the text of a refused letter in it is like no marked action to ``_beside``."""
+    its path, and nobody reads it here, so the text of a refused letter in it is like no marked action to ``_beside``.
+    A mark that cannot be read counts as one that holds."""
     actions: dict[str, list[dict]] = {}
     for name in names:
-        mark = _mark(directory, name)  # one that cannot be read has ended the call in ``_beside``
+        try:
+            mark = _mark(directory, name)
+        except (OSError, ValueError):
+            return True
         if mark is not None and mark["stands"]:
             actions.setdefault(name[:64], []).append(mark)
     logs: dict = {}

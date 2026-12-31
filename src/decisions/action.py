@@ -19,7 +19,7 @@ from pathlib import Path
 import re
 from typing import Iterable
 
-from src.decisions import validation as v
+from src.decisions import tools, validation as v
 from src.decisions.printable import printable
 
 APPROVE, REJECT = "approve", "reject"
@@ -261,7 +261,9 @@ def summary(tool: str, value: dict) -> str:
     agent's words or somebody else's."""
     server, _, name = tool.removeprefix("mcp__").partition("__")
     lines = [f"The AI wants to reach other people with {f'{name} of {server}' if name else tool}:"]
-    shown = [(path, "words" if (kind := holds(names, leaf)) == "place" and prose(leaf) else kind, leaf, names)
+    readers = tools.READERS if tools.names_readers(value) else None  # the field that says whom a page is open to
+    shown = [(path, "to" if path == readers else
+              "words" if (kind := holds(names, leaf)) == "place" and prose(leaf) else kind, leaf, names)
              for path, names, leaf in leaves(value) if leaf not in (None, "", {}, [])]
     # Whom a mail goes to stands before every other addressee, and the message always has a line: the longest text, or,
     # where no field reads as one, the longest words in a field nobody listed.

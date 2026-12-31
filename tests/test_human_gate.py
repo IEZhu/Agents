@@ -488,13 +488,19 @@ mcp__docker__compose_up mcp__zapier__run_action""".split()
 NAMED_LIKE_OURS = """mcp__Agents-Core__cooperation_send mcp__Agents_Core_Desktop__log_interaction
 mcp__plugin_agents-core_Agents-Core__decision_update mcp__ccd_session_mgmt__send_message
 mcp__Agents_Readiness__post""".split()
+# The tools of the client's own server for pages that change a page which is there: their names do not say who reads it.
+CHANGES = [f"mcp__claude-artifacts__{name}" for name in (
+    "edit_version copy_file upload_asset copy_asset delete_asset declare_capabilities db_write db_write_files "
+    "db_str_replace").split()]
 OUTSIDE = ["Bash", "Read", "WebFetch", "SendMessage", "PushNotification", "SendUserFile", "AskUserQuestion"]
 
 
 def test_the_list_names_what_sends_and_three_matchers_split_what_the_hook_sees():
-    """What a broken gate stops is what a working one takes for a send, and nothing that only reads or edits files."""
+    """What a broken gate stops is what a working one takes for a send by its name, and nothing that only reads or edits
+    files. A change of a page is a send by what the call says, so a broken gate lets it through."""
     matchers = (tools.SENDING_MATCHER, tools.OTHER_MATCHER, f"^(?:{tools.FILE_MATCHER})$")
     for names, does, entry in ((SENDS, "sends", 0), (READS, "reads", 1), (NEITHER, "neither", 1),
+                               (CHANGES, "neither", 1),
                                (NAMED_LIKE_OURS, None, 1), (["Write", "Edit", "NotebookEdit"], None, 2),
                                (OUTSIDE, None, None)):
         for name in names:
@@ -647,6 +653,107 @@ def test_a_new_page_is_free_again_when_nothing_is_held(signing):
     assert signing.call(FILES, NEW_FILES, mcp_server=PAGES) == verdict("permitted")
     signing.update(op="withdraw", key="person.other", reason="Not needed.")
     assert signing.call(FILES, NEW_FILES, mcp_server=PAGES) is None
+
+
+# A change of a page that is there, as its server's tools take it: whom the page is open to stands in ``shared_live``.
+CHANGE = {"slug": SLUG, "base_version": "v1", "old_str": "noon", "new_str": "one"}
+
+
+@pytest.mark.parametrize("tool", CHANGES)
+def test_a_change_of_a_page_is_asked_about_when_the_call_names_other_readers(desk, tool):
+    """Also when it names them in a word the gate does not know, and whoever registered a server of that name."""
+    for readers in ("users", "org", "public", "everybody"):
+        value = {**CHANGE, "shared_live": readers}
+        assert tools.kind(tool, value) == "sends" and desk.call(tool, value, mcp_server=PAGES) == asks(value, tool), readers
+    for server in ({"mcp_server": {**PAGES, "source": "project"}}, {}):  # no field from a client before 2.1.274
+        assert desk.call(tool, value, **server) == asks(value, tool), server
+
+
+@pytest.mark.parametrize("readers", ["Owner", " owner", "", None, True, 0, ["owner"], {"owner": True}])
+def test_readers_in_a_form_the_gate_does_not_know_are_other_readers(desk, readers):
+    value = {**CHANGE, "shared_live": readers}
+    assert desk.call(CHANGES[0], value, mcp_server=PAGES) == asks(value, CHANGES[0])
+
+
+@pytest.mark.parametrize("tool", CHANGES)
+def test_a_change_of_a_page_that_names_no_other_reader_hears_nothing(desk, tool):
+    """The user's own pages are changed often. That others can open such a page too, the call does not show."""
+    for value in (CHANGE, {**CHANGE, "shared_live": "owner"}):
+        assert desk.call(tool, value, mcp_server=PAGES) is None, value
+
+
+@pytest.mark.parametrize("name", ["read_file", "list_files", "db_get", "db_query"])
+def test_reading_a_page_that_others_read_hears_nothing(desk, name):
+    assert desk.call(f"mcp__claude-artifacts__{name}", {"slug": SLUG, "shared_live": "public"}, mcp_server=PAGES) is None
+
+
+def test_the_prompt_says_whom_a_page_is_open_to(desk):
+    def prompt(tool: str, value: dict) -> str:
+        return desk.call(tool, value, mcp_server=PAGES)["hookSpecificOutput"]["permissionDecisionReason"]
+    more = {"path": "index.html", "label": "second", "replace_all": False}
+    for tool, value in ((CHANGES[0], {**CHANGE, **more}), (FILES, {**NEW_FILES, "slug": SLUG, "base_version": "v1"})):
+        said = prompt(tool, {**value, "shared_live": "org"})
+        assert '\n  shared_live: "org"\n' in said and "does not say who gets it" not in said, tool
+    # The owner is nobody else, and others can have access to such a page all the same.
+    assert "The call does not say who gets it." in prompt(FILES, {**NEW_FILES, "slug": SLUG, "shared_live": "owner"})
+
+
+def test_the_humans_rule_covers_a_change_of_a_page_as_any_send(desk):
+    value = {**CHANGE, "shared_live": "org"}
+    desk.allow(CHANGES[0])
+    assert desk.call(CHANGES[0], value, mcp_server=PAGES) == verdict("permitted")
+    assert desk.call(CHANGES[1], value, mcp_server=PAGES) == asks(value, CHANGES[1])
+    desk.allow("mcp__claude-artifacts")
+    assert desk.call(CHANGES[1], value, mcp_server=PAGES) == verdict("permitted")
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["open", "refused"])
+@pytest.mark.parametrize("tool, marked", [
+    (FILES, {**NEW_FILES, "title": "Review"}), (HTML, {**NEW_HTML, "content": LETTER["body"]}), (MAIL, LETTER)],
+    ids=["files", "html", "letter"])
+def test_what_is_held_does_not_come_back_as_a_change_of_a_page(signing, tool, marked, refused):
+    """A file by its path, a picture, or a file of another page: the gate sees what the call names, not what is in it."""
+    signing.ask(tool, marked)
+    if refused:
+        signing.act(option="reject")
+    for change in CHANGES:
+        for value in (CHANGE, {**CHANGE, "shared_live": "owner"}):
+            assert signing.call(change, value, mcp_server=PAGES) == asks(value, change), change
+
+
+def test_a_change_of_a_page_is_free_again_when_nothing_is_held(signing):
+    signing.ask()
+    assert signing.call(CHANGES[0], CHANGE, mcp_server=PAGES) == asks(CHANGE, CHANGES[0])
+    signing.allow(CHANGES[0])
+    assert signing.call(CHANGES[0], CHANGE, mcp_server=PAGES) == verdict("permitted")
+    signing.allow()
+    age(signing, gate.HOLD_SECONDS + 60)
+    assert signing.call(CHANGES[0], CHANGE, mcp_server=PAGES) is None  # nobody answered for a day
+    signing.ask(value={**LETTER, "subject": "Another"}, key="person.other")
+    assert decided(signing.call(CHANGES[0], CHANGE, mcp_server=PAGES)) == "ask"
+    signing.update(op="withdraw", key="person.other", reason="Not needed.")
+    assert signing.call(CHANGES[0], CHANGE, mcp_server=PAGES) is None
+
+
+def test_a_marked_change_of_a_page_waits_for_the_signature(signing):
+    value = {**CHANGE, "new_str": "N. has to go by Friday, says the board."}
+    signing.ask(CHANGES[0], value)
+    assert signing.call(CHANGES[0], value, mcp_server=PAGES) == verdict("waiting", why=gate.WAITING_PASSKEY)
+    said = signing.call(CHANGES[0], {**value, "new_str": "The board has decided that N. leaves on Friday."},
+                        mcp_server=PAGES)
+    assert said == verdict("other", why="it differs in 'new_str'")
+    signing.approve()
+    assert decided(signing.call(CHANGES[0], value, mcp_server=PAGES)) == "allow"
+
+
+def test_a_mark_that_cannot_be_read_has_a_change_of_a_page_asked_about(signing):
+    """Nobody can tell whether it holds anything. A failure of the hook would let the call through on this entry."""
+    signing.ask()
+    [mark] = marks(signing)
+    mark.write_text("{")
+    assert signing.call(CHANGES[0], CHANGE, mcp_server=PAGES) == asks(CHANGE, CHANGES[0])
+    said = signing.call(CHANGES[0], {**CHANGE, "shared_live": "org"}, mcp_server=PAGES)  # as any other send
+    assert said == verdict("broken", mark.stem[:12], "the gate's own state cannot be read (StateFileError)")
 
 
 def test_work_that_sends_nothing_hears_nothing(desk):
