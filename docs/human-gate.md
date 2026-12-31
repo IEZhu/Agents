@@ -177,7 +177,7 @@ come before a question. A refusal uses nothing up and says what to do next.
 | `similar` | Not marked, and within that day it only goes to the same addressee, channel or thread | the client asks, whatever rule covers the tool |
 | `unpermitted` | Not marked, a tool that sends, and no rule of the human covers it | the client asks |
 | `permitted` | Not marked, a tool that sends, and a rule of the human covers it | no decision; a note says that it was not marked |
-| `quiet` | Not marked, and the tool sends nothing, or it belongs to this project's own server or the client's own | nothing |
+| `quiet` | Not marked, and the tool sends nothing, or it belongs to this project's own server or the client's own, or the call makes [a new page only the user can open](#a-new-page-of-the-users-own) | nothing |
 
 An approval is used up when the gate lets the call through, even if something else stops the
 call after that, such as plan mode. An agent that no longer wants a marked action withdraws
@@ -253,8 +253,9 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 - **A tool its list does not know**, at level 1. The list goes by words in the tool's name
   (`READS`, `SENDS`, `POSTS`, `FIRST`, `CHANGES`, `THINGS` and `SHARED` in
   [src/decisions/tools.py](../src/decisions/tools.py)). `run_action`, `execute` or
-  `set_status` does not say that others get something. An `ask` rule in Claude Code's own
-  settings covers such a tool.
+  `set_status` does not say that others get something. Nor do `edit_version`, `copy_file`,
+  `upload_asset` and `db_write` of the client's server for pages, also when the page they change
+  is open to others. An `ask` rule in Claude Code's own settings covers such a tool.
 - **What a tool sends by reference**, such as a draft that is sent by its id, or a document's
   id. The question names the field, but the content can change after the signature. A draft
   made before the question was asked goes out on the ordinary rule. A file is read when the
@@ -312,16 +313,51 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 ## What it asks about although nobody else gets it
 
 The list goes by names, so some work that stays with the user is asked about too: a label on
-their own mail, a file in their own drive, a private page, a calendar entry without guests, a
-draft in a chat tool. One Yes with "don't ask again" ends each of these questions. For a day
-after a question about a person was asked, and for a day after a No, mail to the same address
-is asked about in spite of such a rule, and refused when it is the same tool with the same
-fields. Typed words such as "ok, go" are such a No. All that ends when the human approved the
-action and it has gone out.
+their own mail, a file in their own drive, a change of a private page, a calendar entry without
+guests, a draft in a chat tool. One Yes with "don't ask again" ends each of these questions.
+For a day after a question about a person was asked, and for a day after a No, mail to the same
+address is asked about in spite of such a rule, and refused when it is the same tool with the
+same fields. Typed words such as "ok, go" are such a No. All that ends when the human approved
+the action and it has gone out.
 
 A list or a query of an artifact's data that is saved into a folder where a settings file
 lies, such as the home folder, is held as a write to that file, because a document in it could
 bear the file's name.
+
+### A new page of the user's own
+
+One call that publishes is not asked about: the one that makes a new page on the client's own
+server for pages, `claude-artifacts`. That server says that a page made without a `slug` is
+private to the user. The gate says nothing (`new_page` in
+[src/decisions/tools.py](../src/decisions/tools.py)) only when all of this holds:
+
+- The tool is `publish_files` or `publish_version`, and the client says that the server is its
+  own (`sdk` or `built_in`). A server of a project's `.mcp.json` that only bears the name is
+  asked about, and so is every other tool with `publish` in its name.
+- The call names no `slug`, and `shared_live` is absent or `owner`. `users`, `org`, `public` and
+  any value the gate does not know are asked about.
+- The page is one `index.html`. The server copies every other file of a page into another page,
+  with a tool whose name does not say that it sends (`copy_file`). So what was published
+  without a question could go on to a page that others read, again without one.
+- The call has no field the gate does not know.
+
+What the agent marked, and what is like it, is looked at before that. A decision about a person
+is held on a private page like anywhere else. The agent's own mark is needed for that: a new
+private page about a person that nobody marked passes without the note that it was not marked.
+
+A **change of a private page** is still asked about, also when `shared_live` is absent or
+`owner`. By the server's own words others can open even a page whose readers are the `owner`,
+when the user gave them access, or through a folder. The call does not show it, and
+`publish_files` describes no refusal for it. So the gate cannot tell such a page from one that
+nobody else can open.
+
+**What this takes on trust.** All of it is what the server's tools say of themselves in the
+desktop app, read on 2026-12-31. Nobody tried on a page whether one made without a `slug` is
+private, or whether the server refuses a call that leaves `shared_live` out, or gives a wrong
+one, for a page that is shared. The exception does not lean on that refusal, since it covers no
+page that is there already. That the desktop app adds the server as one of its own (`sdk`) was
+read in the app's code and not seen in a hook's event. Where the client says something else, or
+nothing, the gate asks as before.
 
 ## Speed and failure
 
@@ -484,8 +520,9 @@ model's API and a home directory of its own, because the documentation does not 
   through an unlisted tool were refused, and the approved letter reached the server once,
   without a second prompt.
 
-Not tried: the publishing tools `Artifact`, `ArtifactComments` and `CodeHost`, which need a
-login, Code Mode, agent teams, and the prompts of the desktop app and the editor extensions.
+Not tried: the publishing tools `Artifact`, `ArtifactComments` and `CodeHost` and the client's
+own server for pages, which need a login, Code Mode, agent teams, and the prompts of the
+desktop app and the editor extensions.
 
 ## Other clients
 
