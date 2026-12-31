@@ -51,8 +51,8 @@ It stops a habit, not an attacker. It does not see:
 - a folder, the target of a write or a written text that the command picks from several values, as in
   `[ x ] && D=one || D=two`: it follows one of them only
   ([#1225](https://github.com/IEZhu/Agents/issues/1225));
-- a file with another extension and without a shell's `#!` line, such as `deploy.txt`, that is given
-  to `bash` or `source` (the same issue);
+- a file with an extension other than `.sh`, `.bash`, `.zsh`, `.ksh` or `.command` and without a
+  shell's `#!` line, such as `deploy.txt`, that is given to `bash` or `source` (the same issue);
 - a click in a browser;
 - a client without hooks, or one where the hook is not installed or not trusted.
 
