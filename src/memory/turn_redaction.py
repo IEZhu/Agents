@@ -68,6 +68,8 @@ STRONG_WORDS = frozenset({
 STRONG_ENDINGS = ("password", "passwd", "passphrase", "secret", "token")
 # Russian stems: пароль, токен, секрет in every form, and the transliterated password (пассворд).
 STRONG_STEMS = ("парол", "токен", "секрет", "пассворд", "пасворд")
+# A secretary is no secret: секретарь, секретариат.
+EVERYDAY_STEMS = ("секретар",)
 # Russian words without a stem of their own: кред- begins кредит too, and пороль is a common misspelling;
 # доступы, plural, is the everyday word for a login and its password (доступ alone is access).
 STRONG_RUSSIAN = frozenset({"креды", "кредов", "кредам", "кредами", "кредах", "кредс", "пороль", "пороля",
@@ -94,7 +96,7 @@ SEED_PAIRS = frozenset({("recovery", "seed"), ("backup", "phrase"), ("seed", "wo
 EVERYDAY_TAILS = frozenset({
     "s", "es", "ed", "ing", "er", "ers", "ize", "izes", "ized", "izing", "izer", "izers", "ization", "ise", "ises",
     "ised", "ising", "iser", "isers", "isation", "less", "ly", "ary", "aries", "ariat", "ion", "ions", "ive",
-    "ively", "iveness", "able", "ish"})
+    "ively", "iveness", "able", "ish", "omic", "omics"})
 # Words common in prose: they name a secret inside an identifier (api_key, authToken), quoted, after
 # a sigil or a dash ($key, -key), before a separator (key: V, key=V, key 'V', 'key', 'V'), as a table
 # cell before a value, before a call in a dotted name (req.SetBasicAuth(, hmac.New(), and in a
@@ -172,6 +174,9 @@ VALUE_PROPERTY_WORDS = frozenset({"id", "ids", "header", "headers", "command", "
 QUANTITY_WORDS = frozenset({
     "max", "min", "num", "number", "total", "input", "output", "prompt", "completion", "cache", "count",
     "used", "remaining", "reasoning", "thinking", "budget", "per"})
+# What stands before Russian token(s) that are counted: 122 792 входных токена, 3,3 млн токенов.
+_RUSSIAN_COUNT = re.compile(r"(?:\d[ \u00a0\u202f]?|(?<!\w)(?:тыс|млн|млрд)\.?[ \u00a0]|(?<!\w)(?:тысяч|миллион|миллиард)[а-я]{0,3}[ \u00a0])"
+                            r"(?:[а-яё]{3,16}[ \u00a0]){0,2}\Z")
 # After a word used in prose, these introduce a value: "the password is ...", "the token was ...".
 INTRODUCERS = frozenset({
     "is", "are", "was", "were", "be", "been", "being", "equals", "equal", "becomes", "became", "reads", "set",
@@ -495,10 +500,11 @@ _HEX_PIECE = re.compile(r"[0-9a-f]+|[0-9A-F]+")
 _WORD_PIECE = re.compile(r"[A-Za-z]{3,}|[0-9]+")
 _ASCII_VOWELS = frozenset("aeiouyAEIOUY")
 # Identifiers that look random and are no secret: Anthropic API ids (tool use, message, request,
-# session), GitHub node ids, a Google document's id in its link, subresource integrity digests,
-# and the payload of a data: URI. Neither the random-run rules nor the entropy check mask them.
+# session, scheduled run), GitHub node ids, the id of a Google document or a claude.ai artifact in its
+# link, subresource integrity digests, and the payload of a data: URI. Neither the random-run rules nor the entropy check mask them.
 NOT_SECRET = re.compile(
-    r"(?<![A-Za-z0-9_-])(?:toolu|srvtoolu|msg|msgbatch|req|session|file|batch)_01[A-Za-z0-9]{14,40}(?![A-Za-z0-9_-])"
+    r"(?<![A-Za-z0-9_-])(?:toolu|srvtoolu|msg|msgbatch|req|session|file|batch|trig)_01[A-Za-z0-9]{14,40}(?![A-Za-z0-9_-])"
+    r"|(?<=claude\.ai/artifact/)[A-Za-z0-9]{22}(?![A-Za-z0-9_-])"
     r"|(?<![A-Za-z0-9_-])[A-Z]{1,5}_(?:kw|lA)[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])"
     r"|(?<=docs\.google\.com/document/d/)[A-Za-z0-9_-]{20,}"
     r"|(?<=docs\.google\.com/spreadsheets/d/)[A-Za-z0-9_-]{20,}"
@@ -666,6 +672,8 @@ def _word_class(word: str) -> str | None:
     # (dbpass, DBPWD, Requirepass, tokenstr); camelCase is split at its case changes instead
     # (HTTPBasicAuth: Auth, tokenStr: token).
     one_case = word.islower() or word.isupper() or word[:1].isupper() and word[1:].islower()
+    if lower.startswith(EVERYDAY_STEMS):
+        return None
     if (lower in STRONG_WORDS or lower in STRONG_RUSSIAN or lower.startswith(STRONG_STEMS)
             or len(lower) > 5 and lower.endswith(STRONG_ENDINGS) or _password_typo(lower)
             or lower in SWAPPED["token"] or lower in SWAPPED["secret"] or _slipped(lower)
@@ -1165,6 +1173,10 @@ def _word_trigger(line: str, prose=None, names: str | None = None) -> tuple[int,
             # Offsets, not slices: a name of many labels is read once (#701 review: quadratic time).
             joined = (start, label_name_end) != (label_start, label_end) and not plain
             separator = _separator_after(line, label_name_end)
+            if (separator is None and label[-1].startswith("токен")
+                    and _RUSSIAN_COUNT.search(line[max(0, start - 60):start])
+                    and not prose.value_follows(label_name_end)):
+                continue
             last = label_end == label_name_end
             if kind == WEAK and label[0] in STRONG_PLURALS:
                 alone = not dotted_name and (start, label_name_end) == (label_start, label_end)  # not self.tokens

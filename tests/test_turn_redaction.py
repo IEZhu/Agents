@@ -14,6 +14,7 @@ import base64
 import functools
 import json
 import os
+from pathlib import Path
 import random
 import string
 import time
@@ -1599,6 +1600,42 @@ def test_everyday_words_near_the_new_ones_stay(text):
     """Only a swap counts as a misspelling of token or secret (taken stays), and a property word keeps its
     sentence when no value follows before the sentence ends."""
     assert redaction.redact(text) == (text, True)
+
+
+def test_no_footer_of_the_library_is_cut():
+    """The footer ends most answers. skill-caveman-tokenomics reads as a word that begins with token, and
+    the journal lost the rest of the line behind it, the skills, the rules and the links."""
+    root = Path(__file__).resolve().parents[1]
+    names = sorted({path.stem for kind in ("skills", "implants", "rules") for path in (root / kind).glob("*.mdc")}
+                   | {path.name for path in (root / "agents").iterdir() if path.is_dir()})
+    assert "skill-caveman-tokenomics" in names and len(names) > 200
+    for name in names:
+        footer = (f"**Agent**: code_reviewer \u00b7 **Skills**: {name}, skill-dev-testing \u00b7 **Rules**: no-fabrication \u00b7 "
+                  "[Agents-Core 26.12.30](http://127.0.0.1:8765/ui) \u00b7 [Work map](http://127.0.0.1:8765/ui#workmap/t-1)")
+        assert redaction.redact(footer) == (footer, True)
+
+
+@pytest.mark.parametrize("text", [
+    "The page is at https://claude.ai/artifact/UGxgWZcMswZn3GuZBUosuo, private to you.",
+    "[Run](https://claude.ai/code/routines/trig_01NUz7iw5Mz7KriKTQvhVnHL) starts at nine.",
+    "Карта секретаря: day-1230, а запись у секретаря `note-4` готова.",
+    "Прогон занял 122 792 входных токена и 377 выходных токенов, итог в отчёте.",
+    "Opus съел около 3,3 млн токенов за ночь, это половина недели.",
+    "Tokenomics is a subject of its own, and tokenomic models are public.",
+])
+def test_links_counts_and_everyday_words_of_a_journal_stay(text):
+    assert redaction.redact(text) == (text, True)
+
+
+@pytest.mark.parametrize("template", [
+    "https://claude.ai/artifact/UGxgWZcMswZn3GuZBUosuo?key={v}", "https://claude.ai/artifact/x{v}",
+    "https://example.com/artifact/{v}", "В разделе 5 токен {v}", "Выдано 3 токена: {v}", "секрет {v} у секретаря",
+    "tokenomics token={v}",
+])
+def test_a_secret_beside_what_stays_is_still_masked(template):
+    secret = "hT9wLq4ZrX7mVb2KpN8sYd3F"
+    masked, clean = redaction.redact(template.format(v=secret))
+    assert clean and secret not in masked, masked
 
 
 BEYOND_THE_BLOCK = [
