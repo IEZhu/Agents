@@ -105,7 +105,8 @@ _WIKI_LINK = re.compile(r"\[\[([^\[\]|#\n\\]++)(?:(?:#|\\?\|)[^\[\]\n]*+)?\]\]")
 _FRONT_MATTER = re.compile(r"---\n(.*?)\n---", re.S)
 _HYPHENATED = re.compile(r"(?<![\w.])[^\W_][\w.]*(?:-[\w.]+)+")
 _RUN_MODULE = re.compile(  # python3.11 -B -m x, "$PYTHON_BIN" -m x, py -3 -m x; -m of another command names no module
-    r"(?i:(?<![a-z.])(?:python|py(?![a-z.])))[\w.]{0,32}+[\"'>})]{0,3}+(?:[ \t]{1,8}+-(?!m[ \t])[\w.]{1,64}+){0,8}+"
+    r"(?i:(?<![a-z.])(?:python|py(?![a-z.])))[\w.]{0,32}+[\"'>})]{0,3}+(?:[ \t]{1,8}+-(?!m[ \t])[\w.:=]{1,64}+"
+    r"(?:(?<=[XW])[ \t]{1,8}+[\"']?+[\w.:=/]{1,64}+[\"']?+)?+){0,8}+"  # -X dev, -W error: the option's own word
     r"[ \t]{1,8}+-m[ \t]{1,8}+([A-Za-z_][\w.]*)")
 _SUFFIX = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}(?![\w/-]|\.\w)")
 _NEWLINE = re.compile("\n")

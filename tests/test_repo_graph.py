@@ -321,6 +321,11 @@ def test_a_script_import_of_the_compiled_name_means_the_source(tmp_path):
     ("run.sh", "\"$PYTHON_BIN\" -m pkg.core\n", {("pkg/core.py", "names", 1)}),
     ("a.md", "Run `$PY -B -m pkg.core` or `<python> -P -m pkg.core`.\n", {("pkg/core.py", "names", 1)}),
     ("run.bat", "py -3 -m pkg.core\n", {("pkg/core.py", "names", 1)}),
+    ("run.bat", "py -V:3.11 -m pkg.core\n", {("pkg/core.py", "names", 1)}),
+    ("ci.yml", "- run: python -X dev -m pkg.core\n", {("pkg/core.py", "names", 1)}),
+    ("ci.yml", "- run: python3 -B -W 'ignore::UserWarning' -X importtime=2 -m pkg.core\n", {("pkg/core.py", "names", 1)}),
+    ("ci.yml", "- run: python -Wignore::UserWarning -m pkg.core\n", {("pkg/core.py", "names", 1)}),
+    ("ci.yml", "- run: python -W error tool.py -m pkg.core\n- run: python -B dev -m pkg.core\n- run: pytest -W error -m pkg.core\n", set()),
     ("run.sh", "\"${VENV}/bin/python\" -m pkg.core\n", {("pkg/core.py", "names", 1)}),
     ("a.md", "1. ```bash\n   ls\n   ```\n2. [a](docs/a.md)\n", {("docs/a.md", "links", 4)}),
     ("a.md", "- * ~~~\n[no](docs/a.md)\n~~~\n[x](js/app.js)\n", {("docs/a.md", "names", 2), ("js/app.js", "links", 4)}),
@@ -912,7 +917,7 @@ def test_a_file_that_grows_past_the_cap_between_listing_and_reading_is_not_read(
     ("a.md", "- "), ("a.md", "1. "), ("a.md", "- ```\n"), ("a.md", "[[a\\"), ("a.md", "\\"), ("a.md", ":"),
     ("a.js", "import(/*"), ("a.js", "import(/* */"), ("a.js", "import( /* \n"),
     ("a.md", "[[a|"), ("a.md", "[[a#b "), ("a.md", "python"), ("a.md", "python -a "), ("a.md", "python -m "), ("a.md", "py_"),
-    ("a.md", "-python "), ("a.md", "python -py "),
+    ("a.md", "-python "), ("a.md", "python -py "), ("a.md", "python -X "), ("a.md", "python -X python "), ("a.md", "-X py"),
 ])
 @pytest.mark.parametrize("end", ["\n---\n", ""])
 def test_a_hostile_file_takes_no_longer_than_its_size(name, unit, end):
