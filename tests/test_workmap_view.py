@@ -1,4 +1,4 @@
-"""Work-map views: dependency order, budgets, deltas, node records and the failure-class report."""
+"""Work-map views: dependency order, budgets, deltas, the cost line, node records and the failure-class report."""
 import hashlib
 import json
 from pathlib import Path
@@ -209,6 +209,23 @@ def test_decisions_count_the_stages_they_feed_and_set_aside_nodes_are_counted(st
     assert line.endswith("; 2 parent decision nodes feed 2 stages; 4 set aside")
 
 
+def test_an_accepted_result_that_needed_attention_rests_on_the_parents_judgement(store):
+    store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    store.record_result(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", text="mapped",
+                        sha256=digest("mapped"), outcome={"status": "needs_attention", "level": "V0", "summary": "Mapped",
+                                                  "checks": {"passed": 2, "failed": 1, "not_run": 0},
+                                                  "findings": None, "limitations": 0},
+                        handback="line")
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "accepted", "reason": "The check is the finding"}])
+    text = render_map(store.load(TASK))
+    [line] = outcome_lines(text)
+    assert line.startswith("outcome: 0 of 1 accepted at their needed level") and "1 below it on the parent's" in line
+    assert "[accepted V0] map-code: " in text
+    assert text.splitlines()[-2:] == ["ready: write", "needs attention: none"]
+    record = render_node(store.load(TASK), "map-code")
+    assert "reason: The check is the finding" in record and "failed 1" in record
+
+
 def test_a_map_with_nothing_accepted_or_set_aside_has_no_outcome_line(store):
     validate(store, "map-code")  # validated and settled, but nobody accepted it
     store.apply(TASK, [{"op": "add_node", "id": "pick", "kind": "decision", "title": "Pick the format"},
@@ -310,10 +327,194 @@ def test_the_outcome_line_and_the_loops_and_stalls_together_keep_the_view_within
     assert outcome_lines("\n".join(roomy)) != [OUTCOME_UNFIT] and "loops and stalls: 12 nodes" in roomy
 
 
+# --- the cost line (#1001) ------------------------------------------------------------------------
+
+def counters(scale=1, **changes):
+    """Usage counters as src/transcript_usage.py counts them: each count its own figure, times ``scale``."""
+    return {"responses": 3 * scale, "input_tokens": 100 * scale, "output_tokens": 20 * scale,
+            "cache_read_input_tokens": 1000 * scale, "cache_creation_input_tokens": 5 * scale,
+            "tool_calls": 2 * scale, "model": "claude-opus-5-5", "duration_s": 60 * scale, **changes}
+
+
+def attempt(store, node, attempt_id, usage=None, *, valid=True, task=TASK):
+    """Prepare an attempt on ``node`` and, given counters, keep them as workmap_submit does for a
+    submission it read from a transcript; returns the contract's revision."""
+    revision = digest(f"{node}/{attempt_id}")
+    store.record_prepared(task, node, contract_revision=revision, attempt_id=str(attempt_id), complexity=None)
+    if usage is not None:
+        store.record_usage(task, node, contract_revision=revision, valid=valid,
+                           rejection_codes=[] if valid else ["schema"], counters=usage)
+    return revision
+
+
+def cost_lines(text):
+    return [line for line in text.splitlines() if line.startswith("cost: ")]
+
+
+def test_the_cost_line_stands_below_the_outcome_line_and_gives_way_to_it(store):
+    """Both lines on one map: the outcome line first, and at a small budget the cost line is the one cut."""
+    attempt(store, "write", 1, counters())
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "done", "reason": "Merged before the map",
+                        "ref": "IEZhu/Agents#912"}])
+    workmap = store.load(TASK)
+    lines = render_map(workmap).splitlines()
+    assert lines[1].startswith("outcome: 0 of 0 accepted") and lines[2].startswith("cost: 1 worker (1 attempt), ")
+    for budget in range(500, 900, 7):
+        text = render_map(workmap, budget=budget)
+        assert len(text) <= budget and len(outcome_lines(text)) == 1
+        assert "ready: " in text and "needs attention: " in text
+    assert cost_lines(render_map(workmap, since=0)) == []
+
+
+def test_the_map_totals_the_usage_of_its_workers_in_a_cost_line_below_the_header(store):
+    """#1001: three worker nodes, one of them with two attempts and one without counters."""
+    store.apply(TASK, [{"op": "add_node", "id": "check", "title": "Check it"},
+                       {"op": "add_node", "id": "later", "title": "Not started"}])
+    attempt(store, "write", 1, counters())
+    attempt(store, "map-code", 1, counters(2), valid=False)  # an invalid submission's usage counts too
+    attempt(store, "map-code", 2, counters(4))
+    attempt(store, "check", 1)  # its worker ran and left no counters: named, never added as zero
+    workmap = store.load(TASK)
+    lines = render_map(workmap).splitlines()
+    # The goal and the stage nobody prepared ran no worker, so neither is "without counters".
+    cost = ("cost: 2 workers (3 attempts), 700 input tokens, 140 output tokens, 7000 cache read, "
+            "35 cache creation, 14 tool calls, 420 s of worker time · 1 without counters")
+    assert cost_lines("\n".join(lines)) == [cost]
+    # Below the header and above the nodes.
+    assert lines[0] == "map task-1 · revision 11"
+    assert 0 < lines.index(cost) < lines.index("[planned V0] goal: Ship the feature")
+    # The node record gives the same counters per attempt, the newest first.
+    assert [line for line in render_node(workmap, "map-code").splitlines() if line.startswith("usage")] == [
+        "usage (attempt 2): responses 12, input tokens 400, output tokens 80, cache read 4000, cache creation 20, "
+        "tool calls 8, model claude-opus-5-5, duration 240 s · recorded with a result that was valid",
+        "usage (attempt 1): responses 6, input tokens 200, output tokens 40, cache read 2000, cache creation 10, "
+        "tool calls 4, model claude-opus-5-5, duration 120 s · recorded with a result that was invalid "
+        "(codes schema)"]
+    # Setting a worker's node aside or closing the map takes nothing from what the run cost.
+    store.apply(TASK, [{"op": "update_node", "id": "write", "status": "superseded", "reason": "Replaced"},
+                       {"op": "close"}])
+    closed = render_map(store.load(TASK))
+    assert closed.splitlines()[0] == "map task-1 · revision 13 · closed" and cost_lines(closed) == [cost]
+
+
+def test_a_map_where_no_node_holds_counters_shows_no_cost_line(store):
+    assert cost_lines(render_map(store.load(TASK))) == []
+    # Workers ran and one result is in, but no submission was read from a transcript: no cost of zero.
+    revision = attempt(store, "map-code", 1)
+    store.record_result(TASK, "map-code", contract_revision=revision, attempt_id="1", text="mapped",
+                        sha256=digest("mapped"), outcome={"status": "validated", "level": "V2", "summary": "Mapped",
+                                                  "checks": {"passed": 1, "failed": 0, "not_run": 0},
+                                                  "findings": None, "limitations": 0}, handback="line")
+    attempt(store, "write", 1)
+    text = render_map(store.load(TASK))
+    assert text.splitlines()[0] == "map task-1 · revision 8"
+    assert cost_lines(text) == [] and "cost" not in text and "without counters" not in text
+
+
+def test_the_cost_line_names_a_count_it_lacks_instead_of_adding_zero(store):
+    attempt(store, "map-code", 1)  # this attempt left no counters, the next one no duration
+    attempt(store, "map-code", 2, counters(duration_s=None))
+    assert cost_lines(render_map(store.load(TASK))) == [
+        "cost: 1 worker (1 of 2 attempts), 100 input tokens, 20 output tokens, 1000 cache read, 5 cache creation, "
+        "2 tool calls"]
+    attempt(store, "write", 1, counters(3))
+    assert cost_lines(render_map(store.load(TASK))) == [
+        "cost: 2 workers (2 of 3 attempts), 400 input tokens, 80 output tokens, 4000 cache read, 20 cache creation, "
+        "8 tool calls, 180 s of worker time (1 attempt without a duration)"]
+
+
+def test_the_cost_line_counts_one_of_a_kind_in_the_singular(store):
+    attempt(store, "map-code", 1, dict.fromkeys(counters(), 1) | {"model": None})
+    assert cost_lines(render_map(store.load(TASK))) == [
+        "cost: 1 worker (1 attempt), 1 input token, 1 output token, 1 cache read, 1 cache creation, 1 tool call, "
+        "1 s of worker time"]
+
+
+def test_a_view_of_the_changed_nodes_leaves_the_cost_line_out(store):
+    attempt(store, "map-code", 1, counters())
+    workmap = store.load(TASK)
+    assert len(cost_lines(render_map(workmap))) == 1
+    changed = render_map(workmap, since=5)
+    assert "changed after revision 5: 1 of 3 nodes" in changed.splitlines() and cost_lines(changed) == []
+    assert cost_lines(render_map(workmap, since=0)) == []
+
+
+def test_the_cost_line_keeps_the_view_within_its_budget(tmp_path):
+    task = "t" * 128
+    store = WorkmapStore(tmp_path)
+    ids = [f"{index:02d}-" + "n" * 37 for index in range(30)]
+    store.apply(task, [{"op": "add_node", "id": node_id, "title": "T"} for node_id in ids])
+    for node_id in ids[:3]:
+        attempt(store, node_id, 1, counters(10 ** 6), task=task)
+    workmap = store.load(task)
+    text = render_map(workmap, budget=500)
+    # The line is part of the header: it stays whole, and the nodes and the two lists get what it leaves.
+    assert len(text) <= 500 and cost_lines(text) == [
+        "cost: 3 workers (3 attempts), 300000000 input tokens, 60000000 output tokens, 3000000000 cache read, "
+        "15000000 cache creation, 6000000 tool calls, 180000000 s of worker time"]
+    note, ready, attention = text.splitlines()[-3:]
+    shown, more = listed(ready, "ready")
+    assert shown == ids[3:3 + len(shown)] and len(shown) + more == 27
+    assert (note, attention) == ("… 30 more nodes: read them with since or node", "needs attention: none")
+    # A line longer than the budget holds beside the header and the shortest lists is cut, not dropped.
+    for node_id in ids[:3]:
+        workmap.nodes[node_id]["usage"][0]["counters"].update(input_tokens=10 ** 60, output_tokens=10 ** 60,
+                                                              cache_read_input_tokens=10 ** 60)
+    text = render_map(workmap, budget=500)
+    [cost] = cost_lines(text)
+    assert len(text) == 500 and cost.startswith("cost: 3 workers (3 attempts), 3000000") and cost.endswith("…")
+    assert text.splitlines()[-3:] == [note, "ready: 27 more", "needs attention: none"]
+    assert cost_lines(render_map(workmap, budget=8000))[0].endswith(", 180000000 s of worker time")
+
+
 def test_a_node_record_shows_its_relations(store):
     text = render_node(store.load(TASK), "map-code")
     assert text.splitlines()[0] == "node map-code (stage, risk routine, needs V2) [planned V0]"
     assert "needed by write" in text
+
+
+def test_a_node_record_says_where_a_carry_copied_it_from(store):
+    store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity="high")
+    store.apply(TASK, [{"op": "update_node", "id": "write", "status": "blocked", "reason": "Waiting for the map"}])
+    store.apply("task-2", [{"op": "carry", "from": TASK}, {"op": "add_node", "id": "new", "title": "Added here"}])
+    carried = store.load("task-2")
+    # Prepared as high where it came from, the node still needs V3 here.
+    record = render_node(carried, "map-code").splitlines()
+    assert record[0] == "node map-code (stage, risk routine, needs V3) [planned V0]"
+    assert "carried from task-1 at revision 7, where it was prepared" in record
+    record = render_node(carried, "write").splitlines()
+    assert "reason: Waiting for the map" in record and "carried from task-1 at revision 7, where it was blocked" in record
+    assert "carried from" not in render_node(carried, "new")
+    assert "carried from" not in render_node(store.load(TASK), "map-code")
+
+
+def test_the_map_says_what_a_carried_node_was_until_an_attempt_starts_here(store):
+    store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    store.apply(TASK, [{"op": "update_node", "id": "write", "status": "blocked", "reason": "Waiting for the map"}])
+    store.apply("task-2", [{"op": "carry", "from": TASK}])
+    lines = render_map(store.load("task-2")).splitlines()
+    assert "[planned V0] map-code: Map the code (was prepared)" in lines
+    # A status the parent gave is the node's own again here: nothing to mark.
+    assert "[blocked V0] write: Write it (after map-code) — The change itself" in lines
+    assert "[planned V0] goal: Ship the feature" in lines
+    store.record_prepared("task-2", "map-code", contract_revision="b" * 64, attempt_id="1", complexity=None)
+    assert "[prepared V0] map-code: Map the code" in render_map(store.load("task-2")).splitlines()
+    assert "(was " not in render_map(store.load(TASK))
+
+
+@pytest.mark.parametrize("update", [{"status": "planned"}, {"status": "blocked", "reason": "Waiting for input"}])
+def test_the_mark_stays_off_once_an_attempt_started_here(store, update):
+    store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    store.apply("task-2", [{"op": "carry", "from": TASK}])
+    store.record_prepared("task-2", "map-code", contract_revision="b" * 64, attempt_id="1", complexity=None)
+    # The parent takes the node back after the attempt here: the status it gives is its own.
+    store.apply("task-2", [{"op": "update_node", "id": "map-code", **update}])
+    carried = store.load("task-2")
+    assert carried.nodes["map-code"]["status"] == update["status"]
+    assert f"[{update['status']} V0] map-code: Map the code" in render_map(carried).splitlines()
+    # The node's record still says where it came from.
+    origin = f"carried from task-1 at revision {store.load(TASK).revision}, where it was prepared"
+    assert origin in render_node(carried, "map-code").splitlines()
 
 
 def test_a_node_record_says_why_its_submissions_were_invalid_in_any_status(store):

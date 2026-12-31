@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from src.memory.history import (
     HistoryReader,
     HistoryStore,
     HistoryWriter,
+    IndexRefreshing,
     MachineHistory,
     RangeError,
     range_bounds,
@@ -875,6 +877,22 @@ class TestIncrementalIndex:
         assert [len(batch) for batch in embedded] == [1]
         assert results[0]["intent"] == "alpha"
 
+    def test_a_search_reads_the_index_another_process_has_refreshed(self, tmp_path, writer, search, embedded, seeded):
+        """The marker matched the history, so a store that had loaded the index before went on with its old copy."""
+        fake = FakeEmbedder(["alpha", "beta", "gamma", "delta"])
+        long_lived = HistoryStore(history_path=writer.history_path, data_dir=str(tmp_path / "memory_data"))
+        long_lived.ensure_index(embed_texts=fake.embed_texts)
+        writer.append_entry("delta", "act", "out")
+        search("delta")
+
+        assert long_lived.search("delta", embed_query=fake.embed_query, embed_texts=fake.embed_texts)[0]["intent"] == "delta"
+
+    def test_a_search_of_a_project_without_history_creates_no_index_directory(self, tmp_path):
+        store = HistoryStore(history_path=str(tmp_path / "history.md"), data_dir=str(tmp_path / "memory_data"))
+
+        assert store.search("alpha") == []
+        assert not (tmp_path / "memory_data").exists()
+
     @pytest.mark.parametrize("history", ["missing", "header only"])
     def test_empty_history_returns_nothing_without_the_model(self, tmp_path, writer, embedded, seeded, history):
         if history == "missing":
@@ -914,6 +932,48 @@ class TestIncrementalIndex:
 
         assert [len(batch) for batch in embedded] == [4]
 
+    def test_an_interrupted_refresh_keeps_the_vectors_it_had(self, tmp_path, writer, search, embedded, seeded):
+        """Its marker used to go before the refresh began, so a service stopped while it embedded one
+        new entry embedded the whole history again at the next search."""
+        writer.append_entry("delta", "act", "out")
+        store = HistoryStore(history_path=writer.history_path, data_dir=str(tmp_path / "memory_data"))
+        with pytest.raises(KeyboardInterrupt):
+            store.ensure_index(embed_texts=lambda texts: (_ for _ in ()).throw(KeyboardInterrupt))
+
+        assert len(search("delta")) == 4
+        assert [len(batch) for batch in embedded] == [1]
+
+    @pytest.mark.parametrize("change", ["first build", "new model"])
+    def test_an_interrupted_build_goes_on_from_its_last_save(self, tmp_path, writer, search, embedded, change,
+                                                             monkeypatch):
+        import src.engine.fingerprint as fingerprint_module
+        import src.memory.history as history
+
+        for intent in ("alpha", "beta", "gamma", "delta"):
+            writer.append_entry(intent, "act", "out")
+        if change == "new model":
+            search()
+            embedded.clear()
+            monkeypatch.setattr(fingerprint_module, "fingerprint", lambda model=None: "other-model")
+        monkeypatch.setattr(history, "EMBED_AT_ONCE", 1)
+        monkeypatch.setattr(history, "CHECKPOINT_SECONDS", 0)
+        fake = FakeEmbedder(["alpha", "beta", "gamma", "delta"])
+        done = []
+
+        def interrupted(texts):
+            if len(done) == 3:
+                raise KeyboardInterrupt
+            done.extend(texts)
+            return fake.embed_texts(texts)
+
+        store = HistoryStore(history_path=writer.history_path, data_dir=str(tmp_path / "memory_data"))
+        with pytest.raises(KeyboardInterrupt):
+            store.ensure_index(embed_texts=interrupted)
+
+        assert {entry["intent"] for entry in search()} == {"alpha", "beta", "gamma", "delta"}
+        assert len(embedded) == 1 and embedded[0][0] not in done
+        assert search("delta")[0]["intent"] == "delta" and len(embedded) == 1  # and the index is whole again
+
     def test_tag_edit_reembeds_only_that_entry(self, writer, search, embedded, seeded):
         text = Path(writer.history_path).read_text(encoding="utf-8")
         text = text.replace("**Intent:** beta\n**Action:** act\n**Outcome:** out\n",
@@ -936,6 +996,86 @@ class TestIncrementalIndex:
 
         assert embedded == []
         assert sorted(r["intent"] for r in results) == ["alpha", "gamma"]
+
+
+@pytest.mark.skipif(not _numpy_available(), reason="numpy unavailable in this env")
+class TestRefreshBesideTheSearch:
+    """A search with ``wait`` never embeds a history inside the request (#582)."""
+
+    @pytest.fixture
+    def model(self):
+        """Fake embeddings that wait for ``release`` and count their calls."""
+        fake = FakeEmbedder(["alpha", "beta", "gamma"])
+
+        class Model:
+            release, started, calls = threading.Event(), threading.Event(), []
+            embed_query = staticmethod(fake.embed_query)
+
+            @classmethod
+            def embed_texts(cls, texts):
+                cls.calls.append(list(texts))
+                cls.started.set()
+                assert cls.release.wait(30)
+                return fake.embed_texts(texts)
+
+        yield Model
+        Model.release.set()
+
+    @pytest.fixture
+    def search(self, tmp_path, writer, model):
+        store = HistoryStore(history_path=writer.history_path, data_dir=str(tmp_path / "memory_data"))
+        return lambda text, wait: [entry["intent"] for entry in store.search(
+            text, embed_query=model.embed_query, embed_texts=model.embed_texts, wait=wait)]
+
+    def test_a_long_refresh_goes_on_after_the_search_that_began_it(self, writer, search, model):
+        writer.append_entry("alpha", "a", "o")
+        writer.append_entry("beta", "a", "o")
+        with pytest.raises(IndexRefreshing):
+            search("alpha", 0.05)
+        assert model.started.wait(30)
+        with pytest.raises(IndexRefreshing) as refreshing:
+            search("beta", 0.05)
+        assert (refreshing.value.embedded, refreshing.value.total) == (0, 2)
+
+        model.release.set()
+
+        assert search("beta", 30)[0] == "beta"
+        assert [len(batch) for batch in model.calls] == [2]  # one refresh served all three
+
+    def test_a_search_finds_what_was_logged_while_an_earlier_refresh_ran(self, writer, search, model):
+        writer.append_entry("alpha", "a", "o")
+        with pytest.raises(IndexRefreshing):
+            search("alpha", 0.05)
+        assert model.started.wait(30)
+        writer.append_entry("beta", "a", "o")  # the running refresh has read the journal already
+        threading.Timer(0.2, model.release.set).start()
+
+        assert search("beta", 30) == ["beta", "alpha"]
+        assert [len(batch) for batch in model.calls] == [1, 1]
+
+    def test_a_failed_refresh_fails_its_search_and_the_next_one_tries_again(self, writer, search, model, monkeypatch):
+        writer.append_entry("alpha", "a", "o")
+        model.release.set()
+        with monkeypatch.context() as broken:
+            broken.setattr(model, "embed_texts", lambda texts: 1 / 0)
+            with pytest.raises(ZeroDivisionError):
+                search("alpha", 30)
+
+        assert search("alpha", 30) == ["alpha"]
+
+    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+    def test_a_refresh_that_ends_without_a_result_fails_its_search(self, writer, search, model, monkeypatch):
+        """``SystemExit`` ends a thread without a trace, and must not reach the server's event loop either."""
+        def leave(texts):
+            raise SystemExit
+        writer.append_entry("alpha", "a", "o")
+        monkeypatch.setattr(model, "embed_texts", leave)
+
+        with pytest.raises(RuntimeError, match="without a result"):
+            search("alpha", 30)
+        for thread in threading.enumerate():  # its end is reported within this test, where it is expected
+            if thread.name == "history-index":
+                thread.join(30)
 
 
 class TestRotationWithOpenHandle:

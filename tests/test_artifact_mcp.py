@@ -1,5 +1,4 @@
 """Production artifact tool metadata, untouched inputs and authenticated transport."""
-import asyncio
 import copy
 from contextlib import asynccontextmanager
 import hashlib
@@ -21,6 +20,7 @@ from src.daemon.workspaces import WorkspaceRegistry
 from src.local_inference.config import OwnerConfig
 from src.local_inference.service import LocalInferenceService
 from src.schemas.subagent import PreparedPackage
+from tests.service_ready import service_ready
 from tests.test_artifact_service import reference
 from tests.test_subagent import request, report, worker_tree, write_mdc
 
@@ -57,11 +57,8 @@ async def application(tmp_path):
     app = create_app(registry.directory, TOKEN, runtime_loader=runtime,
                      local_inference_service=local, artifact_service=artifacts)
     async with app.router.lifespan_context(app):
-        async def ready():
-            while app.state.service.state == "starting":
-                await asyncio.sleep(0)
-            assert app.state.service.state == "ready"
-        await asyncio.wait_for(ready(), 2)
+        await service_ready(app.state.service)
+        assert app.state.service.state == "ready"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765",
             headers={"Authorization": "Bearer " + TOKEN, "Accept": "application/json, text/event-stream",
                      "X-Agents-Workspace": identity}) as http:

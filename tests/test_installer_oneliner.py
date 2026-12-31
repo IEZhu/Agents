@@ -216,6 +216,15 @@ def test_a_model_cache_on_another_disk_is_counted_there(tmp_path, upstream, bina
     assert "disk space" not in result.stderr
 
 
+def test_an_own_model_needs_no_room_for_a_download(tmp_path, upstream, binaries):
+    """With AGENTS_MODEL_PATH the server reads that directory only and downloads no model."""
+    fake_df(binaries, 1050)
+    result = run_install(tmp_path, upstream, extra_env={"AGENTS_MODEL_PATH": "/models/own"}, path=str(binaries))
+    assert "disk space" not in result.stderr
+    result = run_install(tmp_path, upstream, extra_env={"AGENTS_MODEL_PATH": ""}, path=str(binaries))
+    assert "needs about 2100 MB, and / has 1050 MB free" in result.stderr
+
+
 def test_disks_whose_names_differ_after_a_space_are_two_disks(tmp_path, upstream, binaries):
     """Two external disks named "Work A" and "Work B" hold their own part each, not the sum."""
     disks = [tmp_path / "Work A", tmp_path / "Work B"]
@@ -726,7 +735,7 @@ def test_oneliner_reaches_real_lifecycle_hook_setup(tmp_path, upstream, binaries
     parse = source[parse_start:source.index("# ============== Helper Functions ==============", parse_start)]
     start = source.index("# ============== Client Lifecycle Hooks ==============")
     hooks = source[start:source.index("# ============== Sync Between Machines ==============", start)]
-    for name in ("install_setup_options.py", "install_client_hooks.py", "install_session_readiness.py", "install_thread_status.py", "install_merge_guard.py", "merge_protection_guard.py", "thread_status.py", "session_readiness.py", "session_readiness_mcp.py"):
+    for name in ("install_setup_options.py", "install_client_hooks.py", "install_session_readiness.py", "install_thread_status.py", "install_human_gate.py", "install_merge_guard.py", "merge_protection_guard.py", "thread_status.py", "session_readiness.py", "session_readiness_mcp.py"):
         shutil.copyfile(ROOT / "scripts" / name, upstream / "scripts" / name)
     for name in ("install_codex_instructions.py", "inject_claude_md.py", "backup_file.py"):
         target = upstream / "scripts/_helpers" / name

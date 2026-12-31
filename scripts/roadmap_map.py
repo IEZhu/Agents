@@ -1,14 +1,15 @@
 """Build the live roadmap map: parse docs/roadmap.md, read GitHub, write a static site.
 
 The site is the page under ``scripts/templates/roadmap-map/`` plus ``data.json``, which this
-script derives from the roadmap document and from read-only GitHub REST calls: the open
+script derives from the roadmap document and from read-only GitHub requests: the open
 issues, the issues closed since the roadmap's snapshot date, the open pull requests into any
 branch (of which it keeps those into ``dev`` and the autodev ones stacked on them), the pull
 requests into ``dev`` closed up to 90 days before it, the last promotion of ``dev`` to ``main``,
-the cloud autodev pipeline's marked comments, and the check runs, reviews and review comments of
-the open pull requests toward ``dev`` that members opened. It refuses a repository that is not
-public, because the site is. The page fetches nothing from GitHub itself. Standard library only, so
-the Pages workflow needs no install step.
+the cloud autodev pipeline's marked comments, the check runs, reviews and review comments of
+the open pull requests toward ``dev`` that members opened, and what stops the merge of each open
+pull request toward ``dev``. It refuses a repository that is not public, because the site is. The
+page fetches nothing from GitHub itself. Standard library only, so the Pages workflow needs no
+install step.
 
     # Live, as the workflow runs it (GITHUB_TOKEN read from the environment):
     python scripts/roadmap_map.py --repo IEZhu/Agents --out _site
@@ -26,6 +27,8 @@ import os
 import re
 import shutil
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -37,16 +40,17 @@ SITE_FILES = ("index.html", "map.css", "map.js", "favicon.svg")
 # it listed only those ready to merge. A page draws only the schema it was written for, so a page still open
 # from before the change never takes every listed pull request as ready, nor a newer page the older list as
 # none ready.
-SCHEMA = 2
+SCHEMA = 3
 
 API = "https://api.github.com"
 # One run stays far below the 1,000 requests per hour per repository that GITHUB_TOKEN gets.
 MAX_REQUESTS = 80
 # The pages each list may take. With the repository read twice, three reads for each of CHECKED_PULLS pull
-# requests and the open pull requests read again, a run at every bound makes 68 requests, which leaves 12 of
-# MAX_REQUESTS for redirects: a bound raised past that needs another lowered, or a larger budget.
+# requests and the merge states asked for once and again after each of MERGE_PAUSES, a run at every bound makes
+# 73 requests, which leaves 7 of MAX_REQUESTS for redirects: a bound raised past that needs another lowered, or
+# a larger budget.
 PAGE_BOUNDS = {"open_issues": 6, "closed_issues": 3, "open_pulls": 2, "closed_pulls": 5, "main_pulls": 1,
-               "comments": 10, "close_reports": 1, "risks": 1}
+               "promotions": 1, "comments": 10, "close_reports": 1, "risks": 1}
 COMMENT_DAYS = 14
 # Pull requests merged into dev stay the evidence of a delivered issue until the issue is closed, which
 # can be long after the roadmap's snapshot, so closed pull requests are read this far before it.
@@ -55,10 +59,37 @@ PULL_LOOKBACK_DAYS = 90
 # ones first, then those updated most recently, at most this many, with three requests each: the check
 # runs on the head, the reviews and the review comments.
 CHECKED_PULLS = 12
+# What stops the merge of an open pull request, asked of GitHub's GraphQL API in one query for all of them. GitHub
+# works out whether a pull request merges only once it is asked, says UNKNOWN until then, and starts over after
+# every push to dev. So the build asks again after each of these pauses, in seconds, while one is unknown, but
+# starts no pause that would end more than MERGE_LIMIT seconds after its first request.
+MERGE_PAUSES = (4, 8, 15, 30)
+MERGE_LIMIT = 90
+MERGE_UNKNOWN = "merge state not known yet"
+MERGE_ASKED = 100  # The ids one query may name.
+MERGE_NAMES = 3  # The failed checks a card names; the rest are counted.
+# GraphQL has no GET, so this one read is a POST; it is a query, which changes nothing.
+MERGE_QUERY = """query($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on PullRequest {
+      number state mergeable reviewDecision headRefOid baseRefName
+      reviewThreads(first: 100) { totalCount nodes { isResolved } }
+      statusCheckRollup { contexts(first: 100) { totalCount nodes {
+        __typename
+        ... on CheckRun { name status conclusion startedAt
+          checkSuite { app { slug } workflowRun { event workflow { name } } } }
+        ... on StatusContext { context state }
+      } } }
+    }
+  }
+}"""
 # Ready to merge: every check run on the head concluded one of these; neutral, cancelled, queued and
 # running are not green.
 CHECK_PASSED = frozenset({"success", "skipped"})
 CHECK_FAILED = frozenset({"failure", "timed_out", "action_required", "startup_failure", "stale"})
+# A check that ended with none of these stops a merge. Unlike CHECK_PASSED it has neutral, which GitHub's own
+# rollup counts as passed, and with which CodeRabbit ends a review that its rate limit stopped.
+CHECK_HARMLESS = CHECK_PASSED | {"neutral"}
 CODERABBIT_CHECK = ("CodeRabbit", "coderabbitai")  # the check run's name and its GitHub App's slug
 # A bot account's fixed login, matched to recognise Copilot's reviews; no login is ever published.
 COPILOT_REVIEWER = "copilot-pull-request-reviewer[bot]"
@@ -90,10 +121,13 @@ DECISION = re.compile(r"(?:(?:the\s+)?owner(?:['’]s|s['’]?)?\s+)?(?:approved
                       r"|(?:the\s+)?owner(?:['’]s|s['’]?)?\s+(?:decisions?|decided)\b"
                       r"|decisions?\s*:|decided\s*:", re.IGNORECASE)
 MENTION = re.compile(r"(?<![\w.])@[\w-]+(?:\[bot\])?")
-# The Review rounds level. The two review bots by their numeric account ids, which never change: GitHub names
+# Characters that steer how text is drawn and none of which a check name needs: controls and bidirectional marks.
+STEERING = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+# The Review rounds level. The review bots by their numeric account ids, which never change: GitHub names
 # Copilot's account one way on a review and another on an inline comment, so the id is what is matched.
-# src/schedules/gate.py allowlists the same two accounts.
-REVIEW_BOTS = {136622811: "coderabbit", 175728472: "copilot"}
+# src/schedules/gate.py allowlists the same accounts; Gemini Code Assist joined on 2026-12-23. Its review
+# counts as a round here, but bot_state still reads only CodeRabbit and Copilot (docs/roadmap-map.md).
+REVIEW_BOTS = {136622811: "coderabbit", 175728472: "copilot", 176961590: "gemini"}
 # Each bot's own severity words, in four bands: CodeRabbit labels a finding Critical, Major, Minor, Trivial or
 # Nitpick, Copilot names high, medium or low.
 SEVERITY_BANDS = {"critical": "high", "major": "high", "high": "high", "minor": "medium", "medium": "medium",
@@ -134,7 +168,8 @@ REVIEW_COMPLETE = frozenset({"complete", "complete_with_followups"})
 
 STAGES = ("queued", "ready", "next", "in_progress", "in_review", "waiting_for_owner", "in_dev", "done",
           "dropped", "blocked")
-# The rules in the order they are tried; the first that matches decides the stage.
+# The rules in the order they are tried; the first that matches decides the stage. Rule 4 gives blocked instead
+# while something stops the merge of the pull request it picks (merge_view).
 RULES = (
     (1, "closed_not_planned", "dropped"),
     (2, "closed", "done"),
@@ -173,6 +208,11 @@ class RoadmapError(ValueError):
 
 class SourceError(RuntimeError):
     """A GitHub read failed or would exceed its bounds."""
+
+
+class RefusedError(SourceError):
+    """GitHub refused a read to this token or for its rate limit, or the run's own budget did: asking again at
+    once changes nothing."""
 
 
 # --- docs/roadmap.md ------------------------------------------------------------------------------
@@ -364,8 +404,8 @@ class SameHostRedirects(urllib.request.HTTPRedirectHandler):
 
 
 class GitHub:
-    """Read-only REST pages with a hard request budget, redirects included; the token never leaves
-    api.github.com."""
+    """Read-only REST pages and GraphQL queries with a hard request budget, redirects included; the token
+    never leaves api.github.com."""
 
     def __init__(self, token: str, max_requests: int = MAX_REQUESTS, opener=None):
         self.token = token
@@ -376,27 +416,44 @@ class GitHub:
     def _spend(self):
         """Count one request against the budget, or refuse it."""
         if self.requests >= self.max_requests:
-            raise SourceError(f"request budget of {self.max_requests} reached")
+            raise RefusedError(f"request budget of {self.max_requests} reached")
         self.requests += 1
 
-    def _get(self, url: str):
+    def _read(self, url: str, payload: dict | None = None):
+        """The JSON that a GET of url answers, or a POST of payload when one is given, and the next page's link."""
         if not url.startswith(API + "/"):
             raise SourceError(f"refusing to send the token outside {API}: {url}")
         self._spend()
         request = urllib.request.Request(url, headers={
             "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
-            "Authorization": f"Bearer {self.token}", "User-Agent": "roadmap-map"})
+            "Authorization": f"Bearer {self.token}", "User-Agent": "roadmap-map"}
+            | ({} if payload is None else {"Content-Type": "application/json"}),
+            data=None if payload is None else json.dumps(payload).encode("utf-8"))
         try:
             with self.opener(request, timeout=30) as response:
                 body = json.load(response)
                 link = response.headers.get("Link", "")
-        except Exception as error:  # noqa: BLE001 - every failure ends the run with its reason
-            raise SourceError(f"GET {url.split('?')[0]} failed: {error}") from error
+        except Exception as error:  # noqa: BLE001 - every failure ends the read with its reason
+            refused = isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 429)
+            raise (RefusedError if refused else SourceError)(
+                f"{request.get_method()} {url.split('?')[0]} failed: {error}") from error
         return body, _next_link(link)
+
+    def graphql(self, query: str, variables: dict) -> tuple[dict, list[dict]]:
+        """The data that answers one GraphQL query, and the errors GitHub gave for parts of it."""
+        body, _ = self._read(f"{API}/graphql", {"query": query, "variables": variables})
+        body = body if isinstance(body, dict) else {}
+        errors = [error for error in body.get("errors") or [] if isinstance(error, dict)]
+        if not isinstance(body.get("data"), dict):
+            kinds = sorted({_text(error.get("type") or error.get("message"), 80) for error in errors})
+            refused = any(error.get("type") in ("FORBIDDEN", "INSUFFICIENT_SCOPES", "RATE_LIMITED") for error in errors)
+            raise (RefusedError if refused else SourceError)(
+                f"POST {API}/graphql gave no data: {', '.join(kinds) or 'no error named'}")
+        return body["data"], errors
 
     def item(self, path: str) -> dict:
         """One object, such as the repository itself."""
-        body, _ = self._get(f"{API}{path}")
+        body, _ = self._read(f"{API}{path}")
         if not isinstance(body, dict):
             raise SourceError(f"GET {path} did not return an object")
         return body
@@ -406,7 +463,7 @@ class GitHub:
         url = f"{API}{path}?{urllib.parse.urlencode(params)}"
         items: list = []
         for _ in range(max_pages):
-            page, following = self._get(url)
+            page, following = self._read(url)
             if not isinstance(page, list):
                 raise SourceError(f"GET {url.split('?')[0]} did not return a list")
             items.extend(page)
@@ -414,6 +471,58 @@ class GitHub:
                 return items, False
             url = following
         return items, True
+
+
+def merge_known(answer) -> bool:
+    """Whether asking GitHub again would add nothing: it said whether the pull request merges, or failed on that
+    field, or the pull request is not open: refused whole it has no state, and of a merged or closed one GitHub
+    says UNKNOWN for good."""
+    return isinstance(answer, dict) and (answer.get("mergeable") in ("MERGEABLE", "CONFLICTING")
+                                         or "mergeable" in answer.get("unread", ()) or answer.get("state") != "OPEN")
+
+
+def read_merge_states(github: GitHub, pulls: list[dict], timer=None) -> tuple[dict[str, dict], list[int], str]:
+    """GitHub's answers to MERGE_QUERY for these pull requests by number, the numbers of those it still had not
+    worked out when the asking ended, and why an answer is missing, or ''.
+
+    Every request asks for all of them again, and its answer replaces the one before it whole, so what is published
+    is one moment's answer. A failed request is
+    made again after the pause like an unknown state; a refused one is not, since asking again changes nothing,
+    and leaves nothing to wait for. timer: the time module, or a stand-in with its monotonic and sleep."""
+    timer = timer or time
+    ids = {pull["node_id"]: pull["number"] for pull in pulls[:MERGE_ASKED] if isinstance(pull.get("node_id"), str)}
+    answers: dict[str, dict] = {}
+    if not ids:
+        return answers, [], ""
+    problem, deadline = "", timer.monotonic() + MERGE_LIMIT
+    for pause in (*MERGE_PAUSES, None):
+        try:
+            data, errors = github.graphql(MERGE_QUERY, {"ids": list(ids)})
+        except RefusedError as error:
+            return answers, [], str(error)
+        except SourceError as error:
+            problem = str(error)
+        else:
+            # Also for a pull request this answer has none for: a field that may not be null and failed takes the
+            # whole of it away, and what an earlier answer said may be of a head pushed to since.
+            problem, answers = "", {}
+            nodes = data.get("nodes") if isinstance(data.get("nodes"), list) else []
+            paths = [error["path"] for error in errors if isinstance(error.get("path"), list)]
+            for index, (number, node) in enumerate(zip(ids.values(), nodes)):
+                # A field GitHub refused or failed on is null in its answer, which must not read as none. The
+                # workflow run of a check only tells its re-runs apart (head_checks), so its loss is one of its own.
+                unread = sorted({"workflowRun" if path[-1] == "workflowRun" else str(path[2])
+                                 for path in paths if path[:2] == ["nodes", index] and len(path) > 2})
+                if isinstance(node, dict) and node.get("number") == number:
+                    answers[str(number)] = dict(node, unread=unread) if unread else node
+                elif ["nodes", index] in paths:
+                    answers[str(number)] = {"number": number, "refused": True}
+        if all(merge_known(answers.get(str(number))) for number in ids.values()):
+            return answers, [], problem
+        if pause is None or timer.monotonic() + pause > deadline:
+            break
+        timer.sleep(pause)
+    return answers, [number for number in ids.values() if not merge_known(answers.get(str(number)))], problem
 
 
 def is_promotion(pull: dict, repo: str) -> bool:
@@ -438,8 +547,8 @@ def pulls_since(snapshot: str) -> str:
     return _iso(start - dt.timedelta(days=PULL_LOOKBACK_DAYS))
 
 
-def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dict:
-    """The GitHub reads of one run."""
+def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime, timer=None) -> dict:
+    """The GitHub reads of one run. timer: read_merge_states's, which waits between its requests."""
     base = f"/repos/{repo}"
     since_snapshot = f"{snapshot}T00:00:00Z"
     since_changes = _iso(now - dt.timedelta(days=CHANGE_DAYS))
@@ -459,12 +568,10 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
             truncated.append(name)
         return items
 
-    def holds_promotion_and_window(page):
-        # The Changes level takes its merges into main from this list too, so a page with the last promotion
-        # stops the read only once it also reaches back past that level's window: the list comes newest update
-        # first, and a pull request is never updated before it merges.
-        return (any(is_promotion(pull, repo) for pull in page)
-                and any((pull.get("updated_at") or "") < since_changes for pull in page))
+    def reaches_past_window(page):
+        # The Changes level takes its merges into main from this list: it comes newest update first, and a pull
+        # request is never updated before it merges.
+        return any((pull.get("updated_at") or "") < since_changes for pull in page)
 
     data = {
         "open_issues": read("open_issues", f"{base}/issues", {"state": "open", "per_page": 100}),
@@ -481,7 +588,14 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
                              stop=lambda page: any((p.get("updated_at") or "") < since_pulls for p in page)),
         "main_pulls": read("main_pulls", f"{base}/pulls",
                            {"state": "closed", "base": "main", "sort": "updated", "direction": "desc", "per_page": 30},
-                           stop=holds_promotion_and_window),
+                           stop=reaches_past_window),
+        # The last promotion has a request of its own: any update moves an older pull request into main up the
+        # list above, and enough of them push the promotion off its page. GitHub keeps one pull request of a
+        # branch into another open at a time, so promotions merge in the order they were created.
+        "promotions": read("promotions", f"{base}/pulls",
+                           {"state": "closed", "base": "main", "head": f"{repo.split('/')[0]}:dev", "sort": "created",
+                            "direction": "desc", "per_page": 5},
+                           stop=lambda page: any(is_promotion(pull, repo) for pull in page)),
         "comments": read("comments", f"{base}/issues/comments",
                          {"since": since_comments, "sort": "updated", "direction": "desc", "per_page": 100}),
         "close_reports": read("close_reports", f"{base}/issues",
@@ -506,31 +620,20 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
         if more:
             truncated.append(f"reviews of #{number}")
         data["reviews"][str(number)] = reviews
-        # The review comments give the threads: REST says nothing about a thread's resolution, only
-        # whether its first comment is outdated (thread_summary).
+        # The review comments give the findings of each round; REST says nothing about a thread's resolution,
+        # which the merge states below do.
         comments, more = github.pages(f"{base}/pulls/{number}/comments", {"per_page": 100}, 1)
         if more:
             truncated.append(f"review comments of #{number}")
         data["review_comments"][str(number)] = comments
-    # A push during these reads would mix two heads: the check runs and reviews are those of the head listed
-    # above, while the review comments say which threads are open on the lines of whatever head the pull
-    # request had when they were read. So the open pull requests are read again, one page, newest update
-    # first, where a pull request pushed since leads; one whose head there is not the head read for, or that
-    # the page does not hold, is not ready to merge (build_data). The same page gives each one's base again:
-    # a pull request retargeted during the reads keeps its head, and one no longer into dev is not ready either.
-    data["heads_after"], data["bases_after"] = {}, {}
-    if candidates:
-        listed, _ = github.pages(f"{base}/pulls", {"state": "open", "sort": "updated", "direction": "desc",
-                                                   "per_page": 100}, 1)
-        heads, bases = {}, {}
-        for pull in listed:
-            sha = (pull.get("head") or {}).get("sha") if isinstance(pull, dict) else None
-            if isinstance(sha, str) and HEAD_SHA.fullmatch(sha) and _is_int(pull.get("number")):
-                heads.setdefault(pull["number"], sha)
-                ref = (pull.get("base") or {}).get("ref")
-                bases.setdefault(pull["number"], ref if isinstance(ref, str) and ref else None)
-        data["heads_after"] = {str(pull["number"]): heads.get(pull["number"]) for pull in candidates}
-        data["bases_after"] = {str(pull["number"]): bases.get(pull["number"]) for pull in candidates}
+    # Last, so that the newest thing the page says is what stops a merge: of every open pull request toward dev,
+    # since one query answers for all of them. Each answer names the head and the base it is about, so a pull
+    # request pushed to or retargeted during the reads above never passes for ready (merge_view).
+    toward = pulls_toward_dev(data["open_pulls"], repo)
+    pulls = [pull for pull in data["open_pulls"] if pull.get("number") in toward]
+    if len(pulls) > MERGE_ASKED:
+        truncated.append("merge states")
+    data["merge_states"], data["merge_pending"], data["merge_problem"] = read_merge_states(github, pulls, timer)
     # Visibility can change while the lists are read: check it again, so nothing read from a repository
     # that stopped being public reaches the site.
     require_public(github.item(base), repo)
@@ -549,10 +652,9 @@ def read_fixture(path: Path) -> dict:
     data["check_runs"] = dict(fixture.get("check_runs", {}))
     data["reviews"] = dict(fixture.get("reviews", {}))
     data["review_comments"] = dict(fixture.get("review_comments", {}))
-    # The heads and bases read again after those reads, by number; without them the fixture is one moment,
-    # whose heads and bases are the ones its answers were given for.
-    data["heads_after"] = fixture.get("heads_after")
-    data["bases_after"] = fixture.get("bases_after")
+    # GitHub's answers to MERGE_QUERY by number, as read_merge_states keeps them.
+    data["merge_states"] = dict(fixture.get("merge_states", {}))
+    data["merge_pending"], data["merge_problem"] = [], ""
     data["truncated"] = []
     data["requests"] = 0
     data["complete"] = bool(fixture.get("complete", False))
@@ -869,8 +971,10 @@ def derive_stage(issue: dict, links: list[dict]) -> tuple[str, dict]:
     A link is {"number", "kind": "closes" | "part_of", "state": "open" | "merged" | "closed",
     "draft", "owner_review": the reason when it waits for the owner (its pipeline says the review is
     complete, or holds it for the owner's decision), else "", "owner_review_url": the comment that
-    says so, or None, "stacked_on": the open pull request it is stacked on, or None}. Rule 4 names
-    that comment as the rule's url.
+    says so, or None, "stacked_on": the open pull request it is stacked on, or None, "merge_reasons":
+    what stops its merge (merge_view), [] when nothing does}. Rule 4 names that comment as the rule's
+    url. It gives waiting_for_owner only for a pull request whose merge nothing stops, and otherwise
+    blocked, with those reasons as the rule's blocked.
     """
     labels = set(issue.get("labels") or [])
 
@@ -887,12 +991,19 @@ def derive_stage(issue: dict, links: list[dict]) -> tuple[str, dict]:
         return rule(3, f"pull request #{merged[0]['number']}, which closes it, is merged into dev"
                        " (GitHub closes an issue by keyword only when a merge reaches main)")
     open_links = [link for link in links if link["state"] == "open"]
-    for link in open_links:
-        if link.get("owner_review"):
-            stage, decided = rule(4, f"pull request #{link['number']} is open and {link['owner_review']}")
-            if link.get("owner_review_url"):
-                decided["url"] = link["owner_review_url"]
-            return stage, decided
+    # Each pull request the rule picks with what stops its merge, where a link that does not say is not known to
+    # merge. One that nothing stops decides before the others.
+    picked = [((["it is a draft"] if link.get("draft") else []) + link.get("merge_reasons", [MERGE_UNKNOWN]), link)
+              for link in open_links if link.get("owner_review")]
+    if picked:
+        reasons, link = min(picked, key=lambda found: bool(found[0]))
+        stage, decided = rule(4, f"pull request #{link['number']} is open and {link['owner_review']}"
+                              + (f", but it is not ready to merge: {'; '.join(reasons)}" if reasons else ""))
+        if link.get("owner_review_url"):
+            decided["url"] = link["owner_review_url"]
+        if reasons:
+            stage, decided["blocked"] = "blocked", {"pull": link["number"], "reasons": reasons}
+        return stage, decided
     ready = [link for link in open_links if not link.get("draft")]
     if ready:
         below = ready[0].get("stacked_on")
@@ -1102,27 +1213,111 @@ def bot_state(head: str, check_runs, reviews) -> dict:
     return {"coderabbit": coderabbit, "copilot": copilot}
 
 
-def thread_summary(comments, cut: bool = False) -> dict:
-    """The review threads of a pull request, from its review comments (pulls/{number}/comments): a
-    comment that replies to none starts a thread. REST does not say whether a thread is resolved, so a
-    thread counts as open while its first comment is not outdated: GitHub marks a thread outdated once a
-    push changes its lines, and the comment's line is then null. A comment on a whole file has no line
-    and counts as open. cut: the page did not hold every comment."""
-    if not isinstance(comments, list):
+def thread_summary(answer) -> dict:
+    """The review threads of a pull request from GitHub's answer to MERGE_QUERY: a thread is open until it is
+    resolved, wherever its lines are now. complete: the answer held every thread."""
+    threads = answer.get("reviewThreads") if isinstance(answer, dict) else None
+    nodes = threads.get("nodes") if isinstance(threads, dict) else None
+    if not isinstance(nodes, list):
         return {"read": False, "total": 0, "open": 0, "complete": False}
-    roots = [comment for comment in comments if isinstance(comment, dict) and comment.get("in_reply_to_id") is None]
-    current = [comment for comment in roots if comment.get("line") is not None or comment.get("subject_type") == "file"]
-    return {"read": True, "total": len(roots), "open": len(current), "complete": not cut}
+    read = [node for node in nodes if isinstance(node, dict)]
+    total = threads.get("totalCount")
+    total = max(total, len(nodes)) if _is_int(total) else len(nodes)
+    return {"read": True, "total": total, "open": sum(1 for node in read if node.get("isResolved") is not True),
+            "complete": total == len(read) and "reviewThreads" not in answer.get("unread", ())}
 
 
-def merge_ready(head: str, check_runs, reviews, comments, cut: bool = False) -> tuple[bool, str]:
+def head_checks(answer) -> dict:
+    """The checks on a pull request's head from GitHub's answer to MERGE_QUERY: how many ran, the names of those
+    that failed, how many still run, and complete, whether the answer held every one.
+
+    A workflow that ran again on the same head leaves the checks of both runs, of which only the newer counts: of
+    the checks of one name, app, workflow and event, the one started last, or not started yet. Without the
+    workflow, which GitHub can refuse, a check of one name may be another workflow's, so every check counts."""
+    rollup = answer.get("statusCheckRollup") if isinstance(answer, dict) else None
+    contexts = rollup.get("contexts") if isinstance(rollup, dict) else None
+    nodes = contexts.get("nodes") if isinstance(contexts, dict) else None
+    complete = isinstance(answer, dict) and "statusCheckRollup" not in answer.get("unread", ())
+    if not isinstance(nodes, list):
+        # Null is GitHub's answer for a head on which nothing ran, unless it failed on the field.
+        complete = complete and "statusCheckRollup" in answer and rollup is None
+        return {"total": 0, "failed": [], "running": 0, "complete": complete}
+    every = "workflowRun" in answer.get("unread", ())
+    newest: dict[tuple, tuple[str, str, bool, bool]] = {}
+    for index, node in enumerate(nodes):
+        if not isinstance(node, dict):
+            complete = False
+            continue
+        if node.get("__typename") == "StatusContext":
+            name, key = node.get("context"), ("status", node.get("context"))
+            running, passed = node.get("state") in ("PENDING", "EXPECTED"), node.get("state") == "SUCCESS"
+        else:
+            suite = node.get("checkSuite") or {}
+            run = suite.get("workflowRun") or {}
+            name = node.get("name")
+            key = (name, (suite.get("app") or {}).get("slug"), (run.get("workflow") or {}).get("name"), run.get("event"))
+            running = node.get("status") != "COMPLETED"
+            passed = str(node.get("conclusion")).lower() in CHECK_HARMLESS
+        key = (*key, index) if every else key
+        started = node.get("startedAt") or ("9" if running else "")
+        if key not in newest or started >= newest[key][0]:
+            newest[key] = (started, _text(MENTION.sub("", STEERING.sub("", str(name))), 80), running, passed)
+    total = contexts.get("totalCount")
+    failed = [name for _, name, running, passed in newest.values() if not running and not passed]
+    return {"total": len(newest), "failed": list(dict.fromkeys(failed)),
+            "running": sum(1 for _, _, running, _ in newest.values() if running),
+            "complete": complete and not (_is_int(total) and total > len(nodes))}
+
+
+def merge_view(answer, head, base, stacked_on: int | None = None) -> dict:
+    """What stops the merge of an open pull request, in words, from GitHub's answer to MERGE_QUERY.
+
+    head and base are the ones the map read it with. state is clean only when GitHub found no conflict with that
+    base, every thread is resolved, no review asks for changes and every check on that head ended well. An approval
+    that the base branch's rules ask for is no reason: it is the owner's to give or to pass over. It is blocked when something stops it,
+    and unknown when nothing known does but GitHub had not said whether it merges, or answered for a pull request
+    that had changed since the map read it. reasons names each."""
+    changed = (MERGE_UNKNOWN if not isinstance(answer, dict)
+               else "GitHub gave no answer for it" if answer.get("refused")
+               else "closed or merged while the map read it" if answer.get("state") != "OPEN"
+               else "pushed to while the map read it" if not head or answer.get("headRefOid") != head
+               else "retargeted while the map read it" if answer.get("baseRefName") != base else "")
+    if changed:
+        return {"state": "unknown", "reasons": [changed], "threads": thread_summary(None)}
+    threads, checks = thread_summary(answer), head_checks(answer)
+    conflict = answer.get("mergeable") == "CONFLICTING"
+    reasons = [f"conflicts with {f'#{stacked_on}' if stacked_on else _text(base, 120)}"] if conflict else []
+    if threads["open"]:
+        reasons.append(f"{threads['open']} thread{'' if threads['open'] == 1 else 's'} open")
+    if checks["failed"]:
+        more = len(checks["failed"]) - MERGE_NAMES
+        reasons.append(f"checks failed: {', '.join(checks['failed'][:MERGE_NAMES])}"
+                       + (f" and {more} more" if more > 0 else ""))
+    if checks["running"]:
+        reasons.append("checks running")
+    if answer.get("reviewDecision") == "CHANGES_REQUESTED":
+        reasons.append("a review asks for changes")
+    if checks["complete"] and not checks["total"] and not conflict:
+        # GitHub starts no pull request workflow for a head that conflicts, so there the conflict says it all.
+        reasons.append("no check ran")
+    unread = [] if conflict or answer.get("mergeable") == "MERGEABLE" else [MERGE_UNKNOWN]
+    if not threads["complete"]:
+        unread.append("not every thread was read")
+    if "reviewDecision" in answer.get("unread", ()):
+        unread.append("the review decision was not read")
+    if not checks["complete"]:
+        unread.append("not every check was read")
+    return {"state": "blocked" if reasons else "unknown" if unread else "clean", "reasons": reasons + unread,
+            "threads": threads}
+
+
+def merge_ready(head: str, check_runs, reviews, merge: dict) -> tuple[bool, str]:
     """Whether a pull request's current head is ready to merge, and why or why not.
 
-    check_runs: the answer of commits/{head}/check-runs; reviews and comments: the pull request's reviews
-    and review comments; cut: the comments did not fit one page. At least one check ran and every one
-    concluded success or skipped (a cancelled, neutral, queued or running one is not green); both trusted
-    review bots finished on this head (bot_state); and no review thread is open on its current lines
-    (thread_summary). Commit statuses are not read: every check here is a check run."""
+    check_runs: the answer of commits/{head}/check-runs; reviews: the pull request's reviews; merge: what
+    merge_view says. At least one check ran and every one concluded success or skipped (a cancelled, neutral,
+    queued or running one is not green); both trusted review bots finished on this head (bot_state); and
+    nothing stops its merge: no conflict, no thread that is not resolved, and a state that GitHub gave."""
     runs = check_runs.get("check_runs") if isinstance(check_runs, dict) else None
     if not isinstance(runs, list):
         return False, "its check runs were not read"
@@ -1146,15 +1341,10 @@ def merge_ready(head: str, check_runs, reviews, comments, cut: bool = False) -> 
         # Whatever Copilot answered on a head it has not reviewed is a refusal.
         return False, ("Copilot answered that it was unable to review its head" if copilot_answers(head, reviews)
                        else "Copilot has not reviewed its head with a body")
-    threads = thread_summary(comments, cut)
-    if not threads["read"]:
-        return False, "its review comments were not read"
-    if not threads["complete"]:
-        return False, "its review comments fill more than the page read"
-    if threads["open"]:
-        return False, f"{threads['open']} review thread{'' if threads['open'] == 1 else 's'} open on its current lines"
-    return True, (f"every check passed or was skipped, both review bots finished on head {head[:7]}, and no "
-                  "review thread is open on its current lines")
+    if merge["state"] != "clean":
+        return False, "; ".join(merge["reasons"])
+    return True, (f"every check passed or was skipped, both review bots finished on head {head[:7]}, every review "
+                  "thread is resolved, and GitHub finds no conflict")
 
 
 def stack_order(numbers, below: dict) -> list[tuple[int, int]]:
@@ -1206,7 +1396,7 @@ def pipeline_step(latest: dict | None, close_report: dict | None) -> dict:
 # --- review rounds --------------------------------------------------------------------------------
 
 def review_bot(user) -> str:
-    """'coderabbit' or 'copilot' for the account of a trusted review bot, matched by its numeric id; ''
+    """'coderabbit', 'copilot' or 'gemini' for the account of a trusted review bot, matched by its numeric id; ''
     for any other account."""
     if not isinstance(user, dict) or not _is_int(user.get("id")):
         return ""
@@ -1529,7 +1719,7 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         pulls[pull["number"]] = pull
 
     promotion = None
-    for pull in source["main_pulls"]:
+    for pull in source["promotions"]:
         if is_promotion(pull, repo) and (promotion is None or pull["merged_at"] > promotion["merged_at"]):
             promotion = {"number": pull["number"], "url": _url(pull.get("html_url"), repo),
                          "merged_at": pull["merged_at"], "title": _text(pull.get("title"), 120)}
@@ -1573,6 +1763,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             "owner_review": hold or review, "owner_review_url": said_by["url"] if said_by else None,
             "hold": bool(hold), "self_development": is_self,
             "stacked_on": stacked_on,
+            "merge": merge_view(source["merge_states"].get(str(number)), head, (pull.get("base") or {}).get("ref"),
+                                stacked_on) if is_open else None,
             "headline": note["headline"] if note else "",
             # What the newest trusted pipeline comment on it says about the stack, with that comment.
             "notice": ({"kind": newest["notice"], "url": newest["url"], "when": newest["updated_at"]}
@@ -1621,7 +1813,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             pull = pull_records[link["pr"]]
             issue_links.append({"number": pull["number"], "kind": link["kind"], "state": pull["state"],
                                 "draft": pull["draft"], "owner_review": pull["owner_review"],
-                                "owner_review_url": pull["owner_review_url"], "stacked_on": pull["stacked_on"]})
+                                "owner_review_url": pull["owner_review_url"], "stacked_on": pull["stacked_on"],
+                                "merge_reasons": pull["merge"]["reasons"] if pull["merge"] else []})
         stage, rule = derive_stage(issue, issue_links)
         title = item.get("title") if item else lead_titles.get(number, f"Issue #{number}")
         return {
@@ -1667,12 +1860,24 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     # The open pull requests toward dev, each with its checks, bots and threads when they were read.
     candidates, unchecked = checked_pull_candidates(source, repo)
     checked = {pull["number"] for pull in candidates}
-    # Their heads and bases read again once all of them were read; None for a fixture, which is one moment.
-    heads_after, bases_after = source.get("heads_after"), source.get("bases_after")
     if unchecked:
-        notes.append(f"The map reads the checks, reviews and threads of only {CHECKED_PULLS} open pull requests "
+        notes.append(f"The map reads the check runs and reviews of only {CHECKED_PULLS} open pull requests "
                      f"toward dev, the self-development ones first, then the most recently updated; {unchecked} "
                      f"more {'was' if unchecked == 1 else 'were'} not checked.")
+    if source["merge_problem"]:
+        notes.append("GitHub did not say of every open pull request what stops its merge: "
+                     f"{_text(source['merge_problem'], 200)}.")
+    elif source["merge_pending"]:
+        pending = ", ".join(f"#{number}" for number in source["merge_pending"][:12])
+        notes.append(f"GitHub had not worked out whether these pull requests merge when the build stopped asking: "
+                     f"{pending}{' and more' if len(source['merge_pending']) > 12 else ''}. None of them reads as "
+                     "ready, and the next build asks again.")
+    refused = [answer for answer in source["merge_states"].values() if isinstance(answer, dict)
+               and (answer.get("refused") or answer.get("unread"))]
+    if refused:
+        fields = sorted({name for answer in refused for name in answer.get("unread") or ["the pull request itself"]})
+        notes.append(f"GitHub left out a part of its answer for {len(refused)} open pull request"
+                     f"{'' if len(refused) == 1 else 's'}: {', '.join(fields)}.")
     issues_of: dict[int, list[int]] = {}
     for issue_number, found in sorted(links.items()):
         for link in found:
@@ -1691,18 +1896,13 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         known = pull_records[number]
         head = (pull.get("head") or {}).get("sha")
         head = head if isinstance(head, str) and HEAD_SHA.fullmatch(head) else ""
-        after = heads_after.get(str(number)) if isinstance(heads_after, dict) else head
-        base = (pull.get("base") or {}).get("ref")
-        base_after = bases_after.get(str(number)) if isinstance(bases_after, dict) else base
         stage, decided = derive_stage({"state": "open"}, [{
             "number": number, "kind": "closes", "state": "open", "draft": known["draft"],
             "owner_review": known["owner_review"], "owner_review_url": known["owner_review_url"],
-            "stacked_on": known["stacked_on"]}])
+            "stacked_on": known["stacked_on"], "merge_reasons": known["merge"]["reasons"]}])
         read = number in checked
         runs = source["check_runs"].get(head) if read else None
         reviews = source["reviews"].get(str(number)) if read else None
-        comments = source["review_comments"].get(str(number)) if read else None
-        cut = f"review comments of #{number}" in source["truncated"]
         if known["stacked_on"]:
             ready, why = False, f"it is stacked on #{known['stacked_on']}, which merges first"
         elif known["draft"]:
@@ -1710,20 +1910,12 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         elif known["hold"]:
             ready, why = False, "the pipeline holds it for your decision"
         elif not read:
-            ready, why = False, "its checks, reviews and threads were not read"
-        elif after != head:
-            ready, why = False, (f"its head moved to {after[:7]} while the map read it" if after
-                                 else "its head was not confirmed after its reads")
-        elif base_after != base or base_after != "dev":
-            # One that is not stacked went into dev when listed (pulls_toward_dev). Retargeted since, it keeps
-            # its head, but it no longer goes into dev itself and merges after the one it now stacks on.
-            ready, why = False, (f"its base changed to {_text(base_after, 120)} while the map read it" if base_after
-                                 else "its base was not confirmed after its reads")
+            ready, why = False, "its check runs and reviews were not read"
         elif known["self_development"] and (known["autodev"] is None or known["autodev"].get("unreadable")):
             # Without a readable state comment of its pipeline the map cannot tell a hold from none.
             ready, why = False, "no readable state comment of its pipeline was read, so a hold cannot be ruled out"
         else:
-            ready, why = merge_ready(head, runs, reviews, comments, cut)
+            ready, why = merge_ready(head, runs, reviews, known["merge"])
         url = _url(pull.get("html_url"), repo)
         return {
             "number": number, "title": known["title"],
@@ -1733,8 +1925,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             "rule": decided["text"], "hold": known["hold"], "comment": known["owner_review_url"],
             "autodev": brief(known["autodev"]),
             "notice": known["notice"], "issues": issues_of.get(number, []), "checked": read,
-            "ci": ci_summary(runs), "bots": bot_state(head, runs, reviews), "threads": thread_summary(comments, cut),
-            "ready": ready, "why": why,
+            "ci": ci_summary(runs), "bots": bot_state(head, runs, reviews), "threads": known["merge"]["threads"],
+            "merge": {key: known["merge"][key] for key in ("state", "reasons")}, "ready": ready, "why": why,
         }
 
     open_toward = {number: pull for number, pull in pulls.items() if pull.get("state") == "open"}
@@ -1792,7 +1984,7 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
 
     decisions = [{"kind": "pull", "number": number, "title": known["title"], "url": known["url"],
                   "why": known["owner_review"], "comment": known["owner_review_url"],
-                  "issues": issues_of.get(number, [])}
+                  "issues": issues_of.get(number, []), "merge": known["merge"]["reasons"]}
                  for number, known in sorted(pull_records.items()) if known["state"] == "open" and known["hold"]]
     shown = {int(number): issue for number, issue in issues.items()} | {issue["number"]: issue for issue in unplaced}
     for number, issue in sorted(shown.items()):
@@ -1858,7 +2050,7 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             "comments_since": source.get("comments_since"), "gate": gate,
         },
         "source": {"mode": mode, "requests": source["requests"], "truncated": source["truncated"],
-                   "missing": missing, "notes": notes},
+                   "missing": missing, "notes": notes, "merge_pending": source["merge_pending"]},
     }
 
 
@@ -1911,6 +2103,10 @@ def main(argv: list[str] | None = None) -> int:
             mode = "live"
         data = build_data(roadmap, source, repo, now, mode)
         written = write_site(args.out, data)
+        # The workflow builds once more soon after a build that still had an unknown merge state.
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                output.write(f"merge_pending={len(source['merge_pending'])}\n")
     except (RoadmapError, SourceError, OSError, ValueError) as error:
         print(f"roadmap_map: {error}", file=sys.stderr)
         return 1
@@ -1921,6 +2117,7 @@ def main(argv: list[str] | None = None) -> int:
           f"{len(data['owner_pulls'])} of your pull requests, {len(data['stack'])} in the autodev stack, "
           f"{len(data['changes']['events'])} changes in {CHANGE_DAYS} days, review rounds of "
           f"{sum(1 for row in data['rounds'] if row['read'])} pull requests, "
+          f"{len(source['merge_states'])} merge states with {len(source['merge_pending'])} still unknown, "
           f"{source['requests']} requests, wrote {len(written)} files to {args.out}")
     for note in data["source"]["notes"]:
         print(f"roadmap_map: note: {note}")

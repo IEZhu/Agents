@@ -341,11 +341,14 @@ class _ReportRecord:
 DESCRIBED_INSTRUCTION = (
     "This repository is described: the preview above is the head of the managed Repository "
     "Memory section in the file named above. Read that section instead of exploring the tree "
-    "first; call describe_repo for a subdirectory or with force_refresh.")
+    "first; call describe_repo for a subdirectory or with force_refresh, and with "
+    "node=\"<file or folder>\" to see what points at a file before you change it (in a linked "
+    "worktree inside the workspace also with repo_path).")
 UNDESCRIBED_INSTRUCTION = (
-    "This repository has no current description. Call describe_repo for its context bundle and "
-    "prompt before exploring files, then write_repo_summary with the repo_hash and repo_path "
-    "above, and over HTTP the workspace_id above as well, to persist the overview.")
+    "This repository has no current description. Handle this before exploring files: call "
+    "describe_repo for its context bundle, prompt and persistence check, then follow its "
+    "instruction to call write_repo_summary with the repo_hash and repo_path above, and over "
+    "HTTP the workspace_id above as well, to persist the overview when writing is allowed.")
 PROTECTED_INSTRUCTION = (
     "This repository has no current description, and a summary cannot be persisted here: "
     "{reason} Call describe_repo for its context bundle and prompt before exploring files, "

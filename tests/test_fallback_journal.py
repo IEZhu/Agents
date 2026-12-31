@@ -7,6 +7,7 @@ import pytest
 from src import server
 from src.daemon.app import claimed_workspace
 from src.daemon.workspaces import ClientContext, WorkspaceError
+from tests.service_ready import service_ready
 
 
 def refusing(claimed, client="claude-code"):
@@ -116,7 +117,6 @@ async def test_a_call_cannot_forge_entry_fields_through_its_workspace(monkeypatc
 @pytest.mark.asyncio
 async def test_the_claim_reaches_the_call_through_the_daemon(tmp_path):
     """A bridge's X-Agents-Claimed-Workspace and refusal reason end up in the call's context."""
-    import asyncio
     import httpx
     from mcp.server.fastmcp import Context, FastMCP
     from src.daemon.app import create_app
@@ -134,10 +134,7 @@ async def test_the_claim_reaches_the_call_through_the_daemon(tmp_path):
     token = "t" * 48
     app = create_app(WorkspaceRegistry(tmp_path / "service").directory, token, runtime_loader=runtime)
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if app.state.service.state != "starting":
-                break
-            await asyncio.sleep(.01)
+        await service_ready(app.state.service)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
             response = await http.post("/mcp", headers={
                 "Authorization": "Bearer " + token, "Accept": "application/json, text/event-stream",

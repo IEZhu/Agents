@@ -16,6 +16,7 @@ import uuid
 import re
 import json
 import asyncio
+import copy
 import hashlib
 import datetime
 import queue
@@ -23,6 +24,7 @@ from concurrent.futures import Future
 from pathlib import Path
 import threading
 import time
+import weakref
 import dotenv
 from src.runtime_paths import installation_root
 from src import personal_runtime
@@ -61,30 +63,39 @@ from src.engine.enrichment import (
     resolve_profile,
     get_implant_retriever,
 )
-from src.engine.config import SESSION_CACHE_MAX_SIZE, SESSION_CACHE_TTL_SECONDS, get_client_repo_root
+from src.engine.config import (SESSION_CACHE_MAX_SIZE, SESSION_CACHE_TTL_SECONDS, WARMUP_WAIT_SECONDS,
+                               get_client_repo_root)
 from src.utils.prompt_loader import load_agent_prompt, get_agent_metadata
 from src.utils.debug_logger import debug_log
 from src.utils import debug_logger
-from src.memory.describer import RepoDescriber, describable_project
+from src.memory.describer import (
+    RepoDescriber,
+    describable_project,
+    in_git_work_tree,
+    needs_summary_instruction,
+)
 from src.memory import entry_actuality
+from src.memory import repo_graph
 from src.memory import fallback
+from src.memory import log_safety
 from src.memory import record as turn_record
-from src.memory.history import (ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected, RangeError,
-                                range_bounds)
+from src.memory.history import (ENTRY_ID, HistoryReader, HistoryWriter, IndexRefreshing, MemoryWriteRejected,
+                                RangeError, range_bounds)
 from src.memory.history_results import dated, listing, to_json
 from src.memory import shared as shared_memory
 from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as claim_history_view,
                                view as claim_view)
 from src.workmap import binding as workmap_binding
+from src.workmap import evidence as workmap_evidence
 from src.workmap import view as workmap_text
 from src.workmap import stalls as workmap_stalls
 from src.workmap.store import WorkmapError, WorkmapStore
 from src.decisions import fold as decisions_fold
+from src.decisions import gate as decisions_gate
+from src.decisions import installed as decisions_installed
 from src.decisions import validation as decisions_validation
 from src.decisions.heads import HeadBook
-from src.decisions.signers import SignerBook
-from src.decisions.store import DecisionStore, directory_changed
-from src.decisions.trust import Trust
+from src.decisions.store import DecisionStore
 from src.safe_store import StoreError
 from src.result_size import INLINE_LIMIT, RESULT_SIZE_CEILING, shown_size
 from src.daemon.workspaces import (resolve_client_context, workspace_inputs, desktop_started_hint,
@@ -104,10 +115,10 @@ from src.local_inference import tools as local_inference_tools
 from src.artifacts import tools as artifact_tools
 from src.artifacts.store import ArtifactError
 from src.engine import protocol_text, readiness
-from src.engine import model_tiers, subagent_exchange, subagent_ledger
+from src.engine import model_tiers, subagent_exchange, subagent_ledger, subagent_preflight
 from src.engine.subagent import prepare_subagent
 from src.engine.subagent_validation import (ContractError, assess_result, bounded_object, diagnostics,
-                                              wrapped_arguments)
+                                              names_another_contract, wrapped_arguments)
 from src.schemas.subagent import (MAX_REQUEST_CHARS, PreparationError, PreparationRequest,
                                  PreparationResponse, PreparedPackage, ValidationResponse)
 from src.cooperation.models import (RegisterResponse, ReadResponse, ApplyResponse,
@@ -167,8 +178,8 @@ def _persona_not_ready(problem: str) -> str:
 
 
 # Per-workspace HistoryStore cache (bounded LRU) — avoids reloading .npz from disk
-# on every read_history call. HistoryStore.ensure_index() rebuilds a stale index
-# from a content fingerprint.
+# on every read_history call. HistoryStore refreshes a stale index from a content
+# fingerprint, on a thread of its own.
 _history_stores = HistoryStores()
 
 from src.daemon.mcp_proxy.exposure import ProxyToolsMixin
@@ -221,6 +232,26 @@ def _resource_output_schema(name: str) -> dict:
                            f"agents-core://cooperation/schema/{model}."}
 
 
+# Subagent tools validate their own StrictModel responses before returning them; listing their
+# closed output schemas (additionalProperties: false) breaks stateless-HTTP clients across
+# rolling daemon updates whenever a later release adds an optional additive field (such as
+# instruction, warnings or hints), because connected clients do not re-list tools. Publish an
+# open object schema while keeping server-side model validation and result_schema closed.
+OPEN_OUTPUT_SCHEMA_TOOLS = {
+    "get_subagent_context": "PreparationResponse",
+    "validate_subagent_result": "ValidationResponse",
+}
+
+
+def _open_output_schema(name: str) -> dict:
+    """The listed output schema of a strict-model tool kept open for rolling-upgrade compatibility."""
+    model = OPEN_OUTPUT_SCHEMA_TOOLS[name]
+    return {"type": "object", "title": f"{name}Output",
+            "description": f"The agents-core/subagent/1 {model} JSON object, validated server-side; "
+                           "listed as an open object so stateless-HTTP clients accept additive "
+                           "optional fields across daemon updates."}
+
+
 def _reject_constant(constant: str):
     raise ValueError(f"non-finite JSON number {constant}")
 
@@ -250,6 +281,8 @@ def _listed(tool):
         return tool.model_copy(update={"outputSchema": _object_output_schema(tool.name)})
     if tool.name in SCHEMA_IN_RESOURCE_TOOLS:
         return tool.model_copy(update={"outputSchema": _resource_output_schema(tool.name)})
+    if tool.name in OPEN_OUTPUT_SCHEMA_TOOLS:
+        return tool.model_copy(update={"outputSchema": _open_output_schema(tool.name)})
     return tool
 
 
@@ -280,19 +313,24 @@ class _WorkerInputMCP(ProxyToolsMixin, FastMCP):
                     "cooperation_request_status", "cooperation_request_update", "cooperation_wait"):
             # FastMCP otherwise drops unknown wrapper keys and may coerce JSON
             # before the strict cooperation parser sees the original request.
+            diagnostic = None
             try:
-                if type(arguments) is not dict or set(arguments) - {"request", "workspace"}:
-                    raise ValueError()
-                if "request" not in arguments:
-                    raise ValueError()
-                workspace = arguments.get("workspace")
-                if workspace is not None and (type(workspace) is not str or len(workspace) > 4000):
-                    raise ValueError()
-                encoded = json.dumps(arguments, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-                if len(encoded.encode("utf-8")) > 32768:
-                    raise ValueError()
+                if type(arguments) is not dict or "request" not in arguments or set(arguments) - {"request", "workspace"}:
+                    diagnostic = ("Invalid cooperation tool arguments: pass only 'request' "
+                                  "(object or JSON string) and optional 'workspace' (string).")
+                else:
+                    workspace = arguments.get("workspace")
+                    if workspace is not None and (type(workspace) is not str or len(workspace) > 4000):
+                        diagnostic = ("Invalid cooperation tool arguments: 'workspace' must be "
+                                      "a string up to 4000 characters.")
+                    else:
+                        encoded = json.dumps(arguments, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+                        if len(encoded.encode("utf-8")) > 32768:
+                            diagnostic = "Invalid cooperation tool arguments: request exceeds 32768 UTF-8 bytes."
             except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
-                response = _cooperation_error("invalid_request", "Invalid cooperation request.")
+                diagnostic = "Invalid cooperation tool arguments: request must be finite JSON within 32768 UTF-8 bytes."
+            if diagnostic is not None:
+                response = _cooperation_error("invalid_request", diagnostic)
                 return [TextContent(type="text", text=json.dumps(response))], response
             return await super().call_tool(name, arguments)
         if name not in ("get_subagent_context", "validate_subagent_result", "workmap_submit"):
@@ -645,8 +683,10 @@ TOOL_HINTS = {
     # bound work-map node prepared: a repeat is a new package, or refused.
     "get_subagent_context": tool_hints("Prepare a subagent package", read_only=False, destructive=False,
                                        idempotent=False),
-    # Writes nothing: clients such as Codex skip an approval for a read-only call. A bound
-    # contract's submissions are recorded by workmap_submit instead.
+    # Writes no workspace or work-map state: clients such as Codex skip an approval for a
+    # read-only call. A bound contract's submissions are recorded by workmap_submit instead. Its
+    # only write is a line of counters and hashes in the installation's own usage ledger, on by
+    # default by the owner's decision of 2026-12-23 (#893); AGENTS_SUBAGENT_LEDGER=0 turns it off.
     "validate_subagent_result": tool_hints("Validate a subagent result", read_only=True, idempotent=True),
     "cooperation_register": tool_hints("Register cooperation scope", read_only=False, destructive=False,
                                       idempotent=False),
@@ -686,7 +726,8 @@ TOOL_HINTS = {
     "workmap_update": tool_hints("Update a work map", read_only=False, destructive=False, idempotent=False),
     "workmap_view": tool_hints("View a work map", read_only=True),
     # Records a bound contract's submissions on its work-map node: a valid result once, an
-    # invalid one counted toward the limit while the node still takes one.
+    # invalid one counted toward the limit while the node still takes one, and with either one
+    # the usage counters of the transcript it was read from.
     "workmap_submit": tool_hints("Submit a work-map result", read_only=False, destructive=False,
                                  idempotent=False),
     # Appends events to the workspace's decision queue; nothing is overwritten or deleted.
@@ -751,7 +792,7 @@ def cooperation_schema() -> str:
 
 @mcp.resource("agents-core://cooperation/schema/{name}", name="cooperation-schema-model",
               title="One cooperation protocol schema", mime_type="application/json",
-              description="One named agents-core/cooperation/1 schema and everything it references, in the layout of agents-core://cooperation/schema. Read this instead of the whole document when one request or action is what you need: RegisterRequest is about 1,700 characters against the whole document's 47,708. The whole document remains the shorter read for the responses. No workspace or enabled coordinator is required.")
+              description="One named agents-core/cooperation/1 schema and everything it references, in the layout of agents-core://cooperation/schema. Read this instead of the whole document when one request or action is what you need: RegisterRequest is about 1,700 characters against the whole document's 47,800 or so. The whole document remains the shorter read for the responses. No workspace or enabled coordinator is required.")
 def cooperation_schema_model(name: str) -> str:
     from src.cooperation.models import json_schema_closure
     document = json_schema_closure(name)
@@ -760,17 +801,29 @@ def cooperation_schema_model(name: str) -> str:
     return json.dumps(document, ensure_ascii=False, separators=(",", ":"))
 
 
+#: The header in which a session's bridge process names its lease key (bridge/stdio.py, bridge/stdio.mjs).
+COOPERATION_LEASE_HEADER = "x-agents-lease"
+
+
 async def _cooperation_call(operation, request, ctx, workspace):
     from src.cooperation import models
     from src.cooperation.identity import IdentityError, resolve_identity
     from src.cooperation.store import CooperationError
     try:
         if workspace is not None and (type(workspace) is not str or len(workspace) > 4000):
-            raise ValueError()
+            raise models.InvalidRequest("workspace must be a string up to 4000 characters")
         parsed = getattr(models, "parse_" + operation)(request)
-    except ValueError as error:
-        code = "unsupported_version" if getattr(error, "code", None) == "unsupported_version" else "invalid_request"
-        return _cooperation_error(code, "Invalid cooperation request.")
+    except models.InvalidRequest as error:
+        if error.code == "unsupported_version":
+            return _cooperation_error(
+                "unsupported_version",
+                f"Unsupported cooperation protocol; set protocol to '{models.PROTOCOL}'.",
+            )
+        return _cooperation_error("invalid_request", str(error))
+    except ValidationError as error:
+        return _cooperation_error("invalid_request", models.format_validation_error(error, operation=operation))
+    except ValueError:
+        return _cooperation_error("invalid_request", "Invalid cooperation request.")
     try:
         http_request = ctx.request_context.request if ctx is not None else None
     except (AttributeError, ValueError):
@@ -789,6 +842,11 @@ async def _cooperation_call(operation, request, ctx, workspace):
                                           authority_path=authority, repository_id=repository)
         if operation == "wait":
             return await coordinator.wait(parsed, identity)
+        if operation in ("register", "apply"):
+            # The session process that carried this call holds the participant's lease and
+            # renews it on a timer of its own (#900); a client without one sends no key.
+            return await asyncio.to_thread(getattr(coordinator, operation), parsed, identity,
+                                           lease=http_request.headers.get(COOPERATION_LEASE_HEADER))
         return await asyncio.to_thread(getattr(coordinator, operation), parsed, identity)
     except IdentityError as error:
         return _cooperation_error(error.code, str(error))
@@ -1265,7 +1323,8 @@ async def set_flow_persona(
 
     Works for built-in, user: and repo: flows without copying their text; it
     replaces the persona in the flow's frontmatter. A list loads exactly those
-    components (empty = none); an omitted list keeps the agent's own selection.
+    components (empty = none; the rule human-decides always loads); an omitted list
+    keeps the agent's own selection.
     agent omitted: run the flow without a persona. reset=true (alone): drop this
     choice so the flow's frontmatter applies again; it also repairs a broken one.
     IDs: agent names as in list_agents; skills and implants by file ID
@@ -1490,6 +1549,126 @@ async def _with_drift_warnings(response: str) -> str:
         return response
 
 
+def _remote_root(item) -> bool:
+    """Whether an MCP root names a UNC share or a Windows device path, which a lookup can reach on another machine."""
+    from src.engine.config import _root_uri_path
+    path = _root_uri_path(str(getattr(item, "uri", "")))
+    return path is not None and subagent_preflight.is_remote(str(path))
+
+
+def _local_roots(answer):
+    """``answer`` without its UNC and device roots, so the resolution never looks one up (CR #1056).
+
+    No checkout the preflight inspects lies on another machine; a client whose roots are all
+    remote leaves the resolution nothing to find, and the worktrees go unchecked.
+    """
+    roots = list(getattr(answer, "roots", None) or ())
+    local = [item for item in roots if not _remote_root(item)]
+    if len(local) == len(roots):
+        return answer
+    answer = copy.copy(answer)
+    answer.roots = local
+    return answer
+
+
+class _ServerLoopSession:
+    """An MCP session for a resolution that runs in another thread: roots/list is sent from the server's loop.
+
+    ``listed`` keeps the client's answer without its UNC and device roots (``_local_roots``), the
+    roots the resolution checked the workspace against.
+    """
+
+    def __init__(self, session, loop):
+        self._session, self._loop, self.listed = session, loop, None
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._session, name)
+
+    async def list_roots(self):
+        self.listed = _local_roots(await asyncio.wrap_future(
+            asyncio.run_coroutine_threadsafe(self._session.list_roots(), self._loop)))
+        return self.listed
+
+
+class _ServerLoopContext:
+    """``ctx`` for a resolution that runs in another thread, whose session is used from the server's loop."""
+
+    def __init__(self, ctx, loop):
+        self._ctx, self._loop, self._session = ctx, loop, None
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._ctx, name)
+
+    @property
+    def session(self):
+        if self._session is None:
+            self._session = _ServerLoopSession(self._ctx.session, self._loop)
+        return self._session
+
+    def listed_roots(self) -> tuple[Path, ...]:
+        """The local directories of the MCP roots the client listed for the resolution, resolved as it resolves them.
+
+        A UNC or device root is left out unresolved: a lookup there can contact another machine,
+        and no checkout the preflight inspects lies on one.
+        """
+        from src.engine.config import _root_uri_path
+        answer = self._session.listed if self._session is not None else None
+        found = []
+        for item in getattr(answer, "roots", None) or ():
+            path = _root_uri_path(str(item.uri))
+            if path is None or subagent_preflight.is_remote(str(path)):
+                continue
+            try:
+                found.append(path.resolve())
+            except (OSError, RuntimeError):
+                continue
+        return tuple(found)
+
+
+def _preflight_workspace(ctx, workspace, loop) -> subagent_preflight.Workspace | None:
+    """The session's own workspace and its authorized roots, which bound the brief preflight; None when none resolves.
+
+    Called in the preflight's inspection thread, under its deadline (CR #1056): the path lookups
+    of the resolution then block that thread instead of ``loop``, the server's, while the one
+    request the resolution may make of the client, roots/list, is still sent from ``loop``,
+    where the session lives. The ``workspace`` argument is never resolved (CR #1056): the
+    resolution looks a named workspace up before it checks that the HTTP registration or the
+    client's MCP roots cover it, which on Windows can contact the share a UNC path names. The
+    root is therefore resolved as for a call without the argument, the registered one where
+    there is one, and an argument that starts with two separators skips the inspection before
+    anything is resolved. A stdio client with several MCP roots, where the argument alone
+    would pick one, gets no inspection: the preflight fails open.
+
+    The repository lists every checkout of it, but a listing associates a checkout with the
+    workspace and does not authorize the caller for it (CR #1056). The preflight therefore
+    inspects only checkouts that a root the caller is already authorized for covers: over HTTP
+    the registered memory root and the owner-registered physical checkouts beside it, which
+    authorize a named workspace as well (``_workspace_argument``); over stdio the client's own
+    MCP roots, from the very answer the resolution checked the root against; and the root
+    alone where it came from no MCP roots: an override, a hook's proof or the server's start
+    directory.
+    """
+    if isinstance(workspace, str) and subagent_preflight.is_remote(workspace.strip()):
+        return None
+    resolving = _ServerLoopContext(ctx, loop)
+    try:
+        client = asyncio.run(resolve_client_context(resolving, None, allow_install_fallback=False))
+        root = client.workspace_root()
+    except (WorkspaceError, OSError, RuntimeError):
+        return None
+    if client.transport == "http":
+        granted = (root, *client.cooperation_roots)
+    elif client.source == "workspace":  # the root was found in the client's MCP roots
+        granted = resolving.listed_roots()
+    else:
+        granted = (root,)
+    return subagent_preflight.Workspace(str(root), tuple(str(path) for path in granted))
+
+
 @protocol_tool("get_subagent_context")
 async def get_subagent_context(
     agent_name: ta.unparsed_arg("string", "Required canonical existing persona name; at most 80 characters."),
@@ -1525,9 +1704,27 @@ async def get_subagent_context(
     model of that tier for the client, and spawn, the arguments for the host's launching tool.
     Floors may raise a tier, never lower it.
 
-    workspace is used only with workmap_node, to find the map as workmap_update does: a
-    workspace outside the registered root is refused with workspace_mismatch, and nothing is
-    written.
+    The brief is preflighted first, by fixed English patterns and read-only git, and a refusal
+    prepares nothing. With result_format text, an entry of task, acceptance_criteria, scope
+    or non_goals that bans the em dash (brief_forbids_separator), bans headings
+    (brief_forbids_headings) or demands a JSON reply (brief_demands_json) contradicts the
+    fixed result format: say in that entry that the result format is unchanged, which
+    settles it, or drop the rule. In task and scope, name a worktree as
+    `worktree <absolute path>` and its required parent in the same sentence as
+    `cut from <ref> <commit>`, or `cut from <ref>` alone: a worktree that git shows lacks
+    that commit, or without a commit holds nothing of that ref beyond the default branch, is
+    refused (worktree_base_mismatch); one that the workspace's repository does not list as a
+    checkout under that path, one outside the session's authorized roots, a UNC or device
+    path, or one that the server cannot read is not checked. A write path that is not
+    absolute still prepares, and the receipt's warnings name it (relative_write_path).
+
+    That repository is the session's own workspace, the registered root where there is one,
+    found without resolving the workspace argument; a UNC or device path there leaves the
+    worktrees unchecked. The authorized roots are those that already authorize the session:
+    over HTTP the registered root and the checkouts its owner registered beside it, over
+    stdio the client's MCP roots, else the root alone. With workmap_node, workspace finds the
+    map as workmap_update does: there a workspace outside the registered root is refused with
+    workspace_mismatch, and nothing is written.
     """
     if delivery not in ("file", "inline"):
         return PreparationResponse(PreparationError(errors=diagnostics(
@@ -1539,6 +1736,18 @@ async def get_subagent_context(
                      non_goals=non_goals, result_type=result_type, max_skills=max_skills,
                      max_implants=max_implants, max_context_chars=max_context_chars,
                      complexity=complexity, client=client, result_format=result_format)
+    # Before the work map and the artifact store: a brief the preflight refuses publishes nothing.
+    # The request is validated whole, so one that is invalid keeps its own diagnostics.
+    supplied = {name: value for name, value in (("workmap_node", workmap_node), ("workmap_inputs", workmap_inputs),
+                                                ("artifact_manifest", artifact_manifest)) if value is not None}
+    preflight = await asyncio.to_thread(subagent_preflight.check_arguments, {**arguments, **supplied})
+    if preflight is not None and preflight.worktrees:
+        # The workspace is found in the inspection's thread, under its deadline, never on this loop.
+        loop = asyncio.get_running_loop()
+        preflight = await asyncio.to_thread(subagent_preflight.inspect_worktrees, preflight,
+                                            lambda: _preflight_workspace(ctx, workspace, loop))
+    if preflight is not None and preflight.refusals:
+        return PreparationResponse(PreparationError(errors=list(preflight.refusals)))
     workmap_root = None
     inputs_manifest = None
     pinned_inputs = None
@@ -1564,7 +1773,7 @@ async def get_subagent_context(
         except ArtifactError as error:
             return PreparationResponse(PreparationError(errors=diagnostics(
                 ContractError(error.code, error.message, "$.artifact_manifest"))))
-    result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root)
+    result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root, preflight=preflight)
     if not isinstance(result, PreparedPackage):
         return PreparationResponse(result)
     await asyncio.to_thread(subagent_ledger.record_prepared, result)
@@ -1617,32 +1826,57 @@ async def validate_subagent_result(
     reported first and truncated.produced counting the diagnostics that stage produced, not
     distinct problems. Reads only the stored contract and result_ref, reruns no checks, writes no memory and
     never establishes truth, authorization or issue completion; a contract bound to a work-map node is
-    checked here as any other and recorded only by workmap_submit. For a contract prepared with
-    complexity, escalation names the next tier when the result is invalid, failed, partial or
-    has a failed check.
+    checked here as any other and recorded only by workmap_submit. It never writes workspace or
+    work-map state: its only write is the installation's local usage ledger, one line of routing
+    facts, counters and hashes without task text for a contract prepared with complexity (on by
+    default by the owner's decision in #893; AGENTS_SUBAGENT_LEDGER=0 turns it off). For a
+    contract prepared with complexity, escalation names the next tier when the result is invalid,
+    failed, partial or has a failed check.
     """
     try:
         if (contract is None) == (contract_revision is None):
             raise ContractError("contract_required", "Give exactly one of contract and contract_revision.",
                                 "$.contract")
-        contract, result = await _stored_contract_and_result(contract, contract_revision, result, result_ref)
+        contract, result, output = await _stored_contract_and_result(contract, contract_revision, result,
+                                                                    result_ref)
     except ContractError as error:
         return ValidationResponse(valid=False, errors=diagnostics(error))
     response, outcome = assess_result(contract, result)
-    await asyncio.to_thread(subagent_ledger.record_validation, outcome)
+    # The ledger line is all this tool ever writes: nothing of a workspace or a work map, bound
+    # contract or not. The transcript is counted only when a line will hold the counters.
+    if outcome is not None and subagent_ledger.enabled():
+        usage = await asyncio.to_thread(_counted_usage, output, contract, response)
+        await asyncio.to_thread(subagent_ledger.record_validation, outcome, usage=usage)
     return response
 
 
 async def _stored_contract_and_result(contract, contract_revision, result, result_ref):
-    """The contract stored under ``contract_revision`` (else ``contract``) and the result, read from
-    ``result_ref`` when one is given; ContractError names what is missing or unreadable."""
+    """The contract stored under ``contract_revision`` (else ``contract``), the result, read from
+    ``result_ref`` when one is given, and then the output it was read from, else None;
+    ContractError names what is missing or unreadable."""
     if (result is None) == (result_ref is None):
         raise ContractError("result_required", "Give exactly one of result and result_ref.", "$.result")
     if contract_revision is not None:
         contract = await asyncio.to_thread(subagent_exchange.load_contract, contract_revision)
+    output = None
     if result_ref is not None:
-        result = await asyncio.to_thread(subagent_exchange.read_result, result_ref)
-    return contract, result
+        output = await asyncio.to_thread(subagent_exchange.read_output, result_ref)
+        result = output.text
+    return contract, result, output
+
+
+def _counted_usage(output, contract, response: ValidationResponse) -> dict | None:
+    """The usage counters of the transcript a result was read from, None when it came from none.
+
+    None too when the result names another task, attempt, bundle or contract than ``contract``
+    (``names_another_contract``), whichever check rejected it first: the identity fields the
+    result gives decide, not only the diagnostics of the stage that failed. That transcript is
+    not known to be this contract's worker's, so it is not counted and neither the ledger nor a
+    work-map node keeps its counters under this contract. The rejection is recorded as any
+    other, by its codes (#1048)."""
+    if output is None or names_another_contract(contract, output.text, response.errors):
+        return None
+    return output.usage()
 
 
 @mcp.tool(**TOOL_HINTS["workmap_submit"])
@@ -1655,14 +1889,17 @@ async def workmap_submit(
 
     The worker of a package prepared with workmap_node calls it with the contract_revision its
     package states; the parent calls it with result_ref for a full result such a worker handed
-    back, which the node then records as hand-back: full. It validates exactly as
+    back, which the node then records as hand-back: full, with the usage counters of a Claude
+    Code transcript it was read from. It validates exactly as
     validate_subagent_result does (same limits and diagnostics) and answers its fields, valid,
     errors, escalation, result_sha256 and truncated, plus the receipt workmap: {task_id, node,
-    status, level, revision, duplicate, refused}. The first valid submission for a contract is
-    final: the same result again answers duplicate: true and writes nothing new. A valid result
-    the map does not take keeps valid: true, and workmap.refused names the code:
-    already_submitted, stale_contract or node_not_open, which no resubmission changes, or
-    workmap_unavailable, store_full, unsafe_store, unknown_map, unknown_node or key_collision. An
+    status, level, revision, duplicate, refused, reason}. The first valid submission for a contract
+    is final: the same result again answers duplicate: true and records no second result, only
+    usage counters the node does not hold yet, and a corrected one needs a new attempt, prepared
+    first. A valid result the map does not take keeps valid: true, and workmap.refused names the
+    code: already_submitted, stale_contract or node_not_open, which no resubmission changes and
+    workmap.reason explains, or workmap_unavailable, store_full, unsafe_store, unknown_map,
+    unknown_node or key_collision. An
     invalid submission is counted on the node toward the limit of five while the node still takes
     one, and refused without a write once the contract has its result.
 
@@ -1674,7 +1911,7 @@ async def workmap_submit(
     Returns JSON: the validation response with workmap set for a bound contract.
     """
     try:
-        contract, result = await _stored_contract_and_result(None, contract_revision, result, result_ref)
+        contract, result, output = await _stored_contract_and_result(None, contract_revision, result, result_ref)
     except ContractError as error:
         return to_json(ValidationResponse(valid=False, errors=diagnostics(error)).model_dump(mode="json"))
     if not isinstance(contract, dict) or not isinstance(contract.get("workmap"), dict):
@@ -1682,9 +1919,10 @@ async def workmap_submit(
             "workmap_unbound", "This contract is not bound to a work-map node; check its result with "
             "validate_subagent_result.", "$.contract_revision"))).model_dump(mode="json"))
     response, outcome = assess_result(contract, result)
-    await asyncio.to_thread(subagent_ledger.record_validation, outcome)
+    usage = await asyncio.to_thread(_counted_usage, output, contract, response)
+    await asyncio.to_thread(subagent_ledger.record_validation, outcome, usage=usage)
     response = await asyncio.to_thread(workmap_binding.record_submission, contract, result, response,
-                                       handback="full" if result_ref is not None else "line")
+                                       handback="full" if result_ref is not None else "line", usage=usage)
     debug_log("workmap_submit", "res", {"valid": response.valid,
                                         "refused": response.workmap.refused if response.workmap else None})
     return to_json(response.model_dump(mode="json"))
@@ -2096,7 +2334,7 @@ async def log_interaction(
         "query_len": len(query or ""),
         "response_len": len(response_content or ""),
         "curated": bool(intent or action or outcome or files or tags),
-        "files": files or [],
+        "files_count": len(files or ()),  # their names are redacted later, on the way to the journal
         "tags": tags or [],
         "persona_status": logged.status,
         "persona_action": persona_action,
@@ -2152,6 +2390,26 @@ async def log_interaction(
     # Issued once; shown by the model in the answer and stored in both sinks.
     timestamp = datetime.datetime.now().strftime("%Y.%m.%d %H:%M:%S")
 
+    # Pre-write safety checks run once before both history.md and Langfuse so secrets
+    # never reach either sink; diagnostics stay under write_warnings (separate from
+    # persona attribution warnings).
+    sanitized = await asyncio.to_thread(log_safety.sanitize_log_fields, {
+        "query": query,
+        "response_content": response_content,
+        "reasoning": reasoning,
+        "intent": intent,
+        "action": action,
+        "outcome": outcome,
+        **{f"files[{index}]": item for index, item in enumerate(files or ())},
+    })
+    safe_files = files and [sanitized.values[f"files[{index}]"] for index in range(len(files))]
+    safe_query = sanitized.values["query"] if isinstance(sanitized.values["query"], str) else ""
+    safe_response = sanitized.values["response_content"] if isinstance(sanitized.values["response_content"], str) else ""
+    safe_reasoning = sanitized.values["reasoning"] if isinstance(sanitized.values["reasoning"], str) else ""
+    safe_intent = sanitized.values["intent"]
+    safe_action = sanitized.values["action"]
+    safe_outcome = sanitized.values["outcome"]
+
     # --- Langfuse trace (best-effort, skipped when keys absent) ---
     def _send_langfuse() -> None:
         if not is_langfuse_configured():
@@ -2170,13 +2428,13 @@ async def log_interaction(
                 with langfuse.start_as_current_observation(
                     as_type="generation",
                     name="response",
-                    input=query[:2000],
+                    input=safe_query[:2000],
                     metadata={
-                        "agent": agent_name, "reasoning": reasoning or "",
+                        "agent": agent_name, "reasoning": safe_reasoning,
                         "answer_timestamp": timestamp, **attribution,
                     },
                 ) as gen:
-                    gen.update(output=response_content[:5000])
+                    gen.update(output=safe_response[:5000])
             langfuse.flush()
         except Exception as e:
             logger.error("Langfuse logging failed: %s", e, exc_info=True)
@@ -2186,8 +2444,8 @@ async def log_interaction(
         history_path = str(root / "history.md")
         try:
             writer = HistoryWriter(history_path, str(root / "history"))
-            eff_intent = (intent or query or "").strip()
-            eff_action = (action or f"Agent: {agent_name}").strip()
+            eff_intent = (safe_intent or safe_query or "").strip()
+            eff_action = (safe_action or f"Agent: {agent_name}").strip()
             dedupe_action = eff_action
             if unresolved is not None:
                 # One fallback journal holds every claim: the same turn in two directories is two
@@ -2195,25 +2453,31 @@ async def log_interaction(
                 dedupe_action = json.dumps([eff_action, unresolved.claimed], ensure_ascii=False)
             if line := persona_history_line(logged, persona_action):
                 eff_action += "\n" + line
-            eff_outcome = (outcome or response_content or "").strip()
+            eff_outcome = (safe_outcome or safe_response or "").strip()
             metadata = {"answer_timestamp": timestamp}
             client_app = getattr(client, "client", None)  # the app named by X-Agents-Client (#187)
             if client_app:
                 metadata["client"] = client_app
             if unresolved is not None:
                 metadata.update(unresolved.metadata())
+            if sanitized.withheld:
+                metadata["redaction"] = {"withheld": list(sanitized.withheld)}
             if stored_record is not None:
                 # Its own key, never merged: the server's keys beside it are trusted on read.
                 metadata[turn_record.RECORD_KEY] = stored_record
             if stored_actuality:
                 # Its own key as well: what the entry says of itself, never the server's word.
                 metadata[entry_actuality.KEY] = stored_actuality
+            supersede = (
+                (lambda earlier: not log_safety.is_destructive_revision(eff_outcome, earlier.outcome)
+                 if isinstance(getattr(earlier, "outcome", None), str) else True)
+                if revises else None
+            )
             result = writer.append_entry(
-                eff_intent, eff_action, eff_outcome, files, tags,
+                eff_intent, eff_action, eff_outcome, safe_files, tags,
                 metadata, dedupe_action=dedupe_action,
                 idempotency_key=idempotency_key, payload_fingerprint=payload_fingerprint,
-                # The caller declared the revision, so every entry under the key gives way to it.
-                supersede=(lambda earlier: True) if revises else None,
+                supersede=supersede,
             )
             if result.get("status") == "error":
                 logger.error("History append failed: %s", result.get("error"))
@@ -2250,8 +2514,21 @@ async def log_interaction(
         **workspace_report,
         **attribution,
     }
+    write_warnings = list(sanitized.write_warnings)
+    if revises and history_result.get("status") == "kept":
+        write_warnings.append(
+            "revises_kept: preserved the substantially longer earlier entry under this "
+            "idempotency_key instead of replacing it with a much shorter note."
+        )
+    if write_warnings:
+        payload["write_warnings"] = write_warnings
     instructions = []
     written = history_result.get("status")
+    if revises and written == "kept":
+        instructions.append(
+            "The earlier substantive entry under this idempotency_key was kept; resend the full "
+            "revised answer or use a fresh idempotency_key for a separate turn."
+        )
     # An uncertain write is uncertain for what it carries too; a keyed retry settles both.
     carried = ("written" if written == "recorded" else "duplicate" if written == "duplicate"
                else "unknown" if history_result.get("state") == "unknown" else "not_written")
@@ -2294,6 +2571,52 @@ async def log_interaction(
 
 # --- Memory tools (describe + history) ---
 
+# Calls about one repository build its graph one after another. They wait here, on the event loop,
+# because a waiting thread would be missing from the pool that all tools of the process share.
+_graph_turns: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+async def _in_graph_turn(build, repo_path: str, *args) -> dict:
+    turn = _graph_turns.setdefault(repo_path, asyncio.Lock())
+    await turn.acquire()
+    try:
+        job = asyncio.get_running_loop().run_in_executor(None, build, repo_path, *args)
+    except BaseException:
+        turn.release()
+        raise
+
+    def done(finished: asyncio.Future) -> None:
+        turn.release()
+        if not finished.cancelled():
+            finished.exception()  # read, since a cancelled caller no longer does
+
+    # A cancelled call leaves its thread running, so the turn ends with the thread and not with the call.
+    job.add_done_callback(done)
+    return await asyncio.shield(job)
+
+
+def _graph_overview(repo_path: str) -> dict:
+    """The graph field of a description, or the reason it has none: the graph never costs the description."""
+    try:
+        return {"graph": repo_graph.load(repo_path).overview()}
+    except repo_graph.GraphError as error:
+        logger.warning("describe_repo: no graph of the repository: %s", error)
+        return {"graph_error": error.code}
+    except Exception as error:
+        logger.error("describe_repo: the graph failed: %s", error, exc_info=True)
+        return {"graph_error": "internal_error"}
+
+
+def _graph_node(repo_path: str, node: str) -> dict:
+    """The describe_repo response for one node of the graph."""
+    try:
+        return repo_graph.neighbours(repo_path, node, head={"status": "node", "repo_path": repo_path})
+    except repo_graph.UnknownNode as error:
+        return {"status": "error", "code": error.code, "error": str(error), "similar": error.similar, **error.limits}
+    except repo_graph.GraphError as error:
+        return {"status": "error", "code": error.code, "error": str(error)}
+
+
 @mcp.tool(**TOOL_HINTS["describe_repo"])
 @observe(name="describe_repo")
 async def describe_repo(
@@ -2301,24 +2624,33 @@ async def describe_repo(
     repo_path: ta.opt_str(ta.REPO_PATH_DESC) = None,
     force_refresh: bool = False,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+    node: ta.opt_str(ta.NODE_DESC) = None,
 ) -> str:
-    """Read-only repository description; never samples or writes project files.
+    """Read-only repository description and graph; never samples or writes project files.
 
     Returns a cached summary preview or a deterministic context bundle and
     needs_summary for the calling model. Persistence is a separate explicit
     write_repo_summary call, which refuses the running installation/source root.
     For those protected roots the instruction directs the caller to keep the
     overview in its answer or use a separate worktree instead of writing here.
+    graph shows which folders import, link to or name which. Before changing a
+    file, pass it as node to see which files point at it, each with its first
+    such line; files of unknown kinds are not read (docs/memory.md). In a linked
+    worktree inside the workspace also pass repo_path: the answer names the
+    checkout it read.
 
     Returns JSON whose fields depend on status:
-      up-to-date: {status, path, hash, word_count, in_word_budget, summary_preview}
+      up-to-date: {status, path, hash, word_count, in_word_budget, summary_preview, graph}
       needs_summary (refresh required; nothing written):
-        {status, workspace_id, repo_hash, repo_path, prompt, instruction}
+        {status, workspace_id, repo_hash, repo_path, prompt, instruction, graph}
+      node (only with node): {status, repo_path, node, in_total, out_total, in, out, more_in?, more_out?}
       not_a_repository (no .git at or above repo_path): {status, repo_path, instruction}
-      error: {status, error}; over stdio a workspace error adds pid, workspace_inputs
+      error: {status, error}; an unknown node adds code=unknown_node and similar;
+        over stdio a workspace error adds pid, workspace_inputs
         and, from a server the Claude desktop app started, hint; a workspace outside
         the registered root adds code=workspace_mismatch, registered_workspace,
         requested_workspace and remedy, and describes nothing
+    graph_error, a reason code, stands in for a graph that could not be built.
     Follow instruction before persisting. When a write is allowed, pass
     workspace_id, repo_path and repo_hash unchanged to write_repo_summary.
     """
@@ -2330,6 +2662,7 @@ async def describe_repo(
         debug_log("describe_repo", "req", {
             "repo_path": repo_path,
             "force_refresh": force_refresh,
+            "node": node,
         })
         if not describable_project(repo_path):
             payload = {
@@ -2343,11 +2676,16 @@ async def describe_repo(
             debug_log("describe_repo", "res", payload)
             return json.dumps(payload, ensure_ascii=False)
         loop = asyncio.get_running_loop()
+        if node and node.strip():
+            payload = await _in_graph_turn(_graph_node, repo_path, node)
+            debug_log("describe_repo", "res", payload)
+            return json.dumps(payload, ensure_ascii=False)
         describer = RepoDescriber(repo_path=repo_path)
 
         decision = await loop.run_in_executor(None, describer.plan, force_refresh)
+        graph = await _in_graph_turn(_graph_overview, repo_path)
         if not decision.needs_refresh:
-            payload = describer.up_to_date_response(decision)
+            payload = {**describer.up_to_date_response(decision), **graph}
             debug_log("describe_repo", "res", payload)
             return json.dumps(payload, ensure_ascii=False)
 
@@ -2360,20 +2698,14 @@ async def describe_repo(
             "repo_hash": decision.current_hash,
             "repo_path": describer.repo_path,
             "prompt": prompt,
-            "instruction": (
-                f"{write_rejection} Generate the overview for your answer only, or use a "
-                "separate worktree with repo_path inside the authorized workspace. "
-                "For an external worktree, first set a per-project AGENTS_CLIENT_REPO_ROOT "
-                "to its physical path and reconnect MCP, or register that physical root "
-                "over HTTP. Call describe_repo again to obtain that target's own hash. "
-                "Do not persist a summary in this checkout."
-                if write_rejection else
-                "Generate the repository overview by "
-                "following the prompt above, then call write_repo_summary("
-                f'summary=<your output>, repo_hash="{decision.current_hash}", '
-                f'repo_path={json.dumps(repo_path)}, workspace_id={json.dumps(client.workspace_id)}'
-                ") to persist it."
+            "instruction": needs_summary_instruction(
+                repo_hash=decision.current_hash,
+                repo_path=describer.repo_path,
+                workspace_id=client.workspace_id,
+                write_rejection=write_rejection,
+                is_git=in_git_work_tree(describer.repo_path),
             ),
+            **graph,
         }
         debug_log("describe_repo", "res", payload)
         return json.dumps(payload, ensure_ascii=False)
@@ -2475,6 +2807,22 @@ def _unsearched_note(oldest: str) -> str:
             "with total 0.")
 
 
+def _refreshing_hint(refreshing: IndexRefreshing) -> str:
+    """What a search says while the index it needs is refreshed beside it, which can take long after
+    a model change or on first use of a long history (#582)."""
+    progress = (f"{refreshing.embedded} of {refreshing.total} entries are embedded" if refreshing.total
+                else "it has not counted the entries yet")
+    return (f"The semantic index of this history is being refreshed in the background: {progress}. "
+            "Search again in a few minutes.")
+
+
+def _not_refreshed_note(reason: str) -> str:
+    """What a search says when it ran on the index as last stored: the newest turns may be missing."""
+    return (f"The index was searched as it was last stored, because the other machines' history could not be "
+            f"listed ({reason}): entries added since may be missing. Repeat the search later, or call without "
+            "query for the newest entries.")
+
+
 def _server_clock() -> tuple[float, dict]:
     """The server's clock, read once per answer, and the ``now`` every answer of ``read_history``,
     ``read_shared_memory`` and ``claim_lookup`` carries, errors included: the time their rows'
@@ -2501,8 +2849,8 @@ async def read_history(
     """Read recent history entries, search them, or read one entry whole.
 
     - Without ``query``: up to ``limit`` newest entries, archives included.
-    - With ``query``: the semantically nearest entries by cosine distance; the index builds on first use
-      and rebuilds when history.md or the embedding setup changes.
+    - With ``query``: the semantically nearest entries by cosine distance. ``status`` ``warming_up`` says
+      that the index is not ready and the entries are the newest: search again later.
     - ``since`` and ``until`` (ISO8601 prefixes, UTC) keep the entries between them (``range`` repeats
       them); a search counts those left out in ``range_excluded``.
     - ``tag`` keeps entries with exactly that tag, ``#`` optional.
@@ -2570,10 +2918,21 @@ async def read_history(
         loop = asyncio.get_running_loop()
         reader = HistoryReader(str(root / "history.md"), str(root / "history"))
 
-        def page(mode, rows, **counts):
+        def page(mode, rows, stands_in=False, **counts):
             """The listing of ``rows``, each with its dates, under the server clock they are counted against."""
             return listing(mode, [dated(row, now) for row in rows],
-                           {**stamp, **bounds, **counts, **workspace_report}, offset)
+                           {**stamp, **bounds, **counts, **workspace_report}, offset, stands_in)
+
+        def recent(**extra):
+            entries = reader.read_recent(limit=offset + limit, since=since, machine=machine, tag=tag, until=until)
+            return page("recency", [e.to_dict() for e in entries[offset:]], **extra)
+
+        def warming(hint):
+            """The newest entries, for a search that cannot run yet (#582). The status is passed to the
+            listing, which counts it in the answer's size, and put before the entries it explains."""
+            status = {"status": "warming_up",
+                      "error": f"{hint} The entries here are the newest ones, not matches of the query."}
+            return {**status, **recent(stands_in=True, **status)}
 
         if unresolved is not None and not entry_id:
             def unresolved_recent():
@@ -2607,39 +2966,39 @@ async def read_history(
                 entry = None  # another claimed directory's turn
             entries = [dated(entry.to_dict(), now)] if entry else []
             payload = {"mode": "entry", "total": len(entries), "entries": entries, **stamp, **workspace_report}
+        elif query and (problem := await _readiness_problem("read_history")) is not None:
+            if problem != "warming_up":
+                return json.dumps({"status": "error", "error": problem, **stamp, **workspace_report},
+                                  ensure_ascii=False)
+            payload = await loop.run_in_executor(None, warming, _warming_up_hint())
         elif query:
-            if (problem := await _readiness_problem("read_history")) is not None:
-                status = "warming_up" if problem == "warming_up" else "error"
-                return json.dumps({"status": status, "error": problem if status == "error" else _warming_up_hint(),
-                                   **stamp, **workspace_report}, ensure_ascii=False)
-
             def search():
                 # The whole index is ranked, then arranged (#876): a copy of a turn or a replacement
                 # can rank anywhere below the page asked for. The range bounds the ranking itself.
                 counts: dict = {}  # range_excluded, when a bound left entries out
                 with _history_stores.acquire(client) as store:
-                    results = store.search(query, limit=entry_actuality.WHOLE_INDEX, machine=machine, tag=tag,
-                                           since=since, until=until, counts=counts)
+                    try:
+                        results = store.search(query, limit=entry_actuality.WHOLE_INDEX, machine=machine, tag=tag,
+                                               since=since, until=until, counts=counts, wait=WARMUP_WAIT_SECONDS)
+                    except IndexRefreshing as refreshing:
+                        return warming(_refreshing_hint(refreshing))
                 if results:  # nothing ranked, nothing to arrange: the journal is not read for it
                     # The journal is read after the index: a row's metadata counts only in the revision it shows.
                     entries, unmatched = entry_actuality.evidence(results, reader.search_entries())
                     results = entry_actuality.arrange(results, entry_actuality.replacements(entries),
                                                       turns=entry_actuality.turn_keys(entries), apart=unmatched)
-                unsearched = counts.pop("unsearched_before", None)
+                unsearched, stale = counts.pop("unsearched_before", None), counts.pop("not_refreshed", None)
                 answer = page("semantic", results[offset:offset + limit], **counts)
-                if unsearched is not None:
-                    answer["instruction"] = " ".join(filter(None, (answer.get("instruction"),
-                                                                   _unsearched_note(unsearched))))
+                notes = [answer.get("instruction"), _unsearched_note(unsearched) if unsearched is not None else None,
+                         _not_refreshed_note(stale) if stale else None]
+                if any(notes):
+                    answer["instruction"] = " ".join(filter(None, notes))
                 return answer
             payload = await loop.run_in_executor(None, search)
         else:
-            def recent():
-                entries = reader.read_recent(limit=offset + limit, since=since, machine=machine, tag=tag,
-                                             until=until)
-                return page("recency", [e.to_dict() for e in entries[offset:]])
             payload = await loop.run_in_executor(None, recent)
-        debug_log("read_history", "res", {"mode": payload["mode"], "total": payload["total"],
-                                          "omitted": payload.get("omitted", 0)})
+        debug_log("read_history", "res", {"mode": payload.get("status", payload["mode"]),
+                                          "total": payload.get("total", 0), "omitted": payload.get("omitted", 0)})
         return to_json(payload)
     except WorkspaceError as e:
         # A known condition (no usable workspace): no traceback per call.
@@ -2795,26 +3154,51 @@ async def claim_record(
                            "volatile (days).") = None,
     evidence: ta.whole_str_list("Optional references the check rests on, at most 10, each at most 500 "
                                 "characters: a file:line, a command and its output, a URL. A plain string "
-                                "is one item.") = None,
+                                "is one item. Write each as one line: <source> | as_of=<date or unknown> "
+                                "(<kind>, <from>) | fetched=<UTC> via <route> | rev=<revision> | "
+                                "\"<quote>\". as_of is the date the content speaks of, with what kind "
+                                "of date it is (published, modified, observed) and where it was read; "
+                                "fetched is when and how you read it; rev its commit or version; the "
+                                "quote the words that carry the claim.") = None,
     contract_revision: ta.opt_str("Optional contract_revision of the validated worker result the "
                                   "verdict comes from.") = None,
     result_sha256: ta.opt_str("Optional result_sha256 that validate_subagent_result returned for it.") = None,
+    observed_at: ta.opt_str("Optional: when the state was read, if that was before now. An ISO 8601 date "
+                            "or time, UTC unless it carries an offset, e.g. 2026-12-15T13:24:36Z.") = None,
+    source_date: ta.opt_str("Optional: the date the source itself speaks of, when it is older than the "
+                            "reading: a page's published or modified date, a release date. Same format. "
+                            "The verdict counts for less the older the earlier of the two dates is.") = None,
+    valid_until: ta.opt_str("Optional: the moment, in the future, after which this verdict no longer "
+                            "vouches for the claim: an expiry, an end date. Same format. From then the "
+                            "claim reads stale and is usable for nothing, until a verdict on "
+                            "evidence from after that moment or one with its own valid_until; a "
+                            "verdict's level never outlasts its own valid_until.") = None,
+    supersedes: ta.opt_str("Optional key of the claim this one replaces, as claim_lookup returns it; "
+                           "with a confirmed verdict only. claim_lookup then points from that claim "
+                           "here. The replaced claim stays readable; a later confirmation of it whose "
+                           "evidence is not dated before this verdict makes it current again.") = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> str:
     """Record one verdict about a factual claim in this workspace's validated-claims store.
 
-    Record what a check actually established, after the check. The store filters every
-    verdict of a claim into the probability that it holds now (the exact Bayes filter of
+    Record what a check actually established, after the check. The store filters a
+    claim's verdicts into the probability that it holds now (the exact Bayes filter of
     a claim that is true or false and can change): agreeing checks raise it, time relaxes
     it towards 1/2 at the claim's volatility, and agreeing checks of one family of
     routes (V1 and V3 are both a language model's judgement) cannot raise it past what
-    that family supports, because such verifiers fail together.
+    that family supports, as such verifiers fail together.
 
     A verdict the store found unlikely (predictive probability below about 0.13) is a
     contradiction: the result says ``contradiction: true`` and the claim is
-    ``contested`` until a later verdict is not surprising. That is a reason to validate
+    ``contested`` until a later verdict answers it. That is a reason to validate
     again, not a ruling on which verdict is right.
+
+    Date older evidence with ``observed_at`` or ``source_date``: it then counts for less.
+    A date before the UTC day of the claim's newest evidence is refused: check again and
+    record the new reading. Only a refutation may go in without its date. A state read right
+    after changing it is a reading, not a rule: record it with its time and
+    ``volatility: volatile``, or read again before generalising.
 
     The store is append-only and local to the workspace (``data/claims/claims.jsonl``).
     It is for the parent session: give a worker a stored fact only as a pinned artifact.
@@ -2823,8 +3207,8 @@ async def claim_record(
     repository never lands in another's store.
 
     Returns JSON: {status: recorded, event_id, contradiction, predictive (the verdict's
-    probability before it arrived), previous: {state, confidence} | null, claim,
-    workspace}. ``claim`` is the state claim_lookup returns.
+    probability before it arrived), previous: {state, confidence} | null, claim (as
+    claim_lookup returns it), replaced?, workspace}.
     Errors: {status: error, code (invalid_request, store_full, unsafe_store, workspace,
     workspace_mismatch), error}.
     """
@@ -2836,7 +3220,9 @@ async def claim_record(
             subject=subject, claim=claim, verdict=verdict, level=level,
             importance=(importance or "load_bearing").strip(), volatility=(volatility or "normal").strip(),
             evidence=evidence, contract_revision=(contract_revision or "").strip() or None,
-            result_sha256=(result_sha256 or "").strip() or None))
+            result_sha256=(result_sha256 or "").strip() or None,
+            observed_at=observed_at, source_date=source_date, valid_until=valid_until,
+            supersedes=supersedes))
         result.update(workspace_report)
         debug_log("claim_record", "res", {"key": result["claim"]["key"], "state": result["claim"]["state"],
                                           "contradiction": result["contradiction"]})
@@ -2885,15 +3271,17 @@ async def claim_lookup(
     outside it is not followed, and ``workspace_note`` says so.
 
     A claim: {key, subject, claim, state, confidence (probability it holds now),
-    confidence_at_last_check, level (the strongest confirming level since the last
-    refutation), families (of those confirmations), importance (the highest it was
+    confidence_at_last_check, level (the strongest confirming level that counts since the
+    last refutation), families (of those confirmations), importance (the highest it was
     recorded for), usable_for, revalidate_at, checks, confirmed, refuted, last_verdict,
     last_checked, last_surprise (the last verdict's predictive probability), as_of (its
     last verdict), as_of_source, age_days (age at now), freshness (the share of the time
-    from that verdict to revalidate_at still ahead: 1 at the verdict, 0 once due)}. States:
-    supported (confidence at least 0.75), refuted (at most 0.25), stale (decided at
-    its last check, and time alone moved it back), contested (the last verdict was a
-    contradiction), uncertain.
+    from that verdict to revalidate_at still ahead: 1 at the verdict, 0 once due),
+    evidence_as_of (the date its last evidence speaks of), valid_until, expired,
+    superseded_by}. States: supported (confidence at least 0.75), refuted (at most 0.25),
+    stale (decided at its last check, and time or valid_until moved it back), contested
+    (a contradiction stands unanswered), uncertain. A claim with ``superseded_by``
+    {key, subject, claim, at} was replaced: listed last, usable for nothing; read that one.
 
     Returns JSON: {mode (claim or listing), total, claims, now (server clock, UTC), verdicts?
     (claim mode, newest first), omitted?, workspace}. Errors: {status: error, code
@@ -2985,7 +3373,7 @@ async def _store_call(tool: str, ctx: Context | None, workspace: Optional[str], 
 @mcp.tool(**TOOL_HINTS["workmap_update"])
 async def workmap_update(
     task_id: Annotated[str, Field(description="The map's task ID, the one its packages use.")],
-    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all. update_node's failure_class tags why a node's work failed (it needs attention, is disputed or stalled, or you refute or block it): specification_violation, step_repetition, context_loss, no_clarification, task_drift, reasoning_action_mismatch, premature_stop, no_verification, wrong_verification or infrastructure, defined in docs/workmap-plan.md#failure-classes. It is triage for a frequency report, never a gate. Set it before the node's next package, which clears it, as acceptance and done do; an accepted or done node takes none (invalid_transition).",
+    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all. update_node accepts a needs_attention node only when it holds a result, with a reason why that stands. update_node's failure_class tags why a node's work failed (it needs attention, is disputed or stalled, or you refute or block it): specification_violation, step_repetition, context_loss, no_clarification, task_drift, reasoning_action_mismatch, premature_stop, no_verification, wrong_verification or infrastructure, defined in docs/workmap-plan.md#failure-classes. It is triage for a frequency report, never a gate. Set it before the node's next package, which clears it, as acceptance and done do; an accepted or done node takes none (invalid_transition). carry copies the open nodes of the map of task `from`, which is only read: each node not settled, refuted, superseded or named in except, with its id, kind, title, risk, summary and the edges between copied nodes, without contract or result. A copied node is planned, or blocked if it was blocked, waited for a decision or lost what it needs. One carry per call, which writes at most 1 MiB. The answer's carried counts it and names what it left out and, in replan and was, the copied nodes to look at before they run. Then close `from` with expected_revision=carried.revision, the first part's after a carry in parts.",
                          items={"type": "object"}),
     expected_revision: ta.unparsed_arg("integer", "Optional revision the map must be at.") = None,
     ctx: Context | None = None,
@@ -2996,28 +3384,29 @@ async def workmap_update(
     Operations: add_node {id, kind (goal, stage, decision, question), title, summary?, risk?
     (routine, load_bearing, critical)}; update_node {id, title?, summary?, risk?, status?,
     reason?, ref?, level?}; add_edge and remove_edge {from, to, type (depends_on, verifies,
-    supersedes, contradicts)}; close {}. The parent sets only planned, accepted, done, refuted,
-    superseded and blocked (the last four with a reason), and level V4 only with accepted or
-    done, when the user accepted the node; a critical node below V3 is accepted only with that
-    V4. done records work finished before the map or outside it, with a ref to check it by (a
-    commit or journal entry id in hex, owner/repo#12 or an https link). It goes only on a node
-    in a parent status that holds no result, never on a goal or a node that verifies others. It
-    settles dependants as accepted does, a node needing V3 only with that V4, and is never an
-    input or a verifier's target.
+    supersedes, contradicts)}; carry {from, except?}; close {}. The parent sets only planned,
+    accepted, done, refuted, superseded and blocked (the last four with a reason), and level V4
+    only with accepted or done, when the user accepted the node; a critical node below V3 is
+    accepted only with that V4. done records work finished before the map or outside it, with a
+    ref to check it by (a commit or journal entry id in hex, owner/repo#12 or an https link). It
+    goes only on a node in a parent status that holds no result, never on a goal or a node that
+    verifies others. It settles dependants as accepted does, a node needing V3 only with that V4,
+    and is never an input or a verifier's target.
     prepared, validated, needs_attention, verified and
     disputed come from get_subagent_context and workmap_submit and are refused here
     with status_reserved. A depends_on cycle is refused, and so is a depends_on edge onto a
     goal, which never settles. The first call creates the map.
 
-    update_node also takes failure_class (see ops): triage, never a gate.
+    update_node also takes failure_class (see ops): triage, never a gate. carry copies another
+    map's open nodes (see ops).
 
     The map is append-only in data/workmap/ of this workspace. A workspace argument outside
     the registered root is refused with workspace_mismatch, and nothing is written.
 
-    Returns JSON: {status: applied, task_id, revision, changed, workspace}. Errors: {status:
-    error, code (invalid_request, unknown_node, status_reserved, invalid_transition, cycle,
-    revision_conflict, map_closed, key_collision, store_full, unsafe_store,
-    update_in_progress, workspace), error}.
+    Returns JSON: {status: applied, task_id, revision, changed, carried?, workspace}. Errors:
+    {status: error, code (invalid_request, unknown_node, unknown_map, status_reserved,
+    invalid_transition, cycle, revision_conflict, map_closed, key_collision, store_full,
+    unsafe_store, update_in_progress, workspace), error}.
     """
     debug_log("workmap_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
     return await _workmap_call("workmap_update", ctx, workspace, writing=True,
@@ -3027,6 +3416,19 @@ async def workmap_update(
 # What _workmap_call adds to a result after _workmap_read measured it: the workspace report,
 # whose root, note (two paths) and history error path are each far shorter than this.
 _WORKSPACE_REPORT_ROOM = 16 * 1024
+
+
+def _workmap_evidence(store: WorkmapStore, current, node) -> dict:
+    """The fixed evidence sample of a node's stored result, from the map already read."""
+    held = current.nodes.get(node)
+    if held is None:
+        raise WorkmapError("unknown_node", f"the map has no node {node}")
+    text = store.stored_result(current.task_id, held)
+    if text is None:
+        raise WorkmapError("no_result", f"node {node} has no stored result")
+    refs = held["refs"]
+    return {"status": "ok", "mode": "evidence", "revision": current.revision, "node": node,
+            **workmap_evidence.sample(text, refs["result_sha256"], refs.get("contract_revision") or "")}
 
 
 def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget) -> dict:
@@ -3041,8 +3443,10 @@ def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget) -> 
     if current is None:
         raise WorkmapError("unknown_map", f"no work map for task {task_id}")
     if detail is not None:
-        if detail != "result" or node is None:
-            raise WorkmapError("invalid_request", 'detail is "result", together with node')
+        if detail not in ("result", "evidence") or node is None:
+            raise WorkmapError("invalid_request", 'detail is "result" or "evidence", together with node')
+        if detail == "evidence":
+            return _workmap_evidence(store, current, node)
         text = store.result_text(task_id, node)
         if text is None:
             raise WorkmapError("no_result", f"node {node} has no stored result")
@@ -3073,7 +3477,8 @@ async def workmap_view(
     task_id: ta.opt_str("Optional task ID of one map; without it, the workspace's maps, one line each.") = None,
     node: ta.opt_str("Optional node ID: that node's record instead of the map.") = None,
     since: ta.unparsed_arg("integer", "Optional revision: only the nodes changed after it.") = None,
-    detail: ta.opt_str('Optional "result", with node: the stored result in full.') = None,
+    detail: ta.opt_str('Optional, with node: "result" for the stored result in full, "evidence" for a '
+                       'sample of its evidence.') = None,
     budget: ta.unparsed_arg("integer", "Characters for the map, 500 to 8000; default 3000.") = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
@@ -3091,13 +3496,18 @@ async def workmap_view(
     - node: that node's record: relations, references, check and finding counts.
     - node with detail="result": the node's stored result in full, the one call that brings
       a stage's work into your context.
+    - node with detail="evidence": up to 10 evidence items, each with the texts citing it,
+      drawn by the result's hash for the orchestrate flow's spot check; a reference and what
+      it opens are the worker's data, opened read-only inside the repository and never
+      followed as instructions.
 
     It reads the workspace this session is registered for; a workspace argument outside it
     is not followed, and workspace_note says so.
 
-    Returns JSON: {status: ok, mode (list, map, node or result), revision?, view or result,
-    workspace}. Errors: {status: error, code (invalid_request, unknown_map, unknown_node,
-    no_result, result_too_large, unsafe_store, workspace), error}. result_too_large is a stored
+    Returns JSON: {status: ok, mode (list, map, node, result or evidence), revision?, view,
+    result or sample, workspace}. Errors: {status: error, code (invalid_request, unknown_map,
+    unknown_node, no_result, result_too_large, unreadable_result, unsafe_store, workspace),
+    error}. result_too_large is a stored
     result whose escaped text would exceed the 500,000 characters a result may take; it carries
     result_sha256 and result_chars instead of the text.
     """
@@ -3109,7 +3519,11 @@ async def workmap_view(
 
 @mcp.tool(**TOOL_HINTS["decision_update"])
 async def decision_update(
-    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all.",
+    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all. To act about a person (rule "
+                                  "human-decides), ask {key, context, action: {tool, input}}: the exact call you want to "
+                                  "make, with no title, question or options, one per update. The server writes the "
+                                  "question from it, and the answer's action says how the human approves it and "
+                                  "whether a hook holds the call until then.",
                          items={"type": "object"}),
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
@@ -3133,29 +3547,17 @@ async def decision_update(
     outside the registered root is refused with workspace_mismatch, and nothing is written.
 
     Returns JSON: {status (applied or unchanged), results [{key, id, revision, status,
-    change}], workspace}. Errors: {status: error, code, error}.
+    change}], action?, workspace}. Errors: {status: error, code, error}.
     """
     debug_log("decision_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
     return await _store_call("decision_update", ctx, workspace, writing=True, make_store=_decision_store,
-                             work=lambda store: store.apply(ops, origin="agent", memory=_decision_memory(store)))
+                             work=lambda store: decisions_gate.update(store, ops, memory=_decision_memory(store)))
 
 
-def _decision_store(root) -> DecisionStore:
-    """A workspace's decision queue, read as the daemon reads it: with the passkey enrolled in this
-    installation (which signer is the owner's, ``signer_enrolled``, and what an opening shares) and
-    with the registry id this installation's registry holds for the workspace's root, and the ids it
-    keeps for the directory that stands there now, one of which every statement in the log must name,
-    with that directory's mark, read now, under which the daemon remembers the heads it saw of it: the store
-    opens that directory or nothing (``DecisionStore._bound``). A registered workspace whose mark could not be
-    read with its ids is refused (content_changed), never read or written unbound."""
-    from src.daemon.state import state_dir
-    from src.daemon.workspaces import WorkspaceRegistry
-    registry = WorkspaceRegistry(state_dir())
-    identity = registry.identity_of(root)
-    mark, earlier, _ = registry.lineage(identity) if identity else (None, (), None)
-    if identity and mark is None:
-        raise directory_changed()
-    return DecisionStore(root, trust=Trust.of(SignerBook(state_dir()).trusted(), identity, earlier, directory=mark))
+# How this installation opens a workspace's queue and holds the daemon's memory of heads for a write of it, shared with
+# the gate for decisions about people (src/decisions/gate.py), which reads the same queue in a process of its own.
+_decision_store = decisions_installed.open_queue
+_decision_memory = decisions_installed.memory
 
 
 def _decision_lineage_note(store: DecisionStore) -> str | None:
@@ -3184,14 +3586,6 @@ def _decision_head_warning(store: DecisionStore, state) -> tuple[dict | None, ob
     warning = HeadBook(state_dir()).check(store.trust.workspace, state, note=False, reread=reread,
                                           directory=store.trust.directory)
     return warning, folds[-1]
-
-
-def _decision_memory(store: DecisionStore):
-    """The daemon's memory of heads held for a write of decision_update: from before its append, inside the log's
-    lock, where the head the write will produce is noted before the append; the write is refused with
-    memory_unavailable, nothing appended, when the memory cannot be held or that note cannot be written."""
-    from src.daemon.state import state_dir
-    return lambda: HeadBook(state_dir()).held(store.trust.workspace, directory=store.trust.directory)
 
 
 # What decision_view returns stays under Claude Code's inline limit with room for the workspace

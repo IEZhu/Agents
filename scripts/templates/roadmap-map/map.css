@@ -789,6 +789,13 @@ a.wm-node, a.wm-jump, a.wm-close, #autodev-chip { text-decoration: none; }
 /* The open card, as the Work map draws a selected node; a link says aria-current, not aria-pressed. */
 .wm-node[aria-current="true"] { background-color: var(--tint); background-image: none; border-style: solid;
   border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
+/* What stops a merge, on a card and in the issue's panel: an outline in the attention colour, as a derived mark
+   has, which wraps because it can name several checks. */
+.rm-stop { min-width: 0; padding: 0 var(--s3); border-radius: var(--r-badge); font-weight: 600; line-height: 1.4;
+  color: var(--st-attn); box-shadow: inset 0 0 0 1px currentColor; white-space: normal; overflow-wrap: anywhere; }
+/* The summary's slot that says what stops a merge has a row of its own, where no reason is cut. */
+.wm-list[data-span] { flex-wrap: wrap; overflow: visible; }
+.wm-list[data-span] > .wm-jump > span:last-child { white-space: normal; overflow-wrap: anywhere; }
 /* A tile that only counts (the map and the server) is not a toggle. */
 span.wm-tile:hover { box-shadow: none; }
 /* The two categories the Work map does not have, dimmed by their tiles as its own are. */

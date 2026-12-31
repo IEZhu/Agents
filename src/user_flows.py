@@ -40,7 +40,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 
 from src import executables, flow_persona, user_library
 from src.file_lock import file_lock
@@ -85,22 +84,24 @@ def normalize_origin(url: str) -> str | None:
     return f"{host}/{path}".lower() if path else None
 
 
-def _origin(root: Path) -> str | None:
+def _origin(root: Path, *, strict: bool = False) -> str | None:
+    """The checkout's normalized origin. A git that does not answer counts as none, except with
+    ``strict``, which lets ``executables.GitUnanswered`` through."""
     try:
-        result = subprocess.run([executables.path("git"), "-C", str(root), "config", "--get", "remote.origin.url"],
-                                capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
+        url = executables.ask_git(root, "config", "--get", "remote.origin.url")
+    except executables.GitUnanswered:
+        if strict:
+            raise
         return None
-    return normalize_origin(result.stdout) if result.returncode == 0 else None
+    return normalize_origin(url) if url is not None else None
 
 
-def repo_key(root: Path) -> tuple[str, str | None]:
+def repo_key(root: Path, *, strict: bool = False) -> tuple[str, str | None]:
     """A stable directory name: the normalized origin, else the folder name plus a path hash.
 
-    Clones of the same remote share their repository flows.
+    Clones of the same remote share their repository flows. ``strict`` as in ``_origin``.
     """
-    origin = _origin(root)
+    origin = _origin(root, strict=strict)
     if origin:
         key = re.sub(r"[^a-z0-9._-]+", "-", origin).strip("-.")
         if len(key) > 96:

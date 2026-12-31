@@ -287,7 +287,8 @@ catch-up window and records the old values as `clock_reset`.
 A state comment starts with `<!-- autodev -->`, then `<!-- autodev:state {JSON} -->`. The JSON
 holds `head`, `next_attempt`, `rounds`, `review_status` and `findings`. The comment counts only
 when its ID appears in a run record's `comments`; a copy is ignored, however well formed. Bot
-findings count only from CodeRabbit and Copilot, matched by login and numeric ID.
+findings count only from CodeRabbit, Copilot and Gemini Code Assist, matched by login and
+numeric ID.
 
 ## Runner socket
 

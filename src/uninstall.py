@@ -15,6 +15,8 @@ create, prints it grouped by kind, asks once, and then:
   unchanged copied runtimes; modified adapters and runtimes are reported and kept;
 * removes unchanged thread-status hooks, the merge-protection guard and their unused copied
   runtimes; modified or shared copies and the per-chat turn records are reported and kept;
+* removes this installation's gate for sends and for decisions about people from Claude Code's
+  settings; a gate of another installation is reported and kept;
 * removes the state, data, cache and log directories, the one-command installation directory
   (``~/.agents-core``), the autodev trusted clone and the autodev sandbox decoys (fake secrets in
   the home directory and the opt-in decoy keychain item);
@@ -59,6 +61,7 @@ from typing import Callable, Iterable, Mapping, Sequence
 
 import tomllib
 
+from src.json_edit import remove_handlers, remove_json_members
 from src.update_channel import STANDARD_BRANCHES
 
 SERVER = "Agents-Core"
@@ -80,6 +83,8 @@ THREAD_STATUS_RUNTIMES = (
     # Copied for Claude only; an absent copy in another profile is simply skipped.
     (THREAD_STATUS_INTERRUPT, "scripts/thread_status_interrupt.py"),
 )
+HUMAN_GATE_SCRIPT = "scripts/human_gate.py"  # scripts/install_human_gate.py: run from the installation, never copied
+HUMAN_GATE_BACKUP = ".backup.human-gate"  # and its one copy of the settings
 MERGE_GUARD_SCRIPT = "agents-core-merge-guard.py"  # scripts/install_merge_guard.py
 MERGE_GUARD_MATCHER = "^(Bash|Monitor|PowerShell|mcp__terminal__run_in_terminal|mcp__.+__merge_pull_request)$"
 MERGE_GUARD_RUNTIMES = ((MERGE_GUARD_SCRIPT, "scripts/merge_protection_guard.py"),)
@@ -418,16 +423,23 @@ class Backups:
         return target
 
 
-def write_atomic(path: Path, content: bytes) -> None:
+def write_atomic(path: Path, content: bytes, original: bytes) -> None:
+    """Replace the file, unless it is no longer ``original``: its client writes it too, so the last look is right before."""
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "wb") as output:
             output.write(content)
         shutil.copymode(path, temporary)
+        _unchanged(path, original)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def _unchanged(path: Path, original: bytes) -> None:
+    if _is_link(path) or path.read_bytes() != original:
+        raise Refused(f"{path} changed while it was edited; run the uninstaller again")
 
 
 def edit_file(ctx: Context, backups: Backups, path: Path, transform: Callable[[bytes], bytes | None]) -> str:
@@ -440,196 +452,14 @@ def edit_file(ctx: Context, backups: Backups, path: Path, transform: Callable[[b
         return "unchanged"
     backup = backups.save(path, original)
     if updated is None:
+        _unchanged(path, original)
         path.unlink()
         return f"removed (only Agents-Core content was left); backup {backup}"
-    write_atomic(path, updated)
+    write_atomic(path, updated, original)
     return f"edited; backup {backup}"
 
 
-# --- JSON: remove members without re-serializing the rest ---------------------------------------
-
-@dataclass
-class _Node:
-    kind: str  # object, array, scalar
-    start: int
-    end: int
-    members: list = field(default_factory=list)  # object: (key, key_start, value_node); array: value_node
-
-
-class _Parser:
-    def __init__(self, text: str):
-        self.text = text
-
-    def skip(self, i: int) -> int:
-        while i < len(self.text) and self.text[i] in " \t\r\n":
-            i += 1
-        return i
-
-    def string(self, i: int) -> int:
-        i += 1
-        while self.text[i] != '"':
-            i += 2 if self.text[i] == "\\" else 1
-        return i + 1
-
-    def value(self, i: int) -> _Node:
-        i = self.skip(i)
-        char = self.text[i]
-        if char == "{":
-            node, i = _Node("object", i, -1), self.skip(i + 1)
-            if self.text[i] == "}":
-                node.end = i + 1
-                return node
-            while True:
-                key_start = self.skip(i)
-                key_end = self.string(key_start)
-                key = json.loads(self.text[key_start:key_end])
-                i = self.skip(key_end)
-                if self.text[i] != ":":
-                    raise ValueError("expected ':'")
-                child = self.value(i + 1)
-                node.members.append((key, key_start, child))
-                i = self.skip(child.end)
-                if self.text[i] == ",":
-                    i += 1
-                    continue
-                if self.text[i] != "}":
-                    raise ValueError("expected '}'")
-                node.end = i + 1
-                return node
-        if char == "[":
-            node, i = _Node("array", i, -1), self.skip(i + 1)
-            if self.text[i] == "]":
-                node.end = i + 1
-                return node
-            while True:
-                child = self.value(i)
-                node.members.append(child)
-                i = self.skip(child.end)
-                if self.text[i] == ",":
-                    i += 1
-                    continue
-                if self.text[i] != "]":
-                    raise ValueError("expected ']'")
-                node.end = i + 1
-                return node
-        if char == '"':
-            return _Node("scalar", i, self.string(i))
-        match = re.compile(r"-?[0-9.eE+-]+|true|false|null").match(self.text, i)
-        if not match:
-            raise ValueError(f"unexpected character at {i}")
-        return _Node("scalar", i, match.end())
-
-
-def _starts(node: _Node) -> list[int]:
-    return [key_start for _, key_start, _ in node.members] if node.kind == "object" else [m.start for m in node.members]
-
-
-def _ends(node: _Node) -> list[int]:
-    return [child.end for _, _, child in node.members] if node.kind == "object" else [m.end for m in node.members]
-
-
-def _spans(node: _Node, removed: set[int]) -> list[tuple[int, int]]:
-    """The text ranges that remove the members ``removed`` of one object or array with their commas."""
-    starts, ends = _starts(node), _ends(node)
-    kept = [index for index in range(len(starts)) if index not in removed]
-    if not kept:
-        return [(node.start + 1, node.end - 1)]
-    spans = []
-    for index in sorted(removed):
-        after = next((other for other in kept if other > index), None)
-        if after is not None:  # up to the next kept member: this member and the comma after it
-            spans.append((starts[index], starts[after]))
-        else:  # the last ones: from the end of the last kept member, with the comma before
-            spans.append((ends[max(other for other in kept if other < index)], ends[index]))
-    return spans
-
-
-def _find_all(node: _Node, path: Sequence, value_test=None) -> list[tuple[_Node, int]]:
-    """Every member at ``path`` (``*``: any key, ``[]``: matching elements, integers: array indices)."""
-    if not path:
-        return []
-    head, rest = path[0], path[1:]
-    found: list[tuple[_Node, int]] = []
-    if node.kind == "object":
-        for index, (key, _, child) in enumerate(node.members):
-            if head != "*" and key != head:
-                continue
-            found += [(node, index)] if not rest else _find_all(child, rest, value_test)
-    elif node.kind == "array" and head == "[]" and value_test is not None:
-        found += [(node, index) for index, child in enumerate(node.members) if value_test(child)]
-    elif node.kind == "array" and isinstance(head, int) and 0 <= head < len(node.members):
-        found += [(node, head)] if not rest else _find_all(node.members[head], rest, value_test)
-    return found
-
-
-def _drop(document, path: Sequence, value_test=None) -> None:
-    """The same removal on the parsed document, to check the text edit against."""
-    head, rest = path[0], path[1:]
-    if isinstance(document, dict):
-        for key in list(document):
-            if head in ("*", key):
-                if rest:
-                    _drop(document[key], rest, value_test)
-                else:
-                    del document[key]
-    elif isinstance(document, list) and head == "[]":
-        document[:] = [value for value in document if not value_test(value)]
-    elif isinstance(document, list) and isinstance(head, int) and 0 <= head < len(document):
-        if rest:
-            _drop(document[head], rest, value_test)
-        else:
-            del document[head]
-
-
-def remove_json_members(content: bytes, removals: Sequence[tuple[Sequence, Callable | None]],
-                        *, drop_if_empty: Sequence[Sequence[str]] = (), delete_when=None) -> bytes | None:
-    """Remove the members at each path, checking the result parses to the same edit of the document.
-
-    ``removals`` holds ``(path, value_test)``: a path of keys (``*`` for any key), ending in ``[]``
-    with a ``value_test`` on the raw element text for array elements. ``drop_if_empty`` names
-    containers removed once an edit left them empty. Returns None when the result would equal
-    ``delete_when`` (a file that only held Agents-Core).
-    """
-    bom = content.startswith(b"\xef\xbb\xbf")
-    text = content[3:].decode("utf-8") if bom else content.decode("utf-8")
-    expected = json.loads(text)
-    if not isinstance(expected, dict):
-        raise ValueError("the file's root is not a JSON object; edit it yourself")
-    # One parse: every match is cut from the original offsets, from the end of the text backwards.
-    root = _Parser(text).value(0)
-    removed: dict[int, tuple[_Node, set[int]]] = {}
-
-    def mark(found: list[tuple[_Node, int]]) -> None:
-        for node, index in found:
-            removed.setdefault(id(node), (node, set()))[1].add(index)
-
-    for path, test in removals:
-        _drop(expected, path, (lambda value, test=test: test(json.dumps(value))) if test else None)
-        mark(_find_all(root, path, (lambda node, test=test: test(text[node.start:node.end])) if test else None))
-    if not removed:
-        return content
-    for path in drop_if_empty:
-        current = expected
-        for key in path[:-1]:
-            current = current.get(key) if isinstance(current, dict) else None
-        if isinstance(current, dict) and current.get(path[-1]) in ({}, []):
-            del current[path[-1]]
-            mark(_find_all(root, path))
-    spans = sorted(span for node, indexes in removed.values() for span in _spans(node, indexes))
-    merged: list[list[int]] = []
-    for start, stop in spans:  # spans nest or are disjoint: a removed member may hold removed members
-        if merged and start <= merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], stop)
-        else:
-            merged.append([start, stop])
-    for start, stop in reversed(merged):
-        text = text[:start] + text[stop:]
-    if json.loads(text) != expected:
-        raise ValueError("the edit did not leave the rest of the file as it was; edit it yourself")
-    if delete_when is not None and expected in delete_when:
-        return None
-    return (b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8")
-
+# --- what the client configurations hold of Agents-Core ------------------------------------------
 
 def _named_server(text: str) -> bool:
     return text in SERVER_NAMES
@@ -1619,6 +1449,58 @@ def _copied_hook_items(ctx: Context, backups: Backups, installation: Path, label
     return items
 
 
+# --- the gate for decisions about people --------------------------------------------------------
+
+def _human_gate_script(handler: dict, installation: Path) -> bool:
+    """A handler that runs this installation's gate, whatever its other options and arguments, and whichever way leads to
+    the installation: one left behind runs a script that is gone, and the client then refuses every send."""
+    arguments = handler.get("args")
+    return (isinstance(arguments, list) and bool(arguments) and isinstance(arguments[-1], str)
+            and _real(Path(arguments[-1])) == _real(installation / HUMAN_GATE_SCRIPT))
+
+
+def remove_human_gate(content: bytes, installation: Path) -> bytes | None:
+    """Take this installation's gate out of Claude Code's settings without touching anything else."""
+    return remove_handlers(content, lambda handler: _human_gate_script(handler, installation), delete_when=[{}])
+
+
+def human_gate_items(ctx: Context, backups: Backups, installation: Path) -> list[Item]:
+    source = "scripts/install_human_gate.py"
+    target = (ctx.env_path("CLAUDE_CONFIG_DIR") or ctx.home / ".claude") / "settings.json"
+    left = "take the gate's hook out of it yourself, or the client refuses every send once its installation is gone"
+
+    def transform(content: bytes) -> bytes | None:
+        return remove_human_gate(content, installation)
+    items = []
+    copy = target.with_name(target.name + HUMAN_GATE_BACKUP)
+    if os.path.lexists(copy):
+        items.append(Item("backups", str(copy), "remove", source, "the settings as they were before the gate's last change",
+                          lambda: remove_path(ctx, copy)))
+    try:
+        original = target.read_bytes()
+    except FileNotFoundError:
+        return items
+    except OSError as error:
+        return [*items, Item("registration", str(target), "keep", source, f"it cannot be read ({type(error).__name__}): if "
+                                                                          f"it holds the gate's hook, {left}")]
+    named = HUMAN_GATE_SCRIPT.rpartition("/")[2].encode() in original
+    try:
+        updated = transform(original)
+    except (ValueError, IndexError, RecursionError):
+        return [*items, *([Item("registration", str(target), "keep", source, f"it cannot be edited as JSON: {left}")]
+                          if named else [])]
+    if updated != original and _is_link(target):
+        items.append(Item("registration", str(target), "keep", source, f"it is a link to {_real(target)}, which is not "
+                                                                       f"edited here: {left}"))
+    elif updated != original:
+        items.append(Item("registration", str(target), "edit", source, "this installation's gate for sends and for "
+                          "decisions about people; a backup first", lambda: edit_file(ctx, backups, target, transform)))
+    elif named:
+        items.append(Item("registration", str(target), "keep", source, "the gate's hook belongs to another installation; "
+                          "remove it yourself when that one is gone, or the client refuses every send"))
+    return items
+
+
 def _is_decoy(path: Path, marker: str) -> bool:
     """A small regular file, never a link, that holds its registered decoy marker."""
     try:
@@ -1793,6 +1675,7 @@ def build_plan(ctx: Context, *, keep_data: bool = False) -> list[Item]:
                           lambda path=path, transform=transform: edit_file(ctx, backups, path, transform)))
     items += readiness_items(ctx, backups, installation)
     items += thread_status_items(ctx, backups, installation)
+    items += human_gate_items(ctx, backups, installation)
     items += merge_guard_items(ctx, backups, installation)
     plugin = ctx.home / ".gemini/config/plugins/agents-core"
     if plugin.exists() or _is_link(plugin):

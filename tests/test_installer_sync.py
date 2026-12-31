@@ -66,8 +66,10 @@ def unix_section(source, *, children=False):
              between(source, "print_header() {", "check_command() {"),
              between(source, "# ============== Parse Arguments ==============", "# ============== Helper Functions")]
     if children:
-        parts += ['SKIP_INSTALL=false\nENV_FILE="$REPO_ROOT/.env"\n',
-                  between(source, 'if [ "$SKIP_INSTALL" = false ]; then', "# An earlier install pinned"),
+        parts += ['SKIP_INSTALL=false\nENV_FILE="$REPO_ROOT/.env"\nVENV_PATH="$REPO_ROOT/.venv"\nmkdir -p "$VENV_PATH/bin"\n'
+                  'ln -s "$(command -v python)" "$VENV_PATH/bin/python"\n',  # setup asks for pip as this one's module
+                  between(source, 'PIP_LOG="$VENV_PATH/pip.log"', "create_venv() {"),
+                  between(source, "# Runs pip in the virtual environment", "# An earlier install pinned"),
                   between(source, "# An earlier install pinned", "# Pre-download embedding model"),
                   "git --version\n"]  # init_repo.sh runs no git itself; install.sh's is tested apart
     parts += [between(source, "# ============== Sync Between Machines ==============", "# ============== Final Summary"),
@@ -138,10 +140,10 @@ def sync_section(request, tmp_path):
     events, children = tmp_path / "events.jsonl", tmp_path / "children.txt"
     fake_bin = tmp_path / "fake bin"
     fake_bin.mkdir()
-    for name in ("pip", "git", "python"):  # what a child of setup would see
+    for name in ("git", "python"):  # what a child of setup would see
         script = fake_bin / name
-        script.write_text(f'#!/bin/sh\necho "{name} ${{AGENTS_GITHUB_TOKEN:-none}} ${{sync_github_token:-none}}" '
-                          '>> "$CHILD_EVENTS"\n')
+        script.write_text(f'#!/bin/sh\nname={name}\n[ "$1 $2" = "-m pip" ] && name=pip\n'
+                          'echo "$name ${AGENTS_GITHUB_TOKEN:-none} ${sync_github_token:-none}" >> "$CHILD_EVENTS"\n')
         script.chmod(0o755)
     env = dict(os.environ, REPO_ROOT=str(checkout), PYTHON_ABS=sys.executable, STUB_EVENTS=str(events),
                CHILD_EVENTS=str(children), PYTHONUTF8="1", RED="", GREEN="", YELLOW="", BLUE="", CYAN="", NC="")
@@ -235,7 +237,8 @@ def test_only_the_step_sees_the_github_token(sync_section, exported_copy):
     tokens = {tuple(call["argv"]): call["token"] for call in calls}
     if kind == "bash":
         assert tokens == {("installer", "--yes"): TOKEN, ("installer", "--summary"): None}
-        assert sorted(seen) == ["git none none", "pip none none", "pip none none", "python none none"], seen
+        # pip twice, for itself and for the packages; python to see that it has pip, and for the model's migration.
+        assert sorted(seen) == ["git none none", *["pip none none"] * 2, *["python none none"] * 2], seen
     else:
         assert tokens == {("installer", "--yes"): None, ("installer", "--summary"): None}
         assert "AGENTS_GITHUB_TOKEN is not used here" in output and "setup --from-env" in output

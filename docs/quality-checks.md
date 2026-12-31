@@ -15,6 +15,7 @@ it is published and executes; a local test result does not set the remote badge.
 | Documentation | [Workflow](../.github/workflows/documentation-quality.yml) | Every pull request and pushes to `main`/`dev`: local Markdown navigation, MCP tool-index coverage, numeric badge freshness, parser regressions, runtime registration comparison, flow contracts, runtime version regressions, workflow permissions, the PR-thread helper, the thread-close inventory helper and the verifier-accuracy harness. Uses read-only repository permissions and requires no secrets or live models |
 | MCP API docs | [Tool index](mcp-tools.md), [checker](../scripts/check_docs.py), [generated SVG](badges/mcp-api-docs.svg) | Registered main-server tools with a row in the maintained reference index divided by registered tools. Derived from this source revision and checked in CI; measures reference discoverability, not semantic completeness, parameter coverage or test coverage |
 | Vulnerability scan | [Workflow](../.github/workflows/vulnerability-scan.yml), [exception check](../.github/scripts/check_scan_exceptions.py), [gate tests](../tests/test_vulnerability_gate.py) | The complete committed `uv.lock` inventory, including declared extras, plus independently resolved universal `requirements.txt` dependencies. The editable root project itself, whose version is read from `VERSION`, is not a dependency and is not audited. Every severity, unfixed advisory, missing package and scanner/resolver error fails the gate; the only exceptions are the entries of [`.trivyignore.yaml`](../.trivyignore.yaml), each with a reason and an expiry from which it fails the gate again, and every run checks that policy before Trivy reads the file. Findings are printed in the job log. Runs on pull requests, merge groups, `main`/`dev` pushes, daily on the default branch and on manual dispatch; [releases](releases.md#release-pipeline) reuse it for their exact merge commit and publish nothing while an exception there has expired. A pass describes known dependency advisories within that inventory, not an application security audit |
+| Glama score | [Listing](https://glama.ai/mcp/servers/IEZhu/Agents), [Glama operations](glama.md) | The directory's own score of the listed server, computed and served by Glama. No check of this repository produces it |
 
 The [Clean install workflow](../.github/workflows/clean-install.yml) has no badge. It installs
 Agents-Core in fresh Ubuntu, Debian and Fedora containers when an installer file changes and
@@ -26,7 +27,7 @@ required checks in repository branch protection or rulesets.
 These badges do not measure line/branch test coverage, maintainability scores,
 model quality or the proportion of all repository prose that is correct. See
 the [test guide](../tests/README.md) for test selection and the
-[documentation audit](records/documentation-audit-2026-12-06.md) for bounded source review.
+[documentation audit](records/documentation-audit-2026-12-30.md) for bounded source review.
 The API-reference denominator excludes dynamic aliases supplied by the
 [HTTP/stdio MCP proxy](mcp-proxy.md), optional servers and client-side hooks.
 Adding their guides does not increase the native-tool coverage count or establish

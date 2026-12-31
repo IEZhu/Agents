@@ -7,6 +7,21 @@ is folded from the events on every read. The events of one change are written to
 each carries the change's last revision (``commit``), so a write torn part-way applies none
 of them. The parent writes structure and its own statuses through ``apply``; only the server
 records preparation, results and verdicts.
+
+Beside the events the log holds usage records (#893): what the server counted of a recorded
+submission, the usage counters of the worker's transcript it was read from, with the codes an
+invalid one was rejected with. A usage record is a line without a revision. It is no event, so
+it changes no status, level or revision, and a server that predates it skips the line as it
+skips any other line that is no event; the fold gives it to its node as ``usage``. Of an
+attempt's records the node shows a valid submission's before any invalid one's, and of those
+the one read furthest into the transcript (``_usage_rank``); a record that would not be shown
+is not written, so an attempt's usage never moves backwards.
+
+The whole log stays within ``MAX_STORE_BYTES``, which is all a read accepts, as before usage
+records: a server that predates them reads every log this one writes. Of that cap the usage
+records may hold ``USAGE_MAX_BYTES`` and everything else the rest (``_events_budget``). An
+event is charged only for what is no usage record, so it is taken or refused whatever the
+usage records hold, and none of them ever takes room from an event.
 """
 from __future__ import annotations
 
@@ -24,11 +39,23 @@ import time
 from typing import Callable
 from urllib.parse import urlsplit
 
-from src import safe_store
+from src import safe_store, transcript_usage
 from src.safe_store import StoreError
 
 FORMAT_VERSION = 1
+# All a file of the store may hold, and all a read accepts. It bounds a map's log whole, usage
+# records included, as it did before there were any, so a server that predates them still
+# reads every log (#1048).
 MAX_STORE_BYTES = 20 * 1024 * 1024
+# The share of MAX_STORE_BYTES that the usage records of a log may hold. Everything else the log
+# holds has the rest (``_events_budget``) and is charged only for the bytes that are no usage
+# record, so an event fits or not whatever the usage records hold.
+USAGE_MAX_BYTES = 1024 * 1024
+# No usage record is longer than this: the longest the writer admits takes just over 10,000
+# bytes (twenty codes of eighty characters that each take six bytes). A record is written only
+# while the budget has room for one of this size, so whether the budget is spent never depends
+# on which record asks, and a view can say so from the log alone.
+USAGE_RECORD_MAX = 16 * 1024
 DIRECTORY = ("data", "workmap")
 MAX_OPS = 50
 LIST_LIMIT = 20  # maps the list view reads, the most recently written first
@@ -87,8 +114,33 @@ OPERATIONS = {
     "update_node": {"op", "id", "title", "summary", "risk", "status", "reason", "ref", "level", "failure_class"},
     "add_edge": {"op", "from", "to", "type"},
     "remove_edge": {"op", "from", "to", "type"},
+    "carry": {"op", "from", "except"},
     "close": {"op"},
 }
+# What a carry leaves in the map it copies from, in the order its answer names them; the answer
+# counts every id of a list and names at most CARRY_LISTED of them.
+LEFT_OUT = ("except", "settled", "refuted", "superseded")
+CARRY_LISTED = 50
+# The most bytes the one write of a call that carries may hold, its commit and the newline that ends
+# a torn last line before it: a twentieth of the log's cap. The parent's other operations write at
+# most one event each, MAX_OPS to a call, while a carry writes one per copied node and edge, and one
+# more for each node that arrives blocked. A write torn part-way applies none of its events but
+# leaves its bytes in the log, so this bounds what one carry, written or torn, takes from the room
+# the map's running attempts record their results in.
+CARRY_MAX_BYTES = MAX_STORE_BYTES // 20
+CARRY_NAMED = 10  # the ids a carry's refusal names before it counts the rest
+# The statuses that wait for a decision. A carry copies such a node blocked, with a reason that names
+# where it was, so that no view offers it as ready before the parent has looked. A done node is copied
+# only while it waits for the user's V4 (settled()): as planned, its finished work would be done again.
+CARRY_BLOCKED = ("needs_attention", "disputed", "done")
+# The statuses a carry's answer names its copied nodes by: each one the copy replaces.
+CARRY_WAS = ("prepared", "validated", "needs_attention", "verified", "disputed", "accepted", "done")
+# The keys of a carried node's origin: the map it came from, that map's revision, and the node's
+# status and complexity there.
+ORIGIN_KEYS = ("from", "revision", "status", "complexity")
+# Above any revision a map reaches, since each one is a line of a log of at most MAX_STORE_BYTES. A
+# bound of its own, so that lowering that cap never unreads an origin already written.
+ORIGIN_REVISION_MAX = 10 ** 9
 
 # One error type for the tools and the binding to catch; codes tell the cases apart.
 WorkmapError = StoreError
@@ -167,6 +219,11 @@ class WorkMap:
     # The contracts that have a result: neither a second result nor an invalid count follows one.
     resulted: set[str] = field(default_factory=set)
     updated: str = ""  # when the last applied event was written, as the store stamps it
+    # Every contract prepared on the map, in order: its revision -> (node id, attempt id). The node
+    # keeps only its current attempt in ``refs``; a usage record names any attempt it ever ran.
+    contracts: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # The bytes the log's usage records hold, which their budget is measured by (``usage_spent``).
+    usage_bytes: int = 0
     # The index of ``edges``: the set, targets by (source, type) and sources by (target, type), each in
     # edge order. ``_indexed`` is how many edges it covers; a map built with an edge list rebuilds it.
     _set: set = field(default_factory=set, init=False, repr=False, compare=False)
@@ -263,10 +320,14 @@ NO_RESULT = {"checks": None, "findings": None, "limitations": 0, "handback": Non
 
 def _new_node(event: dict) -> dict:
     # planned_summary is the parent's own summary: a result replaces summary, a new attempt restores it.
-    # ref is a done node's reference, kept apart from the attempt's refs.
+    # carried is where a carry copied the node from, None for a node the parent added here. A carried
+    # node keeps the complexity it was prepared with there: once high, it still needs V3. ref is a done
+    # node's reference, kept apart from the attempt's refs.
+    origin = dict(event["carried"]) if "carried" in event else None
     return {"id": event["id"], "kind": event["kind"], "title": event["title"], "summary": event["summary"],
             "planned_summary": event["summary"], "risk": event["risk"], "status": "planned", "level": "V0",
-            "reason": None, "ref": None, "complexity": None, "refs": {}, **NO_RESULT, "changed": event["rev"]}
+            "reason": None, "ref": None, "complexity": origin["complexity"] if origin else None, "refs": {},
+            **NO_RESULT, "changed": event["rev"], "carried": origin}
 
 
 def _higher(kept: str | None, prepared: object) -> str | None:
@@ -358,6 +419,66 @@ def _codes_ok(codes: object) -> bool:
             and all(_is_line(code, CODE_MAX) for code in codes))
 
 
+# What marks a line of the log as a usage record instead of an event.
+USAGE_OP = "usage"
+
+
+def _is_usage_record(record: object) -> bool:
+    """Whether a line is a usage record as ``record_usage`` writes one: no revision, a node id, a
+    contract revision, a verdict with rejection codes only when it is invalid, and usage counters
+    of the counted form."""
+    return (isinstance(record, dict) and record.get("op") == USAGE_OP and "rev" not in record
+            and isinstance(record.get("id"), str) and _is_revision(record.get("contract_revision"))
+            and isinstance(record.get("valid"), bool) and _codes_ok(record.get("rejection_codes"))
+            and not (record["valid"] and record["rejection_codes"])
+            and transcript_usage.is_usage(record.get("counters")))
+
+
+def _usage_rank(valid: bool, counters: dict) -> tuple:
+    """Which of two usage records of one contract a node shows: a valid submission's before any
+    invalid one's, and of two alike the one further on, by its counters as a later read of the
+    same transcript raises them: the responses first, then the other counts in the order they
+    are stored, then the duration.
+
+    A record names no transcript, so the counters alone cannot tell a later read of one
+    transcript from another worker's. Validity can: a contract holds at most one result, so
+    its valid records are all reads of a transcript that ends in that result, while an invalid
+    submission may come from any transcript, with more responses than the accepted one
+    (#1048). Among invalid records the counters still decide, whichever transcript they are of.
+    """
+    duration = counters["duration_s"]
+    return (valid, *(counters[name] for name in transcript_usage.COUNT_FIELDS), -1 if duration is None else duration)
+
+
+def _line(record: dict) -> str:
+    """One record as a line of the log."""
+    return json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
+
+
+def _usage_bytes(records: list) -> int:
+    """The bytes the usage records among ``records`` hold in their log, each counted as the line
+    the writer wrote for it; a line of another spelling counts as its record written that way."""
+    total = 0
+    for record in records:
+        if _is_usage_record(record):
+            try:
+                total += len(_line(record).encode("utf-8", "surrogatepass"))
+            except RecursionError:  # a foreign line nested too deep to write again: it counts nothing
+                continue
+    return total
+
+
+def _events_budget() -> int:
+    """The most of a map's log that is no usage record: what ``MAX_STORE_BYTES`` leaves beside
+    the usage records' ``USAGE_MAX_BYTES``, so the two budgets together never pass the cap."""
+    return MAX_STORE_BYTES - USAGE_MAX_BYTES
+
+
+def usage_spent(workmap: WorkMap) -> bool:
+    """Whether the map's usage records have spent their budget, so that it keeps no further one."""
+    return workmap.usage_bytes + USAGE_RECORD_MAX > USAGE_MAX_BYTES
+
+
 # The worker's own status a result keeps (Report.status in src/schemas/subagent.py), and the keys
 # of the escalation the validation names (the binding's _escalation).
 RESULT_STATUSES = ("completed", "input_required", "partial", "failed")
@@ -385,6 +506,17 @@ def _result_fields(summary: object, question: object, handback: object, result_s
     if not _escalation_ok(escalation):
         return f"an escalation has only {', '.join(ESCALATION_KEYS)}, each one line"
     return None
+
+
+def _origin_ok(value: object) -> bool:
+    """A carried node's origin as a carry writes it: a task id, a revision a map can have reached, a
+    status a carried node can have had, which a refuted or superseded one never was, and the
+    complexity a prepared event leaves."""
+    return (isinstance(value, dict) and set(value) == set(ORIGIN_KEYS) and _is_identifier(value["from"])
+            and _is_count(value["revision"]) and 1 <= value["revision"] <= ORIGIN_REVISION_MAX
+            and value["status"] in PARENT_STATUSES + SERVER_STATUSES
+            and value["status"] not in ("refuted", "superseded")
+            and value["complexity"] in (None, *COMPLEXITIES))
 
 
 def _takes_submission(workmap: WorkMap, node: dict, contract_revision: object) -> bool:
@@ -434,6 +566,27 @@ def _is_ref(value: object) -> bool:
             and (REF.fullmatch(value) is not None or _is_https(value)))
 
 
+def _accepts_attention(node: dict, status: object) -> bool:
+    """Whether ``status`` is the parent's acceptance of a result that did not validate: the node needs
+    attention and holds one, since five invalid submissions send a node there without any. The parent
+    judged that the result stands as recorded, for example because its failed check is the finding, so
+    the acceptance carries the reason, and the node keeps V0: no check or verifier brought it further."""
+    return status == "accepted" and node["status"] == "needs_attention" and "result_sha256" in node["refs"]
+
+
+def _ways_on(node: dict) -> str:
+    """The ways on for ``node``, as the refusals of a spent one name them. The first valid result of a
+    contract is final, so a corrected one goes under the contract of a new attempt; one that stands as
+    recorded is accepted. A worker reads this too, in the receipt of its submission, so the text says
+    whose step each is."""
+    first = "" if node["status"] in PREPARABLE else "set the node back to planned, "
+    stands = ("; a result that stands as recorded is accepted by the parent instead, with a reason"
+              if _accepts_attention(node, "accepted") else "")
+    return (f"a corrected result goes under a new attempt, which the parent prepares: {first}call "
+            "get_subagent_context for the node with a new attempt_id, then have the result submitted under "
+            f"that contract{stands}")
+
+
 def _done_problem(workmap: WorkMap, node: dict) -> str | None:
     """Why ``node`` cannot be marked done, or None. done records work no worker of the map did, so it
     goes only on a node that holds no result and that no worker may still submit to: a stage,
@@ -446,27 +599,39 @@ def _done_problem(workmap: WorkMap, node: dict) -> str | None:
         return ("the node verifies others: a check that never ran is set aside (refuted, superseded or "
                 "blocked), never marked done")
     if "result_sha256" in node["refs"]:
-        return "the node holds a worker's result: accept it, verify it or attempt it again instead"
+        if node["status"] in SETTLED:
+            return "the node holds a worker's result: accept it, verify it or attempt it again instead"
+        return f"the node holds a worker's result, so it is not work done outside the map; {_ways_on(node)}"
     if node["status"] not in PARENT_STATUSES:
         return "a worker may still submit to the node: set it aside (blocked) first, once that worker stopped"
     return None
 
 
-def _refuse_done_during_update(where: str) -> None:
-    """Refuse done while the shared service's update has not committed (UPDATE_FILES).
+# What the version an update may put back does with a write, for the refusal that names it.
+UPDATE_REFUSED = {"done": "cannot read done; mark the node done", "carry": "lets a dependant of a carried node "
+                  "start at V2 where this one asks for V3; carry the map",
+                  "accepted": "cannot read an acceptance with a reason; accept the node"}
 
-    A version before done cannot read a map that holds one: its fold stops at the revision before, and
-    what it writes to that map afterwards reuses revisions this version holds, so this version skips it
-    (docs/workmap-plan.md, "Rollout of done"). Every other write keeps the form that version reads. The
-    daemon names its state directory in AGENTS_SERVICE_DIR (src/daemon/bootstrap.py); no stdio server
-    of the installation serves beside an update, since one refuses to start while these files exist
-    (src/startup.py) and a running one holds the session lease the update takes exclusively."""
+
+def _refuse_during_update(where: str, write: str) -> None:
+    """Refuse done, carry and an acceptance with a reason while the shared service's update has not
+    committed (UPDATE_FILES).
+
+    A version before done or that acceptance cannot read a map that holds one: its fold stops at the
+    revision before, and what it writes to that map afterwards reuses revisions this version holds, so
+    this version skips it (docs/workmap-plan.md, "Rollout of done"). A version before carry reads a
+    carried node without the complexity it was prepared with elsewhere, so it readies a dependant at V2
+    that needs V3 here, and work launched then is not undone when this version returns. Every other
+    write keeps its meaning there. The daemon names its state directory in AGENTS_SERVICE_DIR
+    (src/daemon/bootstrap.py); no stdio server of the installation serves beside an update, since one
+    refuses to start while these files exist (src/startup.py) and a running one holds the session lease
+    the update takes exclusively."""
     directory = os.environ.get("AGENTS_SERVICE_DIR")
     if directory and any(os.path.lexists(os.path.join(directory, name)) for name in UPDATE_FILES):
         raise WorkmapError("update_in_progress", f"{where}: the shared service is in an update that has not "
                                                  "committed, and until it commits a failed update puts back a "
-                                                 "version that cannot read done; mark the node done once the "
-                                                 "update has finished (an interrupted one needs "
+                                                 f"version that {UPDATE_REFUSED[write]} once the update has "
+                                                 "finished (an interrupted one needs "
                                                  "`python -m src.daemon recover`)")
 
 
@@ -480,9 +645,10 @@ def ends_failure(event: dict) -> bool:
 
 def _check_update(workmap: WorkMap, event: dict) -> None:
     """The rules of workmap_update's update_node: text as _text leaves it, parent statuses only,
-    accepted only from a settled node, a critical node accepted below V3 only with V4, done only on a
-    node _done_problem lets through, a reason exactly with the statuses that need one, a reference
-    exactly with done, level V4 only together with accepted or done, and a failure class only on a
+    accepted only from a settled node or over a result that needs attention (_accepts_attention), a
+    critical node accepted below V3 only with V4, done only on a node _done_problem lets through, a
+    reason exactly with the statuses that need one and with that second acceptance, a reference exactly
+    with done, level V4 only together with accepted or done, and a failure class only on a
     node the event leaves in another status than accepted or done."""
     node = workmap.nodes[event["id"]]
     if ("title" in event and not _is_line(event["title"], TITLE_MAX)) or (
@@ -492,7 +658,8 @@ def _check_update(workmap: WorkMap, event: dict) -> None:
         status = event["status"]
         if status not in PARENT_STATUSES:
             raise ValueError(f"update_node status {status!r} is the server's")
-        if status == "accepted" and node["status"] not in SETTLED:
+        over_attention = _accepts_attention(node, status)
+        if status == "accepted" and node["status"] not in SETTLED and not over_attention:
             raise ValueError("update_node accepts a node that is not settled")
         if (status == "accepted" and event.get("risk", node["risk"]) == "critical" and event.get("level") != "V4"
                 and LEVELS.index(node["level"]) < LEVELS.index("V3")):
@@ -500,7 +667,7 @@ def _check_update(workmap: WorkMap, event: dict) -> None:
         if status == "done" and _done_problem(workmap, node):
             raise ValueError("update_node marks done a node that cannot be done")
         reason = event.get("reason")
-        if not (_is_line(reason, REASON_MAX) if status in REASONED else reason is None):
+        if not (_is_line(reason, REASON_MAX) if status in REASONED or over_attention else reason is None):
             raise ValueError("update_node reason")
         ref = event.get("ref")
         if not (_is_ref(ref) if status == "done" else ref is None):
@@ -534,6 +701,8 @@ def _check_event(workmap: WorkMap, event: dict) -> None:
                 and _is_line(event.get("title"), TITLE_MAX)
                 and _is_line(event.get("summary"), SUMMARY_MAX, allow_empty=True)):
             raise ValueError("add_node id, title or summary the writer refuses")
+        if "carried" in event and not _origin_ok(event["carried"]):
+            raise ValueError("add_node origin no carry writes")
     elif op == "update_node":
         _check_update(workmap, event)
     elif op in ("add_edge", "remove_edge"):
@@ -666,6 +835,8 @@ def _apply_event(workmap: WorkMap, event: dict) -> None:
     node = workmap.nodes[event["id"]]
     if op == "update_node":
         was_done = node["status"] == "done"  # read before the node changes
+        # Accepted again, as when the user's V4 comes later, a node keeps why its result was accepted.
+        kept_reason = node["reason"] if node["status"] == event.get("status") == "accepted" else None
         for key in ("title", "summary", "risk", "status", "reason", "level", "failure_class"):
             if key in event:
                 node[key] = event[key]
@@ -674,6 +845,8 @@ def _apply_event(workmap: WorkMap, event: dict) -> None:
             # when this call carries it: a V4 given to earlier work never passes to new work. Nor does it
             # stay when the node leaves done: no result of the node ever reached it.
             node["ref"] = event.get("ref")
+            if kept_reason is not None:
+                node["reason"] = kept_reason
             if (event["status"] == "done" or was_done) and "level" not in event:
                 node["level"] = "V0"
         if "summary" in event:
@@ -848,12 +1021,64 @@ def _applied(events: list, observe: Callable[[WorkMap, dict], None] | None = Non
         yield workmap, commit
 
 
+def _note_contracts(workmap: WorkMap, commit: list[dict]) -> None:
+    """Remember the node and attempt of each contract an applied commit prepared; the same
+    package issued again keeps its first entry."""
+    for event in commit:
+        if event.get("op") == "prepared":
+            workmap.contracts.setdefault(event["contract_revision"], (event["id"], event["attempt_id"]))
+
+
+def _attach_usage(workmap: WorkMap, records: list) -> None:
+    """Give each node the usage its records hold, as ``usage``: one entry per attempt that has a
+    record, in the order the attempts were prepared.
+
+    An entry is {attempt_id, contract_revision, valid, rejection_codes, counters}: of the
+    attempt's records the one ``_usage_rank`` puts first, a valid submission's before any invalid
+    one's and of two alike the one further on, since a later read of the same transcript holds
+    everything an earlier one did; among equals the first. The order of the lines does not
+    decide: two submissions write their usage apart from their events, so an invalid
+    submission's record can land after the result's, and an earlier read after a later one,
+    and neither must take the other's place.
+    ``counters`` are that transcript's usage counters; ``valid`` and ``rejection_codes`` describe
+    the submission they were recorded with, not the node's result. A record for a contract its
+    node never ran is a damaged or foreign line and is skipped. A node without a record gets no
+    ``usage`` at all, so none is never read as zero. The map also learns how many bytes its
+    usage records hold (``usage_bytes``).
+    """
+    workmap.usage_bytes = _usage_bytes(records)
+    found: dict[str, dict[str, dict]] = {}
+    for record in records:
+        if not _is_usage_record(record):
+            continue
+        contract = record["contract_revision"]
+        node_id, attempt_id = workmap.contracts.get(contract, (None, None))
+        if node_id != record["id"]:
+            continue
+        entries = found.setdefault(node_id, {})
+        kept = entries.get(contract)
+        if kept is not None and _usage_rank(record["valid"], record["counters"]) <= _usage_rank(
+                kept["valid"], kept["counters"]):
+            continue
+        entries[contract] = {
+            "attempt_id": attempt_id, "contract_revision": contract, "valid": record["valid"],
+            "rejection_codes": list(record["rejection_codes"]), "counters": dict(record["counters"])}
+    if not found:
+        return
+    order = {contract: index for index, contract in enumerate(workmap.contracts)}
+    for node_id, entries in found.items():
+        workmap.nodes[node_id]["usage"] = sorted(entries.values(),
+                                                 key=lambda entry: order[entry["contract_revision"]])
+
+
 def fold(events: list) -> WorkMap | None:
     """The state after every committed event, in order; a damaged or foreign line is skipped,
-    and with it the rest of its commit."""
+    and with it the rest of its commit. The usage records are read once the events are applied."""
     workmap = None
-    for workmap, _ in _applied(events):
-        pass
+    for workmap, commit in _applied(events):
+        _note_contracts(workmap, commit)
+    if workmap is not None:
+        _attach_usage(workmap, events)
     return workmap
 
 
@@ -919,8 +1144,8 @@ def _reaches(workmap: WorkMap, start: str, goal: str) -> bool:
     return False
 
 
-def _parent_event(workmap: WorkMap, op: object, where: str) -> dict:
-    """One parent operation checked against the draft state, as the event that records it."""
+def _operation(workmap: WorkMap, op: object, where: str) -> str:
+    """The kind of one parent operation, once it is an operation the draft state takes."""
     if not isinstance(op, dict) or not isinstance(op.get("op"), str) or op["op"] not in OPERATIONS:
         raise WorkmapError("invalid_request", f"{where} is an object whose op is one of {', '.join(OPERATIONS)}")
     if workmap.closed:
@@ -929,6 +1154,12 @@ def _parent_event(workmap: WorkMap, op: object, where: str) -> dict:
     unknown = set(op) - OPERATIONS[kind]
     if unknown:
         raise WorkmapError("invalid_request", f"{where} has unknown fields: {', '.join(sorted(unknown))}")
+    return kind
+
+
+def _parent_event(workmap: WorkMap, kind: str, op: dict, where: str) -> dict:
+    """One parent operation other than a carry, checked against the draft state, as the event that
+    records it."""
     if kind == "add_node":
         node_id = _node_id(op.get("id"), f"{where}.id")
         if node_id in workmap.nodes:
@@ -951,9 +1182,12 @@ def _parent_event(workmap: WorkMap, op: object, where: str) -> dict:
             if op["status"] in SERVER_STATUSES:
                 raise WorkmapError("status_reserved", f"{where}: only the server sets {op['status']}")
             status = _choice(f"{where}.status", op["status"], PARENT_STATUSES)
-            if status == "accepted" and node["status"] not in SETTLED:
+            over_attention = _accepts_attention(node, status)
+            if status == "accepted" and node["status"] not in SETTLED and not over_attention:
+                spent = node["status"] == "needs_attention" or "result_sha256" in node["refs"]
                 raise WorkmapError("invalid_transition",
-                                   f"{where}: only a validated, verified or accepted node can be accepted")
+                                   f"{where}: only a validated, verified or accepted node can be accepted, or a "
+                                   "needs_attention one that holds a result" + (f"; {_ways_on(node)}" if spent else ""))
             # An accepted node takes no verdict, so a critical one accepted below V3 would never settle.
             if (status == "accepted" and event.get("risk", node["risk"]) == "critical"
                     and op.get("level") != "V4" and LEVELS.index(node["level"]) < LEVELS.index("V3")):
@@ -964,8 +1198,12 @@ def _parent_event(workmap: WorkMap, op: object, where: str) -> dict:
             if problem is not None:
                 raise WorkmapError("invalid_transition", f"{where}: {problem}")
             event["status"] = status
+            if over_attention and op.get("reason") is None:
+                raise WorkmapError("invalid_request",
+                                   f"{where}.reason is required text: a needs_attention node is accepted only with "
+                                   "why its recorded result stands; a corrected result goes under a new attempt")
             event["reason"] = (_text(f"{where}.reason", op.get("reason"), REASON_MAX)
-                               if status in REASONED else None)
+                               if status in REASONED or over_attention else None)
             if status == "done":
                 event["ref"] = _ref(f"{where}.ref", op.get("ref"))
             elif "ref" in op:
@@ -1008,7 +1246,122 @@ def _parent_event(workmap: WorkMap, op: object, where: str) -> dict:
         elif not workmap.has_edge(edge):
             raise WorkmapError("invalid_request", f"{where}: no such edge")
         return {"op": kind, "by": "parent", "from": source, "to": target, "type": edge_type}
-    return {"op": "close", "by": "parent"}
+    if kind == "close":
+        return {"op": "close", "by": "parent"}
+    raise ValueError(kind)  # a carry is many events, which apply writes itself
+
+
+def _carry_plan(source: WorkMap, skip: set[str]) -> tuple[list[dict], list[tuple[str, str, str]],
+                                                         dict[str, list[str]], dict[str, list[str]]]:
+    """What a carry copies from ``source``: the nodes a dependant cannot build on yet, in creation
+    order, and every edge between two of them; the ids it leaves out, by reason, a node named in
+    ``skip`` counting as ``except`` whatever its status; and the copied nodes to plan again, each
+    with the ids it loses, because the copy takes from them something they still need: a dependency
+    that was not settled, so that they no longer wait for work that is not done, or a node they
+    verify."""
+    left_out: dict[str, list[str]] = {reason: [] for reason in LEFT_OUT}
+    kept = []
+    for node in source.nodes.values():
+        if node["id"] in skip:
+            left_out["except"].append(node["id"])
+        elif node["status"] in ("refuted", "superseded"):
+            left_out[node["status"]].append(node["id"])
+        elif settled(node):
+            left_out["settled"].append(node["id"])
+        else:
+            kept.append(node)
+    ids = {node["id"] for node in kept}
+    replan = {}
+    for node in kept:
+        lost = [target for target in source.targets(node["id"], "depends_on")
+                if target not in ids and not settled(source.nodes[target])]
+        lost += [target for target in source.targets(node["id"], "verifies") if target not in ids]
+        if lost:
+            replan[node["id"]] = list(dict.fromkeys(lost))
+    return kept, [edge for edge in source.edges if edge[0] in ids and edge[1] in ids], left_out, replan
+
+
+def _naming(head: str, lost: list[str], tail: str) -> str:
+    """``head``, the ids in ``lost`` and ``tail`` as one reason within REASON_MAX: every id when they
+    fit, else as many as fit with the rest counted, else only their count.
+
+    Below the last id, each id named adds at least three characters while the count of the rest loses
+    at most one, so the first count that does not fit ends the search: it tries at most as many counts
+    as fit in the reason, however many ids a node lost."""
+    def reason(count: int) -> str:
+        more = f" and {len(lost) - count} more" if count < len(lost) else ""
+        return f"{head}{', '.join(lost[:count])}{more}{tail}"
+    if len(every := reason(len(lost))) <= REASON_MAX:
+        return every
+    fitting = None
+    for count in range(1, len(lost)):
+        if len(candidate := reason(count)) > REASON_MAX:
+            break
+        fitting = candidate
+    return fitting or f"{head}{len(lost)} node{'s' if len(lost) > 1 else ''}{tail}"
+
+
+def _carry_reason(source: WorkMap, node: dict, lost: list[str]) -> str | None:
+    """The reason a copied node arrives blocked with, or None when it arrives planned.
+
+    A node the parent blocked keeps its reason, one that waited for the parent's decision gets one
+    that names where it was, and one that loses what it needs gets one that names what it lost. A
+    node with two of these gets one reason that names both, the lost ids first: the parent's reason
+    is cut to the room they leave, and the map it came from keeps it whole. Each form fits in
+    REASON_MAX for any task id, revision and node id a map can hold."""
+    where = f"Carried from {source.task_id} at revision {source.revision}"
+    if node["status"] in CARRY_BLOCKED:
+        if not lost:
+            return f"{where}, where it was {node['status']}: decide there, then set it to planned"
+        return _naming(f"{where}, where it was {node['status']}, without ", lost,
+                       ": decide there, plan it again, then set it to planned")
+    if node["status"] != "blocked":
+        return _naming(f"{where} without ", lost, ", which it needed there: plan it again, then set it to "
+                                                  "planned") if lost else None
+    if not lost:
+        return node["reason"]
+    head, joint = f"{where} without ", ", which it needed there, and blocked there: "
+    # The parent's reason gets the room the first lost id leaves, with the rest counted: at least 27
+    # characters for the longest task id, revision and node id.
+    first = lost[0] + (f" and {len(lost) - 1} more" if len(lost) > 1 else "")
+    room = REASON_MAX - len(head) - len(first) - len(joint)
+    own = node["reason"] if len(node["reason"]) <= room else node["reason"][:room - 1].rstrip() + "…"
+    return _naming(head, lost, joint + own)
+
+
+def _carry_events(source: WorkMap, kept: list[dict], edges: list[tuple[str, str, str]],
+                  replan: dict[str, list[str]]) -> list[dict]:
+    """The events that write a carry's nodes and edges into another map.
+
+    They are the events the parent's own operations write, so a reader that knows no carry folds
+    them all the same. A node arrives as the parent planned it: no contract, no result and none of
+    a result's fields, since its worker belongs to the map it came from, and the summary is the
+    parent's own. A blocked node stays blocked. One that waited for the parent's decision
+    (CARRY_BLOCKED) arrives blocked too: copied as planned it would be offered as ready, and a new
+    worker would be launched in place of that decision. So does one that loses a dependency that was
+    not settled or a node it verifies (``replan``): without the edge it would be offered as ready.
+    The reason says why (_carry_reason), so the map itself, not only the answer, keeps every node to
+    plan again. Every other status becomes planned. What the node needs stays: its risk, and in its
+    origin the complexity it was prepared with."""
+    events: list[dict] = []
+    for node in kept:
+        events.append({"op": "add_node", "by": "parent", "id": node["id"], "kind": node["kind"],
+                       "title": node["title"], "summary": node["planned_summary"], "risk": node["risk"],
+                       "carried": {"from": source.task_id, "revision": source.revision, "status": node["status"],
+                                   "complexity": node["complexity"]}})
+        reason = _carry_reason(source, node, replan.get(node["id"], []))
+        if reason is None:
+            continue
+        events.append({"op": "update_node", "by": "parent", "id": node["id"], "status": "blocked",
+                       "reason": reason})
+    events.extend({"op": "add_edge", "by": "parent", "from": start, "to": end, "type": edge_type}
+                  for start, end, edge_type in edges)
+    return events
+
+
+def _listed(ids: list[str]) -> dict:
+    """How a carry's answer gives a list of node ids: all counted, the first CARRY_LISTED named."""
+    return {"count": len(ids), "ids": ids[:CARRY_LISTED]}
 
 
 def _result_of(records: list, contract_revision: str) -> dict | None:
@@ -1067,6 +1420,8 @@ class WorkmapStore:
     # --- files ---------------------------------------------------------------------
 
     def _read(self, name: str) -> list:
+        """The records of one file, refused above ``MAX_STORE_BYTES``: the usage records of a
+        map's log have their budget inside that cap, so they widen no read."""
         with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
             if directory is None:
                 return []
@@ -1085,25 +1440,39 @@ class WorkmapStore:
                 safe_store.exclusive(handle, self.directory / name):
             yield handle
 
+    def _held(self, handle, name: str) -> list:
+        """The records a map's log holds, read through its open handle as ``_read`` reads them."""
+        handle.seek(0)
+        return safe_store.read_records(handle.read(MAX_STORE_BYTES + 1), MAX_STORE_BYTES, self.directory / name)
+
     @contextlib.contextmanager
     def _writing(self, name: str):
-        """The open file under its exclusive lock, and the records it held when the lock was taken."""
+        """A map's log, open under its exclusive lock, and the records it held when the lock was taken."""
         with self._locked(name) as handle:
-            handle.seek(0)
-            yield handle, safe_store.read_records(handle.read(MAX_STORE_BYTES + 1), MAX_STORE_BYTES,
-                                                  self.directory / name)
+            yield handle, self._held(handle, name)
 
     @staticmethod
     def _encode(records: list[dict]) -> bytes:
-        return "".join(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
-                       for record in records).encode("utf-8")
+        return "".join(_line(record) for record in records).encode("utf-8")
 
     def _append(self, handle, name: str, records: list[dict]) -> None:
         safe_store.append_line(handle, self._encode(records), MAX_STORE_BYTES, self.directory / name)
 
-    def _commit(self, handle, name: str, events: list[dict], *, first: Callable[[], None] | None = None) -> int:
+    def _commit(self, handle, name: str, events: list[dict], *, records: list | None = None,
+                first: Callable[[], None] | None = None, check: Callable[[int], None] | None = None) -> int:
         """Stamp numbered events and append them in one write; returns the last revision.
 
+        The events are charged only for what is no usage record: with everything else the log
+        holds they may fill ``_events_budget``, the bytes of its usage records apart, so they are
+        taken or refused exactly as on a log without those records and no usage record takes
+        room from an event. The log never passes ``MAX_STORE_BYTES`` this way: usage records are
+        credited up to their own budget only, and what a foreign hand put past it the events
+        pay for. What is no usage record includes a line a crash cut short, of either kind: the
+        fragment of a usage record is charged here too, at most one record's length for each
+        interrupted write. ``records`` is what the log held when its lock was taken
+        (``_writing``), read here when the caller does not pass it.
+        ``check`` gets the length of that write in bytes before anything is written, the newline
+        that ends a torn last line included, and refuses it by raising.
         ``first`` runs once the map is known to have room for the events, so what it writes
         elsewhere is never left without the events that refer to it.
         """
@@ -1111,10 +1480,14 @@ class WorkmapStore:
         for event in events:
             event.update(v=FORMAT_VERSION, at=now, commit=events[-1]["rev"])
         data = self._encode(events)
+        if check is not None:
+            check(safe_store.appended_length(handle, len(data)))
+        held = _usage_bytes(self._held(handle, name) if records is None else records)
+        limit = _events_budget() + min(held, USAGE_MAX_BYTES)
         if first is not None:
-            safe_store.require_room(handle, len(data), MAX_STORE_BYTES, self.directory / name)
+            safe_store.require_room(handle, len(data), limit, self.directory / name)
             first()
-        safe_store.append_line(handle, data, MAX_STORE_BYTES, self.directory / name)
+        safe_store.append_line(handle, data, limit, self.directory / name)
         return events[-1]["rev"]
 
     @staticmethod
@@ -1219,15 +1592,18 @@ class WorkmapStore:
             if node is not None:
                 after.append((event, node["status"], node["level"]))
 
-        for workmap, commit in _applied(self._read(name), observe):
+        records = self._read(name)
+        for workmap, commit in _applied(records, observe):
+            _note_contracts(workmap, commit)
             mine = {id(event) for event in commit}
             states = {id(event): (status, level) for event, status, level in after if id(event) in mine}
             after.clear()
-            history.workmap, touched = workmap, []
+            history.workmap, touched, seen = workmap, [], set()
             for event in commit:
                 for key in ("id", "from", "to"):
                     value = event.get(key)
-                    if isinstance(value, str) and value in workmap.nodes and value not in touched:
+                    if isinstance(value, str) and value in workmap.nodes and value not in seen:
+                        seen.add(value)  # a carry's commit can touch thousands of nodes
                         touched.append(value)
                 if event.get("op") == "verdict":  # checked when it applied: its verifier is a node
                     verifier = workmap.nodes[event["verifier"]]
@@ -1262,6 +1638,7 @@ class WorkmapStore:
             nodes = history.workmap.nodes
             history.verdicts = {pair: verdict for pair, verdict in verdicts.items()
                                 if nodes[pair[0]]["refs"].get("contract_revision") == verdict["contract"]}
+            _attach_usage(history.workmap, records)
         return history
 
     def history(self, task_id: object) -> History:
@@ -1305,8 +1682,53 @@ class WorkmapStore:
 
     # --- parent writes -------------------------------------------------------------
 
+    def _carry(self, draft: WorkMap, op: dict, where: str) -> tuple[list[dict], dict]:
+        """One carry operation checked against the draft state: the events that copy the open nodes
+        of another map of this workspace, and what the answer says of them. Only the map being
+        written is locked; the other one is read as any reader reads it and never written."""
+        source_id = op.get("from")
+        if not _is_identifier(source_id):
+            raise WorkmapError("invalid_request", f"{where}.from is the task ID of the map to carry from")
+        if source_id == draft.task_id:
+            raise WorkmapError("invalid_request", f"{where}: a map does not carry from itself")
+        source = self._state(self._read(f"{map_key(source_id)}.jsonl"), source_id)
+        if source is None:
+            raise WorkmapError("unknown_map", f"{where}: no work map for task {source_id}")
+        skip = op.get("except", [])
+        if not isinstance(skip, list):
+            raise WorkmapError("invalid_request", f"{where}.except is a list of node ids")
+        for index, node_id in enumerate(skip):
+            if _node_id(node_id, f"{where}.except[{index}]") not in source.nodes:
+                raise WorkmapError("unknown_node", f"{where}.except[{index}]: map {source_id} has no node {node_id}")
+        kept, edges, left_out, replan = _carry_plan(source, set(skip))
+        if not kept:
+            tally = ", ".join(f"{len(ids)} {reason}" for reason, ids in left_out.items())
+            raise WorkmapError("invalid_request", f"{where}: map {source_id} has no node to carry ({tally})")
+        taken = [node["id"] for node in kept if node["id"] in draft.nodes]
+        if taken:
+            more = f" and {len(taken) - CARRY_NAMED} more" if len(taken) > CARRY_NAMED else ""
+            # A carry whose answer was lost is sent again: its nodes are here and hold the revision to close at.
+            origins = [(draft.nodes[node_id].get("carried") or {}) for node_id in taken]
+            earlier = sorted(origin["revision"] for origin in origins if origin.get("from") == source_id)
+            told = (f"; an earlier carry copied {len(earlier)} of them from revision {earlier[0]}, so if its answer was "
+                    f"lost, close {source_id} with expected_revision={earlier[0]}") if earlier else ""
+            raise WorkmapError("invalid_request", f"{where}: this map already has {', '.join(taken[:CARRY_NAMED])}"
+                                                  f"{more}; name them in except to carry the others{told}")
+        was = {status: [node["id"] for node in kept if node["status"] == status] for status in CARRY_WAS}
+        report = {"from": source_id, "revision": source.revision, "closed": source.closed,
+                  "nodes": len(kept), "edges": len(edges), "edges_left_out": len(source.edges) - len(edges),
+                  "left_out": {reason: _listed(ids) for reason, ids in left_out.items()},
+                  "replan": _listed(list(replan)),
+                  "was": {status: _listed(ids) for status, ids in was.items() if ids}}
+        return _carry_events(source, kept, edges, replan), report
+
     def apply(self, task_id: object, ops: object, expected_revision: object = None) -> dict:
-        """Apply parent operations together, or none of them; the first call creates the map."""
+        """Apply parent operations together, or none of them; the first call creates the map.
+
+        A carry adds ``carried`` to the answer: whether the map it read is closed, counts, the ids
+        it left out by reason, the copied nodes to plan again (``replan``) and the copied nodes by
+        the status the copy replaced (``was``). Its nodes are not listed in ``changed``. A call that
+        carries writes at most CARRY_MAX_BYTES; a longer one is refused before anything is written."""
         task_id = _task_id(task_id)
         if not isinstance(ops, list) or not 1 <= len(ops) <= MAX_OPS:
             raise WorkmapError("invalid_request", f"ops is a list of 1 to {MAX_OPS} operations")
@@ -1324,18 +1746,40 @@ class WorkmapStore:
             if current is None:
                 revision += 1
                 events.append({"op": "open", "by": "parent", "task_id": task_id, "rev": revision})
+            named: list[dict] = []  # the events of the operations that name their nodes
+            carried = carry_at = None
             for index, op in enumerate(ops):
-                event = _parent_event(draft, op, f"ops[{index}]")
-                if event.get("status") == "done":
-                    _refuse_done_during_update(f"ops[{index}]")
-                revision += 1
-                event["rev"] = revision
-                _apply_event(draft, event)
-                events.append(event)
-            self._commit(handle, name, events)
-        changed = sorted({value for event in events for key in ("id", "from", "to")
+                where = f"ops[{index}]"
+                kind = _operation(draft, op, where)
+                if kind == "carry":
+                    if carried is not None:
+                        raise WorkmapError("invalid_request", f"{where}: one call carries from one map")
+                    _refuse_during_update(where, "carry")
+                    written, carried = self._carry(draft, op, where)
+                    carry_at = where
+                else:
+                    written = [_parent_event(draft, kind, op, where)]
+                    status = written[0].get("status")
+                    if status == "done" or (status == "accepted" and written[0]["reason"] is not None):
+                        _refuse_during_update(where, status)
+                    named.extend(written)
+                for event in written:
+                    revision += 1
+                    event["rev"] = revision
+                    _apply_event(draft, event)
+                    events.append(event)
+
+            def bounded(length: int) -> None:
+                if length > CARRY_MAX_BYTES:
+                    raise WorkmapError("invalid_request", f"{carry_at}: this call would write {length} bytes, more "
+                                                          f"than the {CARRY_MAX_BYTES} a call that carries may write; "
+                                                          "carry part of the map, naming the rest in except, then "
+                                                          "the rest in another call that names this part in except")
+            self._commit(handle, name, events, records=records, check=bounded if carried is not None else None)
+        changed = sorted({value for event in named for key in ("id", "from", "to")
                           if isinstance(value := event.get(key), str)})
-        return {"status": "applied", "task_id": task_id, "revision": revision, "changed": changed}
+        return {"status": "applied", "task_id": task_id, "revision": revision, "changed": changed,
+                **({"carried": carried} if carried is not None else {})}
 
     # --- server writes -------------------------------------------------------------
 
@@ -1387,7 +1831,9 @@ class WorkmapStore:
                                                       f"result to pass on; name its ref ({source['ref']}) in the "
                                                       "task instead")
             if text is None:
-                raise WorkmapError("input_not_ready", f"node {source['id']} has no validated result yet")
+                spent = source["status"] == "needs_attention"
+                raise WorkmapError("input_not_ready", f"node {source['id']} has no validated result yet"
+                                                      + (f"; {_ways_on(source)}" if spent else ""))
             texts.append((source["id"], text))
         return texts
 
@@ -1416,7 +1862,7 @@ class WorkmapStore:
             if inputs:
                 event["inputs"] = dict(inputs)
             _would_apply(workmap, [event])
-            return self._commit(handle, name, [event])
+            return self._commit(handle, name, [event], records=records)
 
     def _keep_text(self, task_id: str, node_id: str, contract_revision: str, sha256: str, text: str) -> None:
         name = f"{map_key(task_id)}.results.jsonl"
@@ -1463,8 +1909,10 @@ class WorkmapStore:
                     raise WorkmapError("stale_contract", f"node {node['id']} was prepared again; this "
                                                          "contract is no longer its current attempt")
                 if earlier.get("result_sha256") != sha256:
+                    # A closed map takes neither a new package nor an acceptance: there is no way on to name.
+                    way = "the map is closed, so the node takes no other" if workmap.closed else _ways_on(node)
                     raise WorkmapError("already_submitted", "a different result is already recorded for this "
-                                                            "contract; a new result needs a new attempt")
+                                                            f"contract, and the first is final; {way}")
                 return {"task_id": task_id, "node": node["id"], "status": node["status"],
                         "level": node["level"], "revision": workmap.revision, "duplicate": True}
             _require_open(workmap, node, contract_revision)
@@ -1499,7 +1947,7 @@ class WorkmapStore:
             _would_apply(workmap, events)  # before the text is kept: a refused write leaves no orphan
             # The text is kept first, so the event never names a missing text, and only once the
             # map has room for the events, so a full map leaves no orphan text either.
-            revision = self._commit(handle, name, events, first=lambda: self._keep_text(
+            revision = self._commit(handle, name, events, records=records, first=lambda: self._keep_text(
                 task_id, node["id"], contract_revision, sha256, text))
         return {"task_id": task_id, "node": node["id"], "status": event["status"], "level": event["level"],
                 "revision": revision, "duplicate": False}
@@ -1534,5 +1982,58 @@ class WorkmapStore:
                      "status": "needs_attention" if node["status"] == "prepared" and count >= INVALID_LIMIT
                      else None}
             _would_apply(workmap, [event])
-            self._commit(handle, name, [event])
+            self._commit(handle, name, [event], records=records)
         return count
+
+    def record_usage(self, task_id: object, node_id: object, *, contract_revision: str, valid: bool,
+                     rejection_codes: list[str], counters: dict) -> bool:
+        """Keep what the server counted of one submission of a contract this node ran: its
+        transcript's usage counters, whether it was valid and the codes it was rejected with.
+
+        The record is a line without a revision: it changes no status, level, count or revision,
+        so the attempt's ``usage`` entry is all it moves, and it moves it forwards only. A record
+        that would not take the place of the one the node shows (``_usage_rank``) is not written:
+        the same one again, an invalid submission's once the node shows the result's, or a read
+        of the transcript from before the one shown. A submission that wrote its event first can
+        deliver either of the last two last. So the call is safe to repeat. It is kept for any
+        attempt the node ever ran while the map is open; returns whether a line was written.
+
+        The records have their own budget inside the log's cap and take no room from the events
+        (``_commit``). Once it has no room left for a record of the longest kind, the map takes
+        no further one: ``usage_full``, which ``usage_spent`` tells a view from the log alone.
+        The cap itself holds for this write as for any other. Where everything else already
+        fills more than its share of the log, as a server without usage records may have left
+        it or torn lines a full one, a record that would take the file past
+        ``MAX_STORE_BYTES`` is refused with ``store_full``.
+        """
+        task_id = _task_id(task_id)
+        # Each code as one line of at most CODE_MAX characters, as record_invalid keeps them.
+        kept = [" ".join(code.split())[:CODE_MAX].rstrip() for code in rejection_codes if isinstance(code, str)]
+        record = {"op": USAGE_OP, "by": "server", "id": node_id, "contract_revision": contract_revision,
+                  "valid": valid, "rejection_codes": [code for code in kept if _is_line(code, CODE_MAX)][:CODES_KEPT],
+                  "counters": counters}
+        if not _is_usage_record(record):  # the fold would skip such a line, so it is never written
+            raise WorkmapError("invalid_request", "a usage record names a node and a contract revision, is "
+                                                  "valid or carries rejection codes, and holds counted usage")
+        name = f"{map_key(task_id)}.jsonl"
+        if self.stamp(name) is None:  # a record never creates the log it would be kept in
+            raise WorkmapError("unknown_map", f"no work map for task {task_id}")
+        with self._writing(name) as (handle, records):
+            workmap = self._existing_map(records, task_id)
+            node = _existing(workmap, node_id, "workmap.node")
+            if workmap.closed:
+                raise WorkmapError("map_closed", "the map is closed")
+            if workmap.contracts.get(contract_revision, (None, None))[0] != node["id"]:
+                raise WorkmapError("invalid_request", f"node {node['id']} never ran this contract")
+            shown = next((entry for entry in node.get("usage", ())
+                          if entry["contract_revision"] == contract_revision), None)
+            if shown is not None and _usage_rank(valid, counters) <= _usage_rank(shown["valid"], shown["counters"]):
+                return False
+            data = self._encode([{**record, "v": FORMAT_VERSION, "at": _iso(self.clock())}])
+            if len(data) > USAGE_RECORD_MAX:  # the room the budget keeps is for the longest record there is
+                raise WorkmapError("invalid_request", f"a usage record is at most {USAGE_RECORD_MAX} bytes")
+            if usage_spent(workmap):
+                raise WorkmapError("usage_full", f"the usage records of this map fill their {USAGE_MAX_BYTES} "
+                                                 "bytes; it keeps no further counters")
+            safe_store.append_line(handle, data, MAX_STORE_BYTES, self.directory / name)
+        return True

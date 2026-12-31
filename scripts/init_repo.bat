@@ -11,7 +11,8 @@ REM   py -3 scripts\install_instructions.py [--clients codex,claude]
 REM     Update only client instructions, without running MCP or dependency setup.
 REM
 REM Flags:
-REM   --yes, -y      Do not ask whether to set up sync between machines (also
+REM   --yes, -y      Accept hooks, shared daemon and cooperation, and do not ask
+REM                  whether to set up sync between machines (also
 REM                  AGENTS_ASSUME_YES=1). The other prompts still ask; without a
 REM                  console on stdin they take their defaults.
 REM   --skip-env     Skip .env file creation (useful if already configured)
@@ -72,6 +73,7 @@ set "SKIP_MCP=false"
 set "SKIP_HOOKS=false"
 set "SKIP_READINESS=false"
 set "SKIP_THREAD_STATUS=false"
+set "SKIP_HUMAN_GATE=false"
 set "SKIP_MERGE_GUARD=false"
 set "SKIP_DAEMON=false"
 set "SKIP_COOPERATION=false"
@@ -90,6 +92,7 @@ if /I "%~1"=="--skip-mcp"    set "SKIP_MCP=true"
 if /I "%~1"=="--skip-hooks" set "SKIP_HOOKS=true"
 if /I "%~1"=="--skip-readiness" set "SKIP_READINESS=true"
 if /I "%~1"=="--skip-thread-status" set "SKIP_THREAD_STATUS=true"
+if /I "%~1"=="--skip-human-gate" set "SKIP_HUMAN_GATE=true"
 if /I "%~1"=="--skip-merge-guard" set "SKIP_MERGE_GUARD=true"
 if /I "%~1"=="--skip-daemon" set "SKIP_DAEMON=true"
 if /I "%~1"=="--skip-cooperation" set "SKIP_COOPERATION=true"
@@ -118,7 +121,7 @@ echo   --skip-env     Skip .env file creation
 echo   --skip-index   Skip embedding model download and index pre-build
 echo   --skip-mcp     Skip MCP, instructions, hooks, daemon and cooperation
 echo   --skip-hooks   Skip hooks; keep daemon and cooperation choices
-echo   --skip-readiness / --skip-thread-status / --skip-merge-guard
+echo   --skip-readiness / --skip-thread-status / --skip-human-gate / --skip-merge-guard
 echo                  Skip one hook option
 echo   --skip-daemon / --skip-cooperation  Skip one shared-runtime option
 echo   --force-claude-code-mcp
@@ -272,20 +275,24 @@ echo %CYAN%===============================%NC%
 
 set "SKIP_INSTALL=false"
 
+REM It stands in the environment from its creation until its packages are complete, so the next setup
+REM finishes them even when it keeps the environment.
+set "PACKAGES_PENDING=%VENV_PATH%\packages-pending"
+
 if exist "%VENV_PYTHON%" goto :venv_exists
 REM Auto-update makes .venv a junction to the active environment in .venvs
 REM (src\environments.py). One whose environment is gone would stop venv:
 REM rmdir without /S removes a junction, never its target, or an empty directory.
 rmdir "%VENV_PATH%" 2>nul
 echo   %GREEN%^>%NC% Creating virtual environment using %SELECTED_PYTHON%...
-%SELECTED_PYTHON% -m venv "%VENV_PATH%"
-goto :venv_activate
+goto :venv_create
 
 :venv_exists
 echo   %GREEN%+%NC% Virtual environment exists (%VENV_PY_VER%)
 if not defined VENV_PY_STATE echo   %YELLOW%WARNING:%NC% Could not verify existing virtual environment Python version
 if "%VENV_PY_STATE%"=="version" echo   %YELLOW%WARNING:%NC% Its Python %VENV_PY_VER% is not %PYTHON_MIN_VERSION% to %PYTHON_MAX_VERSION%
 if "%VENV_PY_STATE%"=="ok" if not "%VENV_PY_VER%"=="%PY_VER%" echo   %YELLOW%WARNING:%NC% Venv python version (%VENV_PY_VER%) differs from selected (%PY_VER%)
+if not exist "%VENV_PATH%\Scripts\activate.bat" echo   %YELLOW%WARNING:%NC% It is incomplete: an earlier setup stopped while it was being made
 
 echo(
 echo   %YELLOW%WARNING:%NC% Do you want to recreate it and reinstall all packages?
@@ -293,9 +300,17 @@ set "REPLY=N"
 set /p "REPLY=  Reinstall? [y/N]: "
 if /I "!REPLY!"=="y" goto :venv_recreate
 if not "%VENV_PY_STATE%"=="ok" goto :venv_unsupported
+REM venv writes this file last: without it an earlier setup stopped while it made the environment.
+if not exist "%VENV_PATH%\Scripts\activate.bat" goto :venv_incomplete
 echo   %GREEN%^>%NC% Using existing virtual environment
-set "SKIP_INSTALL=true"
+if exist "%PACKAGES_PENDING%" (
+    echo   %YELLOW%WARNING:%NC% An earlier setup did not finish its packages, so this one installs them
+) else set "SKIP_INSTALL=true"
 goto :venv_activate
+
+:venv_incomplete
+echo   %RED%x%NC% Existing virtual environment is incomplete: an earlier setup stopped while it was being made; rerun setup and choose to recreate it
+exit /b 1
 
 :venv_unsupported
 REM Exit outside a nested block so cmd /c preserves the nonzero process status.
@@ -321,7 +336,15 @@ REM A junction to the active environment goes without /S, keeping its target in 
 rmdir "%VENV_PATH%" 2>nul
 if exist "%VENV_PATH%" rmdir /S /Q "%VENV_PATH%"
 echo   %GREEN%^>%NC% Creating fresh virtual environment using %SELECTED_PYTHON%...
+
+:venv_create
 %SELECTED_PYTHON% -m venv "%VENV_PATH%"
+if !errorlevel! neq 0 (
+    set "_FATAL_EC=!errorlevel!"
+    set "_FATAL_CTX=Failed to create the virtual environment"
+    goto :fatal_exit
+)
+type nul > "%PACKAGES_PENDING%"
 
 :venv_activate
 if not exist "%VENV_PATH%\Scripts\python.exe" (
@@ -345,6 +368,7 @@ echo %BLUE%  Installing Dependencies%NC%
 echo %CYAN%===============================%NC%
 
 echo   %GREEN%^>%NC% Upgrading pip...
+"%VENV_PATH%\Scripts\python.exe" -c "import pip" 2>nul || "%VENV_PATH%\Scripts\python.exe" -m ensurepip --default-pip >nul 2>nul
 "%VENV_PATH%\Scripts\python.exe" -m pip install --upgrade pip
 if !errorlevel! neq 0 (
     set "_FATAL_EC=!errorlevel!"
@@ -362,6 +386,7 @@ if !errorlevel! neq 0 (
 )
 echo(
 
+del /q "%PACKAGES_PENDING%" 2>nul
 echo   %GREEN%+%NC% All dependencies installed
 
 :skip_deps
@@ -845,6 +870,7 @@ if "!SKIP_COOPERATION!"=="true" set "_HOOK_FLAGS=!_HOOK_FLAGS! --skip-cooperatio
 if "!AGENTS_FORCE_CLAUDE_CODE_MCP!"=="1" set "_HOOK_FLAGS=!_HOOK_FLAGS! --force-claude-code-mcp"
 if "!SKIP_READINESS!"=="true" set "_HOOK_FLAGS=!_HOOK_FLAGS! --skip-readiness"
 if "!SKIP_THREAD_STATUS!"=="true" set "_HOOK_FLAGS=!_HOOK_FLAGS! --skip-thread-status"
+if "!SKIP_HUMAN_GATE!"=="true" set "_HOOK_FLAGS=!_HOOK_FLAGS! --skip-human-gate"
 if "!SKIP_MERGE_GUARD!"=="true" set "_HOOK_FLAGS=!_HOOK_FLAGS! --skip-merge-guard"
 "%PYTHON_ABS%" "%REPO_ROOT%\scripts\install_setup_options.py" !_HOOK_FLAGS!
 if errorlevel 1 (

@@ -1,5 +1,4 @@
 """Wire-level proxy results, policy gates and native-tool coexistence."""
-import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -10,6 +9,7 @@ import pytest
 
 from src.daemon.app import create_app
 from src.daemon.mcp_proxy.exposure import ProxyToolsMixin, tool_name
+from tests.service_ready import service_ready
 
 
 class ProxyMCP(ProxyToolsMixin, FastMCP):
@@ -51,6 +51,16 @@ class FakeProxy:
         return {"servers": 0, "ready": 0, "failed": 0}
 
 
+def test_the_name_says_which_program_a_tool_belongs_to():
+    """An alias can end with one underscore, so no tool's name may begin with one."""
+    assert tool_name("mail", "send_message") == "mail__send_message"
+    assert tool_name("mail_", "send_message") == "mail___send_message"
+    for original in ("_send_message", "__send", ".send", "_", "_" * 40):
+        name = tool_name("mail", original)
+        assert name.startswith("mail__") and name[6] != "_" and len(name) <= 6 + 32, original
+    assert tool_name("mail", "_send") != tool_name("mail", "__send") != tool_name("mail", "send")
+
+
 @asynccontextmanager
 async def application(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTS_USER_FLOWS_DIR", str(tmp_path / "library"))
@@ -64,10 +74,7 @@ async def application(tmp_path, monkeypatch):
     proxy = FakeProxy()
     app.state.service.mcp_proxy = proxy
     async with app.router.lifespan_context(app):
-        async def ready():
-            while app.state.service.state == "starting":
-                await asyncio.sleep(0)
-        await asyncio.wait_for(ready(), 2)
+        await service_ready(app.state.service)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765",
                 headers={"Authorization": "Bearer " + "d" * 64,
                          "Accept": "application/json, text/event-stream", "X-Agents-Client": "codex"}) as http:
@@ -92,11 +99,13 @@ async def test_wire_results_and_policy(tmp_path, monkeypatch):
         assert result == {"content": [{"type": "text", "text": "original"},
                           {"type": "image", "data": "AA==", "mimeType": "image/png"}],
                           "structuredContent": {"answer": 7}, "isError": True, "_meta": {"upstream": True}}
+        await rpc(http, "tools/call", {"name": tool_name("fake", "dotted.tool")})  # shown under another name
+        assert proxy.calls[-1][:2] == ("fake", "dotted.tool") and len(proxy.calls) == 2
         denied = await rpc(http, "tools/call", {"name": "fake__hidden"})
-        assert denied["isError"] and len(proxy.calls) == 1
+        assert denied["isError"] and len(proxy.calls) == 2
         proxy.denied = True
         assert (await rpc(http, "tools/call", {"name": "fake__echo"}))["isError"]
-        assert len(proxy.calls) == 1
+        assert len(proxy.calls) == 2
         assert not (await rpc(http, "tools/call", {"name": "own"}))["isError"]
 
 

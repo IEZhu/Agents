@@ -217,8 +217,10 @@ def _server_opening(hook: bool | None = None) -> str:
 
 def _server_tail() -> str:
     """The closing rules: language and footer, the workspace header and history errors and the flow
-    tools, which only the server instructions state, and the MCP-unavailable fallback."""
-    return _paragraph(("tools", "server"), ("flows", "server"), ("compatibility", "server"))
+    tools, which only the server instructions state, and the MCP-unavailable fallback with the
+    priority-zero rule, which no bundle brings to a session then."""
+    return _paragraph(("tools", "server"), ("flows", "server"),
+                      _sentences_of(("compatibility", "server"), ("compatibility", "compact")))
 
 
 def server_pointer(hook: bool | None = None) -> str:
@@ -373,7 +375,7 @@ def memory_reminder() -> str:
         _sentences_of(("first-work", "compact"), ("first-work", "compact-unavailable")),
         part("start", "memory"), part("decide", "memory"), part("apply", "memory"), part("progress", "compact"),
         _paragraph(("finish", "memory"), ("finish", "turn-end"), ("finish", "redaction")),
-        part("history-errors", "compact"), part("compatibility", "memory"),
+        part("history-errors", "compact"), _paragraph(("compatibility", "memory"), ("compatibility", "compact")),
     ]) + "\n"
 
 

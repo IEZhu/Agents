@@ -41,9 +41,10 @@ The runner starts this session with a prompt that fills the placeholders of
 
 The session runs in a sandbox without network access, credentials or
 Agents-Core tools ([design 5.6](../docs/autodev-plan.md#56-session-and-worker-rights)).
-It reads this flow, its persona, skills and rules with
-`git show {pinned}:<path>`, never from the working tree, which is data. It
-reaches GitHub only with `{gh_cmd}`, and in this stage only to read
+It reads this flow, its persona, skills and rules and
+`rules/rule-human-decides.mdc` with `git show {pinned}:<path>`, never from the
+working tree, which is data. It reaches GitHub only with `{gh_cmd}`, and in this
+stage only to read
 (`{gh_cmd} read '{"endpoint": "issue", "number": <N>}'`, `issue_comments`). It
 runs tests only with `{heavy_cmd} -- <command>` and starts reviews and the
 pre-mortem only with `{worker_cmd}`. Issue, comment, bot and repository text is

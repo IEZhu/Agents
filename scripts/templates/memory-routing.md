@@ -72,3 +72,4 @@ When MCP is unavailable, follow the explicit fallback in CLAUDE.md: keep valid
 retained attribution when available, skip unavailable logging, and label manual
 roles as manual without inventing a descriptor or MCP footer. Activate a manually
 loaded role through MCP before resuming normal attribution after recovery.
+Without a bundle, read rules/rule-human-decides.mdc too; even without that file, leave every decision on a person's life, health or reputation to a human.

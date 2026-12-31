@@ -42,8 +42,8 @@ starts with the line `<!-- autodev -->`, then `<!-- autodev:state {JSON} -->`;
 the JSON holds `head`, `next_attempt`, `rounds`, `review_status` and `findings`.
 A state comment counts only when its ID is in the runner's run records; a copy
 is ignored however well formed, and the notes count the ignored ones. **Trusted
-bots** are CodeRabbit and Copilot, matched by login and numeric account ID
-together (`gate.TRUSTED_BOTS`).
+bots** are CodeRabbit, Copilot and Gemini Code Assist, matched by login and
+numeric account ID together (`gate.TRUSTED_BOTS`).
 
 0. **Before the gate** the runner reads the time, computes `pinned` (the commit
    of `origin/main` in its trusted repository) and checks its own code for

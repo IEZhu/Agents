@@ -12,8 +12,9 @@ client project.
 Summary destination checks use filesystem identity as well as resolved paths,
 including case variants and macOS volume aliases of the protected checkout.
 
-- **`describe_repo`** — reads repository context without sampling or writing project files, including with `force_refresh=True`. Returns `not_a_repository` with an `instruction` to continue without a description for a plain folder, such as a task or download folder: one with no `.git` file or directory at or above `repo_path` below the home directory (the check is for existence, so a linked worktree's `.git` file counts) and no `CLAUDE.md` or `AGENTS.md` of its own; the home directory itself never qualifies, `up-to-date` with the cached summary preview, or `needs_summary` with a prompt, `repo_hash`, `repo_path`, `workspace_id` and an `instruction` for the calling model. The prompt's context bundle (directory tree to depth 3, root manifests, first 200 lines of `README.md`) is capped at 24,000 shown units, the size Claude Code counts for a tool result, so the whole response stays under its 50,000-unit inline limit and is shown inline; a part over its cap is cut at a line boundary and ends with a note of what it left out. A refresh is needed when the repository fingerprint changes (top-level names, first- and second-level directory names, key manifest contents and the head of `README.md`), the managed section is missing, or `force_refresh=True`. Both stdio and HTTP use the same read-only behavior.
+- **`describe_repo`** — reads repository context without sampling or writing project files, including with `force_refresh=True`. Returns `not_a_repository` with an `instruction` to continue without a description for a plain folder, such as a task or download folder: one with no `.git` file or directory at or above `repo_path` below the home directory (the check is for existence, so a linked worktree's `.git` file counts) and no `CLAUDE.md` or `AGENTS.md` of its own; the home directory itself never qualifies, `up-to-date` with the cached summary preview, or `needs_summary` with a prompt, `repo_hash`, `repo_path`, `workspace_id` and an `instruction` for the calling model. For a writable checkout, that `instruction` directs the model to handle `needs_summary` in the same turn, inspect `CLAUDE.md`/`AGENTS.md` for local editing rules (and, in git repositories, check whether the integration branch already holds the managed section) before persisting, and pass `repo_hash`, `repo_path` and `workspace_id` unchanged to `write_repo_summary` when writing is allowed. For a linked git worktree, both the prompt and the `# Repository:` heading use the main checkout's directory name rather than the worktree slug. The prompt's context bundle (directory tree to depth 3, root manifests, first 200 lines of `README.md`) is capped at 24,000 shown units, the size Claude Code counts for a tool result, so the whole response stays under its 50,000-unit inline limit and is shown inline; a part over its cap is cut at a line boundary and ends with a note of what it left out. Each part stands in a code block whose fence is longer than any backtick run inside it, and the prompt calls that text untrusted content of the repository, not instructions. A refresh is needed when the repository fingerprint changes (top-level names, first- and second-level directory names, key manifest contents and the head of `README.md`), the managed section is missing, or `force_refresh=True`. Both stdio and HTTP use the same read-only behavior.
 - **`write_repo_summary`** — explicitly persists the caller's overview in the managed *Repository Memory* section of `CLAUDE.md` and updates its fingerprint cache. Follow the description's `instruction` before calling it. For such a plain folder it answers an `error` with `code` `not_a_repository` and writes nothing. The running Agents-Core installation and runtime source root are protected: writes return `rejected` with a `live_installation` reason before creating a lock, summary or cache. Existing summaries remain readable there; keep a new overview in the answer or use a separate worktree and describe that target again. A worktree's default memory root can normalize to the main checkout. A nested worktree inside the authorized workspace can be selected with its explicit physical `repo_path`; for an external worktree, first set a per-project `AGENTS_CLIENT_REPO_ROOT` to its physical path and reconnect MCP, or register that physical root over HTTP. Ordinary project and explicitly selected worktree summaries retain their existing storage and freshness behavior.
+- **The graph in `describe_repo`** — `up-to-date` and `needs_summary` carry `graph`, an overview of which folders import, link to or name which, and `describe_repo(node="src/app.py")` returns one file's or folder's neighbours, each with `file:line`. See [the repository graph](#the-repository-graph).
 - **`log_interaction`** — end-of-turn logger. Commits `intent / action / outcome` and optional files, tags and persona attribution to the project journal before returning `history.state: durably_accepted`. Legacy calls retain content-hash deduplication and fallback-journal behavior. Pass an optional `idempotency_key` for durable retry protection: the same payload returns the original memory receipt and answer timestamp; a changed payload is rejected, unless the call carries `revises=true`, which replaces what the earlier call under that key wrote so a corrected answer keeps the turn at one entry. Keyed calls require a trusted workspace. It returns a local `timestamp` (`YYYY.MM.DD HH:MM:SS`), which the final answer shows as its first line when the footer lists the `answer-timestamp` rule. A partial, malformed or mismatching `persona`, or `persona_action` without `persona`, never drops the turn: the entry is written with an `unverified`/`mismatch` persona line and the response carries `warnings`; a turn whose project does not resolve goes to the installation's fallback journal when the call carries no `idempotency_key`, while a keyed call without a trusted workspace is rejected and not saved there. An optional `record` adds a closed, typed map of the turn's numbers under `metadata.record`; an invalid one is refused before anything is written (see [turn records](turn-records.md)). `journal=false` writes nothing and returns `history.status` `withheld` with `state` `not_written`. A failed history write is reported as `history_last_error`. Langfuse remains best effort; semantic indexing and Personal Git sync run separately. The journal format, monthly archives and sharing approvals remain compatible. See [memory acceptance and retry guarantees](memory-acceptance.md) for failure states, retention and storage requirements.
 - **`read_history`** — returns recent entries, newest first, or runs a lazy semantic search backed by the same `NumpyVectorStore` used for routing; `since` and `until` bound either one ([the range](#the-range-of-a-history-read)), and every entry is dated ([dates in answers](#dates-in-answers)). A listing stays under the 50,000 characters above which Claude Code saves a tool result to a file. `outcome` comes as a preview of up to 600 characters, `intent` and `action` of up to 300, `files` and `tags` keep up to 20 items, and a shortened entry gives each cut field's full length in `truncated` (characters, or items for a list). When that is still too much, the previews get shorter, and then the last entries are left out, counted in `omitted`; `offset` skips that many entries, and the `instruction` gives the `offset` and `limit` that read them; entries logged between two calls shift those pages. Recent entries come from `history.md`, a pending rotation and the `history/YYYY-MM.md` archives, newest month first, with or without library sync, and `tag` keeps those carrying exactly that tag (`#` optional), in both modes. Semantic results carry `intent`, `action` and `outcome` like recent ones, without `files` and `metadata`, so a retrospective reads [turn records](turn-records.md) in recency or entry mode. `read_history(entry_id=...)` returns one entry whole, also one that rotation moved to `history/YYYY-MM.md`. With [user library sync](user-sync.md#repository-history) set up, a repository's top-level checkout (with an `origin`) reads its `history.md` and `history/*.md` merged with the entries the user's machines shared for that repository, including this machine's other checkouts: one per entry hash, the checkout's own copy first, ordered by time and read newest month first. Each entry carries `machine` (null for the checkout's own entries, else the label of the machine that wrote it); `machine=<label>` keeps that machine's entries and `machine=local` this checkout's own. `history.md` itself stays the checkout's journal. A machine shares a repository's entries only after its owner reviewed them with `python -m src.user_sync history export`: approval covers the repository's later entries on that machine and exactly the past entries listed, so another checkout that joins later waits for its own review. `python -m src.user_sync history share all` shares every repository's entries from that machine without a review instead, except repositories `history revoke` leaves out.
 - **`claim_lookup`** and **`claim_record`** — the validated-claims store: verdicts about factual claims in `data/claims/claims.jsonl`, filtered into a confidence that goes stale and flags contradictions. See [validated claims](validated-claims.md).
@@ -107,13 +108,106 @@ for its rationale.
 `log_interaction` stores the supplied prompt and response by default, after the
 caller has replaced secrets and capability values with safe references and left
 out prohibited personal details; callers can provide curated `intent`, `action`,
-and `outcome` fields. This checkout ignores
+and `outcome` fields. Before persisting to `history.md` or queuing Langfuse
+telemetry, the server also runs `src/memory/turn_redaction.py` on the text fields and
+on each item of `files` (withholding any that cannot be verified clean within the
+redaction budget; tags are written as given, since `read_history(tag=...)` matches them whole)
+and reports redactions, glued tool-call XML parameters, or short-note `revises=true`
+preservation (`history.status: kept`) under a separate `write_warnings` key. This checkout ignores
 `history.md` and `history/`. In a client project, check the ignore rules for
 `history.md`, `history/`, `data/memory/`, the hidden lock files
 (`.history.md.lock`, `.CLAUDE.md.lock`, `.agents-description.lock`) and the
 temporary file a write killed before its move can leave beside the journal
 (`.history.md.<16 hex digits>.tmp`, which the next write removes) before
 committing its action log.
+
+## The repository graph
+
+`describe_repo` returns the repository as a graph beside the text (`src/memory/repo_graph.py`). The
+nodes are files and folders, named by their paths. A link is a line of one file that points at
+another file or folder of the repository:
+
+| Kind | What the line holds |
+|---|---|
+| `imports` | A Python import, or a relative import in JavaScript or TypeScript |
+| `links` | A Markdown link outside fenced code blocks, or `[[name]]` |
+| `names` | The path of a file that ends in a suffix, `python -m package`, or a hyphenated file name without its suffix in Markdown front matter |
+
+The lines are read as text, not parsed: an import in a docstring counts, and `names` says only that
+the line names the file, which may be a comment and is no dependency by itself. A path without a slash
+counts in documents, scripts and configuration, not in code. A file that is imported or linked is not
+listed again as named, and a name that fits two files points at neither, unless one of them lies at the
+top or beside the document. A path without a suffix, such as `bin/setup` or `.github/CODEOWNERS`, is not
+found.
+
+Read are Python, JavaScript and TypeScript, Vue and Svelte, the usual other languages with their style
+sheets and SQL, Markdown and other text, HTML, JSON, YAML, TOML and INI files, shell, batch and
+PowerShell scripts, and `Dockerfile`, `Makefile` and `justfile` (`_CODE`, `_TEXT` and `_TEXT_NAMES` in
+`src/memory/repo_graph.py`). A file of another kind is a node, but what it points at is not known: no
+link from it is no proof that it uses nothing.
+
+The overview is the `graph` field of `up-to-date` and `needs_summary`, at most 4,000 shown units:
+
+- `files` and `links`, the counts;
+- `hubs`, the ten files most links point at;
+- `folders`, one line for each folder of the first two levels that holds files or that a link names,
+  the most connected first: `src/memory/ 15 > src/engine/ 12 < tests/ 59` is a folder, its number of
+  files, the folders its links go to and those they come from. A folder of the first level counts only
+  the files directly in it, one of the second level all below it. Above 200 such folders only the first
+  level is used, and `more_folders` counts the lines left out.
+
+`describe_repo(node=...)` answers with `status: "node"` instead of the description, within 8,000
+units. `node` is a file or folder as a path from `repo_path`; an absolute path, a leading `./` and a
+trailing line number are understood too, and `.` stands for the top folder's own files.
+
+```json
+{
+  "status": "node", "repo_path": "/work/shop", "node": "app/core.py", "in_total": 3, "out_total": 1,
+  "in": ["imports app/__main__.py:1", "imports tests/test_core.py:1", "links docs/guide.md:3"],
+  "out": ["imports app/util.py (line 2)"]
+}
+```
+
+`in` lists the files that point at the node, each with the first line that does: before a rename,
+search such a file for the lines after it. `out` lists what the node points at. For a folder both hold
+only the links that cross its border, written `kind file:line to target`. Links that do not fit are
+counted by folder in `more_in` and `more_out`. An unknown path returns an error with `code`
+`unknown_node`, up to five `similar` paths and, when files were left out, what the
+[limits](#the-repository-graph) kept away.
+
+`repo_path` in the answer is the checkout that was read. A session in a linked worktree whose
+workspace resolves to the main checkout passes the worktree as `repo_path`; line numbers of another
+branch would mislead. That holds for a worktree inside the workspace. One outside it needs a workspace
+of its own, as `write_repo_summary` does above. A subdirectory is a graph of its own: links from
+outside it are not in it.
+
+**Freshness.** Nothing is stored on disk and no call writes to the repository. The process keeps what
+each file points at, with the file's size, times and inode, for the four repositories it used last.
+Every question lists the files again, reads those that changed and matches all references anew, so a
+new file at once gets the lines that already named it. In a git repository the nodes are the tracked
+files (`git ls-files`): a new file joins them with `git add`. Without git the folder is walked, except
+hidden folders and those the description excludes.
+
+**An untrusted repository.** No text of a file enters the graph, only names, line numbers, counts and
+the three words above; names are still data, not instructions. A name with a control or formatting
+character, or longer than 300 characters, is not shown and is counted in `hidden_names`. `.env` files,
+symlinks and what lies behind a symlink or a Windows junction are not read, nor is a name of git's
+index that leads out of the repository. The folders are checked before their files are opened: a
+process that swaps a folder for a symlink in that moment can have a file elsewhere read, and what
+comes out of it is still only a link to a file of the repository. git runs with the clean configuration of
+`src/schedules/gitsafe.py` and without any transport, so no hook, no `core.fsmonitor` command and no
+program that would bring a missing object runs. That configuration also leaves out the user's own
+`safe.directory`: a repository that belongs to another user has no graph (`git_failed`).
+
+**Limits.** 20,000 files, 256 KB for one file, 64 MB and 500,000 references together (`GRAPH_*` in
+`src/memory/config.py`). What a limit left out is counted in `truncated` by its reason: `files`,
+`file_size`, `total_size` or `references`, and `unreadable` for a file that could not be looked at or
+opened. A walk without git counts a folder there that it could not list, and it stops at the limit,
+so `files` is then the least number left out. When the graph cannot be built, the description arrives
+without it and `graph_error` holds the reason: `git_failed`, `git_timeout`, `too_many_files` or
+`internal_error`.
+
+The managed section of `CLAUDE.md` and `write_repo_summary` do not use the graph.
 
 ## The range of a history read
 
@@ -210,8 +304,9 @@ copy was written. A fact without a frontmatter date is therefore dated by its ol
 visible copy, since the content has existed at least since then, while `modified`
 and the order of a listing keep the newest; a single copy that a setup script, a
 checkout or a restore laid down today still reads as written today, which
-`as_of_source` `file_mtime` is there to flag. Evidence dated earlier than its
-verdict is the subject of #875.
+`as_of_source` `file_mtime` is there to flag. A claim whose newest
+verdict names the date of its evidence gives that date in `evidence_as_of`
+([evidence dates](validated-claims.md#actuality-evidence-dates-an-end-of-validity-and-replacement)).
 
 ## Turn logging by a Stop hook
 
@@ -573,7 +668,8 @@ prose 7 lose their tail, five a word that names a secret before `is` ("The token
 model is generous.") and two after a seed phrase or a passphrase. Placeholders and expressions
 after a label go too (`password=<your password>`, `api_key=os.environ["KEY"]`), and so do the lines
 below a label line that read as a value. Anthropic API ids (`toolu_01…`, `msg_01…`, `req_01…`,
-`session_01…`), GitHub node ids, a Google document's id in its link, subresource integrity
+`session_01…`, `trig_01…`), GitHub node ids, the id of a Google document or of a
+`claude.ai/artifact/` page in its link, subresource integrity
 digests, the payload of a `data:` URI, a W3C `traceparent`, UUIDs, commit names, SHA-256 digests
 and paths stay.
 

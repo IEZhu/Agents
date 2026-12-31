@@ -49,6 +49,7 @@ if not all(part.isdigit() for part in parts):
     sys.exit("pip" in sys.argv[1])
 info = collections.namedtuple("info", "major minor micro releaselevel serial")
 sys.version_info = info(int(parts[0]), int(parts[1]), 0, "final", 0)
+sys.modules["pip"] = sys
 sys.modules.update(dict.fromkeys(os.environ.get("WITHOUT", "").split()))
 sys.argv.pop(0)
 exec(sys.argv[0])' "$2" "$3" "$4"
@@ -152,13 +153,37 @@ def test_an_active_environment_of_the_installation_makes_no_new_one(helper, tmp_
 
 
 @needs_bash
+@pytest.mark.parametrize("environment", [".venvs/py312-0123456789ab", "../elsewhere"])
+@pytest.mark.parametrize("named", ["$ROOT", "$ROOT/", "$ROOT/link", "."])
+def test_the_systems_python_is_found_behind_an_active_environment(helper, tools, tmp_path, tmp_path_factory, named,
+                                                                  environment):
+    """The environment has a command of each name, so the system's Python of the same version was not
+    found, and setup downloaded one. Another way to write the directory's name let the environment through,
+    and so did an environment that .venv links to outside the installation (CodeRabbit on #1208)."""
+    if environment == "../elsewhere":
+        environment = str(tmp_path_factory.mktemp("elsewhere"))
+    for command in ("python3", "python3.12"):
+        executable(tmp_path / environment / "bin" / command, FAKE_PYTHON.replace("@VERSION@", "VERSION"))
+    (tmp_path / ".venv").symlink_to(environment)
+    (tmp_path / "link").symlink_to(tmp_path)
+    executable(tools / "python3.12", FAKE_PYTHON.replace("@VERSION@", "VERSION"))
+    result = helper(f'PATH="$ROOT/.venv/bin:$PATH"\n{FIND}'.replace('find_any_python "$ROOT"', f'find_any_python "{named}"'),
+                    VERSION="3.12")
+    assert result.stdout.strip() == f"found:{tools}/python3.12", result.stderr
+
+
+@needs_bash
 @pytest.mark.parametrize("version,without,usable", [("3.10", "", False), ("3.11", "", True), ("3.14", "", True),
                                                     ("3.15", "", False), ("3.13", "pip", True),
                                                     ("3.13", "pip ensurepip", False)])
 def test_an_environment_can_stay_when_its_python_is_supported_and_has_or_makes_pip(helper, tmp_path, version, without, usable):
     executable(tmp_path / "environment/bin/python", FAKE_PYTHON.replace("@VERSION@", "VERSION"))
-    result = helper('venv_usable "$ROOT/environment" && echo yes || echo no', VERSION=version, WITHOUT=without)
+    (tmp_path / "environment/bin/activate").touch()
+    asked = 'venv_usable "$ROOT/environment" && echo yes || echo no'
+    result = helper(asked, VERSION=version, WITHOUT=without)
     assert result.stdout.strip() == ("yes" if usable else "no"), result.stderr
+    (tmp_path / "environment/bin/activate").unlink()  # venv stopped before it wrote this file, its last
+    assert helper(asked, VERSION=version, WITHOUT=without).stdout.strip() == "no"
 
 
 @pytest.fixture
@@ -359,6 +384,20 @@ def test_unix_replaces_an_environment_that_is_too_new(run_installer, tmp_path):
     result, events = run_installer("3.13", "3.15", "--yes")
     assert events[0] == f"unexpected-python -m venv {tmp_path}/.venv", result.stdout + result.stderr
     assert not (tmp_path / ".venv").exists()
+
+
+@pytest.mark.parametrize("arguments,answers", [(("--yes",), ""), ((), "y\n"), ((), "\n")], ids=["--yes", "yes", "default-no"])
+def test_unix_never_keeps_an_environment_that_an_interrupted_setup_left(run_installer, tmp_path, arguments, answers):
+    """`python -m venv` writes the activation last, after it installed pip, which takes seconds. A rerun with
+    --yes used to keep such an environment and to stop at its activation, each time."""
+    (tmp_path / ".venv/bin/activate").unlink()
+    result, events = run_installer("3.13", "3.13", *arguments, answers=answers)
+    assert "an earlier setup stopped while it was being made" in result.stdout, result.stderr
+    if answers == "\n":
+        assert result.returncode == 1 and events == [] and "choose to recreate it" in result.stdout + result.stderr
+        assert "FATAL" not in result.stdout + result.stderr
+    else:
+        assert events[0] == f"unexpected-python -m venv {tmp_path}/.venv", result.stdout + result.stderr
 
 
 def test_unix_keeps_a_working_environment_when_the_system_python_is_unusable(run_installer):

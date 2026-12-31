@@ -423,8 +423,9 @@ the next run and is not the record.
   and give each commit the trailer `Work-map-node: <id>` of the one node it
   serves. Push the branch before recording the node `done`, so a later run on
   a fresh machine finds its commits; while a pull request is open, push the
-  nodes together once, because each push starts the bots' reviews, and record
-  them after that push. Work the plan needs but no node holds is a plan
+  nodes together once, because each pushed head is a new review round, whether
+  the bots review a push by themselves or are asked for it, and record them
+  after that push. Work the plan needs but no node holds is a plan
   change: stop and ask for `/agent replan`. Re-read the state before each
   node, as before each numbered step. `/agent fix` adds a node `f1`, `f2`,
   ... to the state's `map`, with the requested change as its `title` and its

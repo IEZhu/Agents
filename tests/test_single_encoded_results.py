@@ -137,6 +137,18 @@ async def test_only_the_output_schema_of_these_tools_changes():
             assert {"properties", "$defs", "anyOf", "required"}.isdisjoint(tool.outputSchema), name
             assert f"agents-core://cooperation/schema/{model}" in tool.outputSchema["description"]
             continue
+        if name in server.OPEN_OUTPUT_SCHEMA_TOOLS:
+            # Subagent tools keep server-side StrictModel validation but list an open object
+            # so stateless-HTTP clients accept additive optional fields across rolling updates.
+            model = server.OPEN_OUTPUT_SCHEMA_TOOLS[name]
+            assert "$defs" in base[name].outputSchema, name
+            assert tool.model_copy(update={"outputSchema": None}) == base[name].model_copy(
+                update={"outputSchema": None})
+            assert tool.outputSchema["type"] == "object"
+            assert {"properties", "$defs", "anyOf", "required", "additionalProperties"}.isdisjoint(
+                tool.outputSchema), name
+            assert model in tool.outputSchema["description"]
+            continue
         if name not in server.SINGLE_ENCODED_TOOLS:
             assert tool == base[name]
             continue

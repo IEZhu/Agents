@@ -42,6 +42,7 @@ and the host's own worker tools.
 | Feature | What you get | Claude Code | Claude Desktop | Codex | Cursor | Antigravity | Other MCP clients |
 |---|---|:-:|:-:|:-:|:-:|:-:|:-:|
 | [Specialist personas](routing_flow.md#api) | The right expert role, with its skills and rules, loaded for the task and kept across turns | ✅ | 🟡 ¹ | ✅ | 🟡 ¹ | 🟡 ¹ | 🟡 ¹ |
+| [Decisions about people stay with people](../rules/README.md#priority-zero-human-decides) | A decision on a person's life, health or reputation is prepared for you and left to you, by a rule that every new persona and worker package carries and no setting switches off | ✅ | 🟡 ¹ | ✅ | 🟡 ¹ | 🟡 ¹ | 🟡 ¹ |
 | [Slash commands](routing_flow.md#api) | `/ask` or a named specialist started from a command instead of a tool call | ✅ | ✅ | 🟡 ² | 🟡 ² | 🟡 ² | 🟡 ² |
 | [Workflows](../flows/README.md#through-agents-core-mcp) | Built-in procedures, such as PR review or a documentation refresh, run against your repository with your model's own tools | ✅ | 🟡 ³ | ✅ | ✅ | ✅ | 🟡 ³ |
 | [Personal and repository workflows](../flows/README.md#personal-and-repository-flows) | Your own procedures, saved globally or per project, each with the persona it runs as | ✅ | 🟡 ³ | ✅ | ✅ | ✅ | 🟡 ³ |
@@ -51,6 +52,7 @@ and the host's own worker tools.
 | [Repository memory](memory.md) | A short description of each project, returned when work starts | ✅ | 🟡 ³ | ✅ | ✅ | ✅ | 🟡 ³ |
 | [Shared memory](shared-memory.md) | What Claude Code and Codex keep in their own memory files, searchable from any client with each fact's source | ✅ | 🟡 ³ | ✅ | ✅ | ✅ | 🟡 ³ |
 | [Validated claims](validated-claims.md) | Facts checked once stay checked: each claim's verdicts filtered into a confidence that goes stale on its own and flags a contradiction | ✅ | 🟡 ³ | ✅ | ✅ | ✅ | 🟡 ³ |
+| [Decision queue](decisions.md) | Questions that need your decision, kept with their options, a recommendation and links in a tamper-evident log until you answer; answers can be signed with a passkey | ✅ ¹¹ | 🟡 ³ ¹¹ | ✅ ¹¹ | ✅ ¹¹ | ✅ ¹¹ | 🟡 ³ ¹¹ |
 | [Turn log and history](shared-mcp-daemon.md#memory-and-errors) | Every answer recorded with its persona, and earlier turns of a project to read or search | ✅ | 🟡 ⁷ | ✅ | ✅ | ✅ | 🟡 ⁷ |
 | [Shared artifacts](shared-artifacts.md#native-worker-workflow) | The same exact inputs for several workers, pinned by hash instead of pasted into every prompt | ✅ | 🟡 ³ | ✅ | ✅ | ✅ | 🟡 ³ |
 | [Agent cooperation](agent-cooperation/runtime.md#enablement-and-authority) | Overlapping sessions, even in different clients, that message each other and claim work instead of colliding | ✅ ⁸ | 🟡 ³ ⁸ | ✅ ⁸ | ✅ ⁸ | ✅ ⁸ | 🟡 ³ ⁸ |
@@ -84,6 +86,9 @@ and the host's own worker tools.
     which was checked in Claude Code alone on 2026-11-25
     ([spike](workmap-plan.md#spike-of-2026-11-25)); elsewhere the worker hands back
     its full result and the parent records it with `workmap_submit` by `result_ref`.
+11. You answer and sign in the Decisions tab of the shared service's web page (macOS
+    and Windows). Without it the agent records the answer you give in the chat, which
+    is never signed.
 
 ## Client integration
 
@@ -97,6 +102,7 @@ and the host's own worker tools.
 | [Session readiness banner](session-readiness.md#session-readiness-banner) | A snapshot of time, directory, Git state and host when a session starts | ✅ | 🟡 ⁷ | 🟡 ⁸ | 🟡 ⁷ | 🟡 ⁷ | ❌ |
 | [Persona restore after compaction](session-readiness.md#persona-restore-after-compaction) | The active persona put back by the hook right after Claude Code compacts the conversation, or a reminder to reload it | ✅ | ❌ | 🟡 ⁹ | ❌ | ❌ | ❌ |
 | [Emoji thread status](thread-status.md#client-support) | One emoji in the chat title for working, waiting, review or closed | ✅ | ❌ | 🟡 ¹⁰ | 🟡 ¹¹ | ❌ | ❌ |
+| [Gate for sends and for decisions about people](human-gate.md) | An ordinary send asks you first unless you allowed the tool, and an action the agent marks as one about a person waits until you approved exactly this one | ✅ ¹³ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | [Native context compaction](context-compaction.md#supported-surfaces) | Opt-in compaction between completed turns, through the client's own command | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | [Claude Code cloud sessions](cloud-runs.md#cloud-environment-with-agents-core) | A working server in a Claude Code cloud environment from one setup script | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
@@ -118,6 +124,8 @@ and the host's own worker tools.
 11. The Agents window only; the classic sidebar has no title write.
 12. Needs the shared service (macOS and Windows); standalone stdio exposes no
     proxy tools.
+13. Claude Code 2.1.295 or later. Shell commands and cloud sessions are outside it
+    ([what the gate cannot see](human-gate.md#what-the-gate-cannot-see)).
 
 ## Running and maintaining the installation
 
@@ -127,7 +135,8 @@ These features do not depend on the client you chat in.
 |---|---|---|
 | [Personal library sync](user-sync.md#user-library-sync) | Your personal flows, persona choices and component switches kept identical on all your machines through one private Git repository you own | Any installation; off until you set it up |
 | [Updates and update channels](install.md#update-channel) | Releases from `main` or every merged change from `dev`, with a rollback path on the shared service | Standalone servers update themselves; the shared service has an opt-in updater |
-| [Web settings page](shared-mcp-daemon.md#flow-editor) | A local browser page to edit flows, switch rules, skills and implants, run sync, choose the update channel and manage MCP connections | The shared service on macOS and Windows |
+| [Web settings page](shared-mcp-daemon.md#flow-editor) | A local browser page to edit flows, switch rules, skills and implants, read history and the clients' memory, follow work maps, answer the decision queue, run sync, choose the update channel and manage MCP connections | The shared service on macOS and Windows |
+| [Day map](day-map.md) | The Claude Code threads you worked in on a day, with status, repository, pull requests and counts, from the local transcripts without titles or text | Command line (`python -m src.daymap`); it saves days only after you enable it |
 | [Autodev](autodev.md#autodev) | Scheduled, sandboxed self-development: a session implements an issue you marked ready in the configured repository and the runner opens a pull request only you can merge | macOS; runs the Claude Code CLI, with optional Codex reviews that fall back to Claude where its sandbox cannot run; off by default |
 | [Cloud issue agent](cloud-runs.md#issue-agent) | `/agent` commands in a GitHub issue or pull request that plan, implement and review in a cloud session | A Claude Code cloud routine; per-repository setup |
 | [Evaluations](README.md#evaluation-guides) | Deterministic routing and retrieval checks and hosted-model A/B runs before a change ships | Local scripts and hosted model APIs |

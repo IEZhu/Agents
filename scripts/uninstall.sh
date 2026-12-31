@@ -11,17 +11,31 @@
 # --yes --include-credentials. --dry-run lists everything and changes nothing; --keep-data keeps
 # the user library and histories. The logic is src/uninstall.py; README "Uninstall".
 set -euo pipefail
+unset CDPATH  # an exported one makes cd print the directory, and its name is then read twice
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REAL_ROOT="$(cd "$REPO_ROOT" && pwd -P)"
+VENV="$(cd "$REPO_ROOT/.venv" 2>/dev/null && pwd -P)" || VENV="$REAL_ROOT/.venv"  # it can be a link out of here
 
+# The names with a version too: setup takes one of them where python3 is too old.
 PYTHON=""
-for candidate in python3 python; do
-    if command -v "$candidate" >/dev/null 2>&1 &&
-        "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
-        PYTHON="$(command -v "$candidate")"
-        break
-    fi
+for candidate in python3 python3.14 python3.13 python3.12 python3.11 python; do
+    while IFS= read -r found; do
+        [ -n "$found" ] || continue
+        case "$(cd "${found%/*}" 2>/dev/null && pwd -P)" in
+            # The installation's own environment, when it is active: it goes away while this runs.
+            "$VENV"/*|"$REAL_ROOT"/.venv/*|"$REAL_ROOT"/.venvs/*|"$REAL_ROOT"/.tools/*) continue ;;
+        esac
+        # Until Apple's Command Line Tools are installed, this file only opens a dialog that offers them.
+        if [ "$found" = /usr/bin/python3 ] && [ "$(uname -s)" = Darwin ] && ! xcode-select -p >/dev/null 2>&1; then
+            continue
+        fi
+        if "$found" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+            PYTHON="$found"
+            break 2
+        fi
+    done <<< "$(type -aP "$candidate")"
 done
 if [ -z "$PYTHON" ]; then
     # The private Python that setup downloaded goes away with the installation: run a copy of it.
@@ -29,6 +43,7 @@ if [ -z "$PYTHON" ]; then
         [ -x "$candidate/bin/python3" ] || continue
         copy="$(mktemp -d "${TMPDIR:-/tmp}/agents-core-uninstall.XXXXXX")"
         trap 'rm -rf "$copy"' EXIT
+        trap 'exit 1' HUP INT TERM
         cp -R "$candidate/." "$copy"
         PYTHON="$copy/bin/python3"
         break

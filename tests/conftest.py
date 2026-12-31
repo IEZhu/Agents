@@ -64,7 +64,7 @@ CLIENT_CONFIG_OVERRIDES = (
 # runner module or through another test module's fixtures, cannot even be collected. These are those files; test_ci_shard.py derives the set
 # from the imports, and every other runner test runs on Windows too.
 _POSIX_ONLY_IMPORTERS = frozenset({
-    "test_autodev_ui.py", "test_flow_execution.py",
+    "test_autodev_ui.py", "test_flow_execution.py", "test_human_decides.py",
     "test_schedules_automatic.py", "test_schedules_broker.py", "test_schedules_broker_sequence.py",
     "test_schedules_candidates.py", "test_schedules_codex.py", "test_schedules_heavy.py",
     "test_schedules_integrity.py", "test_schedules_repos_sequence.py",
@@ -133,6 +133,10 @@ os.environ["AGENTS_ROUTER_DATA_DIR"] = os.path.join(TEST_DATA_DIR, "router")
 # it would outrank the cwd that client-root tests control and aim memory and
 # flows at the live project.
 os.environ.pop("CLAUDE_PROJECT_DIR", None)
+
+# Some tests import onnxruntime themselves, past the engine's own switch, and the import starts its
+# telemetry (#1123).
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 # The service's private state (`src.daemon.state.state_dir`): the daemon's files, the autodev
 # schedule's configuration, run records and run lease. Without this, a test that reads or writes
 # state would use the live installation's directory under ~/Library/Application Support. The
@@ -221,7 +225,11 @@ def persona_components(tmp_path, monkeypatch):
     for relative, text in (("skills/skill-a.mdc", "---\ndescription: A\n---\nA\n"),
                            ("implants/implant-b.mdc", "---\ndescription: B\n---\nB\n"),
                            ("rules/rule-truth.mdc",
-                            "---\nname: truth\ndescription: T\ncategory: honesty\npriority: 1\n---\nT\n")):
+                            "---\nname: truth\ndescription: T\ncategory: honesty\npriority: 1\n---\nT\n"),
+                           # No bundle is issued without the mandatory rule, nor with another text under its name.
+                           ("rules/rule-human-decides.mdc",
+                            f"---\nname: human-decides\npriority: 0\nsha256: '{rules.text_checksum('', 'A human decides')}'\n"
+                            "---\nA human decides\n")):
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         (root / relative).write_text(text, encoding="utf-8")
     monkeypatch.setattr(prompt_loader, "REPO_ROOT", str(root))
@@ -233,13 +241,18 @@ def persona_components(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def patient_git(monkeypatch):
+def patient_git():
     """Library sync stops a local git command after 10 seconds, so that the service stays responsive. With
     a suite on every CPU of a Windows runner, a plain ``git read-tree`` took longer in ten tests of one run,
-    and none of them is about the limit. The tests that are (test_user_sync_gitcmd.py) set their own."""
-    if os.name == "nt":  # nowhere else did a command take that long
-        from src.user_sync import gitcmd
-        monkeypatch.setattr(gitcmd, "LOCAL_TIMEOUT", 120)
+    and none of them is about the limit. The tests that are (test_user_sync_gitcmd.py) set their own.
+
+    A patch of its own, since tests undo monkeypatch's midway. A test that sets the limit needs its own too:
+    ``monkeypatch`` is torn down after this fixture and would leave the raised limit to the tests that follow."""
+    with pytest.MonkeyPatch.context() as patch:
+        if os.name == "nt":  # nowhere else did a command take that long
+            from src.user_sync import gitcmd
+            patch.setattr(gitcmd, "LOCAL_TIMEOUT", 120)
+        yield
 
 
 @pytest.fixture(autouse=True)

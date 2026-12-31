@@ -45,6 +45,18 @@ def test_detected_profiles_receive_supported_hooks_without_cli(profile, client):
             assert 'Interrupt' in json.loads(target.read_text())['hooks']
 
 
+def test_a_failed_installer_says_why_so_a_kept_backup_is_named(profile, monkeypatch, capsys):
+    (profile / '.claude').mkdir()
+
+    def refuse(client):
+        raise OSError('no space left (configuration backup kept at /somewhere/settings.json.backup.1)')
+
+    monkeypatch.setattr(installer.readiness, 'install', refuse)
+    monkeypatch.setattr(installer.readiness, 'CLIENTS', ('claude',))
+    assert installer.main(['--yes', '--skip-thread-status']) == 1
+    assert 'OSError: no space left (configuration backup kept at /somewhere/settings.json.backup.1)' in capsys.readouterr().err
+
+
 def test_profile_override_preserves_user_hooks_and_repeat(profile, monkeypatch, capsys):
     selected = profile / 'alternate profile'
     selected.mkdir()

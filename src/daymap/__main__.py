@@ -107,6 +107,9 @@ def _scan(state: Path, days: int) -> int:
     for day in saved.left:
         print(f"day {day.isoformat()}: not changed, another scan saved it meanwhile with other bounds; "
               "the next scan reads it with those")
+    for day in saved.beside:
+        print(f"day {day.isoformat()}: not saved, another scan saved a day before it meanwhile with other bounds; "
+              "the next scan saves it")
     for day in saved.blocked:
         print(f"day {day.isoformat()}: not filled in, its name in the days directory holds an entry that is not "
               "a regular file; no day before the first one scanned was filled in")
@@ -177,7 +180,9 @@ def _remove(state: Path, names: list[str]) -> int:
     current = settings_module.load(state)
     if not any(name in current.open_repositories for name in names) and (
             settings_module.directory(state) / DAYS).is_dir():
-        rewritten, refused, _ = forget_repository(state, settings_module.digest_key(state), names[0])
+        rewritten, refused, superseded = forget_repository(state, settings_module.digest_key(state), names[0])
+        if superseded:
+            return _added_again(names[0])
         if rewritten or refused:
             _note_write(state)
             print(f"not on the open list: {', '.join(names)}; saved days rewritten: {rewritten}")
@@ -197,13 +202,18 @@ def _remove(state: Path, names: list[str]) -> int:
     for name in removed:
         rewritten, refused, superseded = forget_repository(state, key, name)
         if superseded:
-            print(f"error: {name} was added to the open list again before the saved days were rewritten; "
-                  "they still name it", file=sys.stderr)
-            failed = 1
+            failed = _added_again(name)
             continue
         print(f"removed {name}; saved days rewritten: {rewritten}")
         failed = _refused_days(refused) or failed
     return failed
+
+
+def _added_again(name: str) -> int:
+    """The exit status 1, and an error, when another command put ``name`` back on the open list meanwhile."""
+    print(f"error: {name} was added to the open list again before the saved days were rewritten; "
+          "they still name it", file=sys.stderr)
+    return 1
 
 
 def _refused_days(refused: list[str]) -> int:

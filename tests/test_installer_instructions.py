@@ -45,7 +45,7 @@ def installer_hook(request, tmp_path):
                     templates / "routing-protocol-core.md")
     shutil.copytree(ROOT / "src", checkout / "src", ignore=shutil.ignore_patterns("__pycache__"))
     for name in ("install_setup_options.py", "install_client_hooks.py", "install_session_readiness.py", "install_thread_status.py",
-                 "thread_status.py", "session_readiness.py", "session_readiness_mcp.py",
+                 "install_human_gate.py", "thread_status.py", "session_readiness.py", "session_readiness_mcp.py",
                  "install_merge_guard.py", "merge_protection_guard.py"):
         shutil.copyfile(ROOT / "scripts" / name, checkout / "scripts" / name)
     codex_home = tmp_path / "custom codex home"
@@ -60,7 +60,7 @@ def installer_hook(request, tmp_path):
                PYTHON_ABS=sys.executable, HELPERS=str(helpers), SERVER_ABS=str(checkout / "src/server.py"),
                RED="", GREEN="", YELLOW="", BLUE="", CYAN="", NC="",
                PYTHONUTF8="1", PATH="", ASSUME_YES="true", SKIP_HOOKS="false",
-               SKIP_READINESS="false", SKIP_THREAD_STATUS="false", SKIP_MERGE_GUARD="false",
+               SKIP_READINESS="false", SKIP_THREAD_STATUS="false", SKIP_HUMAN_GATE="false", SKIP_MERGE_GUARD="false",
                SKIP_DAEMON="true", SKIP_COOPERATION="true")
     for name in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__"):
         env.pop(name, None)

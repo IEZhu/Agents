@@ -1,6 +1,6 @@
 # Work map: a parent's top-down view of verified delegated work
 
-**Status:** proposal of 2026-11-25, implemented in one pull request: the store, the views, the tools `workmap_update`, `workmap_view` and `workmap_submit` (see [MCP tools](mcp-tools.md)), the binding of a package to a node, the worker's own submission, verifier verdicts, the [`orchestrate` flow](../flows/orchestrate.md) and the measurement script `evals/scripts/workmap_context.py`. The design below states the behaviour as built; the [Work-map binding](subagent-contract.md#work-map-binding) section of the subagent contract is its reference. Its one load-bearing assumption, that a worker can reach the server's tools itself, was checked in Claude Code on that date ([spike](#spike-of-2026-11-25)); Codex and Cursor workers are unchecked. Builds on
+**Status:** proposal of 2026-11-25, implemented in one pull request: the store, the views, the tools `workmap_update`, `workmap_view` and `workmap_submit` (see [MCP tools](mcp-tools.md)), the binding of a package to a node, the worker's own submission, verifier verdicts, the [`orchestrate` flow](../flows/orchestrate.md) and the measurement script `evals/scripts/workmap_context.py`. The design below states the behaviour as built; the [Work-map binding](subagent-contract.md#work-map-binding) section of the subagent contract is its reference. Its one load-bearing assumption, that a worker can reach the server's tools itself, was checked in Claude Code on that date ([spike](#spike-of-2026-11-25)); Codex and Cursor workers are unchecked. Later pull requests added the evidence sample of `workmap_view` (`detail="evidence"`, #999), usage records with their cost line (#893, #1001), the outcome line (#1000), the loop and stall signals (#898), failure classes (#894), `done` for work outside the map (#808) and `carry` (#973); the sections below describe them as built. Builds on
 the [task-scoped subagent contract](subagent-contract.md), [shared artifacts](shared-artifacts.md)
 and [validated claims](validated-claims.md).
 
@@ -108,6 +108,8 @@ One map per workspace and `task_id`. It holds nodes and edges.
 | `ref` | Only on a `done` node: where the work done outside the map can be checked, one token of at most 300 characters: a commit of 7 to 40 lowercase hex digits, a journal entry id (12 hex digits), an issue or pull request as `owner/repo#12`, or an `https://` link such as a GitHub issue or pull request (`invalid_request` for anything else, such as `chat`) |
 | `checks` | Counts only: passed, failed, not run; plus the count of limitations and of findings by severity |
 | `handback`, `result_status`, `question`, `escalation` | Whether the result arrived as the worker's one line or in full, the worker's own status, its question cut to 300 characters and the escalation validation named |
+| `usage` | Only once `workmap_submit` counted a submission of the node ([usage records](#usage-records)): one entry per attempt, in the order the attempts were prepared, `{attempt_id, contract_revision, valid, rejection_codes, counters}` |
+| `carried` | Only on a node a `carry` copied from another map: that map's `task_id`, its revision at the copy, and the node's status and complexity there |
 
 An edge is `{from, to, type}` with `type` one of `depends_on`, `verifies`, `supersedes`
 and `contradicts`. A `depends_on` cycle is refused, and so is a `depends_on` edge onto a
@@ -118,10 +120,10 @@ goal, which never settles.
 | `planned` | parent | Defined, not yet prepared |
 | `prepared` | server, on a preparation bound to the node | A package exists; the server does not know whether a worker runs |
 | `validated` | server, on a valid submission with status `completed` and no failed check | Level V2 when at least one check passed, V1 when none did; V2 is the worker's own report, since the server reruns no check |
-| `needs_attention` | server, on a valid submission with status `partial`, `failed` or `input_required` or with a failed check, or on the fifth invalid submission for the node's current, still `prepared` attempt | The parent decides: new attempt, re-plan or ask the user |
+| `needs_attention` | server, on a valid submission with status `partial`, `failed` or `input_required` or with a failed check, or on the fifth invalid submission for the node's current, still `prepared` attempt | The parent decides: new attempt, acceptance with a reason when the recorded result stands as it is, re-plan or ask the user. A node that holds a result is not verified or marked `done` from here; a new attempt leads to a verdict |
 | `verified` | server, as the verdict of a verifier's `validated` submission without a `critical` or `high` finding | Level V3 |
 | `disputed` | server, as the verdict of a verifier's `validated` submission with a `critical` or `high` finding | A finding is not a refutation; the parent decides |
-| `accepted` | parent, only on a `validated`, `verified` or already `accepted` node (`invalid_transition` otherwise) | Level stays; V4 only when the user accepted it, and accepting an `accepted` node again with V4 is how a later acceptance by the user is recorded |
+| `accepted` | parent, only on a `validated`, `verified` or already `accepted` node, or with a reason of at most 300 characters on a `needs_attention` one that holds a result (`invalid_transition` otherwise) | Level stays, so a result accepted from `needs_attention` stays V0, and the node keeps the reason until another status replaces it; V4 only when the user accepted it, and accepting an `accepted` node again with V4 is how a later acceptance by the user is recorded |
 | `done` | parent, with a reason and a `ref`, only on a stage, decision or question in a parent status that holds no result and verifies no other node: `planned`, `blocked`, `refuted`, `superseded` or already `done` (`invalid_transition` otherwise) | Work done before the map or outside it, such as a merged pull request or a step the parent did by hand; a check that never ran is set aside instead. Level V0, or V4 when the call carries the user's acceptance; marking a `done` node done again is how its `ref` is corrected or that V4 added |
 | `refuted`, `superseded`, `blocked` | parent | With a reason of at most 300 characters |
 
@@ -139,7 +141,18 @@ stored. A node is **settled**, so that a dependant may build on it, when it is `
 prepared with `complexity=high`, otherwise V2); acceptance settles a `routine` or
 `load_bearing` node at any level, while an accepted `critical` node still needs V3 or V4.
 An accepted node takes no verdict, so `workmap_update` refuses to accept a `critical` node
-below V3 unless the acceptance carries the user's V4 (`invalid_transition`). A done node
+below V3 unless the acceptance carries the user's V4 (`invalid_transition`).
+
+A `needs_attention` node that holds a result is accepted only with a reason, because a failed
+check is not always a defect of the result: it can be the finding itself, such as a control that
+did not hold or a source that refused access, and an honest second attempt would only report it
+again. The reason is the parent's record that it read the result and why it stands. The
+acceptance changes nothing the worker reported: the failed checks, the worker's own status and V0
+stay on the record, and the outcome line counts the node below its needed level on the parent's
+judgement. A `critical` node still needs the user's V4. A node five invalid submissions sent there
+holds no result, so there is nothing to accept, and a `disputed` one is not accepted either.
+
+A done node
 takes no verdict either: it settles a node that needs V2 at any level, and one that needs V3
 only at the user's V4; without that V4 it is recorded but stays unsettled under
 `needs attention:`. Its level is that V4 or V0, never a level earlier work reached.
@@ -171,7 +184,12 @@ opens that refuse links, private permissions, an exclusive lock per write, a tor
 line never glued to the next event, a size cap and refusal of a `workspace` outside the
 registered root (#576). Those helpers live in `src/safe_store.py`, which the claims store
 and the work-map store share. The events of one change are written together and each
-carries the change's last revision, so a torn write applies none of them.
+carries the change's last revision, so a torn write applies none of them. A
+[usage record](#usage-records) is a line of the same log without a revision: it is no
+event, and the fold reads it only once the events are applied. The size cap of 20 MiB
+bounds each file whole, usage records included, and is also all a read accepts. The
+usage records have a share of that cap to themselves, so no usage record takes room from
+an event ([budgets](#usage-records)).
 
 The map keeps its own copy of each result because the exchange directory prunes packages
 after seven days, after which `contract_revision` no longer resolves. Every write keeps a
@@ -186,22 +204,133 @@ Two new tools and two changed ones.
 
 **`workmap_update(task_id, ops, expected_revision?, workspace?)`** applies up to 50
 operations atomically: `add_node`, `update_node` (title, summary, risk, a parent-owned
-status with its reason, and with `done` its `ref`), `add_edge`, `remove_edge`, `close`. It returns the new
+status with the reason it needs, and with `done` its `ref`), `add_edge`, `remove_edge`, `carry`,
+`close`. It returns the new
 `revision` and the changed node ids, not the map. The first call creates the map; with
 `expected_revision=0` it is refused with `revision_conflict` when a map of that `task_id`
 already exists, and any other `expected_revision` refuses a stale write the same way. A
 server-owned status is refused with `status_reserved`, `accepted` on a node that is not
-`validated`, `verified` or `accepted` with `invalid_transition`, `done` on a goal, on a node
+`validated`, `verified` or `accepted`, nor `needs_attention` with a result, with
+`invalid_transition`, `accepted` on that last one without a reason with `invalid_request`,
+`done` on a goal, on a node
 that holds a result, on one in a server status or on one that `verifies` others with
 `invalid_transition`, `done` without a reason or a valid `ref`, or a `ref` with any other
 status, with `invalid_request`, a `depends_on` cycle with `cycle`, a
 `depends_on` edge onto a goal or a `verifies` edge from a done node with `invalid_request`,
-`done` while the shared service's update has not committed with `update_in_progress` (see
-the rollout of `done` under Rollback), and any write to a closed map with
+`done`, `carry`, or an acceptance with a reason, while the shared service's update has not
+committed with `update_in_progress` (see the rollout of `done` and of that acceptance under
+Rollback), and any write to a closed map with
 `map_closed`. The parent sets level `V4` only together with `accepted` or `done`. `update_node` also
 takes a [`failure_class`](#failure-classes): one outside the closed set is refused with
 `invalid_request`, and one on a node the operation leaves `accepted` or `done` with
 `invalid_transition`.
+
+`{"op": "carry", "from": "<task_id>", "except": ["<id>", ...]}` starts a map from another
+map of the same workspace, or adds that map's open work to one that exists, so a map kept
+per day or per shift is not written again node by node (#973). It reads the other map,
+open or closed, and never writes it.
+
+- **What it copies.** Every node no dependant can build on yet: one that is not settled as
+  defined above, not `refuted`, not `superseded` and not named in `except`. So a
+  `validated` node below the level it needs is copied and a settled one stays behind, as a
+  `done` one does unless it needs V3 and still waits for the user's V4. Each comes with its id, kind, title, risk and the parent's own summary, in the order the
+  nodes were created, and with every edge of any type between two copied nodes.
+- **What it leaves.** No contract, result or level, and nothing a result set: the worker
+  of an attempt belongs to the map it ran in. What a node needs stays: its risk, and the
+  highest complexity it was prepared with, so a node that needed V3 because it was once
+  prepared as `high` still does. A result left behind stays in the other map:
+  `workmap_inputs` cannot pin it here, so read it there with
+  `workmap_view(node=..., detail="result")`, or finish the stage that needs it there.
+- **The status a node arrives with.** `planned` stays `planned` and `blocked` stays
+  `blocked` with its reason, unless it also loses what it needs (below). A `needs_attention` or `disputed` node waited for the
+  parent's decision, and a copied `done` node waited for the user's, so it arrives `blocked` too, with the reason `Carried from <task_id>
+  at revision <n>, where it was <status>: decide there, then set it to planned`: copied as
+  `planned` it would be listed as ready and a new worker launched in place of that
+  decision. A `done` node's reference stays in the other map: once the user has accepted
+  the work, mark the copy `done` here with that `ref` and level V4. A node that loses what it needs (see "Edges that are cut") arrives `blocked`
+  as well, with the reason `Carried from <task_id> at revision <n> without <ids>, which it
+  needed there: plan it again, then set it to planned`, which names as many of the lost
+  ids as the reason's 300 characters hold and counts the rest. Every other status
+  (`prepared`, `validated`, an `accepted` node below the level it needs) becomes `planned`
+  at V0, and such a node is ready once nothing it depends on is unsettled here. While a
+  copied node is still `planned` or `blocked` and no attempt has been prepared for it
+  here, its line in the map view ends with `(was <status>)` when a worker or an acceptance
+  had given it another status in the map it came from.
+- **Edges that are cut.** An edge with an end left behind is not copied. A copied node
+  therefore no longer waits for a dependency that was settled, which is the point; it also
+  no longer waits for one that was left behind unsettled, because it was refuted,
+  superseded or named in `except`, and no longer shows `stale`; and a copied verifier of a
+  node left behind has nothing to verify. Such a node would be listed as ready, so it
+  arrives `blocked` with a reason that names what it lost. One that arrives blocked for
+  another reason as well gets one reason that names both, the lost ids first: `Carried
+  from <task_id> at revision <n>, where it was <status>, without <ids>: decide there, plan
+  it again, then set it to planned` for a node that waited for the parent, and `Carried
+  from <task_id> at revision <n> without <ids>, which it needed there, and blocked there:
+  <reason>` for one the parent had blocked, its reason cut with `…` to the room left
+  beside the first lost id and the count of the rest; the map it came from keeps that
+  reason whole. When not even one id fits, a reason gives their count. So the map itself
+  keeps every node to plan again, past the answer's cap and after the other map moves on.
+  The answer names those nodes in `replan`: re-plan them, or add the edge again with
+  `add_edge` when this map has the node, then set them to `planned`.
+- **What it records.** Each copied node holds `carried`: the map it came from, that map's
+  revision, and the node's status and complexity there; `workmap_view` shows the first
+  three on the node's record. A node carried again names the map it was copied from last,
+  so a reader follows it back one map at a time.
+- **What it answers.** `carried` beside `revision`: `{from, revision, closed, nodes,
+  edges, edges_left_out, left_out: {except, settled, refuted, superseded}, replan, was}`.
+  `closed` says whether the map it read is closed. `was` holds the copied nodes whose
+  status the copy replaced, by that status (`prepared`, `validated`, `needs_attention`,
+  `verified`, `disputed`, `accepted`, `done`), each present only when it names a node. Every list
+  is `{count, ids}` with every id counted and the first 50 named. The copied nodes are not
+  listed otherwise, and `changed` names only what the call's other operations touched.
+- **Before and after.** The other map is never written, so it stays open with the same
+  open nodes, and the server cannot tell whether a worker of a `prepared` node still runs:
+  its result is recorded in the map it was prepared in, or refused for good once that map
+  is closed, and never reaches the copy. So first wait for the attempts still running
+  there, or decide what to do with them; accept there what only waits for acceptance; do
+  there the spot checks (step 6 of the [orchestrate flow](../flows/orchestrate.md)) still
+  owed for the settled nodes that open ones depend on, since a copy has neither those
+  nodes nor the edges to them, so nothing in this map asks for the check;
+  then carry, read `was` and `replan` before launching anything, and, when `closed` says
+  the other map is still open, close it with `close` and `expected_revision` set to the
+  answer's `carried.revision`, so that no reader takes it for the day's live work. That
+  is the revision the copy read, and every write to the other map advances it, a package
+  prepared there or a result recorded there included, so the close is refused with
+  `revision_conflict` when the map changed after the copy: an attempt prepared there in
+  between would otherwise be stranded, its result refused on the closed map while this
+  map holds no contract for it. Then read the other map, settle what changed as before
+  the carry, bring this map's copies of the nodes it changed in line, and close it at its
+  new revision before launching anything here. A settled node left behind has no copy: when
+  the other map refuted or disputed it since, block the copies of the nodes that depend on
+  it there (`needed by` in its record), which look ready here, until they are planned again. After a carry in parts (below), close it
+  at the first part's `carried.revision`, the lowest, so that a write made there between
+  the parts refuses the close as well.
+- **What it refuses.** A `from` that names no map (`unknown_map`) or this map itself, an
+  `except` id the other map does not have (`unknown_node`), a second `carry` in one call,
+  a copied id this map already has (name it in `except`), a carry that would copy
+  nothing, and a call that carries and would write more than 1 MiB, a twentieth of the
+  log's 20 MiB cap: all `invalid_request` unless a code is given. Carry such a map in
+  parts: part of it with the rest named in `except`, then the rest in another call that
+  names the first part in `except`. A carry whose answer was lost and that is sent again is
+  refused because its nodes are here; the refusal names the lowest revision they were
+  copied at, the one to close the other map at. A `carry` is also refused with
+  `update_in_progress` while the shared service's update has not committed ([rollback](#rollback)). No edge between the two parts is copied, of any
+  type, and the answers only count them in `edges_left_out`; a node that loses a
+  dependency or the node it verifies to the other part arrives blocked and is named in
+  `replan`, as in "Edges that are cut", while a `contradicts` or `supersedes` edge is
+  simply gone. Once both parts are in the map, read those edges in the other map and add
+  them again with `add_edge`. As with every operation, a refused call changes no map.
+
+The store writes a carry as the events the parent's own operations write (`add_node` with
+the origin, `update_node` for a blocked node, `add_edge`) in one commit, so a torn write
+applies none of it and a reader that knows no `carry` folds the map all the same. A torn
+write still leaves its bytes in the log, and only archiving the log by hand frees them.
+The parent's other operations write at most one event each, 50 to a call, while a carry
+writes one per copied node and edge, and one more for each node that arrives blocked, so
+the 1 MiB bound limits what one carrying call, written or torn, takes from the room the
+map's running attempts need for their results. It reserves no room: a carry within the
+bound into a map near its cap can still take the last of it, as any write can, and a
+result then refused with `store_full` survives only in the worker's full hand-back.
 
 **`workmap_view(task_id?, node?, since?, detail?, budget?, workspace?)`** renders text,
 never the raw event log.
@@ -212,11 +341,13 @@ never the raw event log.
   nodes, as many as fit 3,000 characters, then
   `… <n> more maps: name a task_id to read one`; `total` counts them all.
 - With `task_id`: the top-down view within `budget` characters (3,000 by default, 500 to
-  8,000): a header `map <task_id> · revision <n>`, the outcome line below it, then one
-  line per node in dependency order,
+  8,000): a header `map <task_id> · revision <n>`, the outcome line below it, the
+  [cost line](#cost-line) once a node holds usage counters, then one line per node in
+  dependency order,
   `[<status> <level>] <id>: <title> (after <ids>) (verifies <ids>) — <summary>`
-  with `stale` after the level of a stale node and `done outside` as the status of a
-  `done` node, then the `ready:` and `needs attention:`
+  with `stale` after the level of a stale node, `done outside` as the status of a `done`
+  node and `(was <status>)` before the summary of a node a `carry` copied from a worker's,
+  an accepted or a `done` status, then the `ready:` and `needs attention:`
   lists, each naming at most ten nodes and counting the rest (`and <n> more`). When the
   budget runs short the summaries go first, then the last nodes, counted in
   `… <n> more nodes: read them with since or node`.
@@ -248,22 +379,51 @@ never the raw event log.
   `changed after revision <since>: <k> of <n> nodes`. A `since` below 0 or past the map's
   revision is held at that end, which selects the same nodes and keeps the header short
   enough for the outcome line or its stand-in at the smallest budget. The parent re-reads
-  the map this way after each hand-back instead of paying for the whole view again.
+  the map this way after each hand-back instead of paying for the whole view again, so
+  this view leaves the cost line out.
 - Under the two lists of a map that has a node looping or stalled:
   `loops and stalls: <n> nodes`, then one line per node, `- <id>: <reason>; <reason>`, and
   `- and <n> more` for those the budget leaves out
   ([Loops and stalls](#loops-and-stalls)).
 - With `node`: that node's record within 2,000 characters, opening with
   `node <id> (<kind>, risk <risk>, needs <V2 or V3>) [<status> <level>]`, then its title,
-  summary, reason, `ref: <ref>` of a `done` node, relations, references (`contract_revision`, `attempt_id`, the pinned
+  summary, reason, `ref: <ref>` of a `done` node, `carried from <task_id> at revision <n>, where it was <status>` on a
+  node a `carry` copied, relations, references (`contract_revision`, `attempt_id`, the pinned
   `inputs`, `result_sha256`), check, limitation and finding counts, `hand-back: line` or
   `full`, the worker's `result status`, its `question` and the escalation validation
   named, as `escalation: complexity <c>, reason <r>, tier <t>`, each cut to 300
   characters, and `invalid submissions: <n> (codes <codes>)` in any status once the node's
   current contract has one; the codes are those of the last invalid submission, not of
-  all of them.
+  all of them. Last come the [usage records](#usage-records), one line per attempt that
+  has one, the newest attempt first: `usage (attempt <id>): responses <n>, input tokens
+  <n>, output tokens <n>, cache read <n>, cache creation <n>, tool calls <n>, model <id>,
+  duration <n> s · recorded with a result that was valid`, or `invalid (codes <codes>)`.
+  Before them stands `usage records: full, so this map keeps no further counters` once
+  the map's usage records have spent their budget.
 - With `node` and `detail="result"`: the stored result itself. This is the explicit escape
   hatch, the one call that brings a stage's work into the parent's context.
+- With `node` and `detail="evidence"`: a fixed sample of the stored result's evidence for
+  the parent's spot check (#999), never the whole result. Up to ten items, each
+  `{id, reference, description, cited_by, cited_by_total}`, `cited_by` holding the first
+  three conclusions, findings or checks that cite it (an empty list when nothing does;
+  a finding's text holds its explanation and its fix line, whose citations its ids
+  include: each long part keeps at least half of the room the label and the fix-line
+  mark leave (the explanation's half rounded down), what a short one does not need goes
+  to the other, and a finding longer than the 400 characters is
+  cut, so the parent reads it in the result before counting the item); references
+  are cut to 500 characters with their spacing kept, since the parent opens them as
+  written, and descriptions and citing texts, whitespace folded, to 300 and 400. The
+  items are the evidence ids ordered by the SHA-256 of `<result_sha256>:<id>`, the first
+  ten, so the same result always gives the same sample and the parent cannot pick the easy
+  ones; the worker writes the text that hash is taken of, so the order guards against the
+  parent's choice, not against a worker that shapes its own text. The answer adds
+  `result_type` (which the map does not keep; null for a text without its payload section,
+  such as a review that found nothing, which every type would parse), `result_sha256` and
+  `evidence_total`; a result without evidence answers an empty `sample` with a `note`,
+  which for a research, review or null type says that it cannot pass the check, a node
+  without a result `no_result`, and a stored text the worker-result parser no longer reads
+  whole `unreadable_result`. The sample is read from the stored text alone, so
+  it outlives the prepared contract, and nothing is stored.
 
 **`get_subagent_context`** gains two optional arguments, both requiring `task_id` to name
 the map, and a bound package uses `result_format` text.
@@ -298,27 +458,37 @@ the map, and a bound package uses `result_format` text.
 
 **`workmap_submit(contract_revision, result | result_ref)`** validates exactly as
 `validate_subagent_result` does, which keeps its arguments, its structural checks and its
-read-only annotation and records nothing. When the contract `workmap_submit` loaded by
+read-only annotation and records nothing on a map: its only write is a line of the
+installation's own [usage ledger](subagent-model-tiers.md#ledger). When the contract `workmap_submit` loaded by
 `contract_revision` is bound to a node, a valid result is also stored and recorded on the
 node, and the response adds the receipt
-`workmap: {task_id, node, status, level, revision, duplicate, refused}`: the node's status
-and level, the map's revision, `duplicate` true when this contract's
+`workmap: {task_id, node, status, level, revision, duplicate, refused, reason}`: the node's
+status and level, the map's revision, `duplicate` true when this contract's
 identical result (the same `result_sha256`) was already recorded and is accepted again
-without a new event, and `refused`, present only when the map did not take a valid
-result. A refusal keeps `valid: true`, since the result is structurally valid, and the
+without a new event, and `refused`, present only when the map did not take a valid result,
+with `reason` when that refusal is final. A refusal keeps `valid: true`, since the result is structurally valid, and the
 receipt then reports the node as the map holds it, when the map could be read. The
 refusal codes are `already_submitted` (a different result is already recorded for this
 contract), `stale_contract` (the node was prepared again since), `node_not_open` (the map
 is closed, or the node is neither `prepared` nor in `needs_attention` from this
 contract's own invalid submissions) and `workmap_unavailable` (the map could not be read
 or written), and the store's own `unknown_map`, `unknown_node`, `key_collision`,
-`store_full` and `unsafe_store`. The first three are final for the contract; after any
-other the worker submits once more and then hands back its full result. `workmap_submit`
+`store_full` and `unsafe_store`. The first three are final for the contract, and the receipt's
+`reason` says why the refusal stands and, for `already_submitted` on an open map, how the node
+takes another result; the other texts may name a path of the store, so the receipt leaves
+them out. After any other code the worker submits once more and then hands back its full
+result. `workmap_submit`
 takes no inline `contract`: a caller can fingerprint a contract it wrote itself, so only a
 contract the server stored at preparation may name the workspace to write to. Who calls it does not matter: the worker
 (preferred) or the parent by `result_ref` (fallback). The first valid submission for a
 contract is final, so a worker cannot change a result after the parent has read its node.
-A new attempt is a new package with a new `attempt_id`, as today. A bound contract's
+A new attempt is a new package with a new `attempt_id`, as today. So a correction round on a
+recorded result starts with that package: a text corrected under the spent contract is refused
+as `already_submitted`, and under the new contract as `valid: false` with `identity_mismatch`,
+because it still names the old attempt. The refusals of the spent node, `already_submitted`,
+`invalid_transition` for `accepted` and `done`, and `input_not_ready` for a `needs_attention`
+input, each name that way on, and for a `needs_attention` node that holds a result also the
+parent's acceptance of it as recorded. A bound contract's
 submissions are recorded on its node: a valid result once, and an invalid one counted
 toward the limit while the node still takes it. An invalid submission is counted against
 its contract with its diagnostic codes, not their text, and the fifth sends the node to
@@ -364,6 +534,133 @@ the fallback is today's exchange: the full result arrives, the parent reads the 
 validates the result by `result_ref`, and only while the node is still `prepared` submits
 it with `workmap_submit` by the same `result_ref`, which records it. The parent's context then holds that result, which the node marks
 as `hand-back: full`.
+
+### Usage records
+
+What a stage cost is counted where the server can see it (#893). When `workmap_submit`
+reads a submission by `result_ref` from a Claude Code transcript, the server counts that
+transcript's
+[usage counters](subagent-model-tiers.md#usage-counters-and-rejection-codes): model
+responses by message id, the four token counts, tool calls, the model and the duration.
+A usage record keeps them on the node, with whether the submission was valid and the
+codes an invalid one was rejected with. It holds numbers, a model id, the node id, the
+contract revision and diagnostic codes, and nothing else of the transcript: no text, no
+tool input and no path.
+
+- Only `workmap_submit` writes one, with a submission the node took whose output came
+  from such a transcript: a valid result, or an invalid submission that was counted. A
+  submission the node refuses still writes nothing. It does so whether the usage ledger
+  is on or off.
+- A submission whose result names another task, attempt, bundle or contract is counted
+  as invalid and keeps no counters, neither on the node nor in the ledger: its transcript
+  is not known to be this attempt's worker's, and may be another worker's handed in by
+  mistake. This holds whichever check rejected it. Validation reports the first stage that
+  failed, so a result that also breaks the text format, the schema or the size limit can
+  be rejected without `identity_mismatch`; the server therefore also reads the identity the
+  result gives itself, a text result's header lines and a JSON object's top-level fields as
+  far as they parse, and keeps no counters when any value there is not the contract's. A
+  field it cannot read names nothing, so a result whose identity cannot be read at all is
+  counted as before.
+- The result or the invalid count and the usage record are two writes. When the second
+  fails, the submission stays recorded and its answer does not change. The same result
+  again is a duplicate that records no second result and still offers its counters, which
+  the node keeps when they would take the place of the attempt's entry (below): a retry
+  restores what the failed write lost. An invalid submission sent again is counted again,
+  as every invalid one is, and restores its counters the same way.
+- `validate_subagent_result` never writes one, and nothing else on a map: its only write
+  is the installation's own [usage ledger](subagent-model-tiers.md#ledger), which holds
+  the same counters for a contract prepared with `complexity`.
+- An inline result, a plain result file and a Codex rollout yield no counters. A worker
+  that submits its own result does so inline, so the default one-line hand-back records
+  none: counters reach a node when the parent submits a full hand-back by `result_ref`.
+
+A usage record is a line of the map's log with `op: usage` and no revision. It is no
+event: it changes no status, level, invalid count or revision, and a server that predates
+it skips the line as it skips any other line that is no event. Since no log grows past
+the 20 MiB that server reads too (below), maps stay readable across versions. A closed
+map takes none, and a record is kept only for a contract that was prepared on its node,
+the current attempt or an earlier one. The fold gives each node its records as `usage`,
+one entry per attempt. `valid` and `rejection_codes` describe the submission those
+counters were recorded with, not the node's result. A node without a record has no
+`usage` at all, so a missing count is never read as zero.
+
+An attempt's usage never moves backwards. Because a submission's event and its usage
+record are two writes, the usage records of two submissions of one contract can land in
+either order, so the attempt's entry is chosen by rank, not by its last line. A valid
+submission's record comes before any invalid one's. A record names no transcript, but a
+contract holds at most one result, so its valid records are all reads of the transcript
+that ends in that result, while an invalid submission may come from any transcript,
+another worker's included, with more responses than the accepted one. Of two records
+alike in that, a later read of the same transcript holds everything an earlier one did:
+the entry is the one with the most responses, then with the larger of the other counts
+in the order the node record shows them, then with the longer duration. A record that
+would not take the entry's place is not written, so an older read that arrives late, an
+invalid submission's record that lands after the result's and the same submission again
+all add nothing.
+
+Usage records take no room from events, and a log never grows past what a read accepts.
+The size cap of 20 MiB (`MAX_STORE_BYTES`) bounds the whole log, usage records included,
+and a read refuses a larger file whole, as it did before there were usage records. Of
+the cap the usage records may hold 1 MiB (`USAGE_MAX_BYTES`) and everything else the
+remaining 19 MiB. An event is charged only for what is no usage record, so it is taken,
+or refused with `store_full`, exactly as it would be on the same log without its usage
+records, and the two budgets together never pass the cap. A usage record is written only
+while its budget still has 16 KiB free (`USAGE_RECORD_MAX`), more than the longest record
+takes, so a spent budget refuses every further record alike, whatever its length. The
+submission is then recorded as ever and its answer does not change: the server logs the
+counters it did not keep under the code `usage_full`, and every node record of that map
+says `usage records: full, so this map keeps no further counters`. A spent budget refuses
+a valid result's record too: where an invalid submission's record was the last one the
+budget took, the node keeps showing it, so a valid submission's record comes first only
+among the records the log holds. A record that would
+take the file past the cap is refused with `store_full` and logged the same way. That
+happens only where everything else already fills more than the events' 19 MiB, as the
+previous version may leave a log ([rollback](#rollback)) or torn lines may leave a full
+one.
+
+Both budgets count whole records. A write cut short by a crash leaves a fragment that
+parses as no record of either kind and stays in the log as any torn line does, so the
+events' budget pays for it, the fragment of a usage record included: at most one
+record's length, 16 KiB, for each interrupted usage write, the newline the next write
+adds to end it counted. The submission sent again writes the record whole and restores
+its counters, but the fragment's bytes stay spent. The cap still holds; the events have
+that much less of their 19 MiB.
+
+### Cost line
+
+What a staged run cost is the total of its usage records (#1001). Once a node holds
+usage counters, the whole view, `workmap_view(task_id)` without `since`, gives one line
+below its outcome line, or below the header while there is none:
+
+`cost: <w> workers (<a> attempts), <n> input tokens, <n> output tokens, <n> cache read,
+<n> cache creation, <n> tool calls, <n> s of worker time · <k> without counters`
+
+- The workers are the nodes that hold counters, and the attempts are their `usage`
+  entries. Every attempt that has an entry is added, whatever the submission it was
+  recorded with: an invalid submission's usage counts as a valid one's does, and so does
+  the usage of a node set aside since and of a closed map.
+- The four token counts and the tool calls are the counters of those names added up,
+  under the names the node record gives them; a count of one names its noun in the
+  singular (`1 worker (1 attempt)`, `1 tool call`). Responses and models stay in the node
+  records, which show each attempt on a line of its own.
+- The worker time is the attempts' durations added up. Workers that ran side by side each
+  count in full, so it is the time the workers spent, not the time the run took.
+- A count the server does not have is named and never added as zero.
+  `<k> without counters` counts the other nodes a package was ever prepared for, whose
+  workers left no usage record, or none yet; it is left out when there is none.
+  `<a> of <m> attempts` takes the place of `<a> attempts` when the counted workers ran
+  `<m>` attempts and only `<a>` of them hold counters.
+  `(<j> attempts without a duration)` follows the worker time when `<j>` of the counted
+  attempts have none, and the line names no time when none of them has one.
+- A map where no node holds counters has no cost line, also when its workers ran: the
+  view never states a cost of zero. A worker that submits its own result leaves no
+  counters ([usage records](#usage-records)), so a map whose workers all did has no line.
+- The line belongs to the header: when the budget runs short, the summaries and the last
+  nodes go first and the two lists take what it leaves. Only a line longer than the
+  budget holds beside the header, the note on nodes left out and the lists at their
+  shortest is cut, and it then ends in `…`.
+- The view of the changed nodes (`since`) leaves the line out: the parent reads that view
+  after every hand-back, and the cost only for its report.
 
 ### Verification by risk
 
@@ -474,7 +771,8 @@ description of `validate_subagent_result` states the exception for bound package
 4. For a node under `needs attention:`, a `not recorded` hand-back or a node left
    `prepared`, read its node record (result status, question, escalation, and the codes of
    the last invalid submission) and decide: a new attempt with the escalation's
-   complexity, a verifier, acceptance where it settles the node, a re-plan or the
+   complexity, a verifier, acceptance where it settles the node (of a `needs_attention`
+   result only with a reason, after reading it), a re-plan or the
    worker's question to the user. The store's own refusal codes (`unknown_map`,
    `unknown_node`, `key_collision`, `store_full`, `unsafe_store`) can arrive here too: the
    parent retries `workmap_unavailable` once and reports the others. A node the list names
@@ -482,13 +780,33 @@ description of `validate_subagent_result` states the exception for bound package
    ([Loops and stalls](#loops-and-stalls)).
 5. For a node that needs V3, add and launch its verifier.
 6. Accept the `validated`, `verified` or already `accepted` nodes that meet the task's
-   need (a `critical` node still needs V3 or the user's V4); record a fact
+   need, and with a reason a `needs_attention` one whose recorded result stands (a
+   `critical` node still needs V3 or the user's V4); record a fact
    that outlives the task with `claim_record`, citing the node's `contract_revision` and
-   `result_sha256`.
-7. Report to the user from the view, and close the map.
+   `result_sha256`. As soon as a `load_bearing` or `critical` node is `validated` below
+   V3 (a `load_bearing` one settles at V2 without acceptance) and its `detail="evidence"`
+   answer names a research, review or null result type, and before launching a stage it
+   readies, reporting it or accepting it, open the references of its sample, as data and
+   only inside the repository or on a host the task allows, and report `k of n held` with
+   the one-sided 95% upper bound on the miss rate, which a sample holding every evidence
+   item does not need; any miss, a result without evidence and an unreadable result lead
+   to a new attempt or a verifier, a sample less than half checkable to a verifier, and a
+   stage that depends on the node waits until a new attempt passes the check, a verifier
+   makes the node `verified` or the user accepts it (V4). The map keeps no trace of the
+   check, so a parent that resumes the task, or no longer holds a check's report, repeats
+   it before launching a stage that depends on the node, an `accepted` one below V3
+   included, which takes no verdict and so goes to a new attempt after a miss or an
+   unsettled check; a view read with `since`, or one that leaves lines out
+   (`… N more nodes`), is read again without `since`, with a larger budget or node by
+   node, until each such dependency is found. The same result gives the same sample, and
+   a result type other than research, review or null has no check to repeat.
+7. Once every stage and verifier is settled or set aside and every spot check of step 6
+   is answered, report to the user from the view, with its [cost line](#cost-line) when it
+   has one, and close the map; when a blocker needs the user, report it and keep the map
+   open.
 
-By default the parent does not read results or evidence; `detail="result"` is a decision
-it states.
+By default the parent does not read results; `detail="result"` is a decision it states,
+and `detail="evidence"` reads only the spot-check sample of step 6.
 
 ### Failure classes
 
@@ -705,7 +1023,8 @@ model tokens; the page calls no model.
 - **Panel.** A node's kind, id, status and risk; the verification ladder V0 to V4 first,
   with what the level means and why it is needed (V0 on a node that holds a result says
   that nothing is established yet and why); a sentence on its state and who acts (for a `done`
-  node, with its reason and `ref`); the
+  node, with its reason and `ref`); the reason of a node set aside, blocked or accepted from
+  `needs_attention`; the
   plan beside the result, three lines each with **more**, or one **Summary** row when the
   two are the same text; the worker's status, hand-back, question and escalation; checks
   and findings; relations, a verifier's with its verdict; the result hash, contract and
@@ -843,6 +1162,43 @@ contracts carry no such field and are unaffected. Settle or abandon the bound at
 before rolling back; the maps under `data/workmap/` stay on disk and are read again once
 this version returns.
 
+The maps themselves survive a rollback. Every log this version writes stays within the
+20 MiB the previous version reads, usage records included, so it reads each map and
+skips the usage records as lines it does not know. Its writer charges them to the same
+20 MiB, which the 19 MiB of this version's events leave room for: on the same log it
+takes every event this version would take. It may take more, up to the whole cap. Once
+this version returns, such a log is read as before, takes no further event because
+everything else already fills more than the events' share, and takes a usage record only
+while the file stays within the cap.
+
+An upgrade meets the same limit. This version takes an event only while everything in the
+log but its usage records stays within the events' 19 MiB, so a map whose log the
+previous version grew past them is read as before and takes no further event: no result,
+verdict, status change or closure. Nothing frees those bytes. The log is append-only, so
+settling or abandoning attempts changes nothing, and neither does a restart; only the
+previous version takes more events on such a log, up to its 20 MiB. Otherwise archive the
+map by hand, as the `store_full` refusal says, and start a new one, which does not carry
+the old map's history. The results' texts are kept in a file of their own beside the log
+and count toward neither budget. The events keep 19 MiB rather than the whole cap because
+the budgets' two other rules leave them no more: no usage record takes room from an
+event, so counters never make an active map refuse its next result, and no log grows past
+the 20 MiB the previous version reads. On a log that holds usage records, events allowed
+the whole cap would break one of those two rules.
+
+A map written with `carry` reads the same in a version that knows no `carry`, because its
+events are the ones every version writes; such a reader only ignores a node's `carried`
+field. It therefore shows no origin, and takes the level a copied node needs from its risk
+alone: a node that needs V3 only because it was once prepared as `high` needs V2 there
+until this version returns. Returning restores that requirement but not what was done
+under the lower one, so before rolling back, find the copied nodes whose record names a
+map they were carried from and whose header says `needs V3` while their `risk` is not
+`critical`. While the older version runs, launch and accept no dependant of such a node
+until the node reaches V3. A dependant prepared or accepted in that window anyway built
+on a node this version does not count as settled: once this version returns, start that
+dependant again, or accept it again, after the node reaches V3. The origin's four fields
+are fixed: a reader of this version skips the whole commit of a node whose origin holds
+any other.
+
 **Rollout of `done`.** Every server and the daemon must run a version with `done` before
 the first `done` on a real map, and nothing is rolled back to a version without it once a
 map holds a `done` node. An older version's fold refuses the unknown status: it skips the
@@ -855,19 +1211,31 @@ The daemon's own update keeps to this rule. The new version serves from its prob
 until the update commits, a failed probation or `recover` puts the previous version back over
 the same logs. So while the service's state directory holds `transaction.json` or
 `maintenance.json`, `workmap_update` refuses `done` with `update_in_progress`, and the parent
-marks the node done once the update has finished; every other write keeps the form the
-previous version reads. The update writes `transaction.json`, the journal a rollback reads,
+marks the node done once the update has finished. It refuses `carry` as well: the previous
+version would take the level a copied node needs from its risk alone, as above, and work
+launched there under the lower level is not undone when this version returns. Every other
+write keeps the form and the meaning the previous version reads. The update writes `transaction.json`, the journal a rollback reads,
 first and removes it last, so an interrupted one leaves it for `recover`, which then removes
 both; a `maintenance.json` an earlier version left without it, `recover` removes as well. A
 downgrade, or a server of another checkout that runs an older version, is still the owner's
 to keep to the rule.
+
+**Rollout of acceptance with a reason.** The same holds for `accepted` on a `needs_attention`
+node. The status is not new, but an older fold refuses it there, so it skips that commit and
+every later one, and its own writes are then lost. `workmap_update` refuses this acceptance with
+`update_in_progress` in the same window as `done`; an acceptance without a reason keeps the form
+the previous version reads and is taken meanwhile.
 
 ## Cost
 
 - **Tool list.** Every tool's description is loaded into every session. Reviewers
   measured the two existing worker tools at about 11,300 of 43,500 characters of that list
   (#329). The two new descriptions are held to about 1,500 characters each and measured
-  with the context-size audit before merging.
+  with the context-size audit before merging; `detail="evidence"` (#999) took
+  `workmap_view`'s to about 1,800, the field list and the order staying in this document.
+  A test holds the `workmap_update` description below the 2,048 characters at which Claude
+  Code cuts one, so the rules of `failure_class` and of `carry` with its close precondition
+  stand in the description of `ops`, which that cut does not reach.
 - **Views.** A full view is up to 3,000 characters; reading it after every hand-back
   would cost what the results did. `since` keeps a routine re-read to the changed nodes.
 - **Workers.** A worker now makes at least one more tool call. Its correction rounds move

@@ -44,6 +44,7 @@ CONFIG_KEYS = {"git": "git", "ssh-keygen": "ssh_keygen", "ssh-keyscan": "ssh_key
 # User sync's isolation rests on GIT_CONFIG_GLOBAL, which arrived in git 2.32 (src.user_sync.gitcmd).
 MIN_GIT_VERSION = (2, 32)
 _PROBE_TIMEOUT = 10
+GIT_ANSWER_SECONDS = 5  # what a question about a checkout waits for (``ask_git``)
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -401,3 +402,25 @@ def available(name: str) -> bool:
     except FileNotFoundError:
         return False
     return True
+
+
+class GitUnanswered(RuntimeError):
+    """git gave no answer about a checkout: it ran out of time, was killed or could not start now.
+
+    That says nothing about the checkout, unlike an answer that it has no origin.
+    """
+
+
+def ask_git(root, *arguments: str) -> str | None:
+    """What ``git -C root <arguments>`` prints; None when it answers with a failure or is not
+    installed, ``GitUnanswered`` when it does not answer, as on an overloaded machine."""
+    try:
+        result = subprocess.run([path("git"), "-C", str(root), *arguments], capture_output=True, text=True,
+                                timeout=GIT_ANSWER_SECONDS, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    except FileNotFoundError:
+        return None
+    except (OSError, subprocess.SubprocessError) as error:
+        raise GitUnanswered(f"git {arguments[0]} did not answer for {root}: {error}") from error
+    if result.returncode < 0:
+        raise GitUnanswered(f"git {arguments[0]} for {root} ended by signal {-result.returncode}")
+    return result.stdout if result.returncode == 0 else None

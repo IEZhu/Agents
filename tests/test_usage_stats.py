@@ -2,7 +2,6 @@
 that use the daemon, and the protected ``GET /ui/api/stats``. No model and no network."""
 from __future__ import annotations
 
-import asyncio
 import datetime as dt
 import json
 import os
@@ -19,6 +18,7 @@ from src.daemon.usage import CONNECTED_SECONDS, MAX_APPS, MAX_OBSERVED, AppActiv
 from src.daemon.workspaces import ClientContext, WorkspaceRegistry
 from src.memory.history import HistoryWriter
 from src.memory.history_stats import FileSummaries, summarize
+from tests.service_ready import service_ready
 
 NOW = dt.datetime(2026, 10, 6, 12, 0, tzinfo=dt.timezone.utc)
 DAY = dt.timedelta(days=1)
@@ -237,10 +237,7 @@ async def daemon(tmp_path):
 
     app = create_app(registry.directory, TOKEN, runtime_loader=runtime)
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if app.state.service.state != "starting":
-                break
-            await asyncio.sleep(.01)
+        await service_ready(app.state.service)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
                                      base_url="http://127.0.0.1:8765") as http:
             yield http, workspace

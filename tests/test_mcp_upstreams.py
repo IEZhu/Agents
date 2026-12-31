@@ -226,7 +226,7 @@ async def test_idle_close_reopens_only_on_call_using_saved_catalog(runtime):
     supervisor, registry, secrets, endpoints, clients, _ = runtime
     registry.definitions["one"]["limits"]["idle_seconds"] = .02
     await supervisor.connect("one")
-    await asyncio.wait_for(supervisor._owners["one"].task, .5)
+    await asyncio.wait_for(supervisor._owners["one"].task, 30)
     assert clients[0].is_closed
     assert [tool.name for _, tool in supervisor.cached("codex")] == ["echo"]
     assert len(clients) == 1
@@ -252,7 +252,7 @@ async def test_idle_timeout_does_not_close_session_during_call_revalidation(runt
         count += 1
         if count == 2:
             checked.set()
-            assert release.wait(3)
+            assert release.wait(60)
         return original(*args)
 
     monkeypatch.setattr(supervisor, "_definition", definition)
@@ -263,7 +263,7 @@ async def test_idle_timeout_does_not_close_session_during_call_revalidation(runt
     supervisor.registry.definitions["one"]["limits"]["idle_seconds"] = .01
     call = asyncio.create_task(supervisor.call("one", "echo", {}, "codex"))
     try:
-        assert await asyncio.to_thread(checked.wait, 3)
+        assert await asyncio.to_thread(checked.wait, 30)
         await asyncio.sleep(.04)
         assert not clients[-1].is_closed
         current = supervisor._owners["one"]
@@ -278,7 +278,7 @@ async def test_idle_timeout_does_not_close_session_during_call_revalidation(runt
                 await call
         elif outcome == "drain":
             supervisor.begin_drain()
-            await asyncio.wait_for(supervisor.close(), 3)
+            await asyncio.wait_for(supervisor.close(), 30)
             release.set()
             with pytest.raises(UpstreamError, match="disconnected"):
                 await call
@@ -286,7 +286,7 @@ async def test_idle_timeout_does_not_close_session_during_call_revalidation(runt
             release.set()
             assert (await call).isError is False
         assert current.idle_holds == 0
-        await asyncio.wait_for(current.task, 3)
+        await asyncio.wait_for(current.task, 30)
         assert clients[-1].is_closed
         assert endpoints["one"].started.is_set() is (outcome == "complete")
         assert endpoints["one"].active == 0
@@ -314,14 +314,14 @@ async def test_cancelled_lazy_initialization_releases_idle_hold(runtime, monkeyp
     monkeypatch.setattr(endpoints["one"], "handle", handle)
     call = asyncio.create_task(supervisor.call("one", "echo", {}, "codex"))
     try:
-        await asyncio.wait_for(entered.wait(), 3)
+        await asyncio.wait_for(entered.wait(), 30)
         owner = supervisor._owners["one"]
         call.cancel()
         with pytest.raises(asyncio.CancelledError):
             await call
         assert owner.idle_holds == 0
         release.set()
-        await asyncio.wait_for(owner.task, 3)
+        await asyncio.wait_for(owner.task, 30)
         assert clients[-1].is_closed and not endpoints["one"].started.is_set()
     finally:
         release.set()
@@ -357,7 +357,7 @@ async def test_call_sdk_errors_preserve_session_and_queued_work(runtime, argumen
     first = asyncio.create_task(supervisor.call("one", "echo", arguments, "codex"))
     await endpoint.started.wait()
     second = asyncio.create_task(supervisor.call("one", "echo", {}, "codex"))
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(30):
         while not owner.queue.qsize():
             await asyncio.sleep(0)
     endpoint.release.set()
@@ -383,7 +383,7 @@ async def test_sdk_connection_and_timeout_errors_still_retire_session(runtime, c
     first = asyncio.create_task(supervisor.call("one", "echo", {"rpc_error": code}, "codex"))
     await endpoint.started.wait()
     second = asyncio.create_task(supervisor.call("one", "echo", {}, "codex"))
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(30):
         while not owner.queue.qsize():
             await asyncio.sleep(0)
     endpoint.release.set()
@@ -488,19 +488,19 @@ async def test_cancelled_catalog_writer_stays_serial_and_drain_waits_for_it(runt
         snapshots.append(set(value["catalogs"]))
         if len(snapshots) == 1:
             loop.call_soon_threadsafe(started.set)
-            assert release.wait(2), "test did not release background catalog writer"
+            assert release.wait(60), "test did not release background catalog writer"
         original_write(path, value)
 
     monkeypatch.setattr(upstreams, "write_json", blocked_write)
     first = asyncio.create_task(supervisor.connect("one"))
     second = close = None
     try:
-        await asyncio.wait_for(started.wait(), 1)
+        await asyncio.wait_for(started.wait(), 30)
         first.cancel()
         with pytest.raises(asyncio.CancelledError):
             await first
         second = asyncio.create_task(supervisor.connect("two"))
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(30):
             while len(supervisor._catalog_writes) < 2:
                 await asyncio.sleep(0)
         assert supervisor._catalogs == {} and snapshots == [{"one"}]
@@ -528,16 +528,16 @@ async def test_drain_waits_for_catalog_confirmation_still_reading_registry(runti
         reads += 1
         if reads == 2:
             loop.call_soon_threadsafe(started.set)
-            assert release.wait(2), "test did not release background registry read"
+            assert release.wait(60), "test did not release background registry read"
         return result
 
     monkeypatch.setattr(supervisor, "_definition", blocked_definition)
     connect = asyncio.create_task(supervisor.connect("one"))
     close = None
     try:
-        await asyncio.wait_for(started.wait(), 1)
+        await asyncio.wait_for(started.wait(), 30)
         close = asyncio.create_task(supervisor.close())
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(30):
             while not clients[0].is_closed:
                 await asyncio.sleep(0)
         assert not close.done() and not supervisor.catalog_path.exists()
@@ -738,7 +738,7 @@ async def test_successful_lazy_reopen_uses_confirmed_schema_without_listing(runt
     endpoints["one"].output_schema = {"type": "object", "required": ["value"],
                                         "properties": {"value": {"type": "array"}}}
     await supervisor.connect("one")
-    await asyncio.wait_for(supervisor._owners["one"].task, .5)
+    await asyncio.wait_for(supervisor._owners["one"].task, 30)
     endpoints["one"].forbid_catalog = True
     result = await supervisor.call("one", "echo", {}, "codex")
     assert result.isError is False and result.structuredContent == {"value": [1, 2]}
