@@ -811,6 +811,14 @@ def test_a_marked_change_of_a_page_waits_for_the_signature(signing):
     assert decided(signing.call(CHANGES[0], value, mcp_server=PAGES)) == "allow"
 
 
+def test_a_mark_that_breaks_between_two_looks_counts_as_one_that_holds(monkeypatch, tmp_path):
+    """A failure of the hook would let the change of a page through on its entry."""
+    def broken(directory, name):
+        raise gate.StateFileError("it broke a moment ago")
+    monkeypatch.setattr(gate, "_mark", broken)
+    assert gate._anything_held(["0" * 64], tmp_path, 0.0) is True
+
+
 def test_a_mark_that_cannot_be_read_stops_every_change_of_a_page(signing):
     """It can name this very text, and then the call is refused, whatever a rule of the human covers."""
     signing.ask()

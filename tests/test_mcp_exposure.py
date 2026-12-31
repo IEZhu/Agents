@@ -99,11 +99,13 @@ async def test_wire_results_and_policy(tmp_path, monkeypatch):
         assert result == {"content": [{"type": "text", "text": "original"},
                           {"type": "image", "data": "AA==", "mimeType": "image/png"}],
                           "structuredContent": {"answer": 7}, "isError": True, "_meta": {"upstream": True}}
+        await rpc(http, "tools/call", {"name": tool_name("fake", "dotted.tool")})  # shown under another name
+        assert proxy.calls[-1][:2] == ("fake", "dotted.tool") and len(proxy.calls) == 2
         denied = await rpc(http, "tools/call", {"name": "fake__hidden"})
-        assert denied["isError"] and len(proxy.calls) == 1
+        assert denied["isError"] and len(proxy.calls) == 2
         proxy.denied = True
         assert (await rpc(http, "tools/call", {"name": "fake__echo"}))["isError"]
-        assert len(proxy.calls) == 1
+        assert len(proxy.calls) == 2
         assert not (await rpc(http, "tools/call", {"name": "own"}))["isError"]
 
 

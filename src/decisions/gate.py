@@ -577,7 +577,10 @@ def _anything_held(names: list[str], directory: Path, now: float) -> bool:
     its path, and nobody reads it here, so the text of a refused letter in it is like no marked action to ``_beside``."""
     actions: dict[str, list[dict]] = {}
     for name in names:
-        mark = _mark(directory, name)  # one that cannot be read has ended the call in ``_beside``
+        try:
+            mark = _mark(directory, name)
+        except (OSError, ValueError):  # it could be read in ``_beside``, a moment ago
+            return True
         if mark is not None and mark["stands"]:
             actions.setdefault(name[:64], []).append(mark)
     logs: dict = {}
