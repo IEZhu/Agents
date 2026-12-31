@@ -95,10 +95,23 @@ def test_explicit_skip_overrides_yes(profile):
     assert not (profile / '.codex/hooks.json').exists()
 
 
+def test_the_gate_and_the_merge_guard_stand_side_by_side(profile):
+    (profile / '.claude').mkdir()
+    assert installer.main(['--yes', '--skip-readiness', '--skip-thread-status']) == 0
+    text = (profile / '.claude/settings.json').read_text()
+    script = profile / '.claude/hooks/agents-core-merge-guard.py'
+    groups = json.loads(text)['hooks']['PreToolUse']
+    assert script.is_file()
+    assert [installer.readiness.owns_group(group, script) for group in groups].count(True) == 1
+    assert [installer.human_gate.owns(group['hooks'][0]) for group in groups].count(True) == len(groups) - 1 > 0
+    assert installer.main(['--yes', '--skip-readiness', '--skip-thread-status']) == 0
+    assert (profile / '.claude/settings.json').read_text() == text
+
+
 def test_merge_guard_is_an_option_of_its_own(profile):
     for client in ('.codex', '.claude', '.cursor'):
         (profile / client).mkdir()
-    assert installer.main(['--yes', '--skip-readiness', '--skip-thread-status']) == 0
+    assert installer.main(['--yes', '--skip-readiness', '--skip-thread-status', '--skip-human-gate']) == 0
     for target, events in (('.codex/hooks.json', {'PreToolUse'}), ('.claude/settings.json', {'PreToolUse'}),
                            ('.cursor/hooks.json', {'beforeShellExecution', 'beforeMCPExecution'})):
         assert set(json.loads((profile / target).read_text())['hooks']) == events

@@ -37,7 +37,8 @@ checkout), then runs `scripts/init_repo.sh --yes` after a single confirmation.
 - the Claude instruction and routing-reminder prompts are accepted. Client
   registration and Codex instructions never ask (see [After Cloning](#after-cloning));
 - the [session readiness](session-readiness.md) and [thread status](thread-status.md)
-  hooks are installed for the clients found, and on macOS the
+  hooks and the [merge-protection guard](merge-guard.md) are installed for the clients found,
+  and on macOS the
   [shared service](#shared-macos-and-windows-service) with cooperation is installed too;
   the `--skip-*` options under [After Cloning](#after-cloning) leave each of them out;
 - for Claude Code the [gate for sends and for decisions about
@@ -597,8 +598,9 @@ and rollback. The daemon disables the standalone updater described below.
 ### After an update: hooks and instructions
 
 An update replaces the installation's code, not what setup copied into your client
-profiles: the hook scripts of [session readiness](session-readiness.md#install) and
-[thread status](thread-status.md#install), the `Agents-Readiness` helper of Claude
+profiles: the hook scripts of [session readiness](session-readiness.md#install),
+[thread status](thread-status.md#install) and the
+[merge-protection guard](merge-guard.md#install), the `Agents-Readiness` helper of Claude
 Desktop, and the managed instruction sections. After an update that changes them, run
 these from the installation checkout, also while the shared service runs, then start
 fresh client sessions:
@@ -610,8 +612,8 @@ fresh client sessions:
 
 On Windows, use `.venv\Scripts\python.exe` in place of `.venv/bin/python`. Setup does both as
 well, but do not rerun it while the service runs. A conversation's first activation warns
-about an outdated instruction section. Nothing warns about outdated hook copies: the two hook
-installers report `changed: true` with `--dry-run` while a copy is out of date.
+about an outdated instruction section. Nothing warns about outdated hook copies: the installers
+of these three hooks report `changed: true` with `--dry-run` while a copy is out of date.
 
 The [gate](human-gate.md#install-and-remove) runs from the installation, so its code follows
 an update by itself. `scripts/install_client_hooks.py` refreshes its entries in Claude Code's

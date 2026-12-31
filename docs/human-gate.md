@@ -443,7 +443,8 @@ Reading goes on.
 ## Install and remove
 
 Setup offers the gate beside the other hooks, and `--yes` accepts it. `--skip-human-gate`
-leaves it out, and so does the setup of a cloud environment, where no human answers. An update
+leaves it out, `--skip-hooks` and `--skip-mcp` leave out every hook, and the setup of a cloud
+environment, where no human answers, leaves out the gate too. An update
 alone does not install it: an existing installation gets it from setup, from
 `scripts/install_client_hooks.py` or from the command below. The gate
 needs Claude Code 2.1.295 or later, and setup says so when it finds an older one, when hooks are

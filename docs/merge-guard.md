@@ -61,7 +61,7 @@ the bypass from the ruleset.
 ## Install
 
 Normal setup offers the guard for detected Claude Code, Codex and Cursor profiles, next to
-session readiness and thread status, and `--yes` accepts it. `--skip-merge-guard` skips
+the other hook options, and `--yes` accepts it. `--skip-merge-guard` skips
 it, `--skip-hooks` and `--skip-mcp` skip every hook. To install it on its own, or to
 bring the copy up to date after an update of Agents-Core:
 
@@ -85,7 +85,8 @@ installation of Agents-Core wrote it. If you moved the guard into one group with
 your own, setup leaves that group alone and adds its own entry; remove the old one yourself,
 because it still names the earlier interpreter. `CLAUDE_CONFIG_DIR` and
 `CODEX_HOME` select another profile. [Uninstalling](install.md#uninstall) Agents-Core
-removes the entries and the copy unless you changed them.
+removes the entries that are unchanged and run this installation's interpreter, and the copy
+when it is unchanged and nothing else names it; what it keeps it lists.
 
 ## Verification and sources
 
