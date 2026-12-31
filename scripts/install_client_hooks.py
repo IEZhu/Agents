@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / 'scripts/_helpers'))
 from install_codex_instructions import detect_codex_home
 from src.client_paths import client_config_path, client_home
 from scripts import install_human_gate as human_gate
+from scripts import install_merge_guard as merge_guard
 from scripts import install_session_readiness as readiness
 from scripts import install_thread_status as thread_status
 
@@ -81,6 +82,7 @@ def main(argv=None) -> int:
     parser.add_argument('--skip-readiness', action='store_true')
     parser.add_argument('--skip-thread-status', action='store_true')
     parser.add_argument('--skip-human-gate', action='store_true')
+    parser.add_argument('--skip-merge-guard', action='store_true')
     args = parser.parse_args(argv)
     clients = detected_clients()
     if not clients:
@@ -93,6 +95,7 @@ def main(argv=None) -> int:
         ('session readiness and persona restore hooks', args.skip_readiness, readiness.CLIENTS, readiness.install),
         ('emoji thread-status hooks', args.skip_thread_status, thread_status.CLIENTS, thread_status.install),
         ('gate for sends and for decisions about people', args.skip_human_gate, human_gate.CLIENTS, human_gate.install),
+        ('merge-protection guard', args.skip_merge_guard, merge_guard.CLIENTS, merge_guard.install),
     ):
         selected = [client for client in clients if client in supported]
         if not selected or not choose(label, assume_yes=args.yes, skip=skipped):

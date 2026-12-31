@@ -74,6 +74,7 @@ set "SKIP_HOOKS=false"
 set "SKIP_READINESS=false"
 set "SKIP_THREAD_STATUS=false"
 set "SKIP_HUMAN_GATE=false"
+set "SKIP_MERGE_GUARD=false"
 set "SKIP_DAEMON=false"
 set "SKIP_COOPERATION=false"
 REM As in init_repo.sh: AGENTS_ASSUME_YES=1, true or yes counts as --yes.
@@ -92,6 +93,7 @@ if /I "%~1"=="--skip-hooks" set "SKIP_HOOKS=true"
 if /I "%~1"=="--skip-readiness" set "SKIP_READINESS=true"
 if /I "%~1"=="--skip-thread-status" set "SKIP_THREAD_STATUS=true"
 if /I "%~1"=="--skip-human-gate" set "SKIP_HUMAN_GATE=true"
+if /I "%~1"=="--skip-merge-guard" set "SKIP_MERGE_GUARD=true"
 if /I "%~1"=="--skip-daemon" set "SKIP_DAEMON=true"
 if /I "%~1"=="--skip-cooperation" set "SKIP_COOPERATION=true"
 REM The plugin check (scripts\_helpers\claude_code_plugin.py) reads the variable.
@@ -119,7 +121,8 @@ echo   --skip-env     Skip .env file creation
 echo   --skip-index   Skip embedding model download and index pre-build
 echo   --skip-mcp     Skip MCP, instructions, hooks, daemon and cooperation
 echo   --skip-hooks   Skip hooks; keep daemon and cooperation choices
-echo   --skip-readiness / --skip-thread-status / --skip-human-gate  Skip one hook option
+echo   --skip-readiness / --skip-thread-status / --skip-human-gate / --skip-merge-guard
+echo                  Skip one hook option
 echo   --skip-daemon / --skip-cooperation  Skip one shared-runtime option
 echo   --force-claude-code-mcp
 echo                  Register Agents-Core for Claude Code even when the agents-core
@@ -868,6 +871,7 @@ if "!AGENTS_FORCE_CLAUDE_CODE_MCP!"=="1" set "_HOOK_FLAGS=!_HOOK_FLAGS! --force-
 if "!SKIP_READINESS!"=="true" set "_HOOK_FLAGS=!_HOOK_FLAGS! --skip-readiness"
 if "!SKIP_THREAD_STATUS!"=="true" set "_HOOK_FLAGS=!_HOOK_FLAGS! --skip-thread-status"
 if "!SKIP_HUMAN_GATE!"=="true" set "_HOOK_FLAGS=!_HOOK_FLAGS! --skip-human-gate"
+if "!SKIP_MERGE_GUARD!"=="true" set "_HOOK_FLAGS=!_HOOK_FLAGS! --skip-merge-guard"
 "%PYTHON_ABS%" "%REPO_ROOT%\scripts\install_setup_options.py" !_HOOK_FLAGS!
 if errorlevel 1 (
     set "SETUP_OPTIONS_FAILED=true"

@@ -148,7 +148,7 @@ def setup_shared(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--yes', '-y', action='store_true', help='accept all supported setup options')
-    for name in ('hooks', 'readiness', 'thread-status', 'human-gate', 'daemon', 'cooperation'):
+    for name in ('hooks', 'readiness', 'thread-status', 'human-gate', 'merge-guard', 'daemon', 'cooperation'):
         parser.add_argument('--skip-' + name, action='store_true')
     parser.add_argument('--force-claude-code-mcp', action='store_true')
     args = parser.parse_args(argv)
@@ -161,6 +161,8 @@ def main(argv=None):
             options.append('--skip-thread-status')
         if args.skip_human_gate:
             options.append('--skip-human-gate')
+        if args.skip_merge_guard:
+            options.append('--skip-merge-guard')
         failed = bool(hooks.main(options))
     try:
         setup_shared(args)

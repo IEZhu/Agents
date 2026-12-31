@@ -1053,9 +1053,14 @@ Merge using the project's permitted merge method; for Agents-Core, a release PR
 (`dev` → `main`) is merged with a merge commit, never a squash or a rebase
 ([release procedure](../docs/releases.md#procedure)). Then verify the platform reports
 the PR/MR as merged and record its merge commit or resulting revision. Never
-bypass branch protection, required approvals, or failing checks. If a blocker
-remains, report it precisely and leave the request open. A pending review or
-pending check requires further waiting, not a claim that the flow is complete.
+bypass branch protection, required approvals, or failing checks, and never offer
+the user a bypass as an option: no `gh pr merge --admin`, no merge through the
+API, no change of the rules. The [merge-protection guard](../docs/merge-guard.md)
+refuses these where it is installed. On GitHub, do not merge while
+`mergeStateStatus` is `BLOCKED`, `BEHIND`, `DIRTY` or `UNKNOWN`: `gh pr merge` stops
+at the first three only. If a blocker remains, report it precisely and leave the
+request open. A pending review or pending check requires further waiting, not a
+claim that the flow is complete.
 
 ## 6. Report the outcome
 

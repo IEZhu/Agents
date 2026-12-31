@@ -279,7 +279,8 @@ def test_native_launchers_forward_all_independent_options(tmp_path, kind, skip_m
                            .replace('\n', '\r\n').encode())
         invocation = [command, '/d', '/c', str(script)]
     flags = ['--yes', '--skip-hooks', '--skip-daemon', '--skip-cooperation',
-             '--skip-readiness', '--skip-thread-status', '--skip-human-gate', '--force-claude-code-mcp']
+             '--skip-readiness', '--skip-thread-status', '--skip-human-gate', '--skip-merge-guard',
+             '--force-claude-code-mcp']
     if skip_mcp:
         flags.append('--skip-mcp')
     environment = {**os.environ, 'REPO_ROOT': str(root), 'PYTHON_ABS': sys.executable,

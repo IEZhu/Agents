@@ -45,7 +45,8 @@ def installer_hook(request, tmp_path):
                     templates / "routing-protocol-core.md")
     shutil.copytree(ROOT / "src", checkout / "src", ignore=shutil.ignore_patterns("__pycache__"))
     for name in ("install_setup_options.py", "install_client_hooks.py", "install_session_readiness.py", "install_thread_status.py",
-                 "install_human_gate.py", "thread_status.py", "session_readiness.py", "session_readiness_mcp.py"):
+                 "install_human_gate.py", "thread_status.py", "session_readiness.py", "session_readiness_mcp.py",
+                 "install_merge_guard.py", "merge_protection_guard.py"):
         shutil.copyfile(ROOT / "scripts" / name, checkout / "scripts" / name)
     codex_home = tmp_path / "custom codex home"
     profile = tmp_path / "isolated profile"
@@ -59,8 +60,8 @@ def installer_hook(request, tmp_path):
                PYTHON_ABS=sys.executable, HELPERS=str(helpers), SERVER_ABS=str(checkout / "src/server.py"),
                RED="", GREEN="", YELLOW="", BLUE="", CYAN="", NC="",
                PYTHONUTF8="1", PATH="", ASSUME_YES="true", SKIP_HOOKS="false",
-               SKIP_READINESS="false", SKIP_THREAD_STATUS="false", SKIP_HUMAN_GATE="false", SKIP_DAEMON="true",
-               SKIP_COOPERATION="true")
+               SKIP_READINESS="false", SKIP_THREAD_STATUS="false", SKIP_HUMAN_GATE="false", SKIP_MERGE_GUARD="false",
+               SKIP_DAEMON="true", SKIP_COOPERATION="true")
     for name in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__"):
         env.pop(name, None)
 
@@ -120,7 +121,7 @@ def test_installer_hook_installs_core_template(installer_hook, protocol_env):
     assert "fresh Codex session" in result.stdout
     import json
     hooks = json.loads((codex_home / "hooks.json").read_text())["hooks"]
-    assert {"SessionStart", "UserPromptSubmit", "Interrupt"} <= hooks.keys()
+    assert {"SessionStart", "UserPromptSubmit", "Interrupt", "PreToolUse"} <= hooks.keys()
     assert len(hooks["SessionStart"]) == 3  # readiness, persona restore and status
     assert "review/trust" in result.stdout
     assert not list(codex_home.glob("AGENTS.md.backup.*"))
@@ -218,7 +219,9 @@ def test_installer_refuses_malformed_toml_and_does_not_claim_mcp_success(install
     assert not list(codex_home.glob("config.toml.backup.*"))
 
 
-@pytest.mark.parametrize("flag,missing", [("SKIP_HOOKS", "both"), ("SKIP_READINESS", "readiness"), ("SKIP_THREAD_STATUS", "status")])
+@pytest.mark.parametrize("flag,missing", [
+    ("SKIP_HOOKS", "all"), ("SKIP_READINESS", "readiness"), ("SKIP_THREAD_STATUS", "status"),
+    ("SKIP_MERGE_GUARD", "guard")])
 def test_normal_setup_respects_individual_hook_choices(installer_hook, flag, missing):
     import json
     run, codex_home, _ = installer_hook
@@ -226,9 +229,10 @@ def test_normal_setup_respects_individual_hook_choices(installer_hook, flag, mis
     assert result.returncode == 0, result.stdout + result.stderr
     assert (codex_home / "config.toml").exists()
     target = codex_home / "hooks.json"
-    if missing == "both":
+    if missing == "all":
         assert not target.exists()
     else:
         hooks = json.loads(target.read_text())["hooks"]
         assert ("Interrupt" not in hooks) == (missing == "status")
-        assert len(hooks["SessionStart"]) == (1 if missing == "readiness" else 2)
+        assert ("PreToolUse" not in hooks) == (missing == "guard")
+        assert len(hooks["SessionStart"]) == {"readiness": 1, "status": 2, "guard": 3}[missing]

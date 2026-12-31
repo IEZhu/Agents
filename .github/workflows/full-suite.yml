@@ -139,7 +139,7 @@ jobs:
       - name: The uninstaller without the server's dependencies
         if: ${{ !cancelled() }}
         timeout-minutes: 10
-        run: python -B -m pytest tests/test_uninstall.py tests/test_uninstall_thread_status.py -q -p no:cacheprovider
+        run: python -B -m pytest tests/test_uninstall.py tests/test_uninstall_thread_status.py tests/test_install_merge_guard.py -q -p no:cacheprovider
       - name: The uninstaller's entry point (POSIX)
         if: ${{ !cancelled() && runner.os != 'Windows' }}
         timeout-minutes: 5
@@ -159,6 +159,7 @@ jobs:
           tests/test_installer_instructions.py tests/test_codex_instructions.py tests/test_codex_mcp.py
           tests/test_install_instructions.py tests/test_installer_profiles.py
           tests/test_backup_file.py tests/test_install_client_hooks.py tests/test_hook_config_concurrency.py
+          tests/test_install_merge_guard.py tests/test_merge_protection_guard.py
           tests/test_installer_sync.py tests/test_protocol_migration.py
           tests/test_daemon_peer.py tests/test_file_lock.py tests/test_env_file.py -q -p no:cacheprovider
       # The suite runs these files with everything installed. Library sync has to work with PyYAML alone,
