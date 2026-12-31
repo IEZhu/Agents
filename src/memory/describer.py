@@ -334,8 +334,8 @@ Table: term | definition. Domain-specific terms only. Max 15.
 _PLACEHOLDER = re.compile(r"\{(REPO_NAME|WORD_MIN|WORD_MAX|CONTEXT_BUNDLE)\}")
 
 
-def in_git_work_tree(path: str | os.PathLike) -> bool:
-    """True when *path* or one of its parents below an unsafe root holds a ``.git`` entry.
+def git_work_tree(path: str | os.PathLike) -> Optional[Path]:
+    """The nearest folder at or above *path*, below an unsafe root, that holds a ``.git`` entry.
 
     A linked worktree's ``.git`` is a file pointing at the common directory, so existence is
     tested, not ``is_dir``. The walk stops where the project-root walk stops (the home
@@ -347,12 +347,17 @@ def in_git_work_tree(path: str | os.PathLike) -> bool:
         start = Path(os.path.abspath(path))
         for candidate in (start, *start.parents):
             if _unsafe_client_root_reason(candidate) is not None:
-                return False
+                return None
             if (candidate / ".git").exists():
-                return True
+                return candidate
     except (OSError, ValueError):
         pass
-    return False
+    return None
+
+
+def in_git_work_tree(path: str | os.PathLike) -> bool:
+    """Whether *path* lies in a git work tree, as ``git_work_tree`` finds it."""
+    return git_work_tree(path) is not None
 
 
 def describable_project(path: str | os.PathLike) -> bool:
