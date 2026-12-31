@@ -522,7 +522,7 @@ def _reaches(tool: str, value: dict, event: dict, directory: Path, now: float) -
     beside = _beside(names, directory, tool, fields, does, now)
     if beside is not None:
         return beside
-    if does != "sends" or tools.new_page(tool, value, event):
+    if does != "sends" or tools.new_page(tool, value, event) and not _anything_held(names, directory, now):
         return Verdict("quiet")
     return Verdict("permitted") if allowed.permitted(tool, event) else Verdict("unpermitted",
                                                                                why=action.summary(tool, value))
@@ -565,6 +565,18 @@ def _beside(names: list[str], directory: Path, tool: str, mine: dict, does: str,
         if key is not None:
             return Verdict(state, key, why)
     return None
+
+
+def _anything_held(names: list[str], directory: Path, now: float) -> bool:
+    """Whether any marked action was asked about or refused within a day, whatever its tool. A page's file is named by
+    its path, and nobody reads it here, so the text of a refused letter in it is like no marked action to ``_beside``."""
+    actions: dict[str, list[dict]] = {}
+    for name in names:
+        mark = _mark(directory, name)  # one that cannot be read has ended the call in ``_beside``
+        if mark is not None and mark["stands"]:
+            actions.setdefault(name[:64], []).append(mark)
+    logs: dict = {}
+    return any(_held(sorted(marks, key=_asked), False, directory, now, logs) is not None for marks in actions.values())
 
 
 def _likeness(mark: dict, tool: str, mine: dict, does: str) -> tuple[str, str, bool] | None:

@@ -339,11 +339,18 @@ private to the user. The gate says nothing (`new_page` in
 - The page is one `index.html`. The server copies every other file of a page into another page,
   with a tool whose name does not say that it sends (`copy_file`). So what was published
   without a question could go on to a page that others read, again without one.
-- The call has no field the gate does not know.
+- Neither the call nor its file has a field the gate does not know, and each field but `files` is
+  text.
+- No decision about a person was asked about or refused within the last day, with whatever tool.
+  `publish_files` names the page's file by its path, and the gate does not read it. So the text of
+  a refused letter or page can come back in such a file and look like nothing that was marked. For
+  a day after the question, and for a day after a No, every new page is asked about. It ends
+  earlier when the action went out or the question was withdrawn.
 
-What the agent marked, and what is like it, is looked at before that. A decision about a person
-is held on a private page like anywhere else. The agent's own mark is needed for that: a new
-private page about a person that nobody marked passes without the note that it was not marked.
+What the agent marked, and what is visibly like it, is looked at before that, and a marked page is
+held as any other action. Two things pass without a question. A new private page about a person
+that nobody marked passes, and without the note that it was not marked. And a day after a No the
+refused text passes in a file that `publish_files` names, onto a page that only the user can open.
 
 A **change of a private page** is still asked about, also when `shared_live` is absent or
 `owner`. By the server's own words others can open even a page whose readers are the `owner`,

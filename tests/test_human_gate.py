@@ -550,6 +550,9 @@ SLUG = "11111111-2222-4333-8444-555555555555"
 def test_a_new_page_that_only_the_user_can_open_is_not_asked_about(desk, tool, value, readers, server):
     assert desk.call(tool, {**value, **readers}, mcp_server=server) is None
     assert desk.call(tool, {**value, **readers, "label": "first", "contract": "1"}, mcp_server=server) is None
+    if tool == FILES:  # the client can fill in where the file lies
+        for place in ({"uri": "file:///tmp/a"}, {"path": "/tmp/a", "uri": "file:///tmp/a"}):
+            assert desk.call(tool, {**value, **readers, "files": [{"as": "index.html", **place}]}, mcp_server=server) is None
 
 
 @pytest.mark.parametrize("change", [
@@ -568,10 +571,21 @@ def test_every_other_page_is_asked_about_as_before(desk, change):
     # Another tool of the server copies every file but index.html into a page that others can open, and is no send by name.
     [*NEW_FILES["files"], {"as": "notes.txt", "path": "/tmp/lunch/notes.txt"}], [{"as": "notes.txt", "path": "/tmp/n"}],
     [{"as": "INDEX.html", "path": "/tmp/n"}], [{"path": "/tmp/index.html"}], ["index.html"], [], "index.html", None,
-    {"as": "index.html"}])
+    {"as": "index.html"},
+    # A field of the file that the gate does not know, and a path that is none.
+    [{**NEW_FILES["files"][0], "readers": "public"}], [{"as": "index.html"}], [{"as": "index.html", "path": None}],
+    [{**NEW_FILES["files"][0], "uri": 1}],
+    [{"as": "index.html", "path": ["/tmp/a"]}]])
 def test_a_new_page_of_other_files_is_asked_about(desk, files):
     value = {**NEW_FILES, "files": files}
     assert desk.call(FILES, value, mcp_server=PAGES) == asks(value, FILES)
+
+
+@pytest.mark.parametrize("field", ["contract", "icon", "label", "title"])
+@pytest.mark.parametrize("odd", [{"readers": "public"}, ["x"], 1, None])
+def test_a_new_page_with_a_field_that_is_no_text_is_asked_about(desk, field, odd):
+    for tool, value in ((FILES, {**NEW_FILES, field: odd}), (HTML, {**NEW_HTML, field: odd})):
+        assert desk.call(tool, value, mcp_server=PAGES) == asks(value, tool), tool
 
 
 def test_a_new_page_without_its_own_content_is_asked_about(desk):
@@ -605,6 +619,32 @@ def test_a_decision_about_a_person_is_held_on_a_new_private_page_too(signing):
     signing.approve(key="person.page")
     assert signing.call(HTML, other, mcp_server=PAGES) == verdict("other", "person.page", "it differs in 'content'")
     assert decided(signing.call(HTML, page, mcp_server=PAGES)) == "allow"
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["open", "refused"])
+@pytest.mark.parametrize("tool, marked", [
+    (FILES, {**NEW_FILES, "title": "Review"}), (HTML, {**NEW_HTML, "content": LETTER["body"]}), (MAIL, LETTER)],
+    ids=["files", "html", "letter"])
+def test_what_is_held_does_not_come_back_as_a_new_page(signing, tool, marked, refused):
+    """The gate sees the path of a page's file and not what is in it, so nothing says that it holds the marked text."""
+    moved = {**NEW_FILES, "title": "Notes", "files": [{"as": "index.html", "path": "/tmp/v2/index.html"}]}
+    reworded = {"title": "Notes", "icon": "doc", "content": "<p>Somebody has to leave by the weekend.</p>"}
+    signing.ask(tool, marked)
+    if refused:
+        signing.act(option="reject")
+    for page, value in ((FILES, moved), (HTML, reworded)):
+        assert signing.call(page, value, mcp_server=PAGES) == asks(value, page), page
+
+
+def test_a_new_page_is_free_again_when_nothing_is_held(signing):
+    signing.ask()
+    assert decided(signing.call(FILES, NEW_FILES, mcp_server=PAGES)) == "ask"
+    age(signing, gate.HOLD_SECONDS + 60)
+    assert signing.call(FILES, NEW_FILES, mcp_server=PAGES) is None  # nobody answered for a day
+    signing.ask(value={**LETTER, "subject": "Another"}, key="person.other")
+    assert decided(signing.call(FILES, NEW_FILES, mcp_server=PAGES)) == "ask"
+    signing.update(op="withdraw", key="person.other", reason="Not needed.")
+    assert signing.call(FILES, NEW_FILES, mcp_server=PAGES) is None
 
 
 def test_work_that_sends_nothing_hears_nothing(desk):
