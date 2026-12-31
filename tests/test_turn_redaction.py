@@ -1621,6 +1621,8 @@ def test_no_footer_of_the_library_is_cut():
     "Карта секретаря: day-1230, а запись у секретаря `note-4` готова.",
     "Прогон занял 122 792 входных токена и 377 выходных токенов, итог в отчёте.",
     "Opus съел около 3,3 млн токенов за ночь, это половина недели.",
+    "Ночью ушло 864 тыс. токенов.\nУтром отчёт готов.",
+    "Всего 12 токенов, из них 5 новых. Остальные старые.",
     "Tokenomics is a subject of its own, and tokenomic models are public.",
 ])
 def test_links_counts_and_everyday_words_of_a_journal_stay(text):
@@ -1630,12 +1632,37 @@ def test_links_counts_and_everyday_words_of_a_journal_stay(text):
 @pytest.mark.parametrize("template", [
     "https://claude.ai/artifact/UGxgWZcMswZn3GuZBUosuo?key={v}", "https://claude.ai/artifact/x{v}",
     "https://example.com/artifact/{v}", "В разделе 5 токен {v}", "Выдано 3 токена: {v}", "секрет {v} у секретаря",
-    "tokenomics token={v}",
+    "tokenomics token={v}", "3 токена {v}", "3 токенов\n{v}", "Шаг 2 токен\n{v}", "1 токен_прод\n{v}",
+    "В разделе 5 токен для тестового стенда: {v}", "Выдано 5 токенов для тестового стенда: {v}",
+    "Шаг 2 токен user {v}", "Нужно 2 токена для входа {v}", "секретарьtoken = {v}", "секретарьsecret = {v}",
+    "`2 токена` {v}",
 ])
-def test_a_secret_beside_what_stays_is_still_masked(template):
-    secret = "hT9wLq4ZrX7mVb2KpN8sYd3F"
+@pytest.mark.parametrize("secret", ["hT9wLq4ZrX7mVb2KpN8sYd3F", "mypass42", "Xk9#mP2vLq7w"])
+def test_a_secret_beside_what_stays_is_still_masked(template, secret):
     masked, clean = redaction.redact(template.format(v=secret))
+    if "/artifact/" in template and secret != "hT9wLq4ZrX7mVb2KpN8sYd3F":
+        return  # a path of ordinary shape was never masked
     assert clean and secret not in masked, masked
+
+
+@pytest.mark.parametrize("template", ["3 токена {v}", "В разделе 5 токен {v}", "Выдано 3 токена: {v}"])
+def test_words_right_after_a_counted_token_are_masked_when_they_may_be_a_value(template):
+    assert "Purple Monkey" not in redaction.redact(template.format(v="Purple Monkey"))[0]
+
+
+def test_the_id_of_a_page_stays_on_its_own_site_only():
+    ident = "hT9wLq4ZrX7mVb2KpN8sYd"
+    for before in ("https://not-claude.ai/artifact/", "claude.ai/artifact/", "http://claude.ai/artifact/"):
+        assert ident not in redaction.redact(before + ident)[0], before
+    assert ident not in redaction.redact(f"https://claude.ai/artifact/{ident}+Kp3xV9sQ2w==")[0]
+
+
+@pytest.mark.parametrize("line", ["1 " + "токен-" * 20_000 + "a " + "ab" * 100_000, "2 " + "токенов " * 60_000,
+                                  "2 токена " * 50_000, "3 токенов " + "ab" * 200_000])
+def test_counted_tokens_take_no_longer_than_their_line(line):
+    start = time.process_time()
+    redaction.redact(line)
+    assert time.process_time() - start < 10
 
 
 BEYOND_THE_BLOCK = [

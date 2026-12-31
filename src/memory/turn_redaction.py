@@ -174,7 +174,11 @@ VALUE_PROPERTY_WORDS = frozenset({"id", "ids", "header", "headers", "command", "
 QUANTITY_WORDS = frozenset({
     "max", "min", "num", "number", "total", "input", "output", "prompt", "completion", "cache", "count",
     "used", "remaining", "reasoning", "thinking", "budget", "per"})
-# What stands before Russian token(s) that are counted: 122 792 входных токена, 3,3 млн токенов.
+# Russian token(s) that are counted: 122 792 входных токена, 3,3 млн токенов. Only these two forms follow a
+# number, so "шаг 2 токен" stays a label.
+COUNTED_TOKENS = frozenset({"токена", "токенов"})
+_PLAIN_NUMBER = re.compile(r"\(?\d{1,9}(?:[.,]\d{1,3})*%?[.,;!?)]{0,3}")
+# What stands before them.
 _RUSSIAN_COUNT = re.compile(r"(?:\d[ \u00a0\u202f]?|(?<!\w)(?:тыс|млн|млрд)\.?[ \u00a0]|(?<!\w)(?:тысяч|миллион|миллиард)[а-я]{0,3}[ \u00a0])"
                             r"(?:[а-яё]{3,16}[ \u00a0]){0,2}\Z")
 # After a word used in prose, these introduce a value: "the password is ...", "the token was ...".
@@ -504,7 +508,7 @@ _ASCII_VOWELS = frozenset("aeiouyAEIOUY")
 # link, subresource integrity digests, and the payload of a data: URI. Neither the random-run rules nor the entropy check mask them.
 NOT_SECRET = re.compile(
     r"(?<![A-Za-z0-9_-])(?:toolu|srvtoolu|msg|msgbatch|req|session|file|batch|trig)_01[A-Za-z0-9]{14,40}(?![A-Za-z0-9_-])"
-    r"|(?<=claude\.ai/artifact/)[A-Za-z0-9]{22}(?![A-Za-z0-9_-])"
+    r"|(?<=https://claude\.ai/artifact/)[A-Za-z0-9]{22}(?![A-Za-z0-9+_-])"
     r"|(?<![A-Za-z0-9_-])[A-Z]{1,5}_(?:kw|lA)[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])"
     r"|(?<=docs\.google\.com/document/d/)[A-Za-z0-9_-]{20,}"
     r"|(?<=docs\.google\.com/spreadsheets/d/)[A-Za-z0-9_-]{20,}"
@@ -672,9 +676,8 @@ def _word_class(word: str) -> str | None:
     # (dbpass, DBPWD, Requirepass, tokenstr); camelCase is split at its case changes instead
     # (HTTPBasicAuth: Auth, tokenStr: token).
     one_case = word.islower() or word.isupper() or word[:1].isupper() and word[1:].islower()
-    if lower.startswith(EVERYDAY_STEMS):
-        return None
-    if (lower in STRONG_WORDS or lower in STRONG_RUSSIAN or lower.startswith(STRONG_STEMS)
+    if (lower in STRONG_WORDS or lower in STRONG_RUSSIAN
+            or lower.startswith(STRONG_STEMS) and not lower.startswith(EVERYDAY_STEMS)
             or len(lower) > 5 and lower.endswith(STRONG_ENDINGS) or _password_typo(lower)
             or lower in SWAPPED["token"] or lower in SWAPPED["secret"] or _slipped(lower)
             or one_case and _leading_strong(lower)):
@@ -937,6 +940,7 @@ class _Prose:
         self.setting = min((run.end() for run in _LETTER_RUN.finditer(words) if run.group().lower() in SETTING_VERBS),
                            default=len(words) + 1)
         self.texts, self.ready, self.suffix = [words[start:end] for start, end in tokens], True, None
+        self.counted = None
 
     def _judge(self) -> None:
         """Which tokens to the end of the line are all ordinary prose, from each one on, with "to"
@@ -980,6 +984,26 @@ class _Prose:
         # there may be one ("wifi password Purple Monkey"), so prose begins in lower case.
         letters = leading.strip("(.,;!?)")
         return count >= 2 and letters[:1].islower() and (self.suffix_to if setting else self.suffix)[first]
+
+    def counts(self, index: int) -> bool:
+        """Whether a counted token's sentence goes on, or has ended, in ordinary words and plain numbers to
+        the end of the line. A value right after the word would be capitalised or no word, and one on the
+        next line follows a line without an end of its sentence."""
+        if not self.ready:
+            self._read()
+        if self.counted is None:
+            self.counted = [True] * (len(self.texts) + 1)
+            for number in range(len(self.texts) - 1, -1, -1):
+                self.counted[number] = self.counted[number + 1] and (
+                    _PLAIN_NUMBER.fullmatch(self.texts[number]) is not None or _prose_token(self.texts[number], frozenset()))
+        first = bisect_left(self.starts, index)
+        ending = self.words[index:self.ends[first - 1]] if first and self.ends[first - 1] > index else ""
+        if ending.strip(".,;!?)"):
+            return False
+        ended = any(mark in ending for mark in ".!?")
+        if first >= len(self.texts):
+            return ended
+        return (ended or self.texts[first].strip("(")[:1].islower()) and self.counted[first]
 
     def value_follows(self, index: int) -> bool:
         """Whether a value stands within the next three tokens after a prose-common word, with no
@@ -1173,9 +1197,8 @@ def _word_trigger(line: str, prose=None, names: str | None = None) -> tuple[int,
             # Offsets, not slices: a name of many labels is read once (#701 review: quadratic time).
             joined = (start, label_name_end) != (label_start, label_end) and not plain
             separator = _separator_after(line, label_name_end)
-            if (separator is None and label[-1].startswith("токен")
-                    and _RUSSIAN_COUNT.search(line[max(0, start - 60):start])
-                    and not prose.value_follows(label_name_end)):
+            if (separator is None and label[0] in COUNTED_TOKENS and (start, label_name_end) == (label_start, label_end)
+                    and _RUSSIAN_COUNT.search(line[max(0, start - 60):start]) and prose.counts(label_name_end)):
                 continue
             last = label_end == label_name_end
             if kind == WEAK and label[0] in STRONG_PLURALS:
