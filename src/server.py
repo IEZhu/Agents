@@ -2578,8 +2578,21 @@ _graph_turns: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValue
 
 async def _in_graph_turn(build, repo_path: str, *args) -> dict:
     turn = _graph_turns.setdefault(repo_path, asyncio.Lock())
-    async with turn:
-        return await asyncio.get_running_loop().run_in_executor(None, build, repo_path, *args)
+    await turn.acquire()
+    try:
+        job = asyncio.get_running_loop().run_in_executor(None, build, repo_path, *args)
+    except BaseException:
+        turn.release()
+        raise
+
+    def done(finished: asyncio.Future) -> None:
+        turn.release()
+        if not finished.cancelled():
+            finished.exception()  # read, since a cancelled caller no longer does
+
+    # A cancelled call leaves its thread running, so the turn ends with the thread and not with the call.
+    job.add_done_callback(done)
+    return await asyncio.shield(job)
 
 
 def _graph_overview(repo_path: str) -> dict:

@@ -101,10 +101,12 @@ _FENCED = re.compile(  # it can open on the line of a list item
     r".*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)", re.M | re.S)
 _LINK = re.compile(r"\]\([ \t]*(?:<([^<>\n]+)>|((?:[^()\s<]|\([^()\s]*\))+))")
 _LINK_DEFINITION = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*<?([^\s<>]+)", re.M)
-_WIKI_LINK = re.compile(r"\[\[([^\[\]|#\n\\]++)(?!\\[^|])")  # in a table its pipe is written "\\|"
+_WIKI_LINK = re.compile(r"\[\[([^\[\]|#\n\\]++)(?:(?:#|\\?\|)[^\[\]\n]*+)?\]\]")  # in a table its pipe is written "\\|"
 _FRONT_MATTER = re.compile(r"---\n(.*?)\n---", re.S)
 _HYPHENATED = re.compile(r"(?<![\w.])[^\W_][\w.]*(?:-[\w.]+)+")
-_RUN_MODULE = re.compile(r"(?<!\S)-m[ \t]+([A-Za-z_][\w.]*)")
+_RUN_MODULE = re.compile(  # python3.11 -B -m x, "$PYTHON_BIN" -m x, py -3 -m x; -m of another command names no module
+    r"(?i:(?<![a-z.])(?:python|py(?![a-z.])))[\w.]{0,32}+[\"'>})]{0,3}+(?:[ \t]{1,8}+-(?!m[ \t])[\w.]{1,64}+){0,8}+"
+    r"[ \t]{1,8}+-m[ \t]{1,8}+([A-Za-z_][\w.]*)")
 _SUFFIX = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}(?![\w/-]|\.\w)")
 _NEWLINE = re.compile("\n")
 _LINE_SUFFIX = re.compile(r":\d+$")
@@ -312,17 +314,25 @@ def _stays_inside(name: str) -> bool:
     """Whether a name that git printed leads below the work tree.
 
     git writes no other one, but it prints what the index holds, and an unpacked archive brings its own.
+    git separates folders with a slash everywhere. A backslash would separate them for Windows alone, and
+    what is checked here by the slash would not be what is opened.
     """
-    return not Path(name).anchor and not {"", ".", ".."} & set(name.replace(os.sep, "/").split("/"))
+    if os.sep != "/" and os.sep in name:
+        return False
+    return not Path(name).anchor and not {"", ".", ".."} & set(name.split("/"))
 
 
-def _walked(root: Path) -> tuple[list[str], bool]:
+def _walked(root: Path, left_out: collections.Counter[str]) -> tuple[list[str], bool]:
     """The files below ``root`` without git, outside hidden and excluded folders, and whether that is all of them.
 
-    The walk stops when it has seen more files or folders than the file cap.
+    The walk stops when it has seen more files or folders than the file cap. A folder that cannot be
+    listed is counted as unreadable.
     """
+    def unreadable(_error: OSError) -> None:
+        left_out["unreadable"] += 1
+
     names: list[str] = []
-    for visited, (folder, folders, files) in enumerate(os.walk(root)):
+    for visited, (folder, folders, files) in enumerate(os.walk(root, onerror=unreadable)):
         if visited > GRAPH_MAX_FILES or len(names) > GRAPH_MAX_FILES:
             return names, False
         folders[:] = sorted(name for name in folders if name not in DESCRIBE_EXCLUDED_DIRS and name[0] != "."
@@ -476,13 +486,14 @@ class _Resolver:
         """Where an absolute import of a file in ``folder`` starts, the nearest place first.
 
         A script finds the modules beside it, a package those beside its topmost package;
-        then come the described folder, the repository's own one and ``src``.
+        then come the described folder and the repository's own one, each with its ``src``.
         """
         if folder not in self._import_roots:
             top = folder
             while top and f"{top}/__init__.py" in self.files:
                 top = posixpath.dirname(top)
-            self._import_roots[folder] = tuple(dict.fromkeys((top, self.prefix, "", "src")))
+            self._import_roots[folder] = tuple(dict.fromkeys(
+                (top, self.prefix, posixpath.join(self.prefix, "src"), "", "src")))
         return self._import_roots[folder]
 
     def _script(self, folder: str, value: str) -> Optional[str]:
@@ -746,23 +757,23 @@ class _Repository:
     def load(self) -> RepoGraph:
         with self.lock:
             tree = git_work_tree(self.root)
+            left_out: collections.Counter[str] = collections.Counter()
             if tree is None:
                 prefix = ""
-                listed, whole = _walked(self.root)
+                listed, whole = _walked(self.root, left_out)
             else:
                 below = self.root.relative_to(tree).as_posix()
                 prefix = "" if below == "." else below
                 listed, whole = _tracked(tree, prefix), True
             shown = [name for name in listed if _showable(name)]
-            left_out: collections.Counter[str] = collections.Counter()
             if len(shown) > GRAPH_MAX_FILES or not whole:
                 left_out["files"] = max(len(shown) - GRAPH_MAX_FILES, 1)
             present = _present(self.root, shown[:GRAPH_MAX_FILES], left_out)
-            read, changed = self._read_changed(present, left_out)
+            read = self._read_changed(present, left_out)
             hidden = len(listed) - len(shown)
             files = tuple(present)
             graph = self.graph
-            if (changed or graph is None or prefix != self.prefix
+            if (graph is None or prefix != self.prefix or read != self.read
                     or (graph.files, graph.left_out, graph.hidden) != (files, dict(left_out), hidden)):
                 resolver = _Resolver(files, prefix)
                 links = tuple(link for name, (_signature, references) in read.items()
@@ -771,15 +782,12 @@ class _Repository:
             self.read, self.prefix, self.graph = read, prefix, graph
             return graph
 
-    def _read_changed(self, present: dict[str, _Signature],
-                      left_out: collections.Counter[str]) -> tuple[_Files, bool]:
-        """The references of every file that is read, and whether any of them is not the stored one.
+    def _read_changed(self, present: dict[str, _Signature], left_out: collections.Counter[str]) -> _Files:
+        """The references of every file that is read, the stored ones where it did not change.
 
-        A file that is no longer read shows in ``present`` or ``left_out``. One whose references do not
-        fit the cap beside those before it is read again once they do.
+        A file whose references do not fit the cap beside those before it is read again once they do.
         """
         read: _Files = {}
-        changed = False
         size = count = 0
         for name, signature in present.items():
             if not _is_read(name):
@@ -800,7 +808,6 @@ class _Repository:
                     left_out["unreadable"] += 1
                     continue
                 stored = (signature, _references(name, data))
-                changed = True
             number = stored[1] if isinstance(stored[1], int) else len(stored[1])
             if count + number > GRAPH_MAX_REFERENCES:
                 left_out["references"] += 1
@@ -808,7 +815,7 @@ class _Repository:
             else:
                 count += number
             read[name] = stored
-        return read, changed
+        return read
 
 
 _repositories: collections.OrderedDict[str, _Repository] = collections.OrderedDict()

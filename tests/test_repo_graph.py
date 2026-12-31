@@ -6,6 +6,7 @@ cannot do.
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import os
 import subprocess
@@ -313,6 +314,14 @@ def test_a_script_import_of_the_compiled_name_means_the_source(tmp_path):
     ("a.ps1", ". .\\js\\app.js\n", {("js/app.js", "names", 1)}),
     ("a.md", "| [[docs/a\\|The A page]] |\n", {("docs/a.md", "links", 1)}),
     ("a.md", "[[docs\\a]] [[docs\\a|A]]\n", set()),
+    ("a.md", "[[skill-one [[skill-one|draft [[skill-one#part\n[[skill-one]\n", set()),
+    ("a.md", "[[skill-one#Part|The skill]]\n", {("skill-one.md", "links", 1)}),
+    ("ci.yml", "- run: pytest -m pkg.core\n- run: grep -m pkg x\n- run: git commit -m pkg\n- run: ./run.py -m pkg\n", set()),
+    ("ci.yml", "- run: python3.11 -B -m pkg.core\n", {("pkg/core.py", "names", 1)}),
+    ("run.sh", "\"$PYTHON_BIN\" -m pkg.core\n", {("pkg/core.py", "names", 1)}),
+    ("a.md", "Run `$PY -B -m pkg.core` or `<python> -P -m pkg.core`.\n", {("pkg/core.py", "names", 1)}),
+    ("run.bat", "py -3 -m pkg.core\n", {("pkg/core.py", "names", 1)}),
+    ("run.sh", "\"${VENV}/bin/python\" -m pkg.core\n", {("pkg/core.py", "names", 1)}),
     ("a.md", "1. ```bash\n   ls\n   ```\n2. [a](docs/a.md)\n", {("docs/a.md", "links", 4)}),
     ("a.md", "- * ~~~\n[no](docs/a.md)\n~~~\n[x](js/app.js)\n", {("docs/a.md", "names", 2), ("js/app.js", "links", 4)}),
     ("a.md", "\ufeff---\nskills: [skill-one]\n---\n", {("skill-one.md", "names", 2)}),
@@ -339,6 +348,14 @@ def test_a_project_in_a_subdirectory_has_the_links_it_has_alone(tmp_path):
              "scripts/run.sh": "python -m app\n", "docs/guide.md": "Read app/core.py\n"}
     alone = _pairs(_track(tmp_path / "alone", files))
     assert len(alone) == 3
+    root = _track(tmp_path / "all", {f"backend/{name}": text for name, text in files.items()})
+    assert _pairs(root / "backend") == alone
+
+
+def test_a_project_with_a_src_folder_in_a_subdirectory_has_the_links_it_has_alone(tmp_path):
+    files = {"src/app/__init__.py": "", "src/app/core.py": "", "tests/test_core.py": "from app.core import x\n"}
+    alone = _pairs(_track(tmp_path / "alone", files))
+    assert alone == {("tests/test_core.py", "src/app/core.py")}
     root = _track(tmp_path / "all", {f"backend/{name}": text for name, text in files.items()})
     assert _pairs(root / "backend") == alone
 
@@ -397,7 +414,7 @@ def test_a_folder_that_becomes_part_of_a_repository_is_matched_anew(tmp_path):
 def test_a_walk_enters_no_folder_that_stands_for_another(tmp_path, monkeypatch):
     _write(tmp_path, {"a.md": "", "own/b.md": "", "joined/c.md": ""})
     monkeypatch.setattr(repo_graph, "_own_folder", lambda path: os.path.basename(path) != "joined")
-    assert repo_graph._walked(tmp_path) == (["a.md", "own/b.md"], True)
+    assert repo_graph._walked(tmp_path, collections.Counter()) == (["a.md", "own/b.md"], True)
 
 
 def test_a_subdirectory_is_described_from_itself(tmp_path):
@@ -777,6 +794,15 @@ def test_a_name_that_leads_out_of_the_repository_is_not_followed(tmp_path, monke
     assert graph.files == ("keep.md",) and graph.links == () and reads == ["keep.md"]
 
 
+def test_a_name_with_the_separator_of_windows_is_not_followed_there(monkeypatch):
+    """git writes a slash everywhere, so a backslash comes from a made-up index: the checks read
+    ``junction\\secret.md`` as a file of the top folder, and Windows opens it behind the junction."""
+    names = ["junction\\secret.md", "sub\\.env.yaml", "sub/a\\b.md"]
+    assert all(repo_graph._stays_inside(name) for name in names) is (os.sep == "/")
+    monkeypatch.setattr(repo_graph.os, "sep", "\\")
+    assert not any(map(repo_graph._stays_inside, names)) and repo_graph._stays_inside("sub/a.md")
+
+
 @pytest.mark.parametrize("files, count", [
     ({f"d{number}/a.md": "" for number in range(9)}, 1),  # folders alone can stop the walk
     ({**{f"a/{number}.md": "" for number in range(5)}, "b/c.md": ""}, 2),
@@ -841,6 +867,37 @@ def test_a_tracked_file_that_cannot_be_looked_at_is_reported(tmp_path):
     assert graph.files == ("a.md",) and graph.left_out == {"unreadable": 1}
 
 
+def test_a_file_that_becomes_unreadable_takes_its_links_along(tmp_path, monkeypatch):
+    """One reason for a gap can take the place of another with the same count: lock/b.md goes, a.md closes."""
+    root = _track(tmp_path, {"a.md": "[c](c.md)\n", "c.md": "", "lock/b.md": ""})
+    real_present, real_read = repo_graph._present, repo_graph._read
+
+    def present(base, names, left_out):
+        left_out["unreadable"] += 1  # lock/b.md, which cannot be looked at
+        return real_present(base, [name for name in names if name != "lock/b.md"], left_out)
+    monkeypatch.setattr(repo_graph, "_present", present)
+    before = repo_graph.load(root)
+    assert before.left_out == {"unreadable": 1} and len(before.links) == 1
+    monkeypatch.setattr(repo_graph, "_present", real_present)
+    monkeypatch.setattr(repo_graph, "_read", lambda path: None if path.endswith("a.md") else real_read(path))
+    (root / "lock" / "b.md").unlink()
+    os.utime(root / "a.md", ns=(1, 1))
+    after = repo_graph.load(root)
+    assert (after.files, after.left_out) == (before.files, before.left_out) and after.links == ()
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="needs a folder that its owner may not enter")
+def test_a_walk_reports_a_folder_that_it_cannot_list(tmp_path):
+    _write(tmp_path, {"a.md": "", "lock/b.md": ""})
+    (tmp_path / "lock").chmod(0)
+    try:
+        graph = repo_graph.load(tmp_path)
+    finally:
+        (tmp_path / "lock").chmod(0o755)
+    assert graph.files == ("a.md",) and graph.left_out == {"unreadable": 1}
+
+
 def test_a_file_that_grows_past_the_cap_between_listing_and_reading_is_not_read(tmp_path, monkeypatch):
     _write(tmp_path, {"a.md": "x" * 50})
     monkeypatch.setattr(repo_graph, "GRAPH_FILE_MAX_BYTES", 49)
@@ -854,6 +911,8 @@ def test_a_file_that_grows_past_the_cap_between_listing_and_reading_is_not_read(
     ("a.md", "a.md.."), ("a.md", "a.b"), ("a.md", "-m "), ("a.md", "~"), ("a.md", "~~~\n"), ("a.md", "~~~ "),
     ("a.md", "- "), ("a.md", "1. "), ("a.md", "- ```\n"), ("a.md", "[[a\\"), ("a.md", "\\"), ("a.md", ":"),
     ("a.js", "import(/*"), ("a.js", "import(/* */"), ("a.js", "import( /* \n"),
+    ("a.md", "[[a|"), ("a.md", "[[a#b "), ("a.md", "python"), ("a.md", "python -a "), ("a.md", "python -m "), ("a.md", "py_"),
+    ("a.md", "-python "), ("a.md", "python -py "),
 ])
 @pytest.mark.parametrize("end", ["\n---\n", ""])
 def test_a_hostile_file_takes_no_longer_than_its_size(name, unit, end):
@@ -914,6 +973,28 @@ async def test_an_unknown_node_says_that_files_were_left_out(tmp_path, client, m
     unknown = await _describe(node="c.md")
     assert unknown["code"] == "unknown_node"
     assert unknown["truncated"] == {"files": 1} and unknown["hidden_names"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_call_keeps_its_turn_until_its_thread_ends():
+    """The thread of a cancelled call goes on. Were its turn free, the next call would wait in a thread too."""
+    entered, leave, running = threading.Event(), threading.Event(), []
+
+    def build(repo_path):
+        running.append(repo_path)
+        entered.set()
+        assert leave.wait(10)
+        return {}
+    first = asyncio.create_task(server._in_graph_turn(build, "one"))
+    assert await asyncio.to_thread(entered.wait, 10)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    second = asyncio.create_task(server._in_graph_turn(build, "one"))
+    await asyncio.sleep(0.05)
+    assert running == ["one"]  # it waits on the event loop
+    leave.set()
+    assert await asyncio.wait_for(second, 10) == {} and running == ["one", "one"]
 
 
 @pytest.mark.asyncio

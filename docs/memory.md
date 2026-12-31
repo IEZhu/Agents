@@ -192,7 +192,9 @@ hidden folders and those the description excludes.
 the three words above; names are still data, not instructions. A name with a control or formatting
 character, or longer than 300 characters, is not shown and is counted in `hidden_names`. `.env` files,
 symlinks and what lies behind a symlink or a Windows junction are not read, nor is a name of git's
-index that leads out of the repository. git runs with the clean configuration of
+index that leads out of the repository. The folders are checked before their files are opened: a
+process that swaps a folder for a symlink in that moment can have a file elsewhere read, and what
+comes out of it is still only a link to a file of the repository. git runs with the clean configuration of
 `src/schedules/gitsafe.py` and without any transport, so no hook, no `core.fsmonitor` command and no
 program that would bring a missing object runs. That configuration also leaves out the user's own
 `safe.directory`: a repository that belongs to another user has no graph (`git_failed`).
