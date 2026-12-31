@@ -514,7 +514,7 @@ def _reaches(tool: str, value: dict, event: dict, directory: Path, now: float) -
     mine = [name for name in names if digest and name.startswith(digest)]
     if mine:
         return _about_a_person(mine, tool, value, event, directory, now)
-    if tools.own(event):
+    if tools.own(tool, event):
         if tool.endswith("__decision_update"):
             _announce(directory, value, now)
         return Verdict("quiet")
@@ -522,7 +522,11 @@ def _reaches(tool: str, value: dict, event: dict, directory: Path, now: float) -
     beside = _beside(names, directory, tool, fields, does, now)
     if beside is not None:
         return beside
-    if does != "sends" or tools.new_page(tool, value, event) and not _anything_held(names, directory, now):
+    if tools.new_page(tool, value, event) or does != "sends" and tool in tools.CHANGES_PAGE:
+        asks = _anything_held(names, directory, now)  # the call names nobody but the user who can open the page
+    else:
+        asks = does == "sends"
+    if not asks:
         return Verdict("quiet")
     return Verdict("permitted") if allowed.permitted(tool, event) else Verdict("unpermitted",
                                                                                why=action.summary(tool, value))
@@ -552,7 +556,8 @@ def _beside(names: list[str], directory: Path, tool: str, mine: dict, does: str,
         try:
             mark = _mark(directory, name)
         except (OSError, ValueError) as error:
-            if does == "sends":  # nobody can tell whether it is like the action that mark names
+            # Nobody can tell whether it is like the action that mark names.
+            if does == "sends" or tool in tools.CHANGES_PAGE:
                 return Verdict("broken", name[:12], f"the gate's own state cannot be read ({type(error).__name__})")
             continue
         if mark is not None and mark["stands"]:
@@ -572,7 +577,10 @@ def _anything_held(names: list[str], directory: Path, now: float) -> bool:
     its path, and nobody reads it here, so the text of a refused letter in it is like no marked action to ``_beside``."""
     actions: dict[str, list[dict]] = {}
     for name in names:
-        mark = _mark(directory, name)  # one that cannot be read has ended the call in ``_beside``
+        try:
+            mark = _mark(directory, name)
+        except (OSError, ValueError):  # it could be read in ``_beside``, a moment ago
+            return True
         if mark is not None and mark["stands"]:
             actions.setdefault(name[:64], []).append(mark)
     logs: dict = {}

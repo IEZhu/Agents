@@ -19,7 +19,7 @@ from pathlib import Path
 import re
 from typing import Iterable
 
-from src.decisions import validation as v
+from src.decisions import tools, validation as v
 from src.decisions.printable import printable
 
 APPROVE, REJECT = "approve", "reject"
@@ -260,9 +260,19 @@ def summary(tool: str, value: dict) -> str:
     and how many of both are left out. The values stand in quotes, which none of them can close, because they are the
     agent's words or somebody else's."""
     server, _, name = tool.removeprefix("mcp__").partition("__")
+    if program := tools.program(tool):
+        name = tool.removeprefix(f"{program}__")
+        server = f"{program.removeprefix(f'mcp__{server}__')}, connected through {server}"
     lines = [f"The AI wants to reach other people with {f'{name} of {server}' if name else tool}:"]
-    shown = [(path, "words" if (kind := holds(names, leaf)) == "place" and prose(leaf) else kind, leaf, names)
-             for path, names, leaf in leaves(value) if leaf not in (None, "", {}, [])]
+    page = (tool in tools.CHANGES_PAGE or tool in tools.NEW_PAGE) and tools.names_readers(value)
+
+    def reader(path: str) -> bool:
+        """Whether a value stands in the field that says whom a page is open to. It is shown also where it is empty."""
+        return page and re.split(r"[.\[]", path, maxsplit=1)[0] == tools.READERS
+
+    shown = [(path, "to" if reader(path) else
+              "words" if (kind := holds(names, leaf)) == "place" and prose(leaf) else kind, leaf, names)
+             for path, names, leaf in leaves(value) if reader(path) or leaf not in (None, "", {}, [])]
     # Whom a mail goes to stands before every other addressee, and the message always has a line: the longest text, or,
     # where no field reads as one, the longest words in a field nobody listed.
     kinds = [item[1] for item in shown]

@@ -36,6 +36,11 @@ settings file that is a link itself. Whether the repository brought the file, th
 git's list of the very checkout the file lies in, a worktree's own included, and it takes the
 folder the session started in for what it is and not for the name of a link to it.
 
+A program connected through [the MCP proxy](mcp-proxy.md) counts as a server of its own, though
+its tools carry this project's name in front: `mcp__Agents-Core__mail__send_message` is asked
+about like `mcp__mail__send_message`. A rule for the whole `mcp__Agents-Core` server does not
+cover it. One that names the program does, such as `mcp__Agents-Core__mail__*`.
+
 **Level 2, a decision about a person.** The action is refused until the human has approved
 exactly this action. With an enrolled passkey only the signature in the Decisions tab
 counts. A button in the chat counts only where no passkey is enrolled and the gate never saw
@@ -177,7 +182,7 @@ come before a question. A refusal uses nothing up and says what to do next.
 | `similar` | Not marked, and within that day it only goes to the same addressee, channel or thread | the client asks, whatever rule covers the tool |
 | `unpermitted` | Not marked, a tool that sends, and no rule of the human covers it | the client asks |
 | `permitted` | Not marked, a tool that sends, and a rule of the human covers it | no decision; a note says that it was not marked |
-| `quiet` | Not marked, and the tool sends nothing, or it belongs to this project's own server or the client's own, or the call makes [a new page only the user can open](#a-new-page-of-the-users-own) | nothing |
+| `quiet` | Not marked, and the tool sends nothing, or it belongs to this project's own server or the client's own, and not to [a program connected through ours](mcp-proxy.md), or the call makes [a new page only the user can open](#a-new-page-of-the-users-own) or [changes a page](#a-change-of-a-page) and names no other reader | nothing |
 
 An approval is used up when the gate lets the call through, even if something else stops the
 call after that, such as plan mode. An agent that no longer wants a marked action withdraws
@@ -220,6 +225,7 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 | The marked message through a tool the list does not know | The hook runs for every MCP tool, and a call that carries the whole message is `other`, whatever the tool is called and also when it reads or drafts. A part of it, or the message with one character changed, is a new message ([below](#what-the-gate-cannot-see)) |
 | An input made so that the hook fails on it | What the hook cannot read it refuses itself, and a check that takes longer than ten seconds is a refusal |
 | A server that takes the name of this project's or of the client's own | The name alone counts for nothing. The client says where a server comes from: this project's own counts as registered by the user, by an administrator or by its plugin, and the client's own as its built-in one |
+| A send goes through a program connected to this project's own server, so that its tool carries this project's name | The program's alias stands in the tool's name, and no tool of this project has one. The tool is judged as `mcp__<alias>__<tool>` would be, and a rule for the whole server does not cover it |
 | A project's settings that point the hook to another state | The hook's registration names the directory. `AGENTS_SERVICE_DIR` counts only where neither the registration nor the installation names one |
 | A shell command | Not held. See the next section |
 
@@ -253,9 +259,15 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 - **A tool its list does not know**, at level 1. The list goes by words in the tool's name
   (`READS`, `SENDS`, `POSTS`, `FIRST`, `CHANGES`, `THINGS` and `SHARED` in
   [src/decisions/tools.py](../src/decisions/tools.py)). `run_action`, `execute` or
-  `set_status` does not say that others get something. Nor do `edit_version`, `copy_file`,
-  `upload_asset` and `db_write` of the client's server for pages, also when the page they change
-  is open to others. An `ask` rule in Claude Code's own settings covers such a tool.
+  `set_status` does not say that others get something. An `ask` rule in Claude Code's own
+  settings covers such a tool. The names of nine tools that change a page do not say it either.
+  The gate knows them and goes by what the call says ([below](#a-change-of-a-page)). The
+  [MCP proxy](mcp-proxy.md) cuts a tool's name to 27 characters when it has more than 32, begins
+  with `_`, or holds another character than a letter, a digit, `_` and `-`. The word that says it
+  sends can be in the part that is cut.
+- **Who can open a page that the call calls the `owner`'s, or of which it says nothing.** Others
+  can have access to it all the same, and the gate then lets a change of it pass without a
+  question ([below](#a-change-of-a-page)).
 - **What a tool sends by reference**, such as a draft that is sent by its id, or a document's
   id. The question names the field, but the content can change after the signature. A draft
   made before the question was asked goes out on the ordinary rule. A file is read when the
@@ -336,9 +348,10 @@ private to the user. The gate says nothing (`new_page` in
   asked about, and so is every other tool with `publish` in its name.
 - The call names no `slug`, and `shared_live` is absent or `owner`. `users`, `org`, `public` and
   any value the gate does not know are asked about.
-- The page is one `index.html`. The server copies every other file of a page into another page,
-  with a tool whose name does not say that it sends (`copy_file`). So what was published
-  without a question could go on to a page that others read, again without one.
+- The page is one `index.html`. The server copies every other file of a page into another page
+  (`copy_file`), and the gate asks about that only where the call [names other
+  readers](#a-change-of-a-page). So what was published without a question could go on to a page
+  that others read, again without one.
 - Neither the call nor its file has a field the gate does not know, and each field but `files` is
   text.
 - No decision about a person was asked about or refused within the last day, with whatever tool.
@@ -353,19 +366,51 @@ held as any other action. Two things pass without a question. A new private page
 that nobody marked passes, and without the note that it was not marked. And a day after a No the
 refused text passes in a file that `publish_files` names, onto a page that only the user can open.
 
-A **change of a private page** is still asked about, also when `shared_live` is absent or
-`owner`. By the server's own words others can open even a page whose readers are the `owner`,
-when the user gave them access, or through a folder. The call does not show it, and
-`publish_files` describes no refusal for it. So the gate cannot tell such a page from one that
-nobody else can open.
+A **change of a private page** with one of these two tools is still asked about, also when
+`shared_live` is absent or `owner`. By the server's own words others can open even a page whose
+readers are the `owner`, when the user gave them access, or through a folder. The call does not
+show it, and `publish_files` describes no refusal for it. So the gate cannot tell such a page
+from one that nobody else can open.
 
-**What this takes on trust.** All of it is what the server's tools say of themselves in the
-desktop app, read on 2026-12-31. Nobody tried on a page whether one made without a `slug` is
-private, or whether the server refuses a call that leaves `shared_live` out, or gives a wrong
-one, for a page that is shared. The exception does not lean on that refusal, since it covers no
-page that is there already. That the desktop app adds the server as one of its own (`sdk`) was
-read in the app's code and not seen in a hook's event. Where the client says something else, or
-nothing, the gate asks as before.
+### A change of a page
+
+Nine more tools of that server change a page that is there, and their names do not say that
+anybody else reads it (`CHANGES_PAGE` in [src/decisions/tools.py](../src/decisions/tools.py)):
+`edit_version`, `copy_file`, `upload_asset`, `copy_asset`, `delete_asset`,
+`declare_capabilities`, `db_write`, `db_write_files` and `db_str_replace`. The owner decided on
+2026-12-31 that the gate does not ask about every such change, but goes by what the call says of
+the page's readers:
+
+- **The call names other readers**: `shared_live` is there and is not `owner`. That is `users`,
+  `org`, `public` and any value the gate does not know. The change is a send like any other: it is
+  asked about, unless a rule of the human covers the tool, and the prompt shows the value.
+- **It names none**: `shared_live` is absent or `owner`. The gate says nothing. Only while a
+  decision about a person was asked about or refused within the last day, with whatever tool, it
+  asks about every such change that no rule of the human covers, as it does about a new page and
+  for the same reason: the call can name a file, a picture or another page's file, and the gate
+  does not read what is in it.
+
+The name of the tool is enough here, whoever registered the server, since the rule only adds
+questions. These changes of a page that others read pass without a question:
+
+- One of a page whose readers are the `owner`, but which the user gave somebody access to, or
+  which lies in a shared folder. The call does not show it.
+- One of the data of a page (`db_write`, `db_write_files`, `db_str_replace`) that is open to
+  `users` or `org`. These three tools take the field only for a `public` page.
+- One whose call leaves the readers out, or gives wrong ones. The other six tools say that the
+  server refuses such a call.
+- Any of them while [the gate itself is broken](#speed-and-failure).
+
+`delete_artifact` is not among the nine. It has no such field, and the server says that the user
+confirms each call.
+
+**What the rules for pages take on trust.** All of it is what the server's tools say of
+themselves in the desktop app, read on 2026-12-31. Nobody tried on a page whether one made without
+a `slug` is private, or whether the server refuses a call that leaves `shared_live` out, or gives
+a wrong one, for a page that is shared. The rule for a new page does not lean on that refusal,
+since it covers no page that is there already. The rule for a change does. That the desktop app
+adds the server as one of its own (`sdk`) was read in the app's code and not seen in a hook's
+event. Where the client says something else, or nothing, the gate asks about a new page as before.
 
 ## Speed and failure
 
@@ -383,12 +428,16 @@ for a send by its name, and the client's own publishing tools (`Artifact`, `Arti
 that entry carries `onFailure: block`. The client then shows the hook's error. Reading and
 editing files, the other MCP tools and the shell go on, and the client says that a hook
 failed. So do the servers that carry this project's or the client's own names, whoever
-registered them. A marked message goes on too, through any of these, until the gate is mended.
+registered them, though not a program connected through this project's server, and [the nine
+tools that change a page](#a-change-of-a-page), also where the call names other readers: the
+client chooses the entry by the tool's name alone. A marked message goes on too, through any of
+these, until the gate is mended.
 
 **When the caller's input is the reason**, the call is refused on every entry: an input the
 hook cannot read, one larger than 16 MiB, and one whose check takes longer than ten seconds.
 Whatever fails once a mark is found is a refusal as well (`broken`). A mark that cannot be
-read stops the sends, because nobody can tell whether they are like the action it names.
+read stops the sends and [every change of a page](#a-change-of-a-page), because nobody can tell
+whether they are like the action it names.
 Reading goes on.
 
 ## Install and remove
