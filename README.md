@@ -20,7 +20,7 @@ Agents-Core is one local [MCP](https://modelcontextprotocol.io) server for Claud
 curl -fsSL https://raw.githubusercontent.com/IEZhu/Agents/main/install.sh | bash
 ```
 
-One command installs the server on macOS or Linux (needs `git`; downloads a private Python when no usable one is found, and a model of about 1.1 GB), registers it with the clients it finds and writes the protocol section into their instruction files; its defaults also add session hooks, for Claude Code a [gate](docs/human-gate.md) that asks you before an agent sends something, and, on macOS, the shared background service with cooperation. [Install and connect](docs/install.md) describes what it changes, Windows, the Claude Code plugin, manual setup, uninstalling and updates.
+One command installs the server on macOS or Linux (needs `git`; downloads a private Python when no usable one is found, and a model of about 1.1 GB), registers it with the clients it finds and writes the protocol section into their instruction files; its defaults also add session hooks, for Claude Code a [gate](docs/human-gate.md) that asks you before an agent sends something, for Claude Code, Codex and Cursor a [guard](docs/merge-guard.md) that stops an agent from merging a pull request past its required reviews and checks, and, on macOS, the shared background service with cooperation. [Install and connect](docs/install.md) describes what it changes, Windows, the Claude Code plugin, manual setup, uninstalling and updates.
 
 ## Contents
 
@@ -42,6 +42,7 @@ One command installs the server on macOS or Linux (needs `git`; downloads a priv
 | 🧠 | [Project memory](docs/memory.md) | A short description of each repository, a searchable log of earlier turns, what Claude Code and Codex remember in their own memory ([shared memory](docs/shared-memory.md)), and facts checked once that stay checked until they go stale ([validated claims](docs/validated-claims.md)) |
 | 🗳️ | [Decision queue](docs/decisions.md) | Questions only you can answer, kept in one local list with their options, a recommendation and links instead of scrolling away in a chat; you answer in the browser, where you can sign with a passkey, or in the chat |
 | ✋ | [Gate for sends](docs/human-gate.md) | In Claude Code an agent's send asks you first unless you allowed the tool, and an action it marks as one on a person's life, health or reputation waits until you approved exactly this one |
+| 🔒 | [Merge guard](docs/merge-guard.md) | In Claude Code, Codex and Cursor an agent's command is refused when it would merge a pull request without its required reviews and checks, or change the rules that require them |
 | 🔌 | [One server for every client](docs/features.md#client-integration) | A shared local service on macOS and Windows, managed instruction files, and your other MCP servers through one connection |
 | 🔄 | [Sync and updates](docs/features.md#running-and-maintaining-the-installation) | Your personal flows and settings on every machine, and releases or every merged change through the update channel |
 
