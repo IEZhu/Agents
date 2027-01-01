@@ -177,8 +177,9 @@ the local rollout and its exact checks separately from normal installation.
 Run commands from the installation root with its Python interpreter. For the
 first migration:
 
-1. While the current clients are still running, capture the process baseline,
-   back up client configurations and run `audit`.
+1. While the current clients are still running, capture the process baseline
+   (macOS alone: on Windows look at the Python processes in Task Manager), back
+   up client configurations and run `audit`.
 2. Stop this installation's stdio servers by disabling Agents-Core in open
    clients or ending those sessions; the client applications can stay open.
    `install` fails while any stdio server of this installation holds the
@@ -700,10 +701,11 @@ local-generation work), and the `user_sync` summary
 (see [User library sync](#user-library-sync)).
 Automatic update admission checks `local_inference_pending` both before building
 and again before draining, so detached generation prevents an idle update.
-When the service does not respond, `status` also reports `supervised` (launchd
+When an installed service does not respond, `status` also reports `supervised` (launchd
 has the job loaded; on Windows, the task's repetition is on), `maintenance` and `transaction`, and reads the `user_sync`
 summary with the sync engine; a `transaction` that remains while no controller
-command is running requires `recover`. `/health` requires a
+command is running requires `recover`. Without an installed service it reports
+`not_installed` alone, even when an interrupted update left its files behind. `/health` requires a
 bearer token and, besides the MCP SDK `version`, returns `agents_core_version`
 (the Agents-Core version shown in the footer, see
 [routing reference](routing_flow.md)) and `agents_core_commit`, the full Git commit

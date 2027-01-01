@@ -67,7 +67,7 @@ Semantic mode (`query`) returns no `metadata`, so a retrospective reads records 
 
 ## For a retrospective
 
-The thread-close flow writes `kind: report` once per close, which is what separates a close's own record from the patch-apply and status entries that carry the same tags. To decide whether a tool-usage patch held, compare each later finding's `miss_at` for the same `slug` with the patch's `applied_at`: a `missed` or `misused` finding after the patch was applied means it did not hold; a `used` row after it is evidence that it did, and a `caught` row that a hook, not the model, made the call happen.
+The thread-close flow writes `kind: report` once per close, which is what separates a close's own record from the entries around it: an earlier turn of the same close adds `#progress` to `#thread-close`, and a later one, such as applying patches, carries `#close-followup` instead. To decide whether a tool-usage patch held, compare each later finding's `miss_at` for the same `slug` with the patch's `applied_at`: a `missed` or `misused` finding after the patch was applied means it did not hold; a `used` row after it is evidence that it did, and a `caught` row that a hook, not the model, made the call happen.
 
 ### A rule's recent miss rate
 

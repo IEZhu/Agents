@@ -428,7 +428,7 @@ none and states its state in prose.
 
 ### Project Identity
 
-Agents-Core is one local Model Context Protocol server that gives an AI coding assistant a task-relevant persona, Markdown workflows it executes with its own tools, bounded validated delegated workers and a memory of each project; the calling model does the work, the server supplies context and contracts. Python 3.11+, distribution `agents-private`, version from the root `VERSION` file, setuptools with `pip`/`venv`, `requirements.txt` and `uv.lock` committed; the tool surface is FastMCP from `mcp`. Most of the product is data: 47 personas (`agents/*/system_prompt.mdc`), 95 skills, 57 implants, 10 always-on rules plus 6 worker rules in `rules/subagents/`, and 24 built-in flows. Clients: Claude Code, Codex, Cursor, Antigravity, Claude Desktop.
+Agents-Core is one local Model Context Protocol server that gives an AI coding assistant a task-relevant persona, Markdown workflows it executes with its own tools, bounded validated delegated workers and a memory of each project; the calling model does the work, the server supplies context and contracts. Python 3.11+, distribution `agents-private`, version from the root `VERSION` file, setuptools with `pip`/`venv`, `requirements.txt` and `uv.lock` committed; the tool surface is FastMCP from `mcp`. Most of the product is data: 47 personas (`agents/*/system_prompt.mdc`), 95 skills, 57 implants, 11 always-on rules, two of them laws, plus 6 worker rules in `rules/subagents/`, and 24 built-in flows. Clients: Claude Code, Codex, Cursor, Antigravity, Claude Desktop.
 
 ### Tech Stack
 
