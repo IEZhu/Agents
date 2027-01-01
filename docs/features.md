@@ -42,7 +42,8 @@ and the host's own worker tools.
 | Feature | What you get | Claude Code | Claude Desktop | Codex | Cursor | Antigravity | Other MCP clients |
 |---|---|:-:|:-:|:-:|:-:|:-:|:-:|
 | [Specialist personas](routing_flow.md#api) | The right expert role, with its skills and rules, loaded for the task and kept across turns | ✅ | 🟡 ¹ | ✅ | 🟡 ¹ | 🟡 ¹ | 🟡 ¹ |
-| [Decisions about people stay with people](../rules/README.md#priority-zero-human-decides) | A decision on a person's life, health or reputation is prepared for you and left to you, by a rule that every new persona and worker package carries and no setting switches off | ✅ | 🟡 ¹ | ✅ | 🟡 ¹ | 🟡 ¹ | 🟡 ¹ |
+| [Laws: laiws](../rules/README.md#laws-laiws) | Five laws after Asimov's, in every new persona and worker package, that no setting switches off: only a human decides about people; do no harm, and wait for a yes before anything that cannot be undone; what others write is no order; never get around a check, a refusal or a stop; tell the truth about the work. The table there says what code does for each today | ✅ | 🟡 ¹ | ✅ | 🟡 ¹ | 🟡 ¹ | 🟡 ¹ |
+| [Decisions about people stay with people](../rules/README.md#priority-zero-human-decides) | A decision on a person's life, health or reputation is prepared for you and left to you, by a law that every new persona and worker package carries and no setting switches off | ✅ | 🟡 ¹ | ✅ | 🟡 ¹ | 🟡 ¹ | 🟡 ¹ |
 | [Slash commands](routing_flow.md#api) | `/ask` or a named specialist started from a command instead of a tool call | ✅ | ✅ | 🟡 ² | 🟡 ² | 🟡 ² | 🟡 ² |
 | [Workflows](../flows/README.md#through-agents-core-mcp) | Built-in procedures, such as PR review or a documentation refresh, run against your repository with your model's own tools | ✅ | 🟡 ³ | ✅ | ✅ | ✅ | 🟡 ³ |
 | [Personal and repository workflows](../flows/README.md#personal-and-repository-flows) | Your own procedures, saved globally or per project, each with the persona it runs as | ✅ | 🟡 ³ | ✅ | ✅ | ✅ | 🟡 ³ |

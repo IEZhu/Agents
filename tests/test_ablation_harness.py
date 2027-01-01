@@ -425,3 +425,14 @@ def test_build_meta_records_each_arm_of_an_arm_build():
         "arms": {"with": {"commit": "d"}, "without": {"commit": "c"}}}
     # Tokens do not depend on the build mode, so both arms of a case pair up for the judges.
     assert build_contexts.token_of("embed-x", "c1", "with") != build_contexts.token_of("embed-x", "c1", "without")
+
+
+def test_a_rule_and_a_law_are_each_cut_from_a_prompt_by_their_own_heading():
+    from src.engine import rules
+
+    loaded = rules.load_all_rules(strict=True)
+    prompt = rules.format_rules_for_prompt(loaded)
+    for rule in loaded:
+        cut = build_contexts.cut_section(prompt, build_contexts.rule_header(f"rule-{rule.name}"))
+        left = [line.split(": ", 1)[1] for line in cut.splitlines() if line.startswith(("### Law: ", "### Rule: "))]
+        assert left == [other.name for other in loaded if other.name != rule.name]

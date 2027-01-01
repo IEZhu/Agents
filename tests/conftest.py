@@ -226,10 +226,11 @@ def persona_components(tmp_path, monkeypatch):
                            ("implants/implant-b.mdc", "---\ndescription: B\n---\nB\n"),
                            ("rules/rule-truth.mdc",
                             "---\nname: truth\ndescription: T\ncategory: honesty\npriority: 1\n---\nT\n"),
-                           # No bundle is issued without the mandatory rule, nor with another text under its name.
-                           ("rules/rule-human-decides.mdc",
-                            f"---\nname: human-decides\npriority: 0\nsha256: '{rules.text_checksum('', 'A human decides')}'\n"
-                            "---\nA human decides\n")):
+                           # No bundle is issued without the laws, nor with another text under the name of one.
+                           *((f"rules/rule-{name}.mdc",
+                              f"---\nname: {name}\npriority: {priority}\nsha256: '{rules.text_checksum('', body)}'\n"
+                              f"---\n{body}\n") for name, priority, body in (("human-decides", 0, "A human decides"),
+                                                                            ("laiws", 0, "Five laws")))):
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         (root / relative).write_text(text, encoding="utf-8")
     monkeypatch.setattr(prompt_loader, "REPO_ROOT", str(root))

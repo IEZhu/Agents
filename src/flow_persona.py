@@ -107,7 +107,7 @@ def check_known(spec: dict | None) -> None:
         missing = [item for item in spec.get(kind) or () if not exists(f"@{kind}/{item}.mdc")]
         if missing:
             raise FlowError(f"flow_invalid: unknown {kind}: {', '.join(missing)}")
-    if spec.get("rules"):
+    if spec.get("rules") is not None:  # an empty list loads the laws, so their files are checked too
         try:
             load_selected_rules(spec["rules"])
         except (ValueError, OSError) as error:

@@ -359,11 +359,11 @@ none and states its state in prose.
   implants. General rules are versioned bundle content, governed by
   `src/engine/rules.py`; the configuration can disable them with `RULES_ENABLED=0`,
   and the web UI switches single rules, skills and implants off for the
-  installation (`src/component_toggles.py`). The priority-zero rule `human-decides`
-  (`MANDATORY_RULES` in `src/engine/config.py`) stays in every bundle and worker
-  package whatever those say; its text is the owner's, and the loader refuses one
+  installation (`src/component_toggles.py`). The laws `human-decides` and `laiws`
+  (`MANDATORY_RULES` in `src/engine/config.py`) stay in every bundle and worker
+  package whatever those say; their text is the owner's, and the loader refuses one
   that the `sha256` in the file does not stand for
-  ([rules/README.md](rules/README.md#priority-zero-human-decides)).
+  ([rules/README.md](rules/README.md#laws-laiws)).
 - The separator rule of the plain-text worker result has one source too:
   `SEPARATORS` in `src/engine/subagent_text.py`, from which `separator_rule`
   composes the sentences that both the rendered package and the block between the
@@ -428,7 +428,7 @@ none and states its state in prose.
 
 ### Project Identity
 
-Agents-Core is one local Model Context Protocol server that gives an AI coding assistant a task-relevant persona, Markdown workflows it executes with its own tools, bounded validated delegated workers and a memory of each project; the calling model does the work, the server supplies context and contracts. Python 3.11+, distribution `agents-private`, version from the root `VERSION` file, setuptools with `pip`/`venv`, `requirements.txt` and `uv.lock` committed; the tool surface is FastMCP from `mcp`. Most of the product is data: 47 personas (`agents/*/system_prompt.mdc`), 95 skills, 57 implants, 10 always-on rules plus 6 worker rules in `rules/subagents/`, and 24 built-in flows. Clients: Claude Code, Codex, Cursor, Antigravity, Claude Desktop.
+Agents-Core is one local Model Context Protocol server that gives an AI coding assistant a task-relevant persona, Markdown workflows it executes with its own tools, bounded validated delegated workers and a memory of each project; the calling model does the work, the server supplies context and contracts. Python 3.11+, distribution `agents-private`, version from the root `VERSION` file, setuptools with `pip`/`venv`, `requirements.txt` and `uv.lock` committed; the tool surface is FastMCP from `mcp`. Most of the product is data: 47 personas (`agents/*/system_prompt.mdc`), 95 skills, 57 implants, 11 always-on rules, two of them laws, plus 6 worker rules in `rules/subagents/`, and 24 built-in flows. Clients: Claude Code, Codex, Cursor, Antigravity, Claude Desktop.
 
 ### Tech Stack
 

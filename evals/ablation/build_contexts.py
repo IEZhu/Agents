@@ -209,6 +209,14 @@ def cut_section(prompt: str, header: str) -> str:
     return out
 
 
+def rule_header(component: str) -> str:
+    """The heading of a rule's section in a prompt: a law stands under its own kind."""
+    from src.engine.config import MANDATORY_RULES
+
+    name = component.removeprefix("rule-")
+    return f"### {'Law' if name in MANDATORY_RULES else 'Rule'}: {name}"
+
+
 def store_records(store, ids: list[str]) -> list[dict]:
     """Records in the retriever's own shape, looked up by filename id."""
     found = store.get(ids=ids)
@@ -305,7 +313,7 @@ async def main(run_dir: Path, only_arm: str | None = None) -> None:
         prompt, loaded_skills, loaded_implants, rules, tier = await server._load_and_enrich(agent, query, [])
         prompt = _strip_platform_instructions(prompt)
         if kind == "rule" and arm == "without":
-            prompt = cut_section(prompt, f"### Rule: {component.removeprefix('rule-')}")
+            prompt = cut_section(prompt, rule_header(component))
         return prompt, {"skills": list(loaded_skills), "implants": list(loaded_implants),
                         "rules": list(rules), "tier": tier}
 
