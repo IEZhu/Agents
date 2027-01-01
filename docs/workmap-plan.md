@@ -1073,7 +1073,8 @@ model tokens; the page calls no model.
   hidden. The zoom buttons move 10 points a click and keep the card nearest the middle of
   the canvas where it was on the screen. Below 50 % a title would be under 8 px, so the
   cards switch to an overview: a card keeps its box, its borders and its status disc, at
-  least 10 px, and drops its title and state row (its tooltip still names it); a pill
+  least 10 px, and shows no title or state row (its spoken name and its tooltip still hold
+  the title); a pill
   keeps its verdict disc and gives up the 24 px it keeps at every other zoom, so a tray
   shrinks with its card; nothing turns or breathes. A zoom out goes below 50 % only as
   far as the map needs: a map that fits at 50 % stops there, a larger one at the step

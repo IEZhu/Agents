@@ -854,8 +854,8 @@ the `jq` filter fails.
 The review counts only when the command exited with 0 and
 `validate_subagent_result` returns `valid: true` for the absolute path of
 `result.txt` as `result_ref` with the receipt's `contract_revision`, and when the
-result's own `status` is `completed`: a valid result can also say `partial` or
-`failed`, and then the review did not take place. An invalid or unfinished result
+result's own `status` is `completed`: a valid result can also say `partial`,
+`failed` or `input_required`, and then the review did not take place. An invalid or unfinished result
 allows one more run with a new `attempt_id`. Then it is a contract-validated review
 in the place it was asked for. Read the pull request's head again first: when it has changed, the
 [merge conditions](#5-merge-when-ready) say whether the review still counts. The
