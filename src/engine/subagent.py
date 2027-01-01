@@ -203,13 +203,14 @@ def _assemble(request: PreparationRequest, task_id: str, prepared_at: str, body:
     if request.artifact_manifest is not None:
         manifest = request.artifact_manifest
         contract_data["artifact_manifest"] = manifest.model_dump(mode="json", by_alias=True)
-        artifact_reads = ["## Pinned artifact reads\n"
-                          "Read required artifacts completely before claiming completion. Start with "
-                          "the exact calls below, then follow returned chunk offsets until complete. "
-                          "Optional entries may be read only using the same pinned manifest ID and SHA256."]
         # The workspace the server pinned the inputs in, so that a worker on a connection with no
         # project bound of its own reads them there (#1092); an instruction, not a contract term.
         named = "" if artifact_workspace is None else ", workspace=" + canonical_json(artifact_workspace)
+        artifact_reads = ["## Pinned artifact reads\n"
+                          "Read required artifacts completely before claiming completion. Start with "
+                          "the exact calls below, then follow returned chunk offsets until complete. "
+                          "Optional entries may be read only using the same pinned manifest ID and SHA256"
+                          + (f" with {named[2:]}." if named else ".")]
         artifact_reads.extend(
             "artifact_read(manifest_id=" + canonical_json(manifest.manifest_id)
             + ", manifest_sha256=" + canonical_json(manifest.sha256)

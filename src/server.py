@@ -1783,8 +1783,11 @@ async def get_subagent_context(
             arguments["artifact_manifest"] = await artifact_tools.verify_preparation(
                 ctx, artifact_manifest, workspace=workspace)
         except ArtifactError as error:
-            # A workspace outside the grant is reported at $.workspace, as the map's own check reports it.
-            path = "$.workspace" if error.code == "workspace_mismatch" else "$.artifact_manifest"
+            # A workspace outside the grant is reported at $.workspace, as the map's own check reports it;
+            # over stdio with MCP roots the same refusal has one of the other two codes.
+            refused = workspace is not None and error.code in ("workspace_mismatch", "workspace_invalid",
+                                                               "workspace_unsafe")
+            path = "$.workspace" if refused else "$.artifact_manifest"
             return PreparationResponse(PreparationError(errors=diagnostics(
                 ContractError(error.code, error.message, path))))
     # Either manifest was resolved with workspace, so each read the package prints names it (#1092).

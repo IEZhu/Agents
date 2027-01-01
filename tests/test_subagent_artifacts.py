@@ -327,3 +327,16 @@ def test_prepared_worker_has_scoped_output_artifact_handoff_instructions(artifac
     assert "Never replace the parent-retained input manifest" in package.worker_context
     assert "Only when the assignment scope authorizes" in package.worker_context
     assert "Keep output manifests active" in package.worker_context
+
+
+def test_a_package_names_the_workspace_for_its_optional_entries_too(artifact_worker_tree):
+    """A manifest of optional entries prints no read, and the worker builds its own (#1092)."""
+    source = manifest()
+    for entry in source["entries"]:
+        entry["required"] = False
+    source = seal_manifest(source)
+    named = prepare_subagent(request(artifact_manifest=source), artifact_workspace="/work/a")
+    assert "artifact_read(manifest_id=" not in named.worker_context
+    assert 'the same pinned manifest ID and SHA256 with workspace="/work/a".' in named.worker_context
+    unnamed = prepare_subagent(request(artifact_manifest=source))
+    assert "the same pinned manifest ID and SHA256." in unnamed.worker_context

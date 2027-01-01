@@ -18,6 +18,7 @@ import pytest
 import src.server as server
 from src.artifacts import tools
 from src.artifacts.service import ArtifactService, REQUEST_MODELS
+from src.artifacts.store import ArtifactError
 from src.daemon.app import create_app
 from src.daemon.workspaces import WorkspaceMismatch, WorkspaceRegistry
 from src.engine import config as engine_config
@@ -588,3 +589,18 @@ async def test_a_reader_accepts_a_linked_worktree_the_owner_registered(tmp_path,
         for named in (str(worktree), str(worktree / "src")):
             answered = value(await rpc(http, name, {**arguments, "workspace": named}))
             assert answered["status"] == "ok", (named, answered)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["workspace_mismatch", "workspace_invalid", "workspace_unsafe"])
+async def test_a_refused_workspace_is_reported_at_the_workspace(worker_tree, monkeypatch, code):
+    """Over stdio with MCP roots the same refusal has another code than over HTTP."""
+    async def refused(ctx, manifest, workspace=None):
+        raise ArtifactError(code, "refused")
+
+    monkeypatch.setattr(tools, "verify_preparation", refused)
+    arguments = request(artifact_manifest=sealed_manifest())
+    named = (await server.get_subagent_context(**arguments, workspace="/work/elsewhere")).model_dump()
+    assert [(error["code"], error["path"]) for error in named["errors"]] == [(code, "$.workspace")]
+    unnamed = (await server.get_subagent_context(**arguments)).model_dump()
+    assert [(error["code"], error["path"]) for error in unnamed["errors"]] == [(code, "$.artifact_manifest")]
