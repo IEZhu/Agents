@@ -705,7 +705,8 @@ When an installed service does not respond, `status` also reports `supervised` (
 has the job loaded; on Windows, the task's repetition is on), `maintenance` and `transaction`, and reads the `user_sync`
 summary with the sync engine; a `transaction` that remains while no controller
 command is running requires `recover`. Without an installed service it reports
-`not_installed` alone, even when an interrupted update left its files behind. `/health` requires a
+`not_installed` and none of these three, even when an interrupted update left its
+files behind. `/health` requires a
 bearer token and, besides the MCP SDK `version`, returns `agents_core_version`
 (the Agents-Core version shown in the footer, see
 [routing reference](routing_flow.md)) and `agents_core_commit`, the full Git commit
