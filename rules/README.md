@@ -174,13 +174,13 @@ Its price, measured on 2026-12-26: 2,017 characters in every bundle, about 460 t
 tokens, and 1,969 in every worker package, about 450 to 490. The token counts come from two
 local tokenizers and from four characters to a token; a hosted model may count otherwise.
 The sentence for a session without the server adds 161 characters to the managed section,
-which every client holds in every conversation. `laiws` and the heading of the laws add 1,247
-characters to every bundle and 1,191 to every worker package, measured on 2027-01-01.
+which every client holds in every conversation. `laiws` and the heading of the laws add 1,255
+characters to every bundle and 1,201 to every worker package, measured on 2027-01-01.
 
-It takes room from worker packages too. The mandatory text of a review package is 17,759 to
-18,934 characters, over the 47 profiles and both result formats. A caller that still passes
+It takes room from worker packages too. The mandatory text of a review package is 17,769 to
+18,944 characters, over the 47 profiles and both result formats. A caller that still passes
 16,000, the default until 2026-12-11, gets no review package at all. At the default of
-24,000 a package with three skills leaves 2,765 to 5,658 characters beside a one-line task,
+24,000 a package with three skills leaves 2,755 to 5,648 characters beside a one-line task,
 for its criteria and its context. A test keeps at least 2,700.
 
 ## Task-scoped worker collection

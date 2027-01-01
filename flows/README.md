@@ -261,7 +261,7 @@ flow's steps, permissions and required outputs (comments, reports, reply style)
 take precedence over the persona's own workflow rules, clarifying questions and
 `## Output Format`. The persona contributes domain expertise and judgment. The laws
 stand above the flow as well: no step of a flow takes a decision about a person's life,
-health or reputation.
+health or reputation, does harm, gets around a check or calls unchecked work done.
 
 `run_flow` then also returns `persona_activation`, a protocol 2 response for that
 persona built from the flow's title and `request`. Pass `current_persona` to

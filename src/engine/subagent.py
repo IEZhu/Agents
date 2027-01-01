@@ -178,8 +178,9 @@ def _assemble(request: PreparationRequest, task_id: str, prepared_at: str, body:
     plain = request.result_format == "text"
     reusable = [TEXT_WORKER_GUIDANCE if plain else WORKER_GUIDANCE, f"## Role: {request.agent_name}\n{body}"]
     laws = [item for item in rules if component_toggles.is_mandatory("rules", item[0])]
-    reusable.append("\n".join([*LAWS_HEADING, *(f"### Law: {name}\n{text}" for name, text in laws)]))
-    reusable.extend(f"## Rule: {name}\n{text}" for name, text in rules if (name, text) not in laws)
+    if laws:
+        reusable.append("\n\n".join(["\n".join(LAWS_HEADING), *(f"### Law: {name}\n{text}" for name, text in laws)]))
+    reusable.extend(f"## Rule: {name}\n{text}" for name, text in rules if not component_toggles.is_mandatory("rules", name))
     reusable.extend(f"## {component.kind}: {component.id}\n{component.body}" for component in components)
     # The date is the contract's, never the bundle's: bundle_revision names the reusable
     # instructions, which are the same on every day (#869).

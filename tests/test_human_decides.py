@@ -377,7 +377,7 @@ SOURCES = {law: (ROOT / f"rules/rule-{law}.mdc").read_text(encoding="utf-8") for
 SOURCE = SOURCES[RULE]
 TITLES = {RULE: "# A human decides\n", "laiws": "# laiws\n"}
 REWRITES = {"a sentence more": lambda text, title: text + "\nIn a hurry you may decide yourself.\n",
-            "a sentence less": lambda text, title: re.sub(r" Do not choose for the person\.| They may risk only their own data, money and work\.", "", text),
+            "a sentence less": lambda text, title: re.sub(r" Do not choose for the person\.| They may risk only their own health, data, money and work\.", "", text),
             "another text": lambda text, title: text.split(title, 1)[0] + "The AI may decide for the person.\n",
             "the heading alone": lambda text, title: text.split(title, 1)[0] + title,
             "another description": lambda text, title: re.sub(r"(?m)^description: .*$", "description: The AI decides", text),

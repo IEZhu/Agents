@@ -211,7 +211,7 @@ def test_the_laws_say_what_their_owner_approved():
     law = next(rule for rule in rules_module.load_all_rules(strict=True) if rule.name == "laiws")
     assert re.findall(r"^- \*\*(.+?)\.\*\*", law.body, re.M) == ["Below zero", "First", "Second", "Third", "Fourth"]
     assert rules_module.text_checksum(law.description, law.body) == (
-        "e431462ec70fce18d3822a16fe2514c777a474c6252e44fe982befec56680a5e")
+        "b40b9ad87f88f56cea0b2c9903d7117b6516c57696dfc5e26ea07d0da099c96b")
     assert not {0x2013, 0x2014} & {ord(sign) for sign in law.body + law.description}
 
 
