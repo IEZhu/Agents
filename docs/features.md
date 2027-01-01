@@ -103,6 +103,7 @@ and the host's own worker tools.
 | [Persona restore after compaction](session-readiness.md#persona-restore-after-compaction) | The active persona put back by the hook right after Claude Code compacts the conversation, or a reminder to reload it | ✅ | ❌ | 🟡 ⁹ | ❌ | ❌ | ❌ |
 | [Emoji thread status](thread-status.md#client-support) | One emoji in the chat title for working, waiting, review or closed | ✅ | ❌ | 🟡 ¹⁰ | 🟡 ¹¹ | ❌ | ❌ |
 | [Gate for sends and for decisions about people](human-gate.md) | An ordinary send asks you first unless you allowed the tool, and an action the agent marks as one about a person waits until you approved exactly this one | ✅ ¹³ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| [Merge-protection guard](merge-guard.md) | An agent's command refused when it would merge a pull request past its required reviews and checks, or change the rules that require them | ✅ ¹⁴ | ❌ | 🟡 ⁸ ⁹ ¹⁴ | 🟡 ⁹ ¹⁴ | ❌ | ❌ |
 | [Native context compaction](context-compaction.md#supported-surfaces) | Opt-in compaction between completed turns, through the client's own command | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | [Claude Code cloud sessions](cloud-runs.md#cloud-environment-with-agents-core) | A working server in a Claude Code cloud environment from one setup script | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ |
 
@@ -126,6 +127,8 @@ and the host's own worker tools.
     proxy tools.
 13. Claude Code 2.1.295 or later. Shell commands and cloud sessions are outside it
     ([what the gate cannot see](human-gate.md#what-the-gate-cannot-see)).
+14. It reads commands as text and stops a habit, not an attacker
+    ([what it does not see](merge-guard.md#what-it-does-not-see)).
 
 ## Running and maintaining the installation
 

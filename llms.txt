@@ -30,6 +30,7 @@ These links describe the published main branch. For an installed version or a de
 - [Work map](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/workmap-plan.md): A per-task map of delegated stages on the server, so the parent reads a line per stage instead of every result.
 - [Decision queue](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/decisions.md): Questions that need the user's decision, with options, a recommendation and links, answered in the local web page or recorded from the chat.
 - [Gate for sends and decisions about people](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/human-gate.md): In Claude Code, a hook that asks the user before a send and holds an action marked as one about a person until they approved exactly this one.
+- [Merge-protection guard](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/merge-guard.md): In Claude Code, Codex and Cursor, a hook that refuses a command that would merge a pull request without its required reviews and checks or change the rules that require them.
 - [Agent cooperation](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/agent-cooperation/README.md): Optional shared-daemon coordination, claims, private messages and processing notifications.
 
 ## Operations and evidence

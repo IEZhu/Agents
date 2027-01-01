@@ -6,7 +6,8 @@ pull requests then planned for the release. It is evidence for that revision; re
 [documentation refresh](../../flows/documentation-refresh.md) for a later one, and see
 [Before the promotion](#before-the-promotion) for what a later head still needs. A
 [delta](#delta-for-1139-1185-1187-1199-and-1208) covers what `dev` took after that tree, up to
-the head `d1d73e52` of #1208. The [documentation map](../README.md) lists the current reader
+the head `d1d73e52` of #1208, and a [second one](#delta-for-1167-and-the-merges-of-1213-1214-and-1218)
+the merges up to `bb27a76c`. The [documentation map](../README.md) lists the current reader
 entry points.
 
 The previous record is the [audit of 2026-12-06](documentation-audit-2026-12-06.md),
@@ -182,3 +183,21 @@ calendar version, and the repository memory block of `CLAUDE.md` describes this 
 Checks of this delta: `python scripts/check_docs.py` on this branch. The suite on three systems
 passed on #1208 at `d1d73e52`. A pull request that merges after this one and before the head is
 frozen needs a delta of its own.
+
+## Delta for #1167 and the merges of #1213, #1214 and #1218
+
+After the delta above `dev` took [#1214](https://github.com/IEZhu/Agents/pull/1214) at `58d7d967`,
+[#1213](https://github.com/IEZhu/Agents/pull/1213) at `fddbbfb0`,
+[#1218](https://github.com/IEZhu/Agents/pull/1218) at `4eb40b65` and
+[#1167](https://github.com/IEZhu/Agents/pull/1167) at `bb27a76c`. The first three have their rows
+above, read on their branches: #1214 as the pull request of that delta, #1213 by its number and
+#1218 as the branch `agent/gate-two-gaps`.
+
+| Surface (pull requests) | Maintained reference | Source and test evidence | Disposition |
+|---|---|---|---|
+| Merge-protection guard: what it refuses and what it does not see, setup with `--yes` and `--skip-merge-guard`, removal (#1167) | [Merge guard](../merge-guard.md), [install](../install.md), [human gate](../human-gate.md#install-and-remove), [thread status](../thread-status.md), [pull request flow](../../flows/pr-review.md) | `scripts/merge_protection_guard.py`, `scripts/install_merge_guard.py`, `scripts/install_client_hooks.py`, `scripts/install_setup_options.py`, `scripts/init_repo.sh`, `scripts/init_repo.bat`, `src/uninstall.py`, `tests/test_merge_protection_guard.py`, `tests/test_install_merge_guard.py`, `tests/test_install_client_hooks.py`. After setup on macOS, 27 made-up commands were given to the hook processes that the configurations of Claude Code, Codex and Cursor name; the pull request reports a live refusal in Claude Code | Changed with the code; verified. The README, the [feature table](../features.md#client-integration), the [agent guide](../agent-guide.md) and `llms.txt` did not name the guard, which setup installs by default; corrected here |
+| The four indirect commands that the guard lets through | [Merge guard](../merge-guard.md#what-it-does-not-see) | Issue [#1225](https://github.com/IEZhu/Agents/issues/1225) | The guide did not list them; added here. The fix is open |
+| Gate at `4eb40b65`, after the reviews of #1218 | [Human gate](../human-gate.md) | 19 made-up calls, given to the hook process that Claude Code's settings name; no client sent anything | Verified: each answer was the one the guide names |
+
+Checks of this delta: `python scripts/check_docs.py` on this branch. The suite on three systems passed on #1167 at
+`a63c268b`, whose tree is the one of `bb27a76c`.

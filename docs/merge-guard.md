@@ -48,6 +48,11 @@ It stops a habit, not an attacker. It does not see:
 - a bypass that only a script names which the guard could not read: one that a program writes, one
   larger than 256 kB, or one past the limits for one command: 20 files, 20 folders, a million
   characters and three seconds;
+- a folder, the target of a write or a written text that the command picks from several values, as in
+  `[ x ] && D=one || D=two`: it follows one of them only
+  ([#1225](https://github.com/IEZhu/Agents/issues/1225));
+- a file with an extension other than `.sh`, `.bash`, `.zsh`, `.ksh` or `.command` and without a
+  shell's `#!` line, such as `deploy.txt`, that is given to `bash` or `source` (the same issue);
 - a click in a browser;
 - a client without hooks, or one where the hook is not installed or not trusted.
 
