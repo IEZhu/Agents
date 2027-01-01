@@ -913,9 +913,11 @@ class Syncer:
         incoming = backend.accepted_refs() if generation else git.text(
             "for-each-ref", "--format=%(refname)", versions.INCOMING_REFS,
             versions.RECEIVED_REFS).splitlines()
-        for event in backend.events(incoming):
-            raw = event["content"] if event["archive"] else event["previous"]
-            if event["path"] and raw is not None:
+        # One version's bytes at a time: the whole incoming history can be gigabytes (#1239).
+        for event in backend.events(incoming, hydrate=False):
+            oid = event["content"] if event["archive"] else event["previous"]
+            if event["path"] and oid is not None:
+                raw = dict(backend.read_blobs([oid]))[oid]
                 backend.record(event["path"], raw, version=event["id"], deleted=event["deleted"])
 
     def _rev(self, git: Git, ref: str) -> str | None:
