@@ -793,10 +793,16 @@ the reviewer as unavailable:
   account's address as `ACCOUNT` and a hyphen for every character that is not a
   letter, digit, dot, underscore or hyphen. Claim it, in a new attempt when the
   scope registered in step 1 lacks the key, read what `agy usage` shows under
-  "Gemini Models", start the run, publish it as consumed and release the claim
-  ([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)).
-  Runs of two sessions may then overlap, which this allowance permits: the runs
-  measured took 1 to 3 percent of the week each. Publish a refusal as a pause.
+  "Gemini Models" and start the run. Only the finished run shows whether the
+  allowance was there, so hold the claim until it ends, with the heartbeats of
+  [Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it);
+  then publish it as consumed, or a refusal as a pause, and release the claim.
+  The runs measured took 1 to 3 percent of the week each.
+- Nothing lets the reviewer read outside its directory. The deny rules below stop
+  the home directory, but an allow rule the owner saved in the app can open any
+  other place, such as another session's files under `/tmp`, and what the reviewer
+  reads goes to the vendor, also for a public repository. Ask the owner to confirm
+  that no saved rule allows such a read.
 
 Prepare the review as any delegated one: `get_subagent_context` for
 `code_reviewer` with `result_type="review"`. The task names the range by full SHA,
@@ -806,7 +812,7 @@ The scope is reading inside the working directory, the non-goals include MCP
 calls and any readiness banner, and the criteria name races and private data
 leaving the machine. Put nothing private in the package. It also carries the
 installation's enabled `user:` rules, which can be private: when the receipt's
-`rules_loaded` lists one, send the package only with the owner's agreement.
+`descriptor.rules_loaded` lists one, send the package only with the owner's agreement.
 Require `status: prepared`, and keep `contract_revision` and `context_path`.
 
 `HEAD_SHA` is the pull request's current head and `BASE_SHA` its merge base with
@@ -846,10 +852,12 @@ allows it, ends the run with the status `SUCCESS` and an empty response, on whic
 the `jq` filter fails.
 
 The review counts only when the command exited with 0 and
-`validate_subagent_result` returns `valid: true` for `result.txt` as `result_ref`
-with the receipt's `contract_revision`; an invalid result allows one more run
-with a new `attempt_id`. Then it is a contract-validated review in the place it was
-asked for. Read the pull request's head again first: when it has changed, the
+`validate_subagent_result` returns `valid: true` for the absolute path of
+`result.txt` as `result_ref` with the receipt's `contract_revision`, and when the
+result's own `status` is `completed`: a valid result can also say `partial` or
+`failed`, and then the review did not take place. An invalid or unfinished result
+allows one more run with a new `attempt_id`. Then it is a contract-validated review
+in the place it was asked for. Read the pull request's head again first: when it has changed, the
 [merge conditions](#5-merge-when-ready) say whether the review still counts. The
 review posts nothing on the pull request. A head it covered in CodeRabbit's place
 is a round and counts toward the third-round triage of
