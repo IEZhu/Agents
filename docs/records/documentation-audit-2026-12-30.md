@@ -7,8 +7,9 @@ pull requests then planned for the release. It is evidence for that revision; re
 [Before the promotion](#before-the-promotion) for what a later head still needs. A
 [delta](#delta-for-1139-1185-1187-1199-and-1208) covers what `dev` took after that tree, up to
 the head `d1d73e52` of #1208, and a [second one](#delta-for-1167-and-the-merges-of-1213-1214-and-1218)
-the merges up to `bb27a76c`. The [documentation map](../README.md) lists the current reader
-entry points.
+the merges up to `bb27a76c`. A [third](#delta-for-1027-1070-1076-and-1093) covers the last four
+pull requests taken into the release. The [documentation map](../README.md) lists the current
+reader entry points.
 
 The previous record is the [audit of 2026-12-06](documentation-audit-2026-12-06.md),
 whose last delta ends at the promotion head `82075867`.
@@ -201,3 +202,16 @@ above, read on their branches: #1214 as the pull request of that delta, #1213 by
 
 Checks of this delta: `python scripts/check_docs.py` on this branch. The suite on three systems passed on #1167 at
 `a63c268b`, whose tree is the one of `bb27a76c`.
+
+## Delta for #1027, #1070, #1076 and #1093
+
+On 2027-01-01 the owner took four finished pull requests into the release, with its January number.
+Each had changed its documents with its code; they were read again on the merged tree.
+
+| Surface (pull request) | Maintained reference | Source and test evidence | Disposition |
+|---|---|---|---|
+| Reaction skill and the wait marker of the thread status (#1027) | [Thread status](../thread-status.md) | `src/thread_status.py`, `skills/skill-chat-reaction-feedback.mdc`, `tests/test_thread_status.py`, `tests/test_rules.py`, `tests/test_chat_reaction_feedback_skill.py` | Changed with the code; verified |
+| A second vendor's reviewer from the command line (#1070) | [Pull request flow](../../flows/pr-review.md#a-second-vendors-reviewer-from-the-command-line) | The section itself; the client's commands were not run again here | Changed with the flow; read |
+| Work map zoom down to 20 % and the Whole map button (#1076) | [Work maps](../workmap-plan.md) | `src/daemon/flows_ui.html`, `tests/test_flows_ui_page.py` | Changed with the code; verified. No maintained document names the former Fit button as current |
+| `workspace` of the artifact readers and in the reads a worker package prints (#1093) | [Shared artifacts](../shared-artifacts.md), [worker contract](../subagent-contract.md), [MCP tools](../mcp-tools.md) | `src/artifacts/tools.py`, `src/engine/subagent.py`, `src/server.py`, `tests/test_artifact_mcp.py`, `tests/test_subagent_artifacts.py` | Changed with the code; verified |
+| The merge guard in the [agent guide](../agent-guide.md) | [Merge guard](../merge-guard.md) | [#1236](https://github.com/IEZhu/Agents/issues/1236) | The sentence left out the trust step in Codex and the commands that change the rules; replaced |
