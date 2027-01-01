@@ -182,7 +182,7 @@ come before a question. A refusal uses nothing up and says what to do next.
 | `similar` | Not marked, and within that day it only goes to the same addressee, channel or thread | the client asks, whatever rule covers the tool |
 | `unpermitted` | Not marked, a tool that sends, and no rule of the human covers it | the client asks |
 | `permitted` | Not marked, a tool that sends, and a rule of the human covers it | no decision; a note says that it was not marked |
-| `quiet` | Not marked, and the tool sends nothing, or it belongs to this project's own server or the client's own, and not to [a program connected through ours](mcp-proxy.md), or the call makes [a new page only the user can open](#a-new-page-of-the-users-own) or [changes a page](#a-change-of-a-page) and names no other reader | nothing |
+| `quiet` | Not marked, and the tool sends nothing, or it belongs to this project's own server or the client's own, and not to [a program connected through ours](mcp-proxy.md), or the call makes [a new page only the user can open](#a-new-page-of-the-users-own), [updates one](#an-update-of-the-users-own-page), or [changes a page](#a-change-of-a-page) and names no other reader | nothing |
 
 An approval is used up when the gate lets the call through, even if something else stops the
 call after that, such as plan mode. An agent that no longer wants a marked action withdraws
@@ -267,7 +267,9 @@ holds an answer in the chat, so "call for help now" always arrives at once.
   sends can be in the part that is cut.
 - **Who can open a page that the call calls the `owner`'s, or of which it says nothing.** Others
   can have access to it all the same, and the gate then lets a change of it pass without a
-  question ([below](#a-change-of-a-page)).
+  question ([below](#a-change-of-a-page)). For a new version of the page it goes by what the
+  server said of the page before, and does not see [what the user opened
+  since](#when-the-user-opens-the-page-to-others).
 - **What a tool sends by reference**, such as a draft that is sent by its id, or a document's
   id. The question names the field, but the content can change after the signature. A draft
   made before the question was asked goes out on the ordinary rule. A file is read when the
@@ -325,7 +327,8 @@ holds an answer in the chat, so "call for help now" always arrives at once.
 ## What it asks about although nobody else gets it
 
 The list goes by names, so some work that stays with the user is asked about too: a label on
-their own mail, a file in their own drive, a change of a private page, a calendar entry without
+their own mail, a file in their own drive, an update of a private page that the session has not
+looked at ([below](#an-update-of-the-users-own-page)), a calendar entry without
 guests, a draft in a chat tool. One Yes with "don't ask again" ends each of these questions.
 For a day after a question about a person was asked, and for a day after a No, mail to the same
 address is asked about in spite of such a rule, and refused when it is the same tool with the
@@ -338,9 +341,10 @@ bear the file's name.
 
 ### A new page of the user's own
 
-One call that publishes is not asked about: the one that makes a new page on the client's own
-server for pages, `claude-artifacts`. That server says that a page made without a `slug` is
-private to the user. The gate says nothing (`new_page` in
+Two calls that publish are not asked about, both on the client's own server for pages,
+`claude-artifacts`: the one that makes a new page, and [the one that updates
+it](#an-update-of-the-users-own-page). That server says that a page made without a `slug` is
+private to the user. About such a call the gate says nothing (`new_page` in
 [src/decisions/tools.py](../src/decisions/tools.py)) only when all of this holds:
 
 - The tool is `publish_files` or `publish_version`, and the client says that the server is its
@@ -366,11 +370,60 @@ held as any other action. Two things pass without a question. A new private page
 that nobody marked passes, and without the note that it was not marked. And a day after a No the
 refused text passes in a file that `publish_files` names, onto a page that only the user can open.
 
-A **change of a private page** with one of these two tools is still asked about, also when
-`shared_live` is absent or `owner`. By the server's own words others can open even a page whose
-readers are the `owner`, when the user gave them access, or through a folder. The call does not
-show it, and `publish_files` describes no refusal for it. So the gate cannot tell such a page
-from one that nobody else can open.
+### An update of the user's own page
+
+With a `slug` the same two tools put a new version on a page that is there. Such a call does not
+show who can open the page. By the server's own words others can open even one whose readers are
+the `owner`, when the user gave them access, or through a folder. But each answer of the server
+about a page names its readers (`read`), whom its folder is open to (`folder_audience`) and its
+version, and the client writes the answer into its transcript of the session. The gate reads it
+there (`users_alone` in [src/decisions/pages.py](../src/decisions/pages.py)) and says nothing when
+all of this holds:
+
+- The call has the form of [the one for a new page](#a-new-page-of-the-users-own), on the client's
+  own server, and names besides only the page's id (`slug`) and the version it replaces
+  (`base_version`). So a `mode`, a `remove`, a second file and every `shared_live` but `owner` are
+  asked about.
+- The newest answer about the page in this session is at most two hours old and gave the very
+  version that the call replaces.
+- This answer says `owner` in both fields. So does every answer before it, back to one that speaks
+  of everybody and is at most twelve hours old: a look at the page (`get_artifact` or
+  `read_artifact`), which says that the link fails for "everyone but the user", or the answer to
+  the call that made the page in this session. None of them says that the page is open to guests
+  from outside or belongs to another organization.
+- No decision about a person is held, as [for a new page](#a-new-page-of-the-users-own). What is
+  marked, and what is like it, is looked at first here too, and the same two things pass.
+
+Every other update is asked about as before, unless a rule of the human covers the tool. That is
+so when the session has no answer about the page, when the newest is too old, is about another
+version, lacks one of the fields or is in words the gate does not know, and when the transcript
+cannot be read. An agent whose last answer is too old can look at the page with `get_artifact`,
+which is not asked about, and update it then.
+
+The gate keeps nothing about pages and takes no answer from a hook's event, so this needs no new
+entry in the client's settings. An agent with a shell can write such an answer into the
+transcript, as it can write [everything else the gate reads](#what-the-gate-cannot-see). The
+transcript names the server that answered and not where it came from. The call itself counts only
+on the client's own server. So an answer of a project's server with this name counts only where
+one session had that server first and the client's own later.
+
+#### When the user opens the page to others
+
+They can do it right after the server's last answer, and the gate does not see it. What holds the
+next update then depends on how they did it:
+
+- **They shared it with people, with the organization or with everybody.** Then `read` changes,
+  and the server says that it rejects a call whose `shared_live` is absent or is another value. So
+  the update reaches nobody, and the call that names the readers is asked about. Nobody has tried
+  this refusal on a page.
+- **They put it into a folder that others can open.** `read` stays `owner`, so the server refuses
+  nothing. One update passes without a question when it comes within two hours of the last answer.
+  The answer to it should name the folder's readers, and from then on the gate asks.
+- **They gave somebody access in a way that leaves `read` at `owner`.** Only a look at the page
+  says for whom its link fails. So updates pass without a question until the next look, at most for
+  twelve hours after the last one, or after the page was made.
+
+The last two are not closed, only short.
 
 ### A change of a page
 
@@ -404,13 +457,22 @@ questions. These changes of a page that others read pass without a question:
 `delete_artifact` is not among the nine. It has no such field, and the server says that the user
 confirms each call.
 
-**What the rules for pages take on trust.** All of it is what the server's tools say of
-themselves in the desktop app, read on 2026-12-31. Nobody tried on a page whether one made without
-a `slug` is private, or whether the server refuses a call that leaves `shared_live` out, or gives
-a wrong one, for a page that is shared. The rule for a new page does not lean on that refusal,
-since it covers no page that is there already. The rule for a change does. That the desktop app
-adds the server as one of its own (`sdk`) was read in the app's code and not seen in a hook's
-event. Where the client says something else, or nothing, the gate asks about a new page as before.
+**What the rules for pages take on trust.** Most of it is what the server's tools say of
+themselves in the desktop app, read on 2026-12-31 and again on 2027-01-01. Nobody tried on a page
+whether the server refuses a call that leaves `shared_live` out, or gives a wrong one, for a page
+that is shared. The rule for a new page does not lean on that refusal, since it covers no page
+that is there already. The rules for an update and for a change do. For an update the refusal was
+read in the words of `publish_files` only, since `publish_version` was turned off where they were
+read. That the desktop app adds the server as one of its own (`sdk`) was read in the app's code
+and not seen in a hook's event. Where the client says something else, or nothing, the gate asks
+about a new page and about an update as before.
+
+The form of the server's answers was seen: 384 of them, from December 2026 to 2027-01-01, in the
+transcripts of one computer. All were about pages with the reader `owner` in a folder of the
+`owner`, and so were the eleven that answered the making of a page. How an answer looks for a page
+that others can open was never seen. The names of the two fields for guests and for another
+organization come from the server's guide, and that a look names access which `read` does not show
+is read out of its words.
 
 ## Speed and failure
 
@@ -420,6 +482,11 @@ about 50 ms for an ordinary send, a file edit or a tool that sends nothing, and 
 for a marked action, or a call like one, in a queue of 184 events with 61 signed answers. The
 interpreter alone takes about 20 ms of that. The hook starts for every MCP tool and for the
 three file tools. The shell and `Read` never start it.
+
+For [an update of a page](#an-update-of-the-users-own-page) the hook also searches the transcript
+of the session, from its end back and no further than 256 MiB. At 218 updates in transcripts of up
+to a gigabyte that took 4 ms in the middle and 58 ms at most, measured on 2027-01-01. Where the
+transcript never names the page, a first search took about 230 ms.
 
 **When the gate itself is broken**, because its script or its interpreter is gone, or the hook
 fails or takes longer than 15 seconds, exactly this stops: every MCP tool that the gate takes
@@ -606,6 +673,7 @@ which button was pressed under which question. The deciding code would stay the 
 the approvals taken), [src/decisions/action.py](../src/decisions/action.py) (the question
 about one exact action, and what the prompt says of an ordinary one),
 [src/decisions/tools.py](../src/decisions/tools.py) (which tools send, and whose a server is),
+[src/decisions/pages.py](../src/decisions/pages.py) (what the server said of a page's readers),
 [src/decisions/allowed.py](../src/decisions/allowed.py) (the human's allow rules),
 [src/decisions/guarded.py](../src/decisions/guarded.py) (the files the gate stands on),
 [scripts/human_gate.py](../scripts/human_gate.py) (the hook's process),

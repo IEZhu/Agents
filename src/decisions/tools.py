@@ -54,6 +54,9 @@ REGISTERED = frozenset({"user", "local", "managed", "enterprise"})
 PAGES = "claude-artifacts"
 NEW_PAGE = {f"mcp__{PAGES}__publish_files": "files", f"mcp__{PAGES}__publish_version": "content"}
 NEW_PAGE_FIELDS = frozenset("contract icon label shared_live title".split())
+# What an update of a page that is there names besides: which page, by its id, and the version that it replaces.
+UPDATE_FIELDS = frozenset({"slug", "base_version"})
+PAGE_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 # Of its one file: its name on the page, and where it lies, as a path or as what the client makes of one.
 PAGE_FILE_FIELDS = frozenset({"as", "path", "uri"})
 # The server's tools that change a page which is there and whose names do not say that anybody else reads it.
@@ -146,16 +149,27 @@ def own(tool: str, event: dict) -> bool:
 
 def new_page(tool: str, value: dict, event: dict) -> bool:
     """Whether the call makes a new page that nobody but the user can open, on the client's own server for pages. The
-    server says that a page made without a ``slug`` is private. A call with one changes a page that is there, and that
-    can be open to somebody even where its readers are the ``owner``, which the call does not show. A page of one
-    index.html is no detour either: that is the one file which the server copies into no other page. Any field that is
-    not known here, of the call or of its file, one that is no text, and any other value of ``shared_live``, makes it no
-    such call (docs/human-gate.md)."""
+    server says that a page made without a ``slug`` is private (docs/human-gate.md)."""
+    return _one_file(tool, value, event, frozenset())
+
+
+def page_update(tool: str, value: dict, event: dict) -> bool:
+    """Whether the call puts a new version of its one file on a page that is there, on the same server and in the same
+    form, and names nobody else. Somebody can open such a page even where its readers are the ``owner``, which the call
+    does not show: ``pages.users_alone`` looks at what the server said of it."""
+    return _one_file(tool, value, event, UPDATE_FIELDS) and PAGE_ID.fullmatch(value["slug"]) is not None
+
+
+def _one_file(tool: str, value: dict, event: dict, names: frozenset[str]) -> bool:
+    """Whether the call saves a page of one index.html on the client's own server, with exactly the fields ``names``
+    besides the usual ones. Such a page is no detour: index.html is the one file which the server copies into no other
+    page. Any field that is not known here, of the call or of its file, one that is no text, and any other value of
+    ``shared_live``, makes it no such call."""
     name, _, clients = _server(event)
     if tool not in NEW_PAGE or name != PAGES or not clients:
         return False
     holds = NEW_PAGE[tool]
-    if value.keys() - NEW_PAGE_FIELDS != {holds} or names_readers(value):
+    if value.keys() - NEW_PAGE_FIELDS != {holds} | names or names_readers(value):
         return False
     page = value[holds]
     if not all(isinstance(value[field], str) for field in value.keys() - {holds}):

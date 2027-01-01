@@ -1031,7 +1031,7 @@ line), [src/server.py](../src/server.py)
 (`decision_update`, `decision_view`), [src/daemon/decisions_ui.py](../src/daemon/decisions_ui.py)
 (the routes), [src/daemon/flows_ui.html](../src/daemon/flows_ui.html) (the tab), the
 [gate](human-gate.md#sources) (`gate.py`, `action.py` the question about one action, `tools.py`,
-`allowed.py` and `guarded.py`), the
+`pages.py`, `allowed.py` and `guarded.py`), the
 [specification](decisions-spec/0000-core.md), and the tests `tests/test_decisions_store.py`,
 `tests/test_decisions_chain.py`, `tests/test_decisions_signing.py`,
 `tests/test_decisions_quality.py`, `tests/test_decisions_tools.py`,

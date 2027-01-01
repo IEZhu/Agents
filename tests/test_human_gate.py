@@ -30,7 +30,7 @@ import src.server as server
 from src.daemon.decisions_ui import DecisionsUI, shown_directory
 from src.daemon.mcp_proxy import exposure
 from src.daemon.workspaces import WorkspaceRegistry, directory_mark
-from src.decisions import action, allowed, fold, gate, guarded, tools
+from src.decisions import action, allowed, fold, gate, guarded, pages, tools
 from src.decisions import statement as statements
 from src.decisions.store import DecisionStore
 from src.engine import config as engine_config
@@ -712,6 +712,238 @@ def test_a_new_page_is_free_again_when_nothing_is_held(signing):
     assert signing.call(FILES, NEW_FILES, mcp_server=PAGES) == verdict("permitted")
     signing.update(op="withdraw", key="person.other", reason="Not needed.")
     assert signing.call(FILES, NEW_FILES, mcp_server=PAGES) is None
+
+
+# An update of a page that is there. Whether anybody but the user can open it is not in the call but in what the server
+# said of the page before, and that stands in the client's transcript of the session.
+UPDATE = {"slug": SLUG, "base_version": "v2"}
+UPDATES = [(FILES, {"files": NEW_FILES["files"], **UPDATE}), (HTML, {"content": NEW_HTML["content"], **UPDATE})]
+LOOK, READ, EDIT = (f"mcp__claude-artifacts__{name}" for name in ("get_artifact", "read_artifact", "edit_version"))
+# What the server says of a page that is the user's alone, in the fields its answers were seen to have: of a page that was
+# just saved, and of one that was looked at.
+SAVED = {"slug": SLUG, "url": f"https://claude.ai/artifact/{SLUG}", "version": "v2", "title": "Lunch", "read": "owner",
+         "folder_audience": "owner", "history": ["v1"], "own_file_count": 1, "updated_at": "2027-01-01T10:00:00Z"}
+SEEN = {"slug": SLUG, "url": f"https://claude.ai/artifact/{SLUG}", "version": "v2", "title": "Lunch", "read": "owner",
+        "folder_audience": "owner", "link_fails_for": "everyone but the user"}
+
+
+def told(desk, tool: str, answer: object, *, ago=60.0, value=None, **odd) -> None:
+    """The rows the client writes about one call of the server for pages: the agent's call, and the server's answer as text,
+    with a word to the agent beside it where a page was saved; and its other copy of the answer, which has no time."""
+    at = datetime.fromtimestamp(time.time() - ago, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    text = answer if isinstance(answer, str) else json.dumps(answer)
+    blocks = [{"type": "text", "text": part} for part in (text, *([] if tool in (LOOK, READ) else ["Say you saved it."]))]
+    call = f"toolu_{os.urandom(12).hex()}"
+    rows = [{"type": "assistant", "timestamp": at, "message": {"role": "assistant", "content": [
+                {"type": "text", "text": f"I look after page {SLUG}."},
+                {"type": "tool_use", "id": call, "name": tool, "input": {"slug": SLUG} if value is None else value}]}},
+            {"type": "user", "timestamp": at, "toolUseResult": blocks, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": call, "content": blocks, **odd}]}}]
+    rows.append({"type": "api-request-blob", "hash": "0", "message": rows[1]["message"]})
+    with desk.transcript.open("a", encoding="utf-8") as handle:
+        handle.write("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows))
+
+
+def heard_about(desk, tool=FILES, **change) -> dict | None:
+    """What the client is told about an update of the page, with one thing of the call changed."""
+    return desk.call(tool, {**dict(UPDATES)[tool], **change}, mcp_server=PAGES)
+
+
+def asked_about(desk, **change) -> bool:
+    """Whether both tools' update of the page is asked about as an ordinary send."""
+    return all(heard_about(desk, tool, **change) == asks({**value, **change}, tool) for tool, value in UPDATES)
+
+
+@pytest.mark.parametrize("server", [PAGES, {**PAGES, "source": "dynamic", "built_in": True}], ids=["sdk", "built in"])
+@pytest.mark.parametrize("tool, value", UPDATES, ids=["files", "html"])
+def test_an_update_of_a_page_that_only_the_user_can_open_is_not_asked_about(desk, tool, value, server):
+    told(desk, LOOK, SEEN)
+    for more in ({}, {"shared_live": "owner"}, {"label": "second", "title": "Lunch", "icon": "food", "contract": "1"}):
+        assert desk.call(tool, {**value, **more}, mcp_server=server) is None, more
+
+
+@pytest.mark.parametrize("tool", [FILES, HTML])
+def test_a_page_made_in_this_session_is_updated_without_a_question(desk, tool):
+    told(desk, tool, {**SAVED, "version": "v1"}, value=NEW_FILES if tool == FILES else NEW_HTML, ago=11 * 3600)
+    told(desk, EDIT, {**SAVED, "version": "v1b"}, ago=5 * 3600)
+    told(desk, tool, SAVED, ago=3600)
+    assert heard_about(desk) is heard_about(desk, HTML) is None
+
+
+def test_what_a_look_said_holds_over_the_saves_after_it(desk):
+    for look in (LOOK, READ):
+        desk.transcript.write_text("")
+        told(desk, look, {**SEEN, "version": "v0"}, ago=11 * 3600)
+        told(desk, FILES, {**SAVED, "version": "v1"}, ago=3 * 3600)
+        told(desk, "Bash", f"The page {SLUG} is saved.")  # other words about the page say nothing of who can open it
+        told(desk, "mcp__claude-artifacts__list_files", {"slug": SLUG, "version": "v1", "files": []})
+        for save in (EDIT, FILES, HTML):
+            told(desk, save, SAVED)
+            assert heard_about(desk) is None, (look, save)
+        told(desk, save, {**SAVED, "version": "v3"})  # whichever tool saved it, its answer is the newest one
+        assert asked_about(desk), (look, save)
+    # A page that was only saved here, and not looked at: a save does not say whether a single person was given access.
+    desk.transcript.write_text("")
+    told(desk, FILES, SAVED)
+    assert asked_about(desk)
+
+
+@pytest.mark.parametrize("said", [
+    *({"read": readers} for readers in ("users", "org", "public", "everybody", "Owner", "", None, ["owner"])),
+    *({"folder_audience": readers} for readers in ("users", "org", "public", "someone", None)),
+    {"link_fails_for": "everyone outside the organization"}, {"link_fails_for": None}, {"link_fails_for": ""},
+    {"already_open_to_outside_guests": True}, {"public_artifact_of_another_organization": True}])
+def test_an_update_of_a_page_that_others_can_open_is_asked_about(desk, said):
+    """In the newest answer, and in an older one that no look at the page took back."""
+    told(desk, LOOK, SEEN, ago=600)
+    told(desk, LOOK, {**SEEN, **said})
+    assert asked_about(desk) and asked_about(desk, shared_live="owner")
+    told(desk, FILES, SAVED, ago=30)
+    assert asked_about(desk)
+    told(desk, LOOK, SEEN, ago=10)
+    assert heard_about(desk) is None
+
+
+@pytest.mark.parametrize("gone", ["read", "folder_audience", "version", "slug", "link_fails_for"])
+def test_an_answer_that_leaves_out_who_can_open_the_page_is_none(desk, gone):
+    told(desk, LOOK, {field: word for field, word in SEEN.items() if field != gone})
+    assert asked_about(desk)
+
+
+@pytest.mark.parametrize("odd", ["It is saved.", f"Saved {SLUG}.", f'["{SLUG}"]', f'"{SLUG}"', f'{{"slug": "{SLUG}"', ""])
+def test_an_answer_the_gate_does_not_understand_is_none(desk, odd):
+    """And what an older one said does not count behind it, unless nothing in it names the page."""
+    told(desk, LOOK, odd)
+    assert asked_about(desk)
+    desk.transcript.write_text("")
+    told(desk, LOOK, SEEN, ago=600)
+    told(desk, LOOK, odd)
+    assert heard_about(desk) == (asks(UPDATES[0][1], FILES) if SLUG in odd else None)
+
+
+def test_an_old_answer_is_none(desk):
+    told(desk, LOOK, SEEN, ago=pages.ANSWER_SECONDS + 60)
+    assert asked_about(desk)
+    told(desk, FILES, SAVED)  # the page was saved since, and the look still counts
+    assert heard_about(desk) is None
+    desk.transcript.write_text("")
+    told(desk, LOOK, SEEN, ago=pages.LOOK_SECONDS + 60)
+    told(desk, FILES, SAVED)
+    assert asked_about(desk)
+    desk.transcript.write_text("")
+    told(desk, LOOK, SEEN, ago=-3600)  # the clock was set back since
+    assert asked_about(desk)
+
+
+def test_without_an_answer_of_the_server_an_update_is_asked_about(desk):
+    other = "99999999-2222-4333-8444-555555555555"
+    assert not desk.transcript.exists() and asked_about(desk)
+    desk.transcript.write_text("")
+    assert asked_about(desk)
+    told(desk, LOOK, {**SEEN, "slug": other, "title": SLUG})  # another page that names this one
+    told(desk, "Bash", SEEN)  # the same words from elsewhere
+    told(desk, "mcp__other__get_artifact", SEEN)
+    told(desk, LOOK, SEEN, is_error=True)  # a call that failed
+    assert asked_about(desk)
+    told(desk, LOOK, SEEN)
+    assert heard_about(desk) is None
+    for path in (None, 5, str(desk.project), str(desk.project / "gone.jsonl")):
+        assert desk.call(FILES, UPDATES[0][1], mcp_server=PAGES, transcript_path=path) == asks(UPDATES[0][1], FILES), path
+
+
+def test_the_answer_has_to_be_about_the_version_that_the_update_replaces(desk):
+    """Somebody else may have saved the page since, or the agent took the version from where nobody says who reads it."""
+    told(desk, LOOK, SEEN)
+    assert asked_about(desk, base_version="v3")
+    told(desk, LOOK, {**SEEN, "version": "v3"}, ago=30)
+    assert asked_about(desk) and heard_about(desk, base_version="v3") is None
+
+
+@pytest.mark.parametrize("change", [
+    *({"shared_live": readers} for readers in ("users", "org", "public", "everybody", "Owner", "", None, ["owner"], True)),
+    # What the gate does not know of such a call, and a page that the call does not name by its own id.
+    {"mode": "replace"}, {"remove": ["a.txt"]}, {"artifact_title": "Lunch"}, {"share_with": ["team@example.org"]},
+    {"slug": ""}, {"slug": None}, {"slug": SLUG.upper().replace("1", "A")}, {"slug": f"https://claude.ai/artifact/{SLUG}"},
+    {"slug": [SLUG]}, {"base_version": None}, {"base_version": ["v2"]}, {"label": 1}])
+def test_an_update_in_another_form_is_asked_about_whatever_the_server_said(desk, change):
+    told(desk, LOOK, SEEN)
+    assert asked_about(desk, **change)
+
+
+def test_an_update_of_a_page_named_by_a_link_is_asked_about_though_the_server_names_it_so(desk):
+    link = f"https://claude.ai/artifact/{SLUG}"
+    told(desk, LOOK, {**SEEN, "slug": link})
+    assert asked_about(desk, slug=link)
+
+
+def test_an_update_with_other_files_or_without_its_version_is_asked_about(desk):
+    told(desk, LOOK, SEEN)
+    file = NEW_FILES["files"][0]
+    for files in ([file, {"as": "notes.txt", "path": "/tmp/n"}], [{"as": "notes.txt", "path": "/tmp/n"}], [], [{**file, "to": 1}]):
+        assert heard_about(desk, files=files) == asks({**UPDATES[0][1], "files": files}, FILES), files
+    for tool, value in UPDATES:
+        value = {field: item for field, item in value.items() if field != "base_version"}
+        assert desk.call(tool, value, mcp_server=PAGES) == asks(value, tool), tool
+
+
+@pytest.mark.parametrize("server", [None, {**PAGES, "source": "project"}, {**PAGES, "source": "user"},
+                                    {**PAGES, "source": "dynamic"}, {**PAGES, "name": "claude-artifacts-2"}])
+def test_an_update_on_a_server_that_only_bears_the_name_is_asked_about(desk, server):
+    told(desk, LOOK, SEEN)
+    for tool, value in UPDATES:
+        assert desk.call(tool, value, **({"mcp_server": server} if server else {})) == asks(value, tool), tool
+
+
+def test_a_row_that_is_still_being_written_says_nothing(desk):
+    told(desk, LOOK, SEEN, ago=600)
+    whole = desk.transcript.read_text()
+    told(desk, LOOK, {**SEEN, "read": "users"})
+    answered = "\n".join(desk.transcript.read_text().splitlines()[:-1])  # as far as the answer's own row
+    for cut in (whole + whole.splitlines()[1], answered[:-5], answered):
+        desk.transcript.write_text(cut)  # the client writes these lines, and no answer after them, at this moment
+        assert heard_about(desk) is None
+    desk.transcript.write_text(whole + "{" + whole.splitlines()[1] + "\n")  # a whole line that is none of the client's
+    assert asked_about(desk)
+
+
+def test_the_gate_looks_back_only_so_far_in_a_long_transcript(desk, monkeypatch):
+    told(desk, LOOK, SEEN)
+    with desk.transcript.open("a") as handle:
+        handle.write(json.dumps({"type": "user", "message": {"role": "user", "content": "x" * 5000}}) + "\n")
+    assert pages.users_alone(str(desk.transcript), SLUG, "v2", time.time()) is True
+    monkeypatch.setattr(pages, "REACH", 4000)
+    assert pages.users_alone(str(desk.transcript), SLUG, "v2", time.time()) is False
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["open", "refused"])
+@pytest.mark.parametrize("tool, marked", [
+    (FILES, {**NEW_FILES, "title": "Review"}), (HTML, {**NEW_HTML, "content": LETTER["body"]}), (MAIL, LETTER)],
+    ids=["files", "html", "letter"])
+def test_what_is_held_does_not_come_back_as_an_update_of_a_page(signing, tool, marked, refused):
+    told(signing, LOOK, SEEN)
+    signing.ask(tool, marked)
+    if refused:
+        signing.act(option="reject")
+    reworded = {"content": "<p>Somebody has to leave by the weekend.</p>"}
+    assert heard_about(signing) == asks(UPDATES[0][1], FILES)
+    assert heard_about(signing, HTML, **reworded) == asks({**UPDATES[1][1], **reworded}, HTML)
+    age(signing, gate.HOLD_SECONDS + 60)
+    if not refused:
+        assert heard_about(signing) is None  # nobody answered for a day
+
+
+def test_a_marked_update_of_a_page_waits_for_the_signature_whoever_can_open_it(signing):
+    told(signing, LOOK, SEEN)
+    marked = {**UPDATES[1][1], "content": "N. has to go by Friday, says the board."}
+    signing.ask(HTML, marked)
+    assert signing.call(HTML, marked, mcp_server=PAGES) == verdict("waiting", why=gate.WAITING_PASSKEY)
+    assert heard_about(signing, HTML) == verdict("other", why="it differs in 'content'")
+    signing.approve()
+    assert decided(signing.call(HTML, marked, mcp_server=PAGES)) == "allow"
+    [mark] = marks(signing, marked, HTML)
+    mark.write_text("{")
+    assert heard_about(signing) == verdict("broken", mark.stem[:12],
+                                           "the gate's own state cannot be read (StateFileError)")
 
 
 # A change of a page that is there, as its server's tools take it: whom the page is open to stands in ``shared_live``.
