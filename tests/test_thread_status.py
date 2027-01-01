@@ -29,7 +29,9 @@ def terminal_claude(monkeypatch):
 @pytest.fixture
 def still_clock(monkeypatch):
     # The writer gets what the hook has left of its time, so on a slow machine it gets less than its whole share.
-    monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=time.sleep, time=time.time))
+    now = [0.0]  # only a wait for the lock moves it, so that such a wait still ends
+    monkeypatch.setattr(runtime, "time", SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds), time=time.time))
 
 
 @pytest.mark.parametrize("status", STATUSES)
