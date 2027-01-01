@@ -116,7 +116,7 @@ from src.artifacts import tools as artifact_tools
 from src.artifacts.store import ArtifactError
 from src.engine import protocol_text, readiness
 from src.engine import model_tiers, subagent_exchange, subagent_ledger, subagent_preflight
-from src.engine.subagent import prepare_subagent
+from src.engine.subagent import checked_workspace, prepare_subagent
 from src.engine.subagent_validation import (ContractError, assess_result, bounded_object, diagnostics,
                                               names_another_contract, wrapped_arguments)
 from src.schemas.subagent import (MAX_REQUEST_CHARS, PreparationError, PreparationRequest,
@@ -1691,7 +1691,8 @@ async def get_subagent_context(
     workmap_node: ta.unparsed_arg("string", "Optional work-map node this package serves; needs task_id, the map's task ID. The node becomes prepared, and the worker submits its result to the map with workmap_submit. The map is the one in workspace, resolved as workmap_update resolves it.") = None,
     workmap_inputs: ta.unparsed_arg("array", "Optional 1..10 work-map nodes whose stored results the worker needs, pinned as artifacts by the server. Needs workmap_node; not with artifact_manifest.", items={"type": "string"}) = None,
     ctx: Context | None = None,
-    workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+    # Kept as sent, as the artifact readers keep theirs: the body checks it as they do (#1092).
+    workspace: ta.unparsed_arg("string", ta.WORKSPACE_DESC) = None,
 ) -> PreparationResponse:
     """Prepare a stateless task-scoped worker package without switching your persona.
 
@@ -1722,13 +1723,23 @@ async def get_subagent_context(
     found without resolving the workspace argument; a UNC or device path there leaves the
     worktrees unchecked. The authorized roots are those that already authorize the session:
     over HTTP the registered root and the checkouts its owner registered beside it, over
-    stdio the client's MCP roots, else the root alone. With workmap_node, workspace finds the
-    map as workmap_update does: there a workspace outside the registered root is refused with
-    workspace_mismatch, and nothing is written.
+    stdio the client's MCP roots, else the root alone.
+
+    workspace finds the map of workmap_node as workmap_update finds it, and it is where the
+    server pins workmap_inputs or verifies artifact_manifest: a workspace outside the
+    registered root is refused with workspace_mismatch, and nothing is written. Each
+    artifact_read call the package prints names it, so the worker reads the manifest in the
+    workspace it was checked in. A workspace that is not text of at most 4096 characters, the
+    readers' own limit, is refused with workspace_invalid before anything is resolved.
     """
     if delivery not in ("file", "inline"):
         return PreparationResponse(PreparationError(errors=diagnostics(
             ContractError("invalid_delivery", "delivery must be file or inline.", "$.delivery"))))
+    try:
+        # Checked as a reader checks it, before anything is resolved, written or published (#1092).
+        workspace = checked_workspace(workspace)
+    except ContractError as error:
+        return PreparationResponse(PreparationError(errors=diagnostics(error)))
     if complexity is not None and client is None:
         client = model_tiers.client_from_app(calling_app(ctx))
     arguments = dict(agent_name=agent_name, task=task, acceptance_criteria=acceptance_criteria,
@@ -1769,11 +1780,16 @@ async def get_subagent_context(
             arguments["artifact_manifest"] = inputs_manifest
     if inputs_manifest is None and artifact_manifest is not None:
         try:
-            arguments["artifact_manifest"] = await artifact_tools.verify_preparation(ctx, artifact_manifest)
+            arguments["artifact_manifest"] = await artifact_tools.verify_preparation(
+                ctx, artifact_manifest, workspace=workspace)
         except ArtifactError as error:
+            # A workspace outside the grant is reported at $.workspace, as the map's own check reports it.
+            path = "$.workspace" if error.code == "workspace_mismatch" else "$.artifact_manifest"
             return PreparationResponse(PreparationError(errors=diagnostics(
-                ContractError(error.code, error.message, "$.artifact_manifest"))))
-    result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root, preflight=preflight)
+                ContractError(error.code, error.message, path))))
+    # Either manifest was resolved with workspace, so each read the package prints names it (#1092).
+    result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root, preflight=preflight,
+                                     artifact_workspace=workspace)
     if not isinstance(result, PreparedPackage):
         return PreparationResponse(result)
     await asyncio.to_thread(subagent_ledger.record_prepared, result)
