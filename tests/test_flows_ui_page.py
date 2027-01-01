@@ -2648,6 +2648,8 @@ def test_whole_map_fits_a_wide_map_below_half_size_with_its_bands_hidden(workmap
     # Pressed again it leaves for the automatic fit and its floor, 75 %, where the cards keep their text.
     assert whole["left"] == {"fits": [75], "zoom": 75, "lod": None, "pressed": "false", "bands": [True, True]}
     assert whole["band"] == [False, True]  # a band that holds something shows in Whole map
+    # Present leaves Whole map, and the button and that band follow where no fit runs to redraw them.
+    assert whole["present"] == {"pressed": "false", "bands": [True, True]}
 
 
 def test_a_zoom_out_follows_the_whole_map_and_keeps_the_card_nearest_the_middle(workmap_refit):

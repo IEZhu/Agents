@@ -8545,6 +8545,7 @@ async function openWorkmap(workspace, task, keepNode = false, why = null) {
   wm.want = null;
   if (!same) {
     wm.data = null; wm.filter = null; wm.autoFit = true; wm.whole = false;
+    renderWorkmapWhole();  // a fit that cannot run (a narrow page, a map left out) would not
     wm.expanded.clear();
     closeWorkmapResult();
   }
@@ -9237,6 +9238,7 @@ function setWorkmapPresent(on, remember = true) {
   if (on === wm.present) return;
   wm.present = on;
   wm.whole = false;  // Present means a readable map; leaving it goes back to the automatic fit
+  renderWorkmapWhole();
   const page = $("workmap-page"), root = document.documentElement;
   if (on) page.dataset.present = ""; else delete page.dataset.present;
   if (root) { if (on) root.setAttribute("data-wm-present", ""); else root.removeAttribute("data-wm-present"); }

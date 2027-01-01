@@ -4355,6 +4355,16 @@ if (scenario === "workmap_refit") {
   fire(byId("wm-whole"), "click");
   await sleep(40);
   out.whole.band = whole().bands;
+  // Present ends Whole map also where nothing can be fitted, as in a canvas with no width: the button
+  // and the bands say so at once. Whole map is pressed again after it.
+  canvas.clientWidth = 0;
+  fire(byId("wm-present"), "click");
+  await sleep(40);
+  out.whole.present = { pressed: whole().pressed, bands: whole().bands };
+  fire(byId("wm-present"), "click");
+  canvas.clientWidth = 1896;
+  fire(byId("wm-whole"), "click");
+  await sleep(40);
   bands[0].replaceChildren();
   // A zoom out follows the whole map: two steps a click, past 50 % only while the map does not fit, never
   // past the step at which it does and never under 20 %; a map that fits at 50 % stops there. A zoom of
