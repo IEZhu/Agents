@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -23,6 +24,12 @@ SESSION = "550e8400-e29b-41d4-a716-446655440000"
 def terminal_claude(monkeypatch):
     # Tests may run inside a desktop Code-tab session; subprocesses inherit this too.
     monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+
+
+@pytest.fixture
+def still_clock(monkeypatch):
+    # The writer gets what the hook has left of its time, so on a slow machine it gets less than its whole share.
+    monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=time.sleep, time=time.time))
 
 
 @pytest.mark.parametrize("status", STATUSES)
@@ -234,7 +241,7 @@ def test_unknown_or_missing_identity_and_stop_are_inert(bad):
     assert runtime.hook_output(bad, "claude") == {}
 
 
-def test_confirmed_current_turn_interrupt_persists_stopped_only(monkeypatch, tmp_path):
+def test_confirmed_current_turn_interrupt_persists_stopped_only(monkeypatch, still_clock, tmp_path):
     writes = []
     monkeypatch.setattr(runtime, "rename_codex_session", lambda *args, **kw: writes.append((args, kw)) or {"persisted": True})
     runtime.handle_hook_event(event(turn_id="turn-1"), "codex", state_directory=tmp_path)
@@ -247,7 +254,7 @@ def test_confirmed_current_turn_interrupt_persists_stopped_only(monkeypatch, tmp
 
 
 @pytest.mark.parametrize("previous_turn", [None, "previous-turn"])
-def test_early_interrupt_uses_public_turn_check_before_prompt_hook(monkeypatch, tmp_path, previous_turn):
+def test_early_interrupt_uses_public_turn_check_before_prompt_hook(monkeypatch, still_clock, tmp_path, previous_turn):
     if previous_turn:
         runtime.handle_hook_event(event(turn_id=previous_turn), "codex", state_directory=tmp_path)
     calls = []
@@ -262,7 +269,7 @@ def test_early_interrupt_uses_public_turn_check_before_prompt_hook(monkeypatch, 
     assert saved["last_interrupt"]["outcome"] == "persisted"
 
 
-def test_stale_interrupt_and_normal_completion_do_not_overwrite_new_work(monkeypatch, tmp_path):
+def test_stale_interrupt_and_normal_completion_do_not_overwrite_new_work(monkeypatch, still_clock, tmp_path):
     calls = []
     # The metadata adapter rejects an old turn before performing any title write.
     monkeypatch.setattr(runtime, "rename_codex_session", lambda *a, **kw: calls.append(kw) or {
