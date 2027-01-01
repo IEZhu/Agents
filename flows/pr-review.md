@@ -403,7 +403,7 @@ For each available bot, distinguish these states:
 | Review completed for an earlier head | Obtain a review covering the current head |
 | Current-head review has findings | Read and handle every finding |
 | Current-head approval or completed review with no actionable findings | Record completion for that bot and head |
-| Explicit quota exhaustion, rate limit, service failure, or unavailable integration | Record the evidence, pause that bot as described below, and continue with the other available bots; when the head still needs a review and Copilot cannot give it, use [a second vendor's reviewer](#a-second-vendors-reviewer-from-the-command-line) |
+| Explicit quota exhaustion, rate limit, service failure, or unavailable integration | Record the evidence, pause that bot as described below, and continue with the other available bots; when a review is still missing that neither Copilot nor Gemini Code Assist can give, use [a second vendor's reviewer](#a-second-vendors-reviewer-from-the-command-line) |
 
 ### Verify completion evidence
 
@@ -759,11 +759,14 @@ with its evidence and next attempt time, in the final report.
 
 ### A second vendor's reviewer from the command line
 
-When Copilot cannot review the current head, because its allowance is exhausted,
-it is paused or it is not installed, and CodeRabbit cannot either or the
-[merge conditions](#5-merge-when-ready) still need an independent review of that
-head, ask a command-line reviewer whose model comes from another vendor than the
-model that wrote the change. Prefer it to a worker of the writer's own model
+When neither Copilot nor Gemini Code Assist can review the current head, because
+its allowance is exhausted, it is paused or it is not installed, ask a
+command-line reviewer whose model comes from another vendor than the model that
+wrote the change. It can take one of two places: the second review that the
+[merge conditions](#5-merge-when-ready) require beside CodeRabbit's, or the local
+independent review that covers a round in CodeRabbit's place
+([step 3](#3-obtain-reviews-for-the-current-head)). It never stands in for
+CodeRabbit's review of the final head. Prefer it to a worker of the writer's own model
 family, which is likely to miss what the writer missed. When this reviewer is
 unavailable too, the [quota rules](#quota-rate-limits-and-errors) say when to ask
 which bot again, and the merge conditions say what a merge still needs.
@@ -845,15 +848,18 @@ the `jq` filter fails.
 The review counts only when the command exited with 0 and
 `validate_subagent_result` returns `valid: true` for `result.txt` as `result_ref`
 with the receipt's `contract_revision`; an invalid result allows one more run
-with a new `attempt_id`. Then it is an independent review of that head under the
-[merge conditions](#5-merge-when-ready). Read the pull request's head again first:
-when it has changed, the new head needs a review of its own. The review posts
-nothing on the pull request, so it is not a round, which later sessions count from
-the bots' reviews. Check and fix its findings as in
-[step 4](#4-resolve-findings-and-repeat), without the thread replies, write a
-finding you move out into the Follow-ups in full, and give the findings with
-their outcome, the model and the reviewed range in the final report. Fixes for
-them get the session's own review, not another run.
+with a new `attempt_id`. Then it is a contract-validated review in the place it was
+asked for. Read the pull request's head again first: when it has changed, the
+[merge conditions](#5-merge-when-ready) say whether the review still counts. The
+review posts nothing on the pull request. A head it covered in CodeRabbit's place
+is a round and counts toward the third-round triage of
+[Keep the cycle converging](#keep-the-cycle-converging); as the second review
+beside CodeRabbit's it adds no round of its own. Check and fix its findings as in
+[step 4](#4-resolve-findings-and-repeat), without the thread replies, and write a
+finding you move out into the Follow-ups in full. Record the `contract_revision`,
+the `result_sha256`, the reviewer's model, the model that wrote the change and the
+reviewed range, with the findings and their outcome, in the working record and the
+final report. Fixes for them get the session's own review, not another run.
 
 Do not read a clean result as proof. In the one comparison made so far
 ([#981](https://github.com/IEZhu/Agents/pull/981) at `640f04bf`, 2026-12-24), it
