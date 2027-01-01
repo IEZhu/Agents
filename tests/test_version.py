@@ -399,6 +399,13 @@ def test_footer_has_version_and_no_url_under_stdio(monkeypatch):
     assert "<" not in footer and ">" not in footer
 
 
+def test_footer_lists_no_law(monkeypatch):
+    monkeypatch.delenv("AGENTS_TRANSPORT", raising=False)
+    fake_git(monkeypatch, "2026-10-01T08:01:00+00:00")
+    laws = descriptor().model_copy(update={"rules_loaded": ["human-decides", "laiws", "language-match"]})
+    assert persona.persona_footer(laws).endswith(" · **Rules**: language-match · Agents-Core 26.10.01.0801")
+
+
 def test_footer_link_under_daemon_uses_configured_port(monkeypatch):
     monkeypatch.setenv("AGENTS_TRANSPORT", "http")
     persona.configure_ui_port(9123)

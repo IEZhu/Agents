@@ -229,10 +229,12 @@ def persona_footer(persona: PersonaDescriptor) -> str:
     version = f"Agents-Core {agents_core_version()}"
     link = ui_link()
     segment = f"[{version}]({link})" if link else version
+    # The laws are in every bundle, so naming them in every answer says nothing. rules_loaded has them.
+    rules = [name for name in persona.rules_loaded if name not in config.MANDATORY_RULES]
     return (
         f"**Agent**: {persona.agent} · **Skills**: {', '.join(persona.skills_loaded) or '—'}"
         f" · **Implants**: {', '.join(persona.implants_loaded) or '—'}"
-        f" · **Rules**: {', '.join(persona.rules_loaded) or '—'}"
+        f" · **Rules**: {', '.join(rules) or '—'}"
         f" · {segment}"
     )
 

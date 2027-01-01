@@ -1323,7 +1323,7 @@ async def set_flow_persona(
 
     Works for built-in, user: and repo: flows without copying their text; it
     replaces the persona in the flow's frontmatter. A list loads exactly those
-    components (empty = none; the rule human-decides always loads); an omitted list
+    components (empty = none; the laws human-decides and laiws always load); an omitted list
     keeps the agent's own selection.
     agent omitted: run the flow without a persona. reset=true (alone): drop this
     choice so the flow's frontmatter applies again; it also repairs a broken one.

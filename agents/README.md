@@ -19,7 +19,8 @@ replacement rules, logging, and the unavailable-MCP fallback.
 
 If no valid MCP bundle is retained and MCP is unavailable, read the selected
 `agents/<name>/system_prompt.mdc` manually, and with every role
-[`rules/rule-human-decides.mdc`](../rules/rule-human-decides.mdc).
+[`rules/rule-human-decides.mdc`](../rules/rule-human-decides.mdc) and
+[`rules/rule-laiws.mdc`](../rules/rule-laiws.mdc).
 Report manual fallback without inventing MCP descriptors or loaded-component
 attribution.
 

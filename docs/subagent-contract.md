@@ -601,9 +601,9 @@ result contract must fit the budget together. If they do not fit, return a
 
 ## Worker rules
 
-Every package carries the universal rule
-[`human-decides`](../rules/README.md#priority-zero-human-decides), whatever the switches and
-`RULES_ENABLED` say; a package without room for it is not prepared. A worker has no human to
+Every package carries the [laws](../rules/README.md#laws-laiws), `human-decides` and
+`laiws`, whatever the switches and `RULES_ENABLED` say; a package without room for them is
+not prepared. A worker has no human to
 ask, so `worker-input` tells it to return an act that waits for a signature as `input_required`,
 with what it prepared, and an answer as usual. The parent asks the user to sign.
 Keep the other installation-enabled non-presentation universal rules (including honesty

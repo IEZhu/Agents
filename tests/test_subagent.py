@@ -44,9 +44,9 @@ def worker_tree(tmp_path, monkeypatch):
     for component_id in implants:
         write_mdc(tmp_path / f"implants/{component_id}.mdc", {"description": component_id, "one_liner": "VAGUE"},
                   component_id + " OPERATIONAL FULL BODY")
-    for name in ("human-decides", "no-fabrication", "answer-timestamp", "language-match", "agent-cooperation",
+    for name in ("human-decides", "laiws", "no-fabrication", "answer-timestamp", "language-match", "agent-cooperation",
                  "thread-status"):
-        checksum = rules.text_checksum(name, name + " instructions")  # read of the mandatory rule alone
+        checksum = rules.text_checksum(name, name + " instructions")  # read of the laws alone
         write_mdc(tmp_path / f"rules/rule-{name}.mdc", {"name": name, "description": name, "sha256": checksum},
                   name + " instructions")
     for name in subagent.WORKER_RULE_IDS:
@@ -128,7 +128,7 @@ def test_toggles_apply_but_worker_contract_rules_are_mandatory(worker_tree, monk
     assert "worker-cooperation" in package.descriptor.rules_loaded
     assert next(item for item in package.selection if item.id == "agent-cooperation").reason == "worker_equivalent"
     monkeypatch.setattr(rules, "RULES_ENABLED", False)
-    assert set(prepared().descriptor.rules_loaded) == subagent.WORKER_RULE_IDS | {"human-decides"}
+    assert set(prepared().descriptor.rules_loaded) == subagent.WORKER_RULE_IDS | {"human-decides", "laiws"}
 
 
 def test_revisions_separate_contract_and_delivered_sources(worker_tree):
@@ -258,6 +258,7 @@ def test_schema_changes_bundle_revision(worker_tree, monkeypatch):
     ("rules/subagents/rule-worker-input.mdc", "worker_rules_missing"),
     ("rules/subagents/rule-worker-cooperation.mdc", "worker_rules_missing"),
     ("rules/rule-human-decides.mdc", "invalid_source"),
+    ("rules/rule-laiws.mdc", "invalid_source"),
     ("skills/skill-test.mdc", "invalid_source"),
 ])
 def test_missing_sources_never_return_partial_package(worker_tree, relative, code):

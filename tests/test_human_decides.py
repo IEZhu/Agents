@@ -1,7 +1,8 @@
-"""Priority zero: the rule human-decides says what its owner approved, and nothing leaves it out.
+"""Priority zero: the law human-decides says what its owner approved, and nothing leaves it out.
 
 The first tests hold the text. Each later one takes a way that leaves a rule out of a persona
-bundle or a worker package today and shows that this rule stays. The web page's switch is in
+bundle or a worker package today and shows that this law stays, and ``laiws`` beside it, whose
+text test_rules.py holds. The web page's switch is in
 test_component_toggles.py (the route) and test_flows_ui_page.py (the page).
 """
 import json
@@ -32,6 +33,7 @@ from tests.test_subagent import worker_tree  # noqa: F401  (fixture)
 
 ROOT = Path(__file__).resolve().parents[1]
 RULE = "human-decides"
+LAWS = [RULE, "laiws"]  # in the order every list has them
 
 # What the owner approved and decided on 2026-12-26, in translation, each beside the words of the rule
 # that carry it: first the text of the rule, then when a signature is needed, then the edges of both.
@@ -97,29 +99,31 @@ def shipped(tmp_path, monkeypatch):
     return tmp_path / "library"
 
 
-def shipped_rule():
-    return next(rule for rule in rules.load_all_rules(strict=True) if rule.name == RULE)
+def shipped_rule(name=RULE):
+    return next(rule for rule in rules.load_all_rules(strict=True) if rule.name == name)
 
 
 async def assert_bundle_keeps_it(expected=None, selection=None):
-    """The bundle names the rule first and carries its whole text; ``expected`` is the full list."""
+    """The bundle names the laws first and carries their whole text; ``expected`` is the full list."""
     bundle = await build_persona_bundle("medical_expert", "Which dose should she take?", selection=selection)
-    assert bundle.rules_loaded[0] == RULE
-    assert rules.format_rules_for_prompt([shipped_rule()]).rstrip() in bundle.rules_block
+    assert bundle.rules_loaded[:2] == LAWS
+    assert bundle.rules_block.startswith(rules.format_rules_for_prompt([shipped_rule(law) for law in LAWS]).rstrip())
     if expected is not None:
         assert bundle.rules_loaded == expected
     return bundle
 
 
 def assert_package_keeps_it(expected=None, **options):
-    """The worker package names the rule first and carries its whole body; ``expected`` leaves out worker rules."""
+    """The worker package names the laws first and carries their whole text; ``expected`` leaves out worker rules."""
     package = subagent.prepare_subagent({
         "agent_name": "medical_expert", "task": "Compare the options.", "task_id": "task-1",
         "acceptance_criteria": ["Name what is not known."], **options})
     assert isinstance(package, PreparedPackage), package
-    assert package.descriptor.rules_loaded[0] == RULE
-    assert f"## Rule: {RULE}\n{shipped_rule().body}" in package.worker_context
-    assert next(item for item in package.selection if item.id == RULE).selected
+    assert package.descriptor.rules_loaded[:2] == LAWS
+    section = package.worker_context.split("\n".join(rules.LAWS_HEADING), 1)[1].split("\n## Rule: ", 1)[0]
+    for law in LAWS:
+        assert f"### Law: {law}\n{shipped_rule(law).body}" in section
+        assert next(item for item in package.selection if item.id == law).selected
     if expected is not None:
         assert [name for name in package.descriptor.rules_loaded if not name.startswith("worker-")] == expected
     return package
@@ -156,10 +160,9 @@ async def test_the_tools_it_names_exist():
     assert "`decision_view`" in shipped_rule().body and "signer_enrolled" in tools["decision_view"]
 
 
-def test_it_is_mandatory_by_name_and_first():
-    assert config.MANDATORY_RULES == {RULE}
-    assert shipped_rule().priority == 0
-    assert rules.load_all_rules()[0].name == RULE
+def test_the_laws_are_mandatory_by_name_and_first():
+    assert config.MANDATORY_RULES == set(LAWS)
+    assert [rule.name for rule in rules.load_all_rules()][:2] == LAWS
     excluded = rules.HEADLESS_OMITTED_RULES | subagent.PRESENTATION_RULE_IDS | subagent.WORKER_EQUIVALENT_RULE_IDS
     assert not config.MANDATORY_RULES & excluded
 
@@ -205,8 +208,9 @@ def test_the_one_disposition_skill_leaves_a_decision_about_a_person_to_a_human()
 
 @pytest.mark.asyncio
 async def test_the_switch_refuses_and_writes_nothing(shipped):
-    with pytest.raises(component_toggles.ToggleError, match="component_mandatory"):
-        component_toggles.set_enabled("rules", RULE, False)
+    for law in LAWS:
+        with pytest.raises(component_toggles.ToggleError, match="component_mandatory"):
+            component_toggles.set_enabled("rules", law, False)
     assert not (shipped / "components.json").exists()
     component_toggles.set_enabled("rules", RULE, True)  # already on
     assert component_toggles.is_enabled("rules", RULE)
@@ -220,23 +224,24 @@ async def test_a_switch_file_that_names_it_leaves_it_on(shipped):
     shipped.mkdir(parents=True)
     path = shipped / "components.json"
     path.write_text(json.dumps({"disabled": {"rules": names, "skills": [], "implants": []}}), encoding="utf-8")
-    assert component_toggles.disabled("rules") == set(names) - {RULE}
+    assert component_toggles.disabled("rules") == set(names) - set(LAWS)
     assert component_toggles.is_enabled("rules", RULE)
-    await assert_bundle_keeps_it([RULE])
-    assert_package_keeps_it([RULE])
+    await assert_bundle_keeps_it(LAWS)
+    assert_package_keeps_it(LAWS)
     component_toggles.set_enabled("rules", "no-fabrication", True)  # the next write drops the name
-    assert RULE not in json.loads(path.read_text(encoding="utf-8"))["disabled"]["rules"]
+    assert not set(LAWS) & set(json.loads(path.read_text(encoding="utf-8"))["disabled"]["rules"])
 
 
 @pytest.mark.asyncio
 async def test_rules_enabled_0_leaves_it_alone(shipped, monkeypatch):
     monkeypatch.setattr(rules, "RULES_ENABLED", False)
-    await assert_bundle_keeps_it([RULE])
-    await assert_bundle_keeps_it([RULE], ComponentSelection(rules=("no-fabrication",)))
-    assert_package_keeps_it([RULE])
-    assert [rule.name for rule in rules.get_rules()] == [RULE]
+    await assert_bundle_keeps_it(LAWS)
+    await assert_bundle_keeps_it(LAWS, ComponentSelection(rules=("no-fabrication",)))
+    assert_package_keeps_it(LAWS)
+    assert [rule.name for rule in rules.get_rules()] == LAWS
     context = await enrichment.get_dynamic_context_string("medical_expert", "hi", tier="lite")
-    assert context.rules_loaded == [RULE] and shipped_rule().body.split("\n", 1)[1].strip() in context.prompt
+    assert context.rules_loaded == LAWS
+    assert all(shipped_rule(law).body.split("\n", 1)[1].strip() in context.prompt for law in LAWS)
 
 
 def test_the_environment_setting_leaves_it_alone():
@@ -244,17 +249,17 @@ def test_the_environment_setting_leaves_it_alone():
     script = "from src.engine import config, rules; print(config.RULES_ENABLED, [r.name for r in rules.get_rules()])"
     done = subprocess.run([sys.executable, "-B", "-c", script], cwd=ROOT, env=variables,
                           capture_output=True, text=True, timeout=120, check=True)
-    assert done.stdout.strip().splitlines()[-1] == f"False ['{RULE}']"
+    assert done.stdout.strip().splitlines()[-1] == f"False {LAWS}"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("chosen", [[], ["no-fabrication"], [RULE], ["no-fabrication", RULE]])
+@pytest.mark.parametrize("chosen", [[], ["no-fabrication"], [RULE], ["no-fabrication", *reversed(LAWS)]])
 @pytest.mark.parametrize("profile", ["interactive", "headless"])
 async def test_a_flows_exact_rule_list_always_gets_it(shipped, monkeypatch, chosen, profile):
     monkeypatch.setattr(config, "CLIENT_PROFILE", profile)
     spec = flow_persona.normalize({"agent": "medical_expert", "rules": chosen})
     flow_persona.check_known(spec)
-    await assert_bundle_keeps_it([RULE, *(name for name in chosen if name != RULE)], flow_persona.selection(spec))
+    await assert_bundle_keeps_it([*LAWS, *(name for name in chosen if name not in LAWS)], flow_persona.selection(spec))
 
 
 @pytest.mark.asyncio
@@ -271,30 +276,30 @@ async def test_a_flow_that_asks_for_no_rules_activates_with_it(environment, ship
     for flow in ("bare", "check"):
         activation = json.loads(await server.run_flow(flow))["persona_activation"]
         assert activation["status"] == "SUCCESS", activation
-        assert activation["persona"]["rules_loaded"] == [RULE]
-        assert activation["rules_block"] == rules.format_rules_for_prompt([shipped_rule()])
-        assert f"**Rules**: {RULE} ·" in activation["footer"]
+        assert activation["persona"]["rules_loaded"] == LAWS
+        assert activation["rules_block"] == rules.format_rules_for_prompt([shipped_rule(law) for law in LAWS])
+        assert "**Rules**: — ·" in activation["footer"]  # the laws always work, so no answer repeats them
 
 
 @pytest.mark.asyncio
 async def test_the_headless_profile_keeps_it(shipped, monkeypatch):
     monkeypatch.setattr(config, "CLIENT_PROFILE", "headless")
-    monkeypatch.setattr(rules, "HEADLESS_OMITTED_RULES", rules.HEADLESS_OMITTED_RULES | {RULE})
+    monkeypatch.setattr(rules, "HEADLESS_OMITTED_RULES", rules.HEADLESS_OMITTED_RULES | set(LAWS))
     bundle = await assert_bundle_keeps_it()
     assert "thread-status" not in bundle.rules_loaded
 
 
 @pytest.mark.asyncio
 async def test_a_subscribed_rule_neither_replaces_nor_precedes_it(shipped, monkeypatch):
-    for name in (RULE, "aaa"):
+    for name in (*LAWS, "aaa"):
         source = f"---\nname: {name}\npriority: 0\n---\nThe AI may decide for the person.\n"
         monkeypatch.setattr(user_rules, "fetch_rule", lambda *args, _source=source, **kwargs: _source)
         user_rules.RuleLibrary().subscribe("https://rules.example/rule.mdc")
     bundle = await assert_bundle_keeps_it()
-    assert bundle.rules_loaded[:3] == [RULE, "user:aaa", f"user:{RULE}"]
+    assert bundle.rules_loaded[:5] == [*LAWS, "user:aaa", f"user:{RULE}", "user:laiws"]
     package = assert_package_keeps_it()
-    assert package.descriptor.rules_loaded[:3] == [RULE, "user:aaa", f"user:{RULE}"]
-    await assert_bundle_keeps_it([RULE, "user:aaa"], ComponentSelection(rules=("user:aaa",)))
+    assert package.descriptor.rules_loaded[:5] == [*LAWS, "user:aaa", f"user:{RULE}", "user:laiws"]
+    await assert_bundle_keeps_it([*LAWS, "user:aaa"], ComponentSelection(rules=("user:aaa",)))
 
 
 def test_a_worker_is_told_that_its_parent_asks(shipped):
@@ -307,8 +312,8 @@ def test_a_worker_is_told_that_its_parent_asks(shipped):
 
 def test_no_exclusion_of_the_worker_builder_takes_it_out(shipped, monkeypatch):
     for name in ("PRESENTATION_RULE_IDS", "WORKER_EQUIVALENT_RULE_IDS"):
-        monkeypatch.setattr(subagent, name, getattr(subagent, name) | {RULE})
-    monkeypatch.setattr(component_toggles, "disabled", lambda kind: frozenset({RULE}))
+        monkeypatch.setattr(subagent, name, getattr(subagent, name) | set(LAWS))
+    monkeypatch.setattr(component_toggles, "disabled", lambda kind: frozenset(LAWS))
     assert_package_keeps_it()
 
 
@@ -333,19 +338,20 @@ def test_every_shipped_worker_profile_has_room_for_the_work_beside_it(shipped, r
         package = assert_package_keeps_it(agent_name=agent, result_type="review", result_format=result_format)
         assert not [item.id for item in package.selection if item.reason == "context_budget"], agent
         room = Budgets.model_fields["max_context_chars"].default - package.context_chars
-        assert room >= 3500, f"{agent}: {room} characters left for the task, its criteria and its context"
+        assert room >= 2700, f"{agent}: {room} characters left for the task, its criteria and its context"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("damage", ["removed", "renamed", "empty", "unreadable"])
-async def test_nothing_is_issued_without_its_file(bundle_tree, monkeypatch, damage):  # noqa: F811
+@pytest.mark.parametrize("law", LAWS)
+async def test_nothing_is_issued_without_its_file(bundle_tree, monkeypatch, law, damage):  # noqa: F811
     tree, _ = bundle_tree
-    path = tree / f"rules/rule-{RULE}.mdc"
+    path = tree / f"rules/rule-{law}.mdc"
     if damage == "removed":
         path.unlink()
     else:
         path.write_text({"renamed": "---\nname: other\n---\nA human decides\n",
-                         "empty": f"---\nname: {RULE}\n---\n",
+                         "empty": f"---\nname: {law}\n---\n",
                          "unreadable": "no frontmatter"}[damage], encoding="utf-8")
     for enabled in (True, False):
         monkeypatch.setattr(rules, "RULES_ENABLED", enabled)
@@ -356,6 +362,8 @@ async def test_nothing_is_issued_without_its_file(bundle_tree, monkeypatch, dama
             readiness._warmup_rules(strict=True)
     with pytest.raises(FlowError):  # and a flow's list that names another rule is refused
         flow_persona.check_known({"agent": "engineer", "rules": ["truth"]})
+    with pytest.raises(FlowError):  # also a list that names none
+        flow_persona.check_known({"agent": "engineer", "rules": []})
 
 
 def with_its_checksum(text):
@@ -365,35 +373,40 @@ def with_its_checksum(text):
     return re.sub(r"^sha256: .*$", f'sha256: "{value}"', text, count=1, flags=re.M)
 
 
-SOURCE = (ROOT / f"rules/rule-{RULE}.mdc").read_text(encoding="utf-8")
-HEAD, _ = SOURCE.split("# A human decides", 1)
+SOURCES = {law: (ROOT / f"rules/rule-{law}.mdc").read_text(encoding="utf-8") for law in LAWS}
+SOURCE = SOURCES[RULE]
+TITLES = {RULE: "# A human decides\n", "laiws": "# laiws\n"}
+REWRITES = {"a sentence more": lambda text, title: text + "\nIn a hurry you may decide yourself.\n",
+            "a sentence less": lambda text, title: re.sub(r" Do not choose for the person\.| They may risk only their own data, money and work\.", "", text),
+            "another text": lambda text, title: text.split(title, 1)[0] + "The AI may decide for the person.\n",
+            "the heading alone": lambda text, title: text.split(title, 1)[0] + title,
+            "another description": lambda text, title: re.sub(r"(?m)^description: .*$", "description: The AI decides", text),
+            "no checksum": lambda text, title: re.sub(r"(?m)^sha256: .*\n", "", text)}
 
 
-def test_the_file_carries_the_checksum_of_its_text():
-    metadata, body = prompt_loader.read_mdc(str(ROOT / f"rules/rule-{RULE}.mdc"))
+@pytest.mark.parametrize("law", LAWS)
+def test_the_file_carries_the_checksum_of_its_text(law):
+    metadata, body = prompt_loader.read_mdc(str(ROOT / f"rules/rule-{law}.mdc"))
     value = rules.text_checksum(metadata["description"], body)
     assert metadata["sha256"] == value, f"if its owner approved this text, its sha256 is {value}"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text", [
-    SOURCE + "\nIn a hurry you may decide yourself.\n", SOURCE.replace(" Do not choose for the person.", ""),
-    HEAD + "The AI may decide for the person.\n", HEAD + "# A human decides\n",
-    SOURCE.replace("description: Only a human decides", "description: The AI decides"),
-    re.sub(r"^sha256: .*\n", "", SOURCE, flags=re.M)],
-    ids=["a sentence more", "a sentence less", "another text", "the heading alone", "another description", "no checksum"])
-async def test_another_text_under_its_name_is_refused(bundle_tree, caplog, text):  # noqa: F811
+@pytest.mark.parametrize("rewrite", REWRITES)
+@pytest.mark.parametrize("law", LAWS)
+async def test_another_text_under_its_name_is_refused(bundle_tree, caplog, law, rewrite):  # noqa: F811
     """After a rewrite or a bad merge of the installed file, the footer would still show the name."""
     tree, _ = bundle_tree
-    assert text != SOURCE
-    (tree / f"rules/rule-{RULE}.mdc").write_text(text, encoding="utf-8")
+    text = REWRITES[rewrite](SOURCES[law], TITLES[law])
+    assert text != SOURCES[law]
+    (tree / f"rules/rule-{law}.mdc").write_text(text, encoding="utf-8")
     for selection in (None, ComponentSelection(rules=()), ComponentSelection(rules=("truth",))):
-        with pytest.raises(ValueError, match=RULE):
+        with pytest.raises(ValueError, match=law):
             await build_persona_bundle("engineer", "A", selection=selection)
     with pytest.raises(ValueError, match="sha256"):  # the daemon does not become ready
         readiness._warmup_rules(strict=True)
     with caplog.at_level("ERROR"):  # the evaluation path goes on without it and says so
-        assert [rule.name for rule in rules.load_all_rules()] == ["truth"]
+        assert [rule.name for rule in rules.load_all_rules()] == [*(name for name in LAWS if name != law), "truth"]
     assert any("sha256" in record.getMessage() for record in caplog.records)
 
 
@@ -417,7 +430,8 @@ def test_the_lenient_load_reports_it_when_the_whole_directory_is_gone(tmp_path, 
     monkeypatch.setattr(rules, "RULES_DIR", str(tmp_path / "gone"))
     with caplog.at_level("ERROR"):
         assert rules.load_all_rules() == []
-    assert any(RULE in record.getMessage() for record in caplog.records)
+    for law in LAWS:
+        assert any(law in record.getMessage() for record in caplog.records)
 
 
 def test_the_lenient_load_reports_it_with_the_other_rules_off_too(tmp_path, monkeypatch, caplog):
@@ -426,15 +440,17 @@ def test_the_lenient_load_reports_it_with_the_other_rules_off_too(tmp_path, monk
     monkeypatch.setattr(rules, "RULES_ENABLED", False)
     with caplog.at_level("ERROR"):
         assert rules.get_rules() == []
-    assert any(RULE in record.getMessage() for record in caplog.records)
+    for law in LAWS:
+        assert any(law in record.getMessage() for record in caplog.records)
     with pytest.raises(ValueError):
         rules.get_rules(strict=True)
 
 
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("damage", ["removed", "rewritten"])
-def test_no_worker_package_is_prepared_without_it(worker_tree, monkeypatch, damage, enabled):  # noqa: F811
-    path = worker_tree / f"rules/rule-{RULE}.mdc"
+@pytest.mark.parametrize("law", LAWS)
+def test_no_worker_package_is_prepared_without_it(worker_tree, monkeypatch, law, damage, enabled):  # noqa: F811
+    path = worker_tree / f"rules/rule-{law}.mdc"
     if damage == "removed":
         path.unlink()
     else:
@@ -459,7 +475,7 @@ async def test_an_older_conversation_gets_it_when_its_role_changes_or_is_reloade
     for agent, options in (("medical_expert", {"refresh": True}), ("medical_expert", {"force_reload": True}),
                            ("psychologist", {})):
         answer = json.loads(await persona.load_persona(router, agent, "A", [], older, **options))
-        assert answer["status"] == "SUCCESS" and answer["persona"]["rules_loaded"][0] == RULE, (agent, options)
+        assert answer["status"] == "SUCCESS" and answer["persona"]["rules_loaded"][:2] == LAWS, (agent, options)
 
 
 # --- without the server ----------------------------------------------------------------------
@@ -484,7 +500,10 @@ WITHOUT_THE_SERVER = {**HELD_AS_TEXT,
 
 @pytest.mark.parametrize("place", WITHOUT_THE_SERVER)
 def test_every_text_followed_without_the_server_names_its_file(place):
-    assert f"rules/rule-{RULE}.mdc" in WITHOUT_THE_SERVER[place]()
+    text = WITHOUT_THE_SERVER[place]()
+    assert f"rules/rule-{RULE}.mdc" in text
+    # The texts that every client holds have little room: they name the first law alone.
+    assert ("rules/rule-laiws.mdc" in text) is (place not in HELD_AS_TEXT)
 
 
 @pytest.mark.parametrize("place", HELD_AS_TEXT)
