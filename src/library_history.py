@@ -695,11 +695,16 @@ class LibraryHistory:
         return self._combine((bool(metadata.get("portable")), self._expand(commit, parent, metadata))
                              for commit, parent, metadata in records)
 
+    @staticmethod
+    def _blob_ids(events: Iterable[dict]) -> list[str]:
+        """Every blob the events name, each once."""
+        return list(dict.fromkeys(oid for event in events for oid in (
+            event["content"], event["previous"], *event["changes"].values()) if oid))
+
     def _hydrate(self, events: Iterable[dict]) -> list[dict]:
         """Replace the events' blob IDs with their bytes, read in one batch."""
         events = list(events)
-        self._prime_blobs([oid for event in events
-                           for oid in (event["content"], event["previous"], *event["changes"].values()) if oid])
+        self._prime_blobs(self._blob_ids(events))
         return [{**event, "paths": list(event["paths"]), "content": self._blob(event["content"]),
                  "previous": self._blob(event["previous"]),
                  "changes": {path: self._blob(oid) for path, oid in event["changes"].items()}}
@@ -707,6 +712,14 @@ class LibraryHistory:
 
     def _events(self, records: list[tuple[str, str | None, dict]]) -> list[dict]:
         return self._hydrate(self._combined(records))
+
+    def _check_events(self, records: list[tuple[str, str | None, dict]]) -> None:
+        """Refuse contradictory copies of a version and a version whose bytes are missing.
+
+        Equal blob IDs are equal bytes, so no byte is read: reading them all took about three
+        times the size of the history at once (#1239).
+        """
+        self._sizes(self._blob_ids(self._combined(records)))
 
     @_git_errors
     def events(self, refs: list[str] | None = None, *, hydrate: bool = True) -> list[dict]:
@@ -931,7 +944,7 @@ class LibraryHistory:
         for name, oid in tips.items():
             if self._rev(INCOMING_PREFIX + name) != oid:
                 raise self._fail("an accepted history tip is not the current incoming tip")
-        self._events(self._commits([*self._refs(), *tips.values()]))
+        self._check_events(self._commits([*self._refs(), *tips.values()]))
         changed = 0
         for name, oid in sorted(tips.items()):
             ref = ACCEPTED_PREFIX + boundary + "/tips/" + name
@@ -1104,7 +1117,7 @@ class LibraryHistory:
                 raise self._fail("the confirmed adoption target changed externally: " + path)
         # Refuse ambiguous source/version identities before any working write,
         # preserving the existing compatible filtered-copy/native precedence rules.
-        self._events(self._commits([*self._refs(), *tips.values()]))
+        self._check_events(self._commits([*self._refs(), *tips.values()]))
         changed = {path: raw for path, raw in proposed.items() if raw != actual[path]}
         parent = base = self._rev(HISTORY_REF)
         data = {"decision": decision, "accepted_tips": tips, "remote_head": remote_head, "base_head": base,
@@ -1297,9 +1310,10 @@ class LibraryHistory:
         if not isinstance(raw, bytes) or (version is not None and not _VERSION.fullmatch(version)):
             raise HistoryError("flow_invalid: invalid archived version")
         if version:
-            for event in self.events([HISTORY_REF]):
+            # Blob IDs only, then the one blob that matches: the whole history can be gigabytes (#1239).
+            for event in self.events([HISTORY_REF], hydrate=False):
                 if event["path"] == path and version in (event["id"], event["legacy_id"]):
-                    if self._archived(event) != raw or event["deleted"] != deleted:
+                    if self._blob(self._archived(event)) != raw or event["deleted"] != deleted:
                         raise self._fail("an archived version ID already names different bytes")
                     return version
         stamp = self._now()

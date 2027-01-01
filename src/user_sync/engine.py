@@ -1849,7 +1849,7 @@ class Syncer:
         if settings.started and not details:
             return self._with_versions(plan, git)
         plan.shape_holds = self._shape_holds(plan) if not settings.started else {}
-        local_versions = self._version_count(backend.events([HISTORY_REF]))
+        local_versions = self._version_count(backend.events([HISTORY_REF], hydrate=False))
         has_local = local_versions > 0 or any(self._meaningful(path, plan.snapshot)
             for path in set(plan.snapshot.files) | set(plan.snapshot.outside) | set(plan.snapshot.blocked)
             | set(plan.snapshot.held))
@@ -2082,7 +2082,7 @@ class Syncer:
                          "replace": {"action": replace_action, "result_blob": replace_id}})
         from src.library_history import LibraryHistory
         remote_events = LibraryHistory(self.library).events(
-            [versions.INCOMING_REFS + key for key in plan.accepted_tips])
+            [versions.INCOMING_REFS + key for key in plan.accepted_tips], hydrate=False)
         remote_versions = self._version_count(remote_events) + sum(self._legacy_version(p) is not None
                                                                   for p in plan.remote_tree)
         return {"summary": summary, "files": rows,
