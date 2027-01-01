@@ -785,11 +785,13 @@ details.persona summary { cursor: pointer; }
 .wm-pill .wm-find[data-find="withdrawn"] { color: var(--st-aside); }
 /* 6b. OVERVIEW: below 50 % (WM_ZOOM.overview, data-lod) a title would be under 8 px and a state word
    under 6. A card keeps its box, its borders and its status disc, which stays at least 10 px so its
-   shape reads, and drops its text (its tooltip still names it); a pill keeps its verdict disc and
+   shape reads, and shows no text: its title stays in its spoken name, and its tooltip names it; a pill keeps its verdict disc and
    gives up the 24 px it keeps at every other zoom, so a tray shrinks with its card. Nothing turns or
    breathes. The narrow layout draws no zoom, so it keeps its text. */
 @media (min-width: 761px) {
-  .wm-stage[data-lod="overview"] :is(.wm-main, .wm-pill > .wm-t, .wm-pill > .wm-find) { display: none; }
+  .wm-stage[data-lod="overview"] :is(.wm-pill > .wm-t, .wm-pill > .wm-find) { display: none; }
+  .wm-stage[data-lod="overview"] .wm-main { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0;
+    overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .wm-stage[data-lod="overview"] .wm-node { --disc: max(10px, calc(24px * var(--k))); }
   .wm-stage[data-lod="overview"] .wm-pill { --disc: max(8px, calc(16px * var(--k))); min-height: calc(24px * var(--k)); }
   .wm-stage[data-lod="overview"] .wm-node[data-status="prepared"] > .wm-disc,

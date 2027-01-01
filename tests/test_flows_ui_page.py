@@ -2685,7 +2685,10 @@ def test_every_zoom_step_has_its_row_and_the_overview_keeps_the_status_shape():
     # and drops its text; a pill keeps its verdict disc and gives up its 24 px floor; nothing turns or
     # breathes. The narrow layout, which draws no zoom, keeps its text.
     block = re.search(r"@media \(min-width: 761px\) \{\n(.*?)\n\}\n", style, re.S).group(1)
-    assert '.wm-stage[data-lod="overview"] :is(.wm-main, .wm-pill > .wm-t, .wm-pill > .wm-find) { display: none; }' in block
+    assert '.wm-stage[data-lod="overview"] :is(.wm-pill > .wm-t, .wm-pill > .wm-find) { display: none; }' in block
+    # A card's title is the only thing that names it to a screen reader, so the overview clips it.
+    clipped = re.search(r'\.wm-stage\[data-lod="overview"\] \.wm-main \{([^}]*)\}', block)[1]
+    assert "clip-path: inset(50%)" in clipped and "position: absolute" in clipped and "display" not in clipped
     assert '.wm-stage[data-lod="overview"] .wm-node { --disc: max(10px, calc(24px * var(--k))); }' in block
     assert ('.wm-stage[data-lod="overview"] .wm-pill { --disc: max(8px, calc(16px * var(--k))); '
             'min-height: calc(24px * var(--k)); }') in block
