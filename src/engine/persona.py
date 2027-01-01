@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from src import client_instructions
-from src.engine import config, protocol_text
+from src.engine import clock, config, protocol_text
 from src.engine.persona_bundle import ComponentSelection, build_persona_bundle
 from src.engine.router import KEYWORD_VETO_ROUTE_REQUIRED
 from pydantic import ValidationError
@@ -229,10 +229,12 @@ def persona_footer(persona: PersonaDescriptor) -> str:
     version = f"Agents-Core {agents_core_version()}"
     link = ui_link()
     segment = f"[{version}]({link})" if link else version
+    # The laws are in every bundle, so naming them in every answer says nothing. rules_loaded has them.
+    rules = [name for name in persona.rules_loaded if name not in config.MANDATORY_RULES]
     return (
         f"**Agent**: {persona.agent} · **Skills**: {', '.join(persona.skills_loaded) or '—'}"
         f" · **Implants**: {', '.join(persona.implants_loaded) or '—'}"
-        f" · **Rules**: {', '.join(persona.rules_loaded) or '—'}"
+        f" · **Rules**: {', '.join(rules) or '—'}"
         f" · {segment}"
     )
 
@@ -248,13 +250,28 @@ def error_response(error: Exception | str, request_id: str | None = None, *,
     ).to_json()
 
 
+# --- Today's date, beside the bundle and never in it (#869) -----------------------------
+
+# What every SUCCESS and NO_CHANGE says of the date. No block may carry it: bundle_revision
+# hashes the four blocks, so a date in one would change the revision every day and a refresh of
+# an unchanged bundle would never answer NO_CHANGE. The second sentence keeps it apart from the
+# first line of an answer, which is the time log_interaction returns (rule answer-timestamp).
+CLOCK_SENTENCE = ("Today is {today} by the Agents-Core server clock. For date reasoning, not the "
+                  "answer's time line.")
+
+
+def clock_sentence() -> str:
+    """The ``clock`` of an answer that applies or keeps an activation: the server's date, read now."""
+    return CLOCK_SENTENCE.format(today=clock.today())
+
+
 def unchanged(persona: PersonaDescriptor, request_id: str) -> str:
     # The instruction carries the current logging decision too, so a session whose server switched
     # it since the last SUCCESS learns it from a NO_CHANGE as well (#701 review).
     return PersonaResponse(
         status="NO_CHANGE", request_id=request_id, persona=persona,
         replaces_activation_id=persona.activation_id, footer=persona_footer(persona),
-        instruction=protocol_text.no_change_instruction(),
+        instruction=protocol_text.no_change_instruction(), clock=clock_sentence(),
     ).to_json()
 
 
@@ -326,11 +343,14 @@ class _ReportRecord:
 DESCRIBED_INSTRUCTION = (
     "This repository is described: the preview above is the head of the managed Repository "
     "Memory section in the file named above. Read that section instead of exploring the tree "
-    "first; call describe_repo for a subdirectory or with force_refresh.")
+    "first; call describe_repo for a subdirectory or with force_refresh, and with "
+    "node=\"<file or folder>\" to see what points at a file before you change it (in a linked "
+    "worktree inside the workspace also with repo_path).")
 UNDESCRIBED_INSTRUCTION = (
-    "This repository has no current description. Call describe_repo for its context bundle and "
-    "prompt before exploring files, then write_repo_summary with the repo_hash and repo_path "
-    "above, and over HTTP the workspace_id above as well, to persist the overview.")
+    "This repository has no current description. Handle this before exploring files: call "
+    "describe_repo for its context bundle, prompt and persistence check, then follow its "
+    "instruction to call write_repo_summary with the repo_hash and repo_path above, and over "
+    "HTTP the workspace_id above as well, to persist the overview when writing is allowed.")
 PROTECTED_INSTRUCTION = (
     "This repository has no current description, and a summary cannot be persisted here: "
     "{reason} Call describe_repo for its context bundle and prompt before exploring files, "
@@ -727,6 +747,7 @@ async def load_persona(
             instruction_revision=instruction_revision,
             persona_block=bundle.persona_block, rules_block=bundle.rules_block,
             skills_block=bundle.skills_block, implants_block=bundle.implants_block,
+            clock=clock_sentence(),
         )
         if learn and not refresh and not force_reload and selection is None:
             # Learning failure cannot invalidate an already assembled bundle.

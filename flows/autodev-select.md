@@ -29,11 +29,12 @@ clarifying questions and Output Format: decide, do not ask.
 
 **In a runner session** the session has no Bash and no network
 (`--tools Read,Grep,Glob`, [design 5.6](../docs/autodev-plan.md#56-session-and-worker-rights)).
-It reads this flow and its persona, skill and rule files with `Read` from its
-one-off repository, a clean clone at `pinned` that this stage never changes,
-and the candidate data from `{inputs_file}`, a JSON file the runner writes
-with GET requests only (`src/schedules/candidates.py`). Read nothing else
-outside the paths the prompt names.
+It reads this flow, its persona, skill and rule files,
+`rules/rule-human-decides.mdc` and `rules/rule-laiws.mdc` with `Read` from its
+one-off repository, a clean clone at `pinned` that this stage never changes, and the candidate data from
+`{inputs_file}`, a JSON file the runner writes with GET requests only
+(`src/schedules/candidates.py`). Read nothing else outside the paths the prompt
+names.
 
 | Field of `{inputs_file}` | Content | Used by |
 |---|---|---|

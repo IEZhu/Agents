@@ -34,6 +34,27 @@ input prevents further progress, finish independent work before handing off as
 An optional question during ongoing work does not establish a handoff. Never
 set an attention status and then continue autonomous work.
 
+One case is exempt from the final-handoff rule and from setting the status last:
+a call that stops the turn to wait for the user. That is a permission prompt the
+call is known to raise, because a hook or permission rule always asks for it or
+the tool always asks, or a question through a host tool whose answer returns
+within the turn, such as Claude Code's `AskUserQuestion`. The model cannot rename
+the chat while it waits inside the call, and in the Claude desktop app no hook
+can, so the model sets `needs_user` just before the call, in the message
+immediately before the call or earlier in the same message, with no other call
+in between, and sets `working` again as soon as the call returns, approved or
+refused. A call that only might ask, such as one an
+automatic permission mode may approve, keeps `working`: a `needs_user` title over
+a prompt that never appeared would call the user for nothing. The model also
+skips the marker where a rename itself asks the user for approval, as the desktop
+app may for a title the user set manually (see [Client support](#client-support)):
+its two renames would turn the call's one prompt into three. If the user stops
+the turn while the call waits, the call never returns and the title keeps
+`needs_user`; the prompt hook preserves it, so the next turn replaces it with
+`stopped` unless its request resumes work. In the desktop Code tab the interrupt
+watcher below, which also matches an interruption during tool use, wakes the
+model to set `stopped`.
+
 Set the attention status last in the turn: after the final `log_interaction` and
 any closing call that the answer still follows, right before the answer itself,
 or immediately before a closing call that shows no text after it. Until then keep
@@ -72,9 +93,17 @@ or `working` titles. It preserves `needs_user`, `waiting`, `blocked`, `review`,
 decides whether the new request actually resumes work. Session startup, resume
 and compaction only deliver context, without claiming work has started.
 Response-end hooks that set a status are deliberately absent: the end of a
-response does not establish task completion. The interrupt watcher's `Stop`
-handler only records where a turn stopped and changes no title. Subagent and
-background events cannot rename the parent chat.
+response does not establish task completion. No hook reacts to a permission
+prompt either: in the desktop Code tab a hook cannot write the sidebar title, so
+the model sets `needs_user` before a call it knows will ask. That reason holds
+only for the desktop Code tab. In terminal and IDE sessions a hook could persist
+the title through the SDK helper, though a live session may not show it (see
+[Explicit helper and limits](#explicit-helper-and-limits)), and none is
+installed for a permission prompt: there too the title shows `needs_user` during
+a prompt only when the model set it before the call, and a prompt the model did
+not expect leaves it at `working`. The interrupt watcher's `Stop` handler only
+records where a turn stopped and changes no title.
+Subagent and background events cannot rename the parent chat.
 
 When the chat identity is known, Claude's prompt hook also reminds the model, once
 per user turn, to mark a chapter when the request moves the work to a meaningfully
@@ -94,6 +123,12 @@ deferred. The chat identity the hook prints is the CLI session ID, so the contex
 says to pass `"self"` instead, and that the SDK helper is for the Claude Code CLI.
 The app may ask the user to approve renaming a title the user set
 manually. Titles it generated are replaced without asking.
+
+In the desktop app only `SessionStart`, which also runs after a compaction, carries
+the full policy and these tool instructions. `UserPromptSubmit` adds one short line:
+set 🔄 before the first command, set the attention statuses last, and mark a chapter
+when the work changes phase. The Claude Code CLI and Codex still get the full policy on
+every prompt.
 
 Claude Code passes its environment to hook processes, and the desktop app sets the
 entrypoint on the Claude Code process it starts, so the hook needs no other signal.
@@ -240,7 +275,7 @@ old conversation. Unsupported clients do not get a false success indicator.
 
 ## Install
 
-Normal setup offers emoji thread-status hooks for detected Claude Code, Codex and Cursor profiles. `install.sh` uses `--yes`, which accepts both this option and session readiness; interactive `init_repo` asks for each separately. Use `--skip-thread-status`, `--skip-hooks` or `--skip-mcp` to opt out. Setup installs the pinned Claude title SDK in its persistent virtual environment when Claude's status option is selected. If that optional SDK installation fails, setup warns and still installs the stdlib hook; SDK-based CLI title writes remain unavailable until retry succeeds. Claude Desktop Code tabs use the app's own title tools. Existing hooks and other settings are preserved; absent clients are skipped.
+Normal setup offers emoji thread-status hooks for detected Claude Code, Codex and Cursor profiles. `install.sh` uses `--yes`, which accepts this option with the other hook options; interactive `init_repo` asks for each separately. Use `--skip-thread-status`, `--skip-hooks` or `--skip-mcp` to opt out. Setup installs the pinned Claude title SDK in its persistent virtual environment when Claude's status option is selected. If that optional SDK installation fails, setup warns and still installs the stdlib hook; SDK-based CLI title writes remain unavailable until retry succeeds. Claude Desktop Code tabs use the app's own title tools. Existing hooks and other settings are preserved; absent clients are skipped.
 
 To install or refresh this feature separately, use a stable Python 3.11+ interpreter. The standalone hook needs only the standard
 library. Claude's later SDK writes additionally need `claude-agent-sdk==0.2.168`
@@ -355,10 +390,9 @@ the current prompt's own, two watchers of one prompt waking once, the session
 lock, corrupt session records, the history and stop caps, a first-turn transcript
 that appears late or never, version and entrypoint gating, and exit code 0 for
 every failure path.
-The `Thread status` workflow runs these adapter, hook and installer tests on
-Linux, macOS and Windows, and the `Uninstall` workflow runs
-`tests/test_uninstall_thread_status.py` there, including removal of the
-watcher's handlers and runtime while another `Stop` hook stays. They do not
+The Full suite workflow runs these adapter, hook and installer tests on Linux,
+macOS and Windows, and `tests/test_uninstall_thread_status.py`, including removal
+of the watcher's handlers and runtime while another `Stop` hook stays. They do not
 establish live client rendering, client trust or a real PowerShell/client
 integration.
 

@@ -273,6 +273,45 @@ A stdio MCP server runs one cycle about ten seconds after a write to the library
 persona or a switch) while sync is set up, started and not paused, and no other runner holds the
 sync lock; a run that finds it busy is tried again a few seconds later. The command never blocks the request that saved.
 
+### Several libraries
+
+A library attached with `AGENTS_FLOW_LIBRARIES` ([attached libraries](../flows/README.md#attached-libraries))
+syncs with its own remote and its own private state directory, which every command names before
+the command name:
+
+```bash
+sync="python -m src.user_sync --state ~/.agents-core-sync/team --library /srv/team-library"
+$sync setup --remote git@github.com:owner/team-library.git --name "Team" --email team@example.com
+# add the printed public key to owner/team-library as a deploy key with write access, then:
+$sync check
+$sync preview            # prints the hash; if it asks, run it again with --connection-mode merge|replace
+$sync start --confirm <hash from preview>   # plus the same --connection-mode, if preview used one
+$sync run                # every few minutes from a timer of its own
+```
+
+Use a deploy key (`--remote`) for an attached library rather than `--github`. The GitHub sign-in
+is stored once per installation (its secret is named after the installation, not the state
+directory), so `github login` with a second state directory replaces the token the personal
+library uses, and `github logout` from either removes it for both.
+
+The state directory records its library, so a run against another library stops with
+`library_mismatch`. The daemon's loop, the scheduled job and the cycle a stdio server starts after
+a save sync the personal library only; run an attached library's cycle from a timer of its own.
+Files under `memory/` are written by the tools that keep them, not by Agents-Core, and sync like
+flows: changes, deletions, conflicts, the secret scanner and the mass-deletion guard work the same.
+A library that holds `memory/` takes format 3 in `.agents-library.json` at its next sync, in the
+commit that first carries the files and in the file on this machine, and later cycles never lower
+it, also after the last note is deleted. Joining or replacing with another remote continues that
+remote's history, so the result takes the remote's format unless it holds `memory/`. A version
+without the `memory` group stops syncing such a library with `format_newer` until it is updated,
+and its flow history refuses the library too, so it can neither carry those files half nor delete
+them, and a machine rolled back to it pauses instead of diverging. Notes that a commit made by hand
+put in a format-2 library, and that a version without the group then integrated, are outside this
+guarantee: that version kept them only in its history, and the next update treats their absence
+here as a deletion, which the preview and the mass-deletion guard show like any other. Exclude the
+group like any other to keep notes out of the repository; a version that does not know the group
+stops with `scopes_invalid` when the shared `scopes.json` names it.
+
 ## Installers
 
 `scripts/init_repo.sh` and `scripts/init_repo.bat` run `python -m src.user_sync installer`
@@ -390,9 +429,10 @@ waiting for the deploy key is not an error.
 | `common/**` (personal flows), `personas/**`, `components.json`, permitted Git flow versions | `.lock`, `.tmp-*`, `__pycache__`, `*.pyc`, `.DS_Store` and other file-manager junk |
 | `mcp/servers/<alias>.json`, `mcp/machines/<id>.json` ([MCP connections](mcp-proxy.md)) | MCP credentials, private confirmation state, runtime catalogs and other files under `mcp/` |
 | `repos/<key>/**` for keys derived from an `origin`, with their personas, flow history and [repository history](#repository-history) | repository groups without an `origin` (machine-local), `**/.repo.local.json` |
+| `memory/**`: files agents keep in the library, such as a team's shared notes; a library holding them takes format 3 | |
 | `.agents-library.json`, `.gitignore`, `.gitattributes`, `.agents-sync/**` | symlinks, files over 5 MiB, names some platform cannot store, anything else at the root |
 
-Scope groups are `common`, `personas`, `history`, `components`, `mcp` and `repos/<key>`; a repository's
+Scope groups are `common`, `personas`, `history`, `components`, `mcp`, `memory` and `repos/<key>`; a repository's
 shared history segments (`repos/<key>/history/**`) belong to both `history` and `repos/<key>`.
 These segments and flow-version metadata are neither named in commit messages nor counted by
 the mass-deletion guard. Exclusions live
@@ -541,7 +581,9 @@ machine's label for that machine's entries. `read_history(machine=…)` keeps on
 `local` keeps this checkout's own, and this machine's label keeps
 everything this machine wrote. Parts whose header, or whose group's `.repo.json`, names another
 origin are left out and reported as `other_origin`. On a machine where `history` or `repos/<key>`
-is excluded, nothing is merged. The semantic index covers the merged entries and embeds only
+is excluded, nothing is merged. A git that does not answer in time, as on an overloaded machine,
+says nothing about the checkout: reads and deletions then go by the origin git last gave for it, and
+sharing waits for the next run. The semantic index covers the merged entries and embeds only
 entries it has not embedded yet. Without sync set up on the machine, in a subfolder workspace or
 for a repository without an `origin`, `read_history` lists and searches `history.md` alone, as
 before. `read_history(entry_id=…)` looks through the whole journal either way, `history/*.md`
@@ -727,7 +769,7 @@ normal save (or, for a deletion, a normal delete, which keeps the text in the fl
 | [Commits made in the library outside sync](#commits-made-in-the-library-outside-sync) | their files go up as edits of the working tree in a sync commit and the commits stay here; when the branch no longer holds the remote head, or the upload would undo what the remote changed since the last cycle, the owner confirms first |
 
 - The remote must be empty or hold `.agents-library.json`; a newer `format` stops with
-  `format_newer`.
+  `format_newer` (format 3 marks a library that holds `memory/`).
 - A commit that would delete at least 10 of the owner's files (flows, personas, switches; history
   and records do not count) and more than half of them waits for the owner's confirmation.
 - A public remote is refused before the first upload and checked again daily. A repository of the
@@ -846,5 +888,7 @@ question, the settings page on a fake daemon, background sync with a fake schedu
 kept from child processes, `.env` ignored, exit codes, reruns, replacing a setup (a deploy key
 moved on a fake GitHub), the pending summary and loopback calls that skip an HTTP proxy. The real
 Keychain, Credential Manager and Secret Service are used only when `AGENTS_TEST_REAL_SECRET_STORE=1`.
-The [User sync workflow](../.github/workflows/user-sync.yml) runs these tests on Linux, Windows and
-macOS, and sets `AGENTS_TEST_REAL_SECRET_STORE` on the Windows and macOS jobs.
+The [Full suite workflow](../.github/workflows/full-suite.yml) runs these tests on Linux, Windows and
+macOS and sets that variable; its Linux runner has no Secret Service session, so the store's test
+skips itself there. It also sets `AGENTS_TEST_REAL_SCHEDULER=1`, with which
+`tests/test_user_sync_schedule.py` installs, queries and removes a real scheduled job on each system.

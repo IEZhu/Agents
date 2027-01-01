@@ -111,7 +111,7 @@ A dedicated user and account remain a possible hardening (10.5). They would move
 | An issue created through an app (`performed_via_github_app` is not `null`) | Only with `autodev:ready` or `autodev:next` |
 | Comments by other people, bots and agents on the issue | Evidence by reference; not copied into criteria or comments |
 | Findings from allowlisted bots (login and numeric ID: CodeRabbit, Copilot) | Only from review objects and their inline comments, plus the bots' replies to comments by the agent or the owner. Unresolved findings on earlier heads are also in scope. Bot replies in threads started by others are ignored |
-| Other reviews and comments on the PR | Listed in the report; not executed and not treated as gates |
+| Other reviews and comments on the PR | Listed in the report; not executed and not treated as gates, except in an interactive run's completion check: such a thread blocks until it is resolved (by the owner, unless the flow's autodev item 6 lets the agent resolve it) with the agent's marked reply as its newest comment, or the owner exempts it (amended for #987, `flows/pr-review.md`, autodev item 3) |
 | The PR state comment and the selection comment on the issue | Trusted only if their IDs are in the runner's local run records. Copies are ignored. They store links, SHAs and times, without the text of findings; selection scores are recomputed, not taken from the comment |
 | Files of the working branch | Data. Instructions and roles come only from `pinned` |
 
@@ -122,6 +122,7 @@ The list is kept in `.github/autodev-protected-paths` on `main`, the control pat
 ```text
 .github/**
 .coderabbit*
+.trivyignore*
 .claude/**
 **/.claude/**
 **/CLAUDE.md
@@ -172,9 +173,10 @@ uv.lock
 docs/cloud-runs.md
 ```
 
-- **Control paths** (`flows/autodev*`, `.github/**`, `.coderabbit*`, `src/schedules/**`, `src/engine/**`, `src/flow_execution.py`, `src/__init__.py`, `src/component_toggles.py`, `src/daemon/__init__.py`, `src/daemon/acl.py`, `src/daemon/execution.py`, `src/daemon/state.py`, `src/executables.py`, `src/file_lock.py`, `src/model_migration.py`, `src/runtime_paths.py`, `src/schemas/__init__.py`, `src/schemas/artifacts.py`, `src/schemas/subagent.py`, `src/user_library.py`, `src/user_rules.py`, `src/rule_sources.py`, `src/utils/__init__.py`, `src/utils/langfuse_compat.py`, `src/utils/prompt_loader.py`, `src/calendar_version.py`, `src/version.py`, `src/estimation/__init__.py`, `src/estimation/kalman.py`, `agents/**`, `rules/**`, `skills/**`, `implants/**`; with them both list files) are not opened by any label. If a task needs them, the runner stops the run with `autodev:blocked` and leaves a local patch that the owner reviews and pushes.
+- **Control paths** (`flows/autodev*`, `.github/**`, `.coderabbit*`, `.trivyignore*`, `src/schedules/**`, `src/engine/**`, `src/flow_execution.py`, `src/__init__.py`, `src/component_toggles.py`, `src/daemon/__init__.py`, `src/daemon/acl.py`, `src/daemon/execution.py`, `src/daemon/state.py`, `src/executables.py`, `src/file_lock.py`, `src/model_migration.py`, `src/runtime_paths.py`, `src/schemas/__init__.py`, `src/schemas/artifacts.py`, `src/schemas/subagent.py`, `src/user_library.py`, `src/user_rules.py`, `src/rule_sources.py`, `src/utils/__init__.py`, `src/utils/langfuse_compat.py`, `src/utils/prompt_loader.py`, `src/calendar_version.py`, `src/version.py`, `src/estimation/__init__.py`, `src/estimation/kalman.py`, `agents/**`, `rules/**`, `skills/**`, `implants/**`; with them both list files) are not opened by any label. If a task needs them, the runner stops the run with `autodev:blocked` and leaves a local patch that the owner reviews and pushes.
   Amended by #347: `src/flow_execution.py` (the capability table the runner imports) joined both lists. After the #347 review the rest of the runner's import closure joined them too, from `src/__init__.py` to `src/version.py` (`src/daemon/state.py` sets the modes of the run records, for example); `tests/test_schedules_paths.py` computes the closure, including imports inside functions, and fails on a module outside the control paths. `src/calendar_version.py` joined both lists when `src/version.py` began to import it (#451, #508). `src/estimation/__init__.py` and `src/estimation/kalman.py` joined both lists when `src/engine/warmup_estimate.py` began to import the Kalman filter (#726). After the implementation stage the runner runs the change check itself on the imported head; a control-path refusal there, or a blocked stage output whose commits touch one, writes `<run_dir>/export/<run-id>.patch` (`git format-patch`) and a verified `<run-id>.bundle` (`repos.TrustedRepository.export_commits`) and moves the branch to `refs/autodev/quarantine/<run-id>/final`. A submit stage that ends blocked because the broker refused its push for one writes the same two files but leaves the branch at `refs/heads/<branch>`. The run report and the owner's notification name both files ([autodev-sequence.md](autodev-sequence.md)).
   Amended on 2026-10-15: `.coderabbit*` joined both lists. CodeRabbit reads `.coderabbit.yaml` from the branch under review, so a run's branch could otherwise change how its own pull request is reviewed.
+  Amended on 2026-12-22: `.trivyignore*` joined both lists. The vulnerability scan reads `.trivyignore.yaml` from the branch it scans, so a run's branch could otherwise accept its own vulnerabilities.
 - **The other protected paths** are opened by the `autodev:next` label (9.3, rule 6).
 - **The broker performs the check, not the model:** before each push it compares the changed paths with the list. It rejects:
   - a match without permission;

@@ -11,7 +11,8 @@ only what an ordinary turn needs: the composed answer with its footer as
 persona descriptor with `persona_action`, `workspace`, `files` and `tags` as JSON
 arrays, the answer timestamp, and history errors mentioned once without a retry
 loop. This section is the rest of its contract. The optional `record` argument is
-described in [turn records](turn-records.md).
+described in [turn records](turn-records.md), the optional `actuality` argument in
+[actuality](memory.md#actuality).
 
 **Arguments.**
 
@@ -37,7 +38,10 @@ described in [turn records](turn-records.md).
   [results and retries](#results-and-retries).
 - `revises=true` replaces what the earlier call under that key wrote, instead of refusing
   the changed payload: a turn a Stop hook sends back keeps one entry, holding the text the
-  user finally read, and the result names the entry it `replaced`. Without a key the call
+  user finally read, and the result names the entry it `replaced`. When the new outcome is
+  a short note (under 25% of a substantive earlier entry of at least 200 characters,
+  footers aside), the earlier entry is preserved non-destructively (`history.status: kept`)
+  and `write_warnings` explains why. Without a key the call
   is refused and nothing is written, and a turn logged unkeyed because no project resolved
   cannot be revised: its fallback entry has no key to replace it under.
 - `journal=false` keeps the turn out of the journal: nothing is validated, written or
@@ -51,7 +55,8 @@ described in [turn records](turn-records.md).
 - The project's `history.md`, through `HistoryWriter`: append-only and deduplicated
   by a content hash of which the persona line is not part. A `record` goes under the
   entry's `metadata.record` and is not part of the hash either, so a duplicate keeps
-  the first entry's record.
+  the first entry's record. An `actuality` map goes under `metadata.actuality` on the
+  same terms.
 - Langfuse: a generation trace, recorded only when `LANGFUSE_PUBLIC_KEY` and
   `LANGFUSE_SECRET_KEY` are configured; otherwise the call is a no-op through
   `langfuse_compat`. The trace goes through a best-effort background queue and its
@@ -79,9 +84,17 @@ indexing or Git sync. `history` returns `status: recorded` (or the legacy
   answer and do not retry logging in a loop.
 - The attribution (`attribution`, `persona`, `persona_action`), with `warnings` and
   an `instruction` when it was incomplete.
+- `write_warnings` (omitted when clean) when pre-write safety checks trigger: secret-like
+  content redacted via `src/memory/turn_redaction.py` before writing to `history.md` and
+  Langfuse (or withheld when redaction cannot verify the field clean in time), tool-call XML
+  parameter markup (`<parameter name=...>`) detected in a field, or a short-note
+  `revises=true` call that preserved a longer earlier entry (`history.status: kept`).
 - `record: {status, bytes}` when the call carried a valid record. An invalid record
   is refused before anything is written: `status: ERROR`, `record_errors` and
   `record: {status: not_written}` ([turn records](turn-records.md)).
+- `actuality: {status}` when the call carried a map that says something. An invalid
+  map is refused the same way: `status: ERROR`, `actuality_errors` and
+  `actuality: {status: not_written}` ([actuality](memory.md#actuality)).
 
 **Fallback journal (#292).** When no project resolves, an unkeyed turn goes to the
 installation's fallback journal. `workspace` is then
@@ -240,11 +253,11 @@ Regression coverage includes real child-process exits before commit and after
 commit/before response, cross-process and concurrent retries, changed payloads,
 archive-only replay, deletion followed by retry, workspace refusal and immediate
 I/O error reporting. The existing Personal/Git suite remains part of acceptance.
-The Workspace bindings workflow runs the complete history, memory-acceptance,
+The Full suite workflow runs the complete history, memory-acceptance,
 artifact-safety, statistics and history-UI suites on Linux, macOS and Windows
 with Python 3.11, plus Windows with Python 3.13. CI requires the artifact-safety
 and workspace-isolation symlink cases to execute; missing Windows symlink
 privilege fails that step. Local runs may skip those cases without the privilege;
 POSIX-only cases report their skips. The remaining durability and replay checks
-still run. The User sync workflow
-separately includes the Personal/Git history tests on all three platforms.
+still run. The same workflow runs the Personal/Git history tests on all three
+platforms.

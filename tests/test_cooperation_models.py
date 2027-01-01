@@ -17,7 +17,7 @@ from src.cooperation.models import (ACTION_MODELS, PROTOCOL, SCHEMA_REF_TEMPLATE
 
 
 # A regression ceiling, not a client limit: shared definitions and the four rewrites of
-# json_schemas() export 47,558 characters, the per-root copies with titles were 204,893, and a
+# json_schemas() exported 47,558 characters at #787, the per-root copies with titles 204,893, and a
 # figure near this one means some of that came back (#787).
 SCHEMA_EXPORT_CEILING = 60_000
 RESOURCE = {"resource_type": "physical_file", "resource_key": "checkout:src/a.py", "access": "write"}
@@ -545,3 +545,88 @@ def test_the_acknowledgement_window_covers_a_turn_gap_and_stays_bounded():
     action["terms"]["acknowledgement_timeout_seconds"] = 86401
     with pytest.raises(ValidationError):
         parse_apply(request(action))
+
+
+def test_format_validation_error_diagnoses_enums_claims_and_hides_values_and_unknown_keys():
+    """#599: invalid cooperation requests explain the schema violation without leaking input or keys."""
+    from src.cooperation.models import MAX_VALIDATION_MESSAGE_CHARS, format_validation_error
+
+    bad_enum = request({
+        "kind": "acquire",
+        "resources": [{"resource_type": "branch", "resource_key": "dev", "access": "write"}],
+        "work_unit_id": "unit-1",
+        "checkpoint": CHECKPOINT,
+    })
+    with pytest.raises(ValidationError) as exc:
+        parse_apply(bad_enum)
+    msg = format_validation_error(exc.value, operation="apply")
+    assert len(msg) <= MAX_VALIDATION_MESSAGE_CHARS
+    assert "action.resources[0].resource_type" in msg
+    assert "physical_file" in msg and "external_quota" in msg
+    assert "branch" not in msg
+
+    bad_access = request({
+        "kind": "acquire",
+        "resources": [{"resource_type": "physical_file", "resource_key": "a.py", "access": "exclusive"}],
+        "work_unit_id": "unit-1",
+        "checkpoint": CHECKPOINT,
+    })
+    with pytest.raises(ValidationError) as exc:
+        parse_apply(bad_access)
+    msg = format_validation_error(exc.value, operation="apply")
+    assert "action.resources[0].access" in msg
+    assert "snapshot_read" in msg and "write" in msg and "integrate" in msg
+    assert "exclusive" not in msg
+
+    bare_claim = request({"kind": "release", "claims": ["claim-1"], "reason": "done"})
+    with pytest.raises(ValidationError) as exc:
+        parse_apply(bare_claim)
+    msg = format_validation_error(exc.value, operation="apply")
+    assert "action.claims[0]" in msg
+    assert "claim_id" in msg and "expected_revision" in msg
+    assert "claim-1" not in msg
+
+    secret_key = request({"kind": "heartbeat"})
+    secret_key["SUPER_SECRET_KEY_NAME"] = "SUPER_SECRET_VALUE"
+    with pytest.raises(ValidationError) as exc:
+        parse_apply(secret_key)
+    msg = format_validation_error(exc.value, operation="apply")
+    assert "unexpected field" in msg
+    assert "SUPER_SECRET_KEY_NAME" not in msg and "SUPER_SECRET_VALUE" not in msg
+    assert len(msg) <= MAX_VALIDATION_MESSAGE_CHARS
+
+    bad_cap = request({"kind": "heartbeat"})
+    bad_cap["capability"] = "   "
+    with pytest.raises(ValidationError) as exc:
+        parse_apply(bad_cap)
+    msg = format_validation_error(exc.value, operation="apply")
+    assert "capability" in msg and "blank" in msg
+    assert len(msg) <= MAX_VALIDATION_MESSAGE_CHARS
+
+
+def test_acquire_success_omits_guidance_when_none():
+    """AcquireSuccess keeps persisted receipts rollback-compatible by omitting absent guidance."""
+    from src.cooperation.models import AcquireSuccess
+
+    base = {
+        "protocol": PROTOCOL, "status": "ok", "revision": 2, "generation": 1, "service_epoch": 1,
+        "cursor": 1,
+        "event": {
+            "protocol": PROTOCOL, "event_id": "ev-1", "operation_id": "op-1", "repository_id": "repo-1",
+            "revision": 2, "actor_id": "p1", "subject_id": None, "task_id": "t1", "attempt_id": "1",
+            "generation": 1, "kind": "acquire", "agreement_id": None, "proposal_revision": None,
+            "reply_to": None, "created_at": 1.0,
+            "payload": {"kind": "acquire", "resources": [RESOURCE], "work_unit_id": "u1", "checkpoint": CHECKPOINT},
+        },
+        "claims": [{
+            "claim_id": "c-1", "repository_id": "repo-1", "participant_id": "p1", "generation": 1,
+            "agreement_id": None, "revision": 2, "resource": RESOURCE, "work_unit_id": "u1",
+            "quarantined": False, "acquired_at": 1.0, "checkpoint_due": 301.0,
+        }],
+        "execution_admitted": False,
+    }
+    without_guidance = AcquireSuccess.model_validate(base).model_dump(mode="json")
+    assert "guidance" not in without_guidance
+    with_guidance = AcquireSuccess.model_validate({**base, "guidance": "Release at revision 2."}).model_dump(mode="json")
+    assert with_guidance["guidance"] == "Release at revision 2."
+

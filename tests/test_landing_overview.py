@@ -3,7 +3,6 @@ that never follow symlinks, the apps configured for the service, cached sizes an
 ``GET /ui/api/overview``. No model and no network."""
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import subprocess
@@ -16,6 +15,7 @@ import pytest_asyncio
 from src.daemon import overview
 from src.daemon.app import create_app
 from src.daemon.workspaces import WorkspaceRegistry
+from tests.service_ready import service_ready
 
 TOKEN = "o" * 48
 UI = {"X-Agents-UI": "1", "Origin": "http://127.0.0.1:8765"}
@@ -113,10 +113,7 @@ async def daemon(tmp_path, monkeypatch):
     app = create_app(registry.directory, TOKEN, runtime_loader=runtime)
     app.state.service.overview.home = tmp_path / "home"
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if app.state.service.state != "starting":
-                break
-            await asyncio.sleep(.01)
+        await service_ready(app.state.service)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
                                      base_url="http://127.0.0.1:8765") as http:
             yield http

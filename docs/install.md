@@ -36,6 +36,14 @@ checkout), then runs `scripts/init_repo.sh --yes` after a single confirmation.
   ([Python](#python));
 - the Claude instruction and routing-reminder prompts are accepted. Client
   registration and Codex instructions never ask (see [After Cloning](#after-cloning));
+- the [session readiness](session-readiness.md) and [thread status](thread-status.md)
+  hooks and the [merge-protection guard](merge-guard.md) are installed for the clients found,
+  and on macOS the
+  [shared service](#shared-macos-and-windows-service) with cooperation is installed too;
+  the `--skip-*` options under [After Cloning](#after-cloning) leave each of them out;
+- for Claude Code the [gate for sends and for decisions about
+  people](human-gate.md#install-and-remove) is installed: an agent's send then asks you
+  first unless you allowed the tool. `--skip-human-gate` leaves it out;
 - sync between machines is not asked about: the summary says how to turn it on,
   and the `AGENTS_USER_SYNC_*` variables set it up without questions
   ([Sync between machines](user-sync.md)).
@@ -127,11 +135,15 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1 --dry-run   # Win
   `~/.claude/settings.json`), Claude Desktop, Codex, Cursor and Antigravity (with its
   `agents-core` plugin), and in the `.mcp.json`, `.codex/config.toml` and `.cursor/mcp.json` of
   every workspace the service registered. Other servers and settings stay byte for byte.
-  Readiness and thread-status hooks, and Desktop's `Agents-Readiness` entry, are removed only
+  Readiness and thread-status hooks, the merge-protection guard and Desktop's
+  `Agents-Readiness` entry are removed only
   when their generated settings still match and their interpreter belongs to this installation's
   `.venv`. Their copied runtimes are removed only when unchanged and no remaining handler
   references them. Modified entries, files and adapters from another installation are listed
   as kept so you can remove them manually. Thread-status turn records are retained and reported.
+  The [gate's](human-gate.md#install-and-remove) entries that run this installation's script, by
+  whatever path, are removed whatever else was changed in them, since the client would refuse
+  every send without it, and with them the copy of the settings the gate's installer kept.
 - **Instructions**: only the section between the routing-protocol markers in
   `~/.claude/CLAUDE.md` and Codex's `AGENTS.md`, and the generated routing reminder in Claude's
   memory. A file left empty is deleted.
@@ -176,7 +188,10 @@ environment. Untracked-file detection overrides Git settings that hide these fil
 selected checkout is inspected again immediately before removal, after confirmation. This is not a
 transaction with other writers: serialize install, uninstall and direct checkout edits.
 Also kept are the files Agents-Core wrote into your projects (`history.md`, `history/`, the Repository
-Memory section of `CLAUDE.md`), which the report lists. The logic is `src/uninstall.py`.
+Memory section of `CLAUDE.md`, and the stores under `data/`: memory, claims, work maps and decisions),
+which the report lists, even for a project registered inside the installation itself, whose removal
+then keeps them, the project's whole `CLAUDE.md` included; the installation's own `CLAUDE.md`, into
+which no repository summary is written, goes with it. The logic is `src/uninstall.py`.
 
 ## Claude Code cloud sessions
 
@@ -248,10 +263,10 @@ cd Agents
 ./scripts/init_repo.sh
 ```
 
-On Windows, run `scripts\init_repo.bat`. It accepts `--skip-env`, `--skip-index`
-and `--skip-mcp`, and `--yes` (or `AGENTS_ASSUME_YES=1`), which there only stops the
-sync question: the other prompts still ask, and take their defaults when stdin is
-not a console.
+On Windows, run `scripts\init_repo.bat`. It takes the same `--skip-*` options and
+`--force-claude-code-mcp`, described below. Its `--yes` (or `AGENTS_ASSUME_YES=1`)
+accepts the hooks, the shared service and cooperation, and does not ask about sync. The
+other prompts still ask, and take their defaults when stdin is not a console.
 
 The interactive script:
 
@@ -261,10 +276,11 @@ The interactive script:
   indexes. When `.venv/` exists and you
   keep it (the default answer), dependencies are not reinstalled; answer `y` to
   recreate it, pass `--yes`, or run `.venv/bin/pip install -r requirements.txt`.
-  When pip fails, setup shows its error and stops. On macOS and Linux it leaves the
-  whole output in `.venv/pip.log`, and while that file is there the next run finishes
-  the dependencies whatever you answer. On Windows, answer `y` on the next run, or first
-  run `.venv\Scripts\python.exe -m pip install -r requirements.txt`;
+  When pip fails, setup shows its error and stops; on macOS and Linux the whole output
+  is in `.venv/pip.log`. The next run finishes the dependencies whatever you answer, also
+  after a setup that was interrupted before pip began. An environment that was
+  interrupted while it was being made cannot be kept: `--yes` makes it again on macOS and
+  Linux, otherwise answer `y`;
 - registers Agents-Core without asking as a standalone stdio server in each
   detected client's user-level configuration (Claude Code `~/.claude.json`, Cursor
   `~/.cursor/mcp.json`, Claude Desktop `claude_desktop_config.json` as
@@ -284,7 +300,7 @@ The interactive script:
   configuration. When Codex is detected, it installs the same protocol in Codex's
   global instructions and registers its MCP connection without asking (see
   [Codex instruction installation](#codex-instruction-installation));
-- offers readiness/persona-restore hooks and emoji thread-status hooks separately for detected supported clients; `--yes` accepts both, with `--skip-hooks`, `--skip-readiness` and `--skip-thread-status` available to opt out;
+- offers readiness/persona-restore hooks, emoji thread-status hooks, the [merge-protection guard](merge-guard.md) and, for Claude Code, the [gate for sends and for decisions about people](human-gate.md#install-and-remove) separately for detected supported clients; `--yes` accepts all of them, with `--skip-hooks`, `--skip-readiness`, `--skip-thread-status`, `--skip-merge-guard` and `--skip-human-gate` available to opt out;
 - offers the shared daemon and cross-client agent cooperation separately on macOS and Windows; `--yes` accepts both, while `--skip-daemon` and `--skip-cooperation` opt out independently;
 - targets another profile when `CLAUDE_CONFIG_DIR` (Claude Code),
   `AGENTS_CURSOR_MCP_CONFIG`, `AGENTS_CLAUDE_DESKTOP_CONFIG` or
@@ -298,6 +314,10 @@ The interactive script:
   unless it is set up already; with `--yes` or without a terminal it does not ask,
   and the summary says how to turn it on.
 
+`--skip-env` skips the step that creates `.env` and adds missing keys to it, and
+`--skip-index` skips the model download, the index build and writing the default model to
+`.env`. With `--skip-env` alone, that last write still happens and creates `.env` where there
+is none. The one-time [model switch](configuration.md#model-switch-on-update) runs with either.
 `--skip-mcp` skips all client changes, the instruction updates included. With the
 [Claude plugin](#claude-plugin) installed and enabled, setup skips only Claude Code's
 `Agents-Core` entry; `--force-claude-code-mcp` (or `AGENTS_FORCE_CLAUDE_CODE_MCP=1`)
@@ -376,7 +396,8 @@ python3 scripts/install_instructions.py
 
 On Windows, use `py -3 scripts\install_instructions.py`. The command needs Python
 3.11 or newer and only uses its standard library; no virtual environment is
-required. Add `--clients codex`, `--clients claude` or `--clients antigravity` to select a client, or pass a comma-separated selection. By default it refreshes detected Codex and Claude profiles and an existing `~/.gemini/config/plugins/agents-core/rules/AGENTS.md`. An absent Antigravity rules file is skipped; this command does not provision or enable the plugin. It uses the installer's managed-section replacement and backup retention. It migrates an existing exact
+required. Where the system's Python is older and setup [downloaded a private one](#python),
+run it with `.venv/bin/python`. Add `--clients codex`, `--clients claude` or `--clients antigravity` to select a client, or pass a comma-separated selection. By default it refreshes detected Codex and Claude profiles and an existing `~/.gemini/config/plugins/agents-core/rules/AGENTS.md`. An absent Antigravity rules file is skipped; this command does not provision or enable the plugin. It uses the installer's managed-section replacement and backup retention. It migrates an existing exact
 generated Claude routing reminder and its entry in `memory/MEMORY.md` of the Claude
 configuration directory (`$CLAUDE_CONFIG_DIR` when set, otherwise `~/.claude`),
 but does not create an absent reminder. Like the installers, it reads
@@ -392,7 +413,7 @@ Refreshing client instruction files alone does not require restarting the daemon
 ## Shared macOS and Windows service
 
 On macOS and Windows, one shared daemon can serve Codex, Claude Code, Cursor, Claude Desktop and Antigravity.
-Before `install`, capture a baseline and stop this installation's stdio servers,
+Before `install`, capture a baseline (its script runs on macOS alone) and stop this installation's stdio servers,
 either by disabling Agents-Core in open clients or by ending those sessions;
 `install` fails while any of them holds the installation lease. See
 [installation and client migration](shared-mcp-daemon.md#installation-and-client-migration).
@@ -405,7 +426,7 @@ which does not read it from `.env`. Desktop and tracked project configurations u
 a stdio bridge: Node 22+ when recorded and available, otherwise the standard-library
 Python bridge. See the [prerequisites](shared-mcp-daemon.md).
 
-Normal setup offers the shared daemon and cross-client cooperation as independent options on macOS and Windows. The one-command installer passes `--yes`, accepting both; interactive `init_repo` asks separately. `--skip-daemon` skips installation and managed-client migration, while `--skip-cooperation` preserves the existing cooperation setting. Cooperation requires a shared daemon; it can be enabled on an existing service even when new daemon installation is skipped. `--skip-mcp` skips both choices, and `--skip-hooks` affects only lifecycle hooks. Linux keeps standalone MCP setup because this service manager supports macOS and Windows.
+Normal setup offers the shared daemon and cross-client cooperation as independent options on macOS and Windows. The one-command installer passes `--yes`, accepting both; interactive `init_repo` asks separately, where only `n` or `no` declines and every other answer, an empty line too, accepts. `--skip-daemon` skips installation and managed-client migration, while `--skip-cooperation` preserves the existing cooperation setting. Cooperation requires a shared daemon; it can be enabled on an existing service even when new daemon installation is skipped. `--skip-mcp` skips both choices, and `--skip-hooks` affects only lifecycle hooks. Linux keeps standalone MCP setup because this service manager supports macOS and Windows.
 
 Accepting cooperation persists only `AGENTS_COOPERATION_ENABLED=1` in `.env`, including under `--skip-env`, and starts or gracefully restarts the selected service when necessary. Already-current setup preserves the service's port, model, token and running process. Daemon installation uses the model/cache settings supplied by setup or saved in `.env`, without exporting unrelated `.env` keys. The existing launchers select the pre-index model themselves; a shell model override is not a uniform cross-platform setup option. The daemon requires an already cached embedding model; `--skip-index` does not waive that prerequisite. Managed registrations are brought to the shared bridge without replacing custom, foreign or absent profiles, and an existing `registrations disable` setting is respected. If an accepted setup option fails, setup reports it, still runs Sync, summary and health checks, retains completed steps and exits nonzero at the end. Reconnect open client sessions after migration. `/health` reports cooperation as `ready`, `disabled` or `unavailable`, separately from ordinary daemon readiness.
 
@@ -573,6 +594,30 @@ See [service updates and recovery](shared-mcp-daemon.md#updates-and-recovery).
 While the service runs, do not update its checkout with `install.sh`, `git pull` or
 `scripts/init_repo.sh`: they bypass drain, maintenance, index backup, probation
 and rollback. The daemon disables the standalone updater described below.
+
+### After an update: hooks and instructions
+
+An update replaces the installation's code, not what setup copied into your client
+profiles: the hook scripts of [session readiness](session-readiness.md#install),
+[thread status](thread-status.md#install) and the
+[merge-protection guard](merge-guard.md#install), the `Agents-Readiness` helper of Claude
+Desktop, and the managed instruction sections. After an update that changes them, run
+these from the installation checkout, also while the shared service runs, then start
+fresh client sessions:
+
+```bash
+.venv/bin/python scripts/install_client_hooks.py   # asks per hook option, for the clients it finds
+.venv/bin/python scripts/install_instructions.py   # the managed instruction sections
+```
+
+On Windows, use `.venv\Scripts\python.exe` in place of `.venv/bin/python`. Setup does both as
+well, but do not rerun it while the service runs. A conversation's first activation warns
+about an outdated instruction section. Nothing warns about outdated hook copies: the installers
+of these three hooks report `changed: true` with `--dry-run` while a copy is out of date.
+
+The [gate](human-gate.md#install-and-remove) runs from the installation, so its code follows
+an update by itself. `scripts/install_client_hooks.py` refreshes its entries in Claude Code's
+settings, and offers it to an installation that does not have it yet.
 
 ### Update channel
 

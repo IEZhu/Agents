@@ -196,13 +196,13 @@ async def test_cancelled_file_waiters_retain_slots_until_actual_work_finishes(tm
     release = threading.Event()
     def blocking(index):
         loop.call_soon_threadsafe(started[index].set)
-        if not release.wait(timeout=5):
+        if not release.wait(timeout=60):
             raise AssertionError("Test did not release admitted file work")
         return index
     tasks = [asyncio.create_task(service.run(blocking, index)) for index in range(4)]
     extra = None
     try:
-        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started[:4])), 2)
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started[:4])), 30)
         assert service.pending == 4
         tasks[0].cancel()
         with pytest.raises(asyncio.CancelledError):

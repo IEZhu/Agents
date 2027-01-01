@@ -64,7 +64,7 @@ CLIENT_CONFIG_OVERRIDES = (
 # runner module or through another test module's fixtures, cannot even be collected. These are those files; test_ci_shard.py derives the set
 # from the imports, and every other runner test runs on Windows too.
 _POSIX_ONLY_IMPORTERS = frozenset({
-    "test_autodev_ui.py", "test_flow_execution.py",
+    "test_autodev_ui.py", "test_flow_execution.py", "test_human_decides.py",
     "test_schedules_automatic.py", "test_schedules_broker.py", "test_schedules_broker_sequence.py",
     "test_schedules_candidates.py", "test_schedules_codex.py", "test_schedules_heavy.py",
     "test_schedules_integrity.py", "test_schedules_repos_sequence.py",
@@ -133,6 +133,10 @@ os.environ["AGENTS_ROUTER_DATA_DIR"] = os.path.join(TEST_DATA_DIR, "router")
 # it would outrank the cwd that client-root tests control and aim memory and
 # flows at the live project.
 os.environ.pop("CLAUDE_PROJECT_DIR", None)
+
+# Some tests import onnxruntime themselves, past the engine's own switch, and the import starts its
+# telemetry (#1123).
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 # The service's private state (`src.daemon.state.state_dir`): the daemon's files, the autodev
 # schedule's configuration, run records and run lease. Without this, a test that reads or writes
 # state would use the live installation's directory under ~/Library/Application Support. The
@@ -221,7 +225,12 @@ def persona_components(tmp_path, monkeypatch):
     for relative, text in (("skills/skill-a.mdc", "---\ndescription: A\n---\nA\n"),
                            ("implants/implant-b.mdc", "---\ndescription: B\n---\nB\n"),
                            ("rules/rule-truth.mdc",
-                            "---\nname: truth\ndescription: T\ncategory: honesty\npriority: 1\n---\nT\n")):
+                            "---\nname: truth\ndescription: T\ncategory: honesty\npriority: 1\n---\nT\n"),
+                           # No bundle is issued without the laws, nor with another text under the name of one.
+                           *((f"rules/rule-{name}.mdc",
+                              f"---\nname: {name}\npriority: {priority}\nsha256: '{rules.text_checksum('', body)}'\n"
+                              f"---\n{body}\n") for name, priority, body in (("human-decides", 0, "A human decides"),
+                                                                            ("laiws", 0, "Five laws")))):
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         (root / relative).write_text(text, encoding="utf-8")
     monkeypatch.setattr(prompt_loader, "REPO_ROOT", str(root))
@@ -230,6 +239,21 @@ def persona_components(tmp_path, monkeypatch):
     monkeypatch.setattr(rules, "RULES_DIR", str(root / "rules"))
     monkeypatch.setattr(rules, "RULES_ENABLED", True)
     return root
+
+
+@pytest.fixture(autouse=True)
+def patient_git():
+    """Library sync stops a local git command after 10 seconds, so that the service stays responsive. With
+    a suite on every CPU of a Windows runner, a plain ``git read-tree`` took longer in ten tests of one run,
+    and none of them is about the limit. The tests that are (test_user_sync_gitcmd.py) set their own.
+
+    A patch of its own, since tests undo monkeypatch's midway. A test that sets the limit needs its own too:
+    ``monkeypatch`` is torn down after this fixture and would leave the raised limit to the tests that follow."""
+    with pytest.MonkeyPatch.context() as patch:
+        if os.name == "nt":  # nowhere else did a command take that long
+            from src.user_sync import gitcmd
+            patch.setattr(gitcmd, "LOCAL_TIMEOUT", 120)
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -364,6 +388,27 @@ def no_real_instruction_files(monkeypatch):
     check = client_instructions.drift_warnings
     monkeypatch.setattr(client_instructions, "drift_warnings",
                         lambda context=None: [] if context is None else check(context))
+
+
+@pytest.fixture(autouse=True)
+def server_clock(monkeypatch):
+    """Every test reads one fixed server date, 2026-12-07 in UTC+01:00 (#869).
+
+    A persona answer states today's date and a worker contract hashes the date of its
+    preparation. On the real clock a test that activates or prepares twice and compares the two
+    would fail in the run that crosses midnight, and one that names the date would depend on the
+    host's time zone. The date is a past one, so no run can meet it on the real clock and pass
+    without this fixture. Returns a function that moves the clock to a moment carrying its UTC
+    offset; ``test_clock.py`` overrides this fixture and reads the real clock.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from src.engine import clock
+
+    def move(moment):
+        monkeypatch.setattr(clock, "now", lambda: moment)
+    move(datetime(2026, 12, 7, 9, 30, tzinfo=timezone(timedelta(hours=1))))
+    return move
 
 
 @pytest.fixture(autouse=True)

@@ -1,6 +1,7 @@
 """What syncs: scope rules, shared exclusions, the working-tree snapshot and the secret scanner.
 
-Synced by default: ``common/**``, ``personas/**``, ``components.json`` and
+Synced by default: ``common/**``, ``personas/**``, ``components.json``, ``memory/**`` (a library
+holding it takes format 3, which older versions refuse to sync) and
 ``repos/<key>/**`` for keys derived from an ``origin``, plus the library files
 (``.agents-library.json``, ``.gitignore``, ``.gitattributes``) and ``.agents-sync/**`` (shared
 exclusions and conflict records). Never synced: machine-local repository groups, ``.lock``,
@@ -8,7 +9,8 @@ exclusions and conflict records). Never synced: machine-local repository groups,
 store, and anything else at the library root.
 
 Each path belongs to one or two scope groups: ``common``, ``personas``, ``history``,
-``components`` or ``mcp``, and for per-repository data (``repos/<key>/``, ``personas/repos/<key>/``,
+``components``, ``mcp`` or ``memory`` (files that agents keep in a library, such as a team's
+shared notes), and for per-repository data (``repos/<key>/``, ``personas/repos/<key>/``,
 legacy ``.history/repos/<key>/``) also ``repos/<key>``. The history group
 also governs Git revision events, whose prior bytes follow the owning file's
 exclusions and repository portability. Excluding any of its groups keeps a path out of
@@ -40,7 +42,7 @@ SCOPES_PATH = f"{SYNC_DIR}/scopes.json"
 CONFLICTS_DIR = f"{SYNC_DIR}/conflicts"
 LIBRARY_FILES = frozenset({MARKER, ".gitignore", ".gitattributes"})
 COMPONENTS = "components.json"
-KIND_GROUPS = ("common", "personas", "history", "components", "mcp")
+KIND_GROUPS = ("common", "personas", "history", "components", "mcp", "memory")
 
 _JUNK_NAMES = frozenset({".lock", ".DS_Store", "Thumbs.db", "desktop.ini", "__pycache__", REPO_LOCAL})
 _WINDOWS_RESERVED = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", re.I)
@@ -173,6 +175,8 @@ def groups(path: str) -> tuple[str, ...] | None:
         return ()
     if top == "common":
         return ("common",)
+    if top == "memory":
+        return ("memory",)
     if top == "mcp":
         # Only registry records are portable; credentials, caches and arbitrary
         # files placed beside them never enter the personal repository.

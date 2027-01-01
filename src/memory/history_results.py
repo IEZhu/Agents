@@ -12,6 +12,9 @@ gives each cut field's full length in ``truncated``: characters for a text, item
 entries stay out, counted in ``omitted``, and ``offset`` reads them. A first entry that does
 not fit even then comes as a ``stub`` of its id and time.
 
+Every entry is first dated (``dated``, #867): ``as_of`` is the time in its heading, with
+``as_of_source`` and ``age_days`` as ``src/actuality.py`` defines them. A stub keeps them.
+
 Of the means #212 lists, a lower default ``limit`` alone still lets a few long answers pass
 the limit, and ``anthropic/maxResultSizeChars`` (as for the flow tools, #196) would keep every
 entry's full text in the conversation at its full token cost, which a listing rarely needs:
@@ -22,6 +25,8 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from src import actuality
+from src.memory import native
 from src.result_size import INLINE_LIMIT, shown_size
 
 # What a listing may take: the rest is room for a client that counts a little differently.
@@ -45,6 +50,12 @@ def to_json(payload: Mapping[str, Any]) -> str:
         # Only inside a JSON string, where the escape reads back as the same character.
         text = text.encode("utf-8", "backslashreplace").decode("utf-8")
     return text
+
+
+def dated(entry: Mapping[str, Any], now: float) -> Dict[str, Any]:
+    """A copy of ``entry`` with ``as_of``, ``as_of_source`` and ``age_days`` against ``now``: the
+    time in its heading, or all three None when that is not a time."""
+    return {**entry, **actuality.dates(native.timestamp_of(entry.get("timestamp")), actuality.ENTRY_TIME, now)}
 
 
 def preview(text: str, limit: int) -> str:
@@ -78,7 +89,7 @@ def shorten(entry: Mapping[str, Any], size: int = PREVIEW_CHARS) -> Dict[str, An
 
 
 def stub(entry: Mapping[str, Any]) -> Dict[str, Any]:
-    """``entry`` reduced to its id, time, distance and machine, each text at most
+    """``entry`` reduced to its id, time, dates, distance and machine, each text at most
     ``MIN_PREVIEW_CHARS``; ``truncated`` gives the length of each field cut or left out
     (characters, items for a list, characters of JSON otherwise)."""
     out: Dict[str, Any] = {}
@@ -95,7 +106,7 @@ def stub(entry: Mapping[str, Any]) -> Dict[str, Any]:
     return out
 
 
-_STUB_FIELDS = ("id", "timestamp", "distance", "machine")
+_STUB_FIELDS = ("id", "timestamp", "distance", "machine", "as_of", "as_of_source", "age_days")
 
 
 def _length(value: Any) -> int:
@@ -104,23 +115,29 @@ def _length(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False))
 
 
-def _instruction(omitted: int, next_offset: int) -> str:
+def _instruction(omitted: int, next_offset: int, stands_in: bool = False) -> str:
     text = ("Long texts and lists are shortened; truncated gives each cut field's full length. "
             "read_history(entry_id=<id>) returns an entry whole.")
     if omitted:
         text += (f" {omitted} more entries were left out to keep the result under "
-                 f"{INLINE_LIMIT:,} characters: repeat this call with offset={next_offset} and "
-                 f"limit={omitted} to read them.")
+                 f"{INLINE_LIMIT:,} characters: ")
+        text += ("repeat this call without query and with offset 0, and raise offset by each page's total until "
+                 "a page comes back with total 0." if stands_in else
+                 f"repeat this call with offset={next_offset} and limit={omitted} to read them.")
     return text
 
 
 def listing(mode: str, entries: Sequence[Mapping[str, Any]], extra: Mapping[str, Any],
-            offset: int = 0) -> Dict[str, Any]:
+            offset: int = 0, stands_in: bool = False) -> Dict[str, Any]:
     """The read_history payload for ``entries`` (those after ``offset``) that Claude Code keeps inline.
 
     ``extra`` is added after the entries (the workspace report). By ``shown_size`` of its
     ``to_json``, the payload is at most ``RESULT_BUDGET``: previews first, then shorter
     previews, then the first entries that fit at the shortest previews.
+
+    ``stands_in`` marks newest entries given in place of a search's matches. Repeated with its
+    ``query``, the call can rank the matches by then, and an offset counted in this order would
+    skip entries of that one, so the way to the rest leaves the query out (#1185).
     """
     def render(size: int, count: int, stubbed: bool = False) -> Dict[str, Any]:
         shown: List[Dict[str, Any]] = [shorten(entry, size) for entry in entries[:count]]
@@ -131,7 +148,7 @@ def listing(mode: str, entries: Sequence[Mapping[str, Any]], extra: Mapping[str,
         if omitted:
             payload["omitted"] = omitted
         if omitted or any("truncated" in entry for entry in shown):
-            payload["instruction"] = _instruction(omitted, offset + count)
+            payload["instruction"] = _instruction(omitted, offset + count, stands_in)
         payload.update(extra)
         return payload
 
@@ -175,6 +192,7 @@ __all__ = [
     "PREVIEW_CHARS",
     "RESULT_BUDGET",
     "TEXTS",
+    "dated",
     "listing",
     "preview",
     "shorten",

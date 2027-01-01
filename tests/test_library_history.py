@@ -1803,3 +1803,69 @@ def test_read_blobs_reads_in_bounded_batches(history, monkeypatch):
     assert [oid for batch in batches for oid in batch] == oids
     with pytest.raises(HistoryError, match="invalid data"):
         list(history.read_blobs(["0" * 40]))
+
+
+@pytest.fixture
+def blobs_read(monkeypatch):
+    """The blob IDs whose bytes were read, one by one or in a batch."""
+    read, objects, blob = [], LibraryHistory._objects, LibraryHistory._blob
+
+    def spy_objects(self, ids, kind):
+        if kind == "blob":
+            read.extend(ids)
+        return objects(self, ids, kind)
+
+    def spy_blob(self, oid):
+        if oid is not None:
+            read.append(oid)
+        return blob(self, oid)
+    monkeypatch.setattr(LibraryHistory, "_objects", spy_objects)
+    monkeypatch.setattr(LibraryHistory, "_blob", spy_blob)
+    return read
+
+
+def test_recording_a_version_reads_no_other_versions_bytes(history, blobs_read):
+    """Sync records every conflicting copy; reading the whole history each time took gigabytes (#1239)."""
+    path, other = "common/mine.md", "common/other.md"
+    for number in range(4):
+        history.apply({other: b"# Other %d\n" % number}, flow_path=other)
+    history.apply({path: b"# Current\n"}, flow_path=path)
+    kept, raw = "20261001T000000000001Z-" + hashlib.sha256(b"# Kept\n").hexdigest()[:12], b"# Kept\n"
+    current = history._tree(history._rev(HISTORY_REF))[path]
+    fresh = LibraryHistory(history.root)
+    blobs_read.clear()
+    assert fresh.record(path, raw, version=kept) == kept
+    assert set(blobs_read) <= {current}
+    blobs_read.clear()
+    assert fresh.record(path, raw, version=kept) == kept
+    assert set(blobs_read) == {library_history.blob_id(raw)}
+    with pytest.raises(HistoryError, match="already names different bytes"):
+        fresh.record(path, b"# Another\n", version=kept)
+    with pytest.raises(HistoryError, match="already names different bytes"):
+        fresh.record(path, raw, version=kept, deleted=True)
+    assert fresh.read(path, kept) == raw
+
+
+def test_accepting_fetched_history_reads_no_version_bytes(history, blobs_read):
+    """Every sync that fetched something accepts its tips; only IDs decide whether versions agree (#1239)."""
+    ref = portable(history, source_event(), "stream")
+    history.adopt({}, expected_before={}, accepted_tips={"stream": history._rev(ref)})
+    portable(history, {**source_event(previous=b"# New\n", content=b"# Next\n"), "id": "git-" + "b" * 40}, "stream")
+    blobs_read.clear()
+    assert LibraryHistory(history.root).accept({"stream": history._rev(ref)}) == 1
+    versions_bytes = {library_history.blob_id(raw) for raw in (b"# Old\n", b"# New\n", b"# Next\n")}
+    assert not versions_bytes & set(blobs_read)  # what it reads is the events' own metadata
+
+
+def test_accepting_fetched_history_still_refuses_a_version_whose_bytes_are_missing(history):
+    ref = portable(history, source_event(), "stream")
+    history.adopt({}, expected_before={}, accepted_tips={"stream": history._rev(ref)})
+    lost = b"# Lost\n"
+    portable(history, {**source_event(previous=b"# New\n", content=lost), "id": "git-" + "b" * 40}, "stream")
+    oid = library_history.blob_id(lost)
+    target = history.root / ".git" / "objects" / oid[:2] / oid[2:]
+    aside = history.root.parent / "aside"
+    target.rename(aside)
+    with pytest.raises(HistoryError, match="invalid data"):
+        LibraryHistory(history.root).accept({"stream": history._rev(ref)})
+    aside.rename(target)  # the file's own check reads every version after the test

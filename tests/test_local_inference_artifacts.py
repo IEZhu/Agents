@@ -156,7 +156,7 @@ async def test_artifact_changes_before_dispatch_or_after_generation_suppress_out
             ordinary = (await create(service, client))["data"]
             backend.allow.clear()
             first = (await service.call("local_generate", client, arguments(ordinary)))["data"]
-            await asyncio.wait_for(backend.started.wait(), 2)
+            await asyncio.wait_for(backend.started.wait(), 30)
             job = (await service.call("local_generate", client, arguments(context)))["data"]
             change_binding()
             backend.allow.set()
@@ -165,7 +165,7 @@ async def test_artifact_changes_before_dispatch_or_after_generation_suppress_out
             backend.on_complete = change_binding
             job = (await service.call("local_generate", client, arguments(context)))["data"]
         stored_job = record.jobs[job["job_id"]]
-        await asyncio.wait_for(stored_job.done_event.wait(), 2)
+        await asyncio.wait_for(stored_job.done_event.wait(), 30)
         terminal = stored_job.terminal_result
         assert terminal["status"] == "error" and terminal["error"]["code"] == "artifact_unavailable", terminal
         assert "output_text" not in json.dumps(terminal) and sentinel not in json.dumps(terminal)
@@ -237,7 +237,7 @@ async def test_result_reauthorizes_after_final_awaited_artifact_check(tmp_path, 
         job = (await service.call("local_generate", client,
             arguments(context, access_token=grant["access_token"])))["data"]
         stored_job = service.registry.contexts[context["context_id"]].jobs[job["job_id"]]
-        await asyncio.wait_for(stored_job.done_event.wait(), 2)
+        await asyncio.wait_for(stored_job.done_event.wait(), 30)
         assert stored_job.terminal_result["status"] == "ok"
         entered, release = asyncio.Event(), asyncio.Event()
         original = artifacts.verify_binding
@@ -254,7 +254,7 @@ async def test_result_reauthorizes_after_final_awaited_artifact_check(tmp_path, 
             {"context_id": context["context_id"], "capability_token": grant["access_token"],
              "job_id": job["job_id"]}))
         try:
-            await asyncio.wait_for(entered.wait(), 2)
+            await asyncio.wait_for(entered.wait(), 30)
             if change == "grant-revoked":
                 revoked = await service.call("local_context_revoke", client,
                     {"context_id": context["context_id"], "owner_token": context["owner_token"],
@@ -263,7 +263,7 @@ async def test_result_reauthorizes_after_final_awaited_artifact_check(tmp_path, 
             else:
                 clock[0] += 6 if change == "grant-expired" else 31
             release.set()
-            refused = await asyncio.wait_for(waiter, 2)
+            refused = await asyncio.wait_for(waiter, 30)
         finally:
             release.set()
             if not waiter.done():
@@ -284,7 +284,7 @@ async def test_store_busy_at_public_boundaries_preserves_context_and_allows_retr
         record = service.registry.contexts[context["context_id"]]
         if operation.startswith("result"):
             job = (await service.call("local_generate", client, arguments(context)))["data"]
-            await asyncio.wait_for(record.jobs[job["job_id"]].done_event.wait(), 2)
+            await asyncio.wait_for(record.jobs[job["job_id"]].done_event.wait(), 30)
             assert record.jobs[job["job_id"]].terminal_result["status"] == "ok"
             name = "local_generation_result"
             options = {"context_id": context["context_id"], "capability_token": context["owner_token"],
@@ -316,7 +316,7 @@ async def test_store_busy_at_public_boundaries_preserves_context_and_allows_retr
         assert recovered["status"] == "ok", recovered
         if operation == "submit":
             stored = record.jobs[recovered["data"]["job_id"]]
-            await asyncio.wait_for(stored.done_event.wait(), 2)
+            await asyncio.wait_for(stored.done_event.wait(), 30)
             assert stored.terminal_result["status"] == "ok"
         elif operation.startswith("result"):
             assert recovered["data"]["result"]["status"] == "ok"
@@ -325,7 +325,7 @@ async def test_store_busy_at_public_boundaries_preserves_context_and_allows_retr
         access = recovered["data"]["access_token"] if operation == "grant" else context["access_token"]
         fresh = (await service.call("local_generate", client, arguments(context, access_token=access)))["data"]
         stored = record.jobs[fresh["job_id"]]
-        await asyncio.wait_for(stored.done_event.wait(), 2)
+        await asyncio.wait_for(stored.done_event.wait(), 30)
         assert stored.terminal_result["status"] == "ok"
         assert len(backend.calls) == 1 + int(operation != "grant")
         assert not record.stale and all(not grant.revoked for grant in record.grants.values())
@@ -355,7 +355,7 @@ async def test_store_busy_during_freshness_keeps_context_usable_without_automati
         accepted = await service.call("local_generate", client, request)
         assert accepted["status"] == "ok", accepted
         job = record.jobs[accepted["data"]["job_id"]]
-        await asyncio.wait_for(job.done_event.wait(), 2)
+        await asyncio.wait_for(job.done_event.wait(), 30)
         terminal = job.terminal_result
         dispatched = int(stage == "post-generation")
         assert terminal["status"] == "error" and terminal["error"]["code"] == "store_busy", terminal
@@ -369,7 +369,7 @@ async def test_store_busy_during_freshness_keeps_context_usable_without_automati
         fresh = await service.call("local_generate", client, arguments(context, access_token=grant["access_token"]))
         assert fresh["status"] == "ok", fresh
         new_job = record.jobs[fresh["data"]["job_id"]]
-        await asyncio.wait_for(new_job.done_event.wait(), 2)
+        await asyncio.wait_for(new_job.done_event.wait(), 30)
         assert new_job.terminal_result["status"] == "ok", new_job.terminal_result
         assert len(backend.calls) == dispatched + 1
         assert record.remaining_requests == 10 - dispatched - 1

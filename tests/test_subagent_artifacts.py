@@ -7,11 +7,12 @@ from pathlib import Path
 from pydantic import ValidationError
 import pytest
 
+from src.artifacts.service import validate_arguments
 from src.engine import rules, subagent
 from src.engine.subagent import prepare_subagent
-from src.engine.subagent_validation import contract_fingerprint, validate_result
-from src.schemas.artifacts import ArtifactDescriptor, ArtifactManifest
-from src.schemas.subagent import PreparedPackage
+from src.engine.subagent_validation import canonical_json, contract_fingerprint, validate_result
+from src.schemas.artifacts import MAX_WORKSPACE_CHARS, ArtifactDescriptor, ArtifactManifest
+from src.schemas.subagent import Budgets, PreparedPackage
 from tests.test_subagent import codes, report, request, worker_tree
 
 
@@ -146,6 +147,49 @@ def test_preparer_pins_exact_manifest_and_reader_calls(artifact_worker_tree):
     assert subagent.ARTIFACT_WORKER_RULE_ID in package.descriptor.rules_loaded
 
 
+def test_reader_calls_name_the_workspace_the_inputs_were_pinned_in(artifact_worker_tree):
+    """#1092: the server pins work-map inputs in the workspace its caller named, so each read names it."""
+    source = manifest(count=2)
+    source["entries"][1]["required"] = False
+    source = seal_manifest(source)
+    plain = prepare_manifest(source)
+    named = prepare_subagent(request(artifact_manifest=source), artifact_workspace=' /work/a "b" ')
+    assert isinstance(named, PreparedPackage), named
+    call = (f'artifact_read(manifest_id="{source["manifest_id"]}", '
+            f'manifest_sha256="{source["sha256"]}", '
+            f'artifact_id="{source["entries"][0]["artifact"]["artifact_id"]}", '
+            'offset=0, max_bytes=16384, workspace="/work/a \\"b\\"")')
+    assert call in named.worker_context and named.worker_context.count("artifact_read(") == 1
+    # An instruction, not a term of the contract: its revision, and so a retry's, is unchanged.
+    assert named.contract == plain.contract
+    for blank in (None, "", "  "):
+        unnamed = prepare_subagent(request(artifact_manifest=source), artifact_workspace=blank)
+        assert unnamed.worker_context == plain.worker_context, blank
+
+
+@pytest.mark.parametrize("workspace,taken", [
+    ("/" + "w" * (MAX_WORKSPACE_CHARS - 1), True), ("/" + "w" * MAX_WORKSPACE_CHARS, False),
+    (7, False), (True, False), ("/work/\udc80", False)])
+def test_a_package_names_only_a_workspace_its_reader_takes(artifact_worker_tree, workspace, taken):
+    """#1092 review: preparation checks the workspace as artifact_read checks its own argument, so
+    it refuses what the reader refuses instead of printing a call the reader cannot take."""
+    source = manifest()
+    read = {"manifest_id": source["manifest_id"], "manifest_sha256": source["sha256"],
+            "artifact_id": source["entries"][0]["artifact"]["artifact_id"], "workspace": workspace}
+    try:
+        validate_arguments("artifact_read", read)
+        assert taken, workspace
+    except ValueError:
+        assert not taken, workspace
+    package = prepare_subagent(request(artifact_manifest=source), artifact_workspace=workspace)
+    if taken:
+        assert isinstance(package, PreparedPackage), package
+        assert ", workspace=" + canonical_json(workspace) + ")" in package.worker_context
+    else:
+        assert [(error.code, error.path) for error in package.errors] == [("workspace_invalid", "$.workspace")]
+        assert "worker_context" not in package.model_dump()
+
+
 def test_omitted_task_id_uses_manifest_task_and_mismatched_task_refuses(artifact_worker_tree):
     arguments = request(artifact_manifest=manifest(task_id="manifest-task"))
     arguments.pop("task_id")
@@ -229,7 +273,9 @@ def test_artifact_and_cooperation_rules_remain_mandatory_together(
 def test_artifact_and_cooperation_rules_cannot_be_dropped_for_combined_budget(
         artifact_worker_tree, rule_id):
     path = artifact_worker_tree / f"rules/subagents/rule-{rule_id}.mdc"
-    path.write_text(path.read_text() + "\n" + "Mandatory instruction. " * 800)
+    padding = "Mandatory instruction. "
+    # The padding alone outgrows the default budget, which the request leaves in place.
+    path.write_text(path.read_text() + "\n" + padding * (Budgets().max_context_chars // len(padding) + 1))
     response = prepare_subagent(request(artifact_manifest=manifest()))
     assert response.status == "error" and "context_budget_exceeded" in codes(response)
     assert "worker_context" not in response.model_dump()
@@ -281,3 +327,16 @@ def test_prepared_worker_has_scoped_output_artifact_handoff_instructions(artifac
     assert "Never replace the parent-retained input manifest" in package.worker_context
     assert "Only when the assignment scope authorizes" in package.worker_context
     assert "Keep output manifests active" in package.worker_context
+
+
+def test_a_package_names_the_workspace_for_its_optional_entries_too(artifact_worker_tree):
+    """A manifest of optional entries prints no read, and the worker builds its own (#1092)."""
+    source = manifest()
+    for entry in source["entries"]:
+        entry["required"] = False
+    source = seal_manifest(source)
+    named = prepare_subagent(request(artifact_manifest=source), artifact_workspace="/work/a")
+    assert "artifact_read(manifest_id=" not in named.worker_context
+    assert 'the same pinned manifest ID and SHA256 with workspace="/work/a".' in named.worker_context
+    unnamed = prepare_subagent(request(artifact_manifest=source))
+    assert "the same pinned manifest ID and SHA256." in unnamed.worker_context

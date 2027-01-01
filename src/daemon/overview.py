@@ -116,7 +116,7 @@ def registration_report(directory: Path, home: Path | None = None) -> dict:
 def counts() -> dict:
     from src.component_catalog import list_agents, list_components
     from src.user_flows import FlowLibrary
-    library = FlowLibrary()
+    library = FlowLibrary(libraries=())  # personal counts: attached libraries are not personal
     listing = library.list("all")
     flows = {"builtin": 0, "personal": 0, "repository": 0}
     for flow in listing.get("flows", []):

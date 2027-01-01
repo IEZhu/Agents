@@ -16,7 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/_helpers"))
 
-from src import uninstall  # noqa: E402
+from src import json_edit, uninstall  # noqa: E402
 from src.uninstall import Context, main, remove_json_members, remove_routing_block, remove_toml_server  # noqa: E402
 from scripts import install_session_readiness as readiness_installer  # noqa: E402
 import inject_claude_md  # noqa: E402
@@ -209,16 +209,18 @@ def test_darwin_uninstall_removes_every_trace_and_keeps_the_rest(home, capsys):
     assert not state.exists()
 
 
-def test_the_claims_and_work_map_stores_of_a_project_are_reported_and_kept(home, capsys):
+def test_the_claims_work_map_and_decision_stores_of_a_project_are_reported_and_kept(home, capsys):
     darwin_home(home)
     write(home / "project/data/claims/claims.jsonl", "{}\n")
     write(home / "project/data/workmap/0123456789abcdef.jsonl", "{}\n")
+    write(home / "project/data/decisions/decisions.jsonl", "{}\n")
     assert main(["--yes"], ctx=context(home, "darwin", keychain_runner()), interactive=False) == 0
     reported = next(line for line in capsys.readouterr().out.splitlines() if str(home / "project") in line
                     and "history.md" in line)
-    assert "data/claims" in reported and "data/workmap" in reported
+    assert "data/claims" in reported and "data/workmap" in reported and "data/decisions" in reported
     assert (home / "project/data/claims/claims.jsonl").exists()
     assert (home / "project/data/workmap/0123456789abcdef.jsonl").exists()
+    assert (home / "project/data/decisions/decisions.jsonl").exists()
 
 
 def test_credentials_need_include_credentials_with_yes(home):
@@ -671,8 +673,8 @@ def test_json_members_are_removed_in_one_parse(monkeypatch):
     text = ('{\n  "mcpServers": {"Agents-Core": 1, "Agents-Core-Desktop": 2},\n  "projects": {\n' + projects
             + '\n  }\n}\n').encode()
     parses = []
-    original = uninstall._Parser.__init__
-    monkeypatch.setattr(uninstall._Parser, "__init__", lambda self, text: (parses.append(1), original(self, text))[1])
+    original = json_edit._Parser.__init__
+    monkeypatch.setattr(json_edit._Parser, "__init__", lambda self, text: (parses.append(1), original(self, text))[1])
     updated = remove_json_members(text, uninstall.mcp_removals(projects=True), drop_if_empty=[("mcpServers",)])
     assert len(parses) == 1
     document = json.loads(updated)
@@ -859,6 +861,31 @@ def test_without_a_system_python_the_uninstaller_runs_on_a_copy_of_the_private_o
     assert Path(ran).is_relative_to(tmp_path / "tmp") and code == str(installation)
     assert arguments == "-P -m src.uninstall --dry-run"
     assert list((tmp_path / "tmp").iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="requires bash on Unix")
+@pytest.mark.parametrize("environment", [".venvs/py312-0123456789ab", "../../elsewhere"])
+def test_the_uninstaller_finds_the_python_that_setup_took(tmp_path, environment):
+    """Setup takes python3.12 where python3 is too old, and so must the uninstaller, or it cannot run at all.
+    The installation's own environment, active here, is passed over: it goes away while the uninstaller runs,
+    or the link to it does."""
+    installation = tmp_path / "home/.agents-core"
+    write(installation / "scripts/uninstall.sh", (ROOT / "scripts/uninstall.sh").read_text(encoding="utf-8"))
+    tools, active = tmp_path / "bin", installation / environment / "bin"
+    ran = f'#!/bin/sh\n[ "$1" = -c ] && exit 0\necho "$0" > "{tmp_path}/ran"\nexit 3\n'
+    for path in (tools / "python3.12", active / "python3", active / "python3.12"):
+        write(path, ran).chmod(0o755)
+    write(tools / "python3", "#!/bin/sh\nexit 1\n").chmod(0o755)
+    (installation / ".venv").symlink_to(environment)
+    for command in ("bash", "dirname", "uname"):
+        (tools / command).symlink_to(shutil.which(command))
+    (tmp_path / "link").symlink_to(installation)
+    for named in (installation, tmp_path / "link"):
+        result = subprocess.run([shutil.which("bash"), str(named / "scripts/uninstall.sh"), "--dry-run"],
+                                env={"PATH": f"{named}/.venv/bin:{tools}", "HOME": str(tmp_path / "home")},
+                                capture_output=True, text=True, timeout=60)
+        assert result.returncode == 3, result.stderr
+        assert (tmp_path / "ran").read_text() == f"{tools}/python3.12\n"
 
 
 def test_updater_environment_names_are_the_ones_src_environments_makes(tmp_path):
@@ -1464,3 +1491,42 @@ def test_uninstall_keeps_readiness_runtime_referenced_by_another_desktop_server(
     updated = json.loads(target.read_bytes())
     assert "Agents-Readiness" not in updated["mcpServers"]
     assert updated["mcpServers"]["user-runtime"] == document["mcpServers"]["user-runtime"]
+
+
+@pytest.mark.parametrize("keep_data", [False, True])
+def test_a_workspace_registered_inside_the_installation_keeps_its_decisions(home, capsys, keep_data):
+    """The first bot review of PR 935 (R23): a registered workspace's project files are reported as kept, but when the
+    workspace was the installation itself, the installation's removal deleted them after the report, with --keep-data
+    too. The removal keeps a registered workspace's project files inside it now, as the report says."""
+    state = darwin_home(home)
+    installation = home / ".agents-core"
+    write(state / "workspaces.json", json.dumps({"w": str(home / "project"), "i": str(installation)}))
+    write(installation / "data/decisions/decisions.jsonl", "{}\n")
+    write(installation / "data/claims/claims.jsonl", "{}\n")
+    write(installation / "data/other/index.bin", "derived")
+    assert main(["--yes", *(["--keep-data"] if keep_data else [])], ctx=context(home, "darwin", keychain_runner()),
+                interactive=False) == 0
+    out = capsys.readouterr().out
+    reported = next(line for line in out.splitlines() if str(installation) in line and "data/decisions" in line)
+    assert "delete them yourself" in reported
+    assert (installation / "data/decisions/decisions.jsonl").read_text(encoding="utf-8") == "{}\n"
+    assert (installation / "data/claims/claims.jsonl").exists()
+    assert not (installation / "data/other").exists() and not (installation / "src").exists()
+
+
+def test_a_project_registered_inside_the_installation_keeps_its_claude_md(home, capsys):
+    """T2 of the second bot review of PR 935: a project registered inside the installation kept its stores through the
+    installation's removal, but not its CLAUDE.md, whose Repository Memory section the guide said is kept too. The
+    removal keeps that file now; the installation's own CLAUDE.md, into which no repository summary is written, goes
+    with it."""
+    state = darwin_home(home)
+    installation = home / ".agents-core"
+    project = installation / "projects/example"
+    write(state / "workspaces.json", json.dumps({"p": str(project)}))
+    write(project / "CLAUDE.md", "# Example\n\nRepository Memory\n")
+    write(project / "data/decisions/decisions.jsonl", "{}\n")
+    write(installation / "CLAUDE.md", "the installation's own\n")
+    assert main(["--yes"], ctx=context(home, "darwin", keychain_runner()), interactive=False) == 0
+    assert (project / "CLAUDE.md").read_text(encoding="utf-8") == "# Example\n\nRepository Memory\n"
+    assert (project / "data/decisions/decisions.jsonl").exists()
+    assert not (installation / "CLAUDE.md").exists() and not (installation / "src").exists()

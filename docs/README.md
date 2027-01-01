@@ -37,7 +37,7 @@ Installation, client configuration, updates, and what each client supports.
 | Keep a standalone installation updated | [Standalone stdio auto-update](install.md#standalone-stdio-auto-update), [model switch on update](configuration.md#model-switch-on-update) | `src/self_update.py`, `src/environments.py`, `src/daemon/update_dependencies.py`, `src/startup.py`, `src/model_migration.py`, `src/reindex.py`, `src/engine/config.py`, `tests/test_environments.py` |
 | Show local operational information through native startup/`/clear` hooks in Claude/Codex, session-start first-response delivery in Cursor/Antigravity, or the MCP first-response fallback in Claude Desktop Chat; return the applied Agents-Core persona to Claude Code after a compaction, or ask Codex to restore it | [Session readiness](session-readiness.md) | `scripts/session_readiness.py`, `scripts/session_readiness_mcp.py`, `scripts/install_session_readiness.py`, `tests/test_session_readiness.py` |
 | Opt in to native context compaction between completed Claude Code turns without a separate API key; choose Claude Code's own auto-compact window for long autonomous turns; inspect the reserved, unsupported Cursor adapter | [Native context compaction](context-compaction.md), [plugin README](../plugins/agents-core-context-compaction/README.md) | `plugins/agents-core-context-compaction/`, `src/context_compaction/`, `scripts/install_context_compaction.py`, `tests/test_context_compaction*.py` |
-| Remove Agents-Core completely | [Uninstall](install.md#uninstall) | `src/uninstall.py`, `scripts/uninstall.sh`, `scripts/uninstall.ps1`, `tests/test_uninstall.py`, `.github/workflows/uninstall.yml` |
+| Remove Agents-Core completely | [Uninstall](install.md#uninstall) | `src/uninstall.py`, `scripts/uninstall.sh`, `scripts/uninstall.ps1`, `tests/test_uninstall.py`, `.github/workflows/full-suite.yml` |
 
 ## Use the server
 
@@ -53,13 +53,17 @@ The public tools, the persona and memory layers, components, flows, and per-turn
 | Understand the optional intent classifier | [Intent classifier](intent-classifier.md) | `src/engine/intent.py`, `src/engine/config.py` |
 | Run or add reusable model workflows | [Workflow catalog](../flows/README.md), [flow editor](shared-mcp-daemon.md#flow-editor) | `flows/*.md`, `src/flows.py`, `src/user_flows.py`, `src/flow_persona.py`, `src/server.py`, `src/daemon/workspaces.py`, `src/daemon/flows_ui.py`, `src/component_toggles.py`, `src/component_catalog.py`, `src/engine/config.py` (stdio target repository) |
 | Reduce repeated model work without weakening flow gates | [Bounded flow execution](flow-execution.md) | `scripts/dev/watch_github_run.py`, `tests/test_watch_github_run.py`, source-bound task evidence |
-| Use the repository description and turn history | [Repository Memory](memory.md), [memory and errors](shared-mcp-daemon.md#memory-and-errors) | `src/memory/`, `src/memory/describer.py`, `src/memory/config.py`, `src/server.py`, `src/daemon/workspaces.py`, `src/engine/config.py` |
+| Use the repository description and turn history, and read the dates of an answer's rows | [Repository Memory](memory.md), [memory and errors](shared-mcp-daemon.md#memory-and-errors) | `src/memory/`, `src/memory/describer.py`, `src/memory/config.py`, `src/actuality.py`, `src/server.py`, `src/daemon/workspaces.py`, `src/engine/config.py` |
+| See which files import, link to or name a file, through `describe_repo` | [The repository graph](memory.md#the-repository-graph) | `src/memory/repo_graph.py`, `src/memory/config.py`, `src/server.py`, `tests/test_repo_graph.py` |
 | Read what Claude Code and Codex keep in their native memory, from any client | [Shared memory](shared-memory.md) | `src/memory/shared.py`, `src/memory/native.py`, `src/server.py`, `tests/test_shared_memory.py` |
 | Keep checked facts with their verdicts, reuse them while they hold and see when they go stale or are contradicted | [Validated claims](validated-claims.md) | `src/claims/`, `src/estimation/`, `src/engine/warmup_estimate.py`, `src/server.py`, `tests/test_claims.py`, `tests/test_estimation_kalman.py` |
+| Put a question that needs the user's decision in a queue with its options, recommendation and links, read the answer the user gave and signed with a passkey, record its outcomes, and check or share the tamper-evident log | [Decision queue](decisions.md), [decision log specification](decisions-spec/0000-core.md) | `src/decisions/`, `src/safe_store.py`, `src/server.py` (`decision_update`, `decision_view`), `src/daemon/decisions_ui.py`, `src/daemon/flows_ui.html` (the Decisions tab), `tests/test_decisions_store.py`, `tests/test_decisions_chain.py`, `tests/test_decisions_signing.py`, `tests/test_decisions_quality.py`, `tests/test_decisions_tools.py`, `tests/test_decisions_ui.py`, `tests/test_decisions_integrity.py`, `tests/test_flows_ui_page.py` |
+| Hold an agent's send in Claude Code until a human permitted it, and an action about a person until the human signed exactly this one | [Gate for decisions about people](human-gate.md) | `src/decisions/gate.py`, `src/decisions/action.py`, `src/decisions/tools.py`, `src/decisions/allowed.py`, `src/decisions/guarded.py`, `scripts/human_gate.py`, `scripts/install_human_gate.py`, `src/json_edit.py`, `src/uninstall.py`, `tests/test_human_gate.py`, `tests/test_human_gate_installer.py` |
 | Understand durable memory acceptance and retry protection | [Memory acceptance (MEM-01)](memory-acceptance.md) | `src/memory/history.py`, `src/server.py`, `tests/test_memory_acceptance.py` |
 | Write a turn's numbers and read them back in a later run (the thread-close record, retrospectives) | [Turn records](turn-records.md) | `src/memory/record.py`, `src/server.py`, `src/memory/history.py`, `scripts/thread_close_miss_rate.py`, `tests/test_turn_record.py`, `tests/test_thread_close_miss_rate.py` |
-| Maintain emoji prefixes in current chat titles, including final handoffs and user interruption, with client capability limits | [Thread status](thread-status.md) | `src/thread_status.py`, `src/codex_thread_titles.py`, `scripts/thread_status.py`, `scripts/thread_status_interrupt.py`, `scripts/install_thread_status.py`, `rules/rule-thread-status.mdc`, `tests/test_thread_status*.py`, `tests/test_codex_thread_titles.py`, `.github/workflows/thread-status.yml` |
-| Sync the personal library between machines | [User library sync](user-sync.md) | `src/user_sync/`, `src/user_library.py`, `src/user_flows.py`, `src/component_toggles.py`, `src/memory/history.py`, `tests/test_user_sync*.py`, `.github/workflows/user-sync.yml` |
+| Maintain emoji prefixes in current chat titles, including final handoffs, waits for the user inside a turn and user interruption, with client capability limits | [Thread status](thread-status.md) | `src/thread_status.py`, `src/codex_thread_titles.py`, `scripts/thread_status.py`, `scripts/thread_status_interrupt.py`, `scripts/install_thread_status.py`, `rules/rule-thread-status.mdc`, `tests/test_thread_status*.py`, `tests/test_codex_thread_titles.py` |
+| Stop an agent from merging past required reviews and checks, or from changing the rules that require them | [Merge-protection guard](merge-guard.md) | `scripts/merge_protection_guard.py`, `scripts/install_merge_guard.py`, `src/uninstall.py`, `tests/test_merge_protection_guard.py`, `tests/test_install_merge_guard.py` |
+| Sync the personal library between machines | [User library sync](user-sync.md) | `src/user_sync/`, `src/user_library.py`, `src/user_flows.py`, `src/component_toggles.py`, `src/memory/history.py`, `tests/test_user_sync*.py` |
 | Run the optional document OCR MCP server | [Document OCR server](../src/mcp_servers/document_ocr/README.md) | `src/mcp_servers/document_ocr/server.py`, `agents/document_ocr_expert/system_prompt.mdc`, `env.example` |
 
 ## Delegate work and coordinate sessions
@@ -68,10 +72,10 @@ Bounded workers, the inputs they share, and coordination between parallel sessio
 
 | Need | Document | Source of truth for behavior |
 |---|---|---|
-| Delegate a bounded task and validate its result | [Subagent contract and API](subagent-contract.md) | `src/engine/subagent.py`, `src/engine/subagent_text.py`, `src/engine/subagent_exchange.py`, `src/engine/subagent_validation.py`, `src/schemas/subagent.py`, `src/server.py`, `agents/*/subagent.mdc`, `rules/subagents/` |
-| Run delegated workers on lighter models and measure the outcome | [Model tiers for delegated workers](subagent-model-tiers.md) | `src/engine/model_tiers.py`, `src/engine/model_catalogs.py`, `src/engine/subagent_ledger.py`, `scripts/subagent_tiers_report.py` |
+| Delegate a bounded task and validate its result | [Subagent contract and API](subagent-contract.md), [brief preflight](subagent-contract.md#brief-preflight) | `src/engine/subagent.py`, `src/engine/subagent_preflight.py`, `src/engine/subagent_text.py`, `src/engine/subagent_exchange.py`, `src/engine/subagent_validation.py`, `src/schemas/subagent.py`, `src/server.py`, `agents/*/subagent.mdc`, `rules/subagents/` |
+| Run delegated workers on lighter models and measure the outcome | [Model tiers for delegated workers](subagent-model-tiers.md) | `src/engine/model_tiers.py`, `src/engine/model_catalogs.py`, `src/engine/subagent_ledger.py`, `src/transcript_usage.py`, `scripts/subagent_tiers_report.py` |
 | Share persistent exact task inputs through pinned manifests | [Shared artifacts](shared-artifacts.md) | `src/artifacts/`, `src/schemas/artifacts.py`, `src/engine/subagent.py`, `rules/subagents/rule-worker-artifacts.mdc`, `src/local_inference/service.py`, `tests/test_artifact_store.py`, `tests/test_artifact_service.py`, `tests/test_subagent_artifacts.py` |
-| Split staged work across workers on a work map, read a line per stage instead of every result, or draw the map in the daemon's Work map tab | [Work map](workmap-plan.md), [Work map tab](workmap-plan.md#web-view-and-footer-link), [work-map binding](subagent-contract.md#work-map-binding), [orchestrate flow](../flows/orchestrate.md) | `src/workmap/`, `src/safe_store.py`, `src/server.py` (`workmap_update`, `workmap_view`, `workmap_submit`), `src/daemon/workmap_ui.py`, `src/engine/subagent.py`, `tests/test_workmap_store.py`, `tests/test_workmap_view.py`, `tests/test_workmap_binding.py`, `tests/test_workmap_tools.py`, `tests/test_workmap_ui.py` |
+| Split staged work across workers on a work map, read a line per stage instead of every result, or draw the map in the daemon's Work map tab | [Work map](workmap-plan.md), [Work map tab](workmap-plan.md#web-view-and-footer-link), [work-map binding](subagent-contract.md#work-map-binding), [orchestrate flow](../flows/orchestrate.md) | `src/workmap/`, `src/safe_store.py`, `src/server.py` (`workmap_update`, `workmap_view`, `workmap_submit`), `src/daemon/workmap_ui.py`, `src/engine/subagent.py`, `tests/test_workmap_store.py`, `tests/test_workmap_view.py`, `tests/test_workmap_binding.py`, `tests/test_workmap_tools.py`, `tests/test_workmap_evidence.py`, `tests/test_workmap_stalls.py`, `tests/test_workmap_ui.py` |
 | Coordinate intersecting assignments, exchange messages, await notifications and track requests across AI MCP clients | [Agent cooperation](agent-cooperation/README.md), [mailbox workflow](agent-cooperation/runtime.md#mailbox-workflow), [request tracking and event waits](agent-cooperation/runtime.md#request-tracking-and-event-waits), [protocol](agent-cooperation/protocol.md), [validation results](agent-cooperation/validation-results.md) | `src/cooperation/`, `src/server.py`, existing `bridge/stdio.mjs`, `rules/rule-agent-cooperation.mdc`, `rules/subagents/rule-worker-cooperation.mdc`; one enabled installed authority, with deterministic checks distinguished from model trials |
 
 ## Run the shared service
@@ -84,6 +88,7 @@ The daemon, its runtime boundary, optional local generation, upstream MCP server
 | Locate Personal startup composition shared by daemon and standalone stdio | [Personal runtime boundary](personal-runtime-boundary.md) | `src/personal_runtime.py`, `src/stdio_runtime.py`, `src/daemon/runtime.py`, `src/daemon/app.py`, `src/server.py`, `tests/test_personal_runtime.py`, `tests/test_runtime_composition.py` |
 | Use optional shared local generation and KV reuse | [Local inference operations](shared-mcp-daemon.md#local-inference), [historical contract](shared-kv-mcp/START_HERE.md), [source reconciliation](shared-kv-mcp/reconciliation-report.md), [acceptance report](shared-kv-mcp/implementation-report.md), [Redis live results](shared-kv-mcp/redis-live-report.md), [resident deployment](shared-kv-mcp/resident-deployment-report.md) | `src/local_inference/`, `src/daemon/app.py`, `src/server.py`, `tests/test_local_inference_*.py` |
 | Connect a manually configured HTTP and stdio MCP upstream and sync its host inventory | [MCP proxy](mcp-proxy.md) | `src/mcp_registry.py`, `src/mcp_secrets.py`, `src/daemon/mcp_proxy/`, `src/daemon/mcp_ui.py`, `src/daemon/mcp_cli.py`, `src/user_sync/scope.py` |
+| List the day's Claude Code threads from local transcripts, without their titles or text, and save each day | [Day map](day-map.md) | `src/daymap/`, `tests/test_daymap_transcripts.py`, `tests/test_daymap_store.py` |
 | Run Agents-Core in Claude Code cloud sessions | [Cloud environment with Agents-Core](cloud-runs.md#cloud-environment-with-agents-core) | `scripts/setup_cloud_env.sh`, `install.sh`, `scripts/init_repo.sh`, `tests/test_setup_cloud_env.py` |
 | Set up and use the cloud issue agent (`/agent` commands) | [Issue agent setup](cloud-runs.md#issue-agent), [issue agent flow](../flows/issue-agent.md) | `flows/issue-agent.md`, `flows/issue-plan.md`, `flows/issue-implementation.md`, `scripts/templates/issue-agent-bridge.yml`, `.github/workflows/issue-agent-bridge.yml`, `tests/test_issue_agent_bridge.py` |
 
@@ -94,7 +99,7 @@ The source layout, instruction seals, and the bounds on tool metadata.
 | Need | Document | Source of truth for behavior |
 |---|---|---|
 | Understand the source layout and the components behind the tools | [Architecture](architecture.md) | `src/server.py`, `src/engine/`, `src/startup.py`, `src/runtime_paths.py` |
-| Verify instruction seals, exact bytes and protected inventories; manage local scoped trust and accepted policy; runtime enforcement remains planned | [Instruction-signing core API](instruction-signing-core.md) | `src/instruction_signing/`, `tests/test_instruction_signing.py`, `tests/test_instruction_signing_authority.py`, `tests/test_instruction_signing_interop.py`, `tests/test_instruction_inventory.py`, `.github/workflows/instruction-signing.yml` |
+| Verify instruction seals, exact bytes and protected inventories; manage local scoped trust and accepted policy; runtime enforcement remains planned | [Instruction-signing core API](instruction-signing-core.md) | `src/instruction_signing/`, `tests/test_instruction_signing.py`, `tests/test_instruction_signing_authority.py`, `tests/test_instruction_signing_interop.py`, `tests/test_instruction_inventory.py` |
 | Enroll scoped signing keys, revoke trust and accept authenticated coverage policy | [Local signing authority](instruction-signing-authority.md) | `src/instruction_signing/authority.py`, `src/instruction_signing/storage.py`, `src/instruction_signing/__main__.py`, `tests/test_instruction_signing_authority.py` |
 | Bound MCP metadata output and derive native UI targets from current observations | [Tool inspection safety](mcp-tool-safety.md) | `scripts/dev/mcp_metadata_guard.mjs`, its generated code-mode adapter, `tests/mcp_metadata_guard.test.mjs`, `tests/test_mcp_tool_safety.py` |
 
@@ -122,9 +127,10 @@ The session playbook, tests and documentation checks, the review, release and di
 | Need | Document | Source of truth for behavior |
 |---|---|---|
 | Work in this repository | [Session playbook](session-playbook.md) | Current repository and task constraints |
-| Run tests | [Test guide](../tests/README.md) | `pyproject.toml`, `tests/conftest.py`, `scripts/run_tests.sh`, `tests/` |
-| Read the vulnerability gate and turn on debug logging | [Development reference](development.md) | `.github/workflows/vulnerability-scan.yml`, `src/utils/debug_logger.py`, `src/engine/config.py` |
-| Interpret the README quality badges and update their numeric documentation metric | [Quality checks](quality-checks.md) | `.github/workflows/shared-runtime.yml`, `.github/workflows/instruction-signing.yml`, `.github/workflows/documentation-quality.yml`, `.github/workflows/user-sync.yml`, `.github/workflows/vulnerability-scan.yml`, `scripts/check_docs.py`, `docs/badges/mcp-api-docs.svg` |
+| Run tests, and know what CI runs on each system | [Test guide](../tests/README.md) | `pyproject.toml`, `tests/conftest.py`, `scripts/run_tests.sh`, `tests/run_shards.py`, `tests/ci_shard.py`, `tests/windows_known_failures.txt`, `.github/workflows/full-suite.yml`, `tests/` |
+| Read the vulnerability gate and turn on debug logging | [Development reference](development.md) | `.github/workflows/vulnerability-scan.yml`, `.trivyignore.yaml`, `.github/scripts/check_scan_exceptions.py`, `src/utils/debug_logger.py`, `src/engine/config.py` |
+| Interpret the README quality badges and update their numeric documentation metric | [Quality checks](quality-checks.md) | `.github/workflows/full-suite.yml`, `.github/workflows/documentation-quality.yml`, `.github/workflows/vulnerability-scan.yml`, `scripts/check_docs.py`, `docs/badges/mcp-api-docs.svg` |
+| Know what the README recording shows, and record it again | [README recording](media/README.md) | `docs/media/`, `scripts/daemon_smoke.py` |
 | Refresh documentation for people and AI | [Repeatable workflow](../flows/documentation-refresh.md) | The sources and checks listed in that workflow |
 | Find contradictions, gaps, ambiguity, broken references and terminology drift in the instructions and documentation of the current branch | [Consistency audit flow](../flows/consistency-audit.md) | `scripts/check_docs.py` for links, and code, tests and schemas over the branch's documents, committed or not, where they disagree; a single document's claim that disagrees with code is handed to documentation refresh |
 | See which roadmap issues are in work, how ready each wave and issue is, and what the cloud autodev is doing, on GitHub Pages | [Roadmap map](roadmap-map.md) | `docs/roadmap.md`, `scripts/roadmap_map.py`, `scripts/templates/roadmap-map/`, `.github/workflows/roadmap-map.yml`, `tests/test_roadmap_map.py` |
@@ -225,7 +231,7 @@ that package reads them.
 
 ### Proposals and implementation contracts
 
-- [Development roadmap, December 2026 to April 2028](roadmap.md)
+- [Development roadmap, December 2026 to February 2030](roadmap.md)
 - [MCP proxy plan](proposals/mcp-proxy-plan.md)
 - [Delegation reliability plan](delegation-reliability-plan.md), with its
   [verifier accuracy measurement](verifier-accuracy-measurement.md) for validated claims,
@@ -238,6 +244,7 @@ that package reads them.
 - [Subagent implementation plan](proposals/subagent-implementation-plan.md)
 - [Work map plan](workmap-plan.md), with its
   [implementation plan](proposals/workmap-implementation-plan.md)
+- [Watch service design](proposals/watch-service-design.md)
 - [Shared local inference and KV cache handoff](shared-kv-mcp/START_HERE.md), whose contract
   package is the [proposed MCP contract](shared-kv-mcp/api-contract.md), the
   [architecture and invariants](shared-kv-mcp/architecture.md), the
@@ -260,6 +267,7 @@ that package reads them.
 
 ### Recorded audits and validations
 
+- [Documentation audit 2026-12-30](records/documentation-audit-2026-12-30.md)
 - [Documentation audit 2026-12-06](records/documentation-audit-2026-12-06.md)
 - [Documentation audit 2026-11-26](records/documentation-audit-2026-11-26.md)
 - [Documentation audit 2026-10-25](records/documentation-audit-2026-10-25.md)
@@ -282,6 +290,7 @@ that package reads them.
 - [English pivot A/B](records/english-pivot-eval-results.md)
 - [Outbound timing A/B](records/outbound-timing-eval-results.md)
 - [Embedding models A/B](embedding-models-eval-results.md)
+- [Bot finding classes, 2026-11-26 to 2026-12-23](records/bot-finding-classes-2026-12-23.md)
 - [Local inference benchmark per-task results](shared-kv-mcp/benchmark-results.md)
 - [Redis controlled-restart per-task results](shared-kv-mcp/redis-benchmark-results.md)
 - [Evaluation baseline](../evals/reports/baseline.md) — the committed comparison base for

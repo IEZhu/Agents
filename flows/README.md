@@ -41,10 +41,12 @@ When a flow is task material for a prepared worker, as [code-review-pass](code-r
 | [Review config rollout](review-config-rollout.md) | Install the shared CodeRabbit configuration and the review-discipline section in one repository, with its real base branches, then prove a review arrives | A pull request left for the owner, with the stacks installed and the first review's outcome |
 | [Open-source tuning](open-source-tuning.md) | Tune a skill, implant or agent, or create one, from free and legally available sources, or from a defect this installation's own run produced: probe the gap, extract only the delta, verify facts, wire it to its owners and hand probe cases to A/B eval | A tuned component with its `sources`, a probe case set and a pull request against `dev` |
 | [Orchestrate staged work](orchestrate.md) | Split a task into stages on a work map, delegate each stage to a prepared worker bound to its node, and keep only the map in the parent's context | A closed map whose nodes are validated, verified or accepted, and a report from its view |
+| [Event Storming (Big Picture)](event-storming.md) | Run a Big Picture Event Storming on a work map: actors and evidence from the user's sources, one worker per confirmed role in the chaos rounds, merge and tally workers that check each round, a verified timeline with hot spots, and a vote by each role's pain | The stage results on a closed map, and in the user's folder a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that ran) beside the log of the workers launched |
 | [Legal reference refresh](legal-reference-refresh.md) | Re-verify a jurisdiction, labour or investment skill whose freshness test came due: one research line per skill from primary sources only, a separate line instructed to refute each claim, a gap critic, then new `as_of` and `review_on` dates | Refreshed skills with a per-claim record, an explicit limits-of-verification section and a pull request against `dev` |
 
 Built-in flows declare their persona: `documentation-refresh` and
-`consistency-audit` run as `tech_writer`, `issue-plan` as `system_architect`, `issue-implementation` as
+`consistency-audit` run as `tech_writer`, `issue-plan` and `event-storming` as
+`system_architect`, `issue-implementation` as
 `software_engineer`, `pr-review` as `code_reviewer`, `thread-close` as
 `investigative_analyst`, `ab-eval` as `ai_senior_engineer`, `verifier-accuracy`
 as `data_analyst`, `autodev-select`
@@ -228,7 +230,9 @@ the agent's declared skills and implants, minus components switched off in the
 web UI). A list is exact: nothing is retrieved or added, the agent's skill policy
 does not restrict it, an empty list loads nothing, and components switched off
 in the web UI still load when a flow names them, except
-[URL-subscribed user rules](../docs/user-rules.md), which must be enabled.
+[URL-subscribed user rules](../docs/user-rules.md), which must be enabled. Two are
+always added, to an empty list as well: the [laws](../rules/README.md#laws-laiws)
+`human-decides` and `laiws`.
 Rules are named as in the footer (`no-fabrication`, `user:team-conventions`),
 skills and implants by file ID (`skill-web-search`, `implant-iteration-budget`);
 unknown IDs are rejected on save. `user:` IDs are valid only in the rules list.
@@ -255,7 +259,9 @@ Markdown rule (`---`); a block that mentions `persona:` but is not valid YAML is
 The persona is role guidance under the flow, not a replacement for it: the
 flow's steps, permissions and required outputs (comments, reports, reply style)
 take precedence over the persona's own workflow rules, clarifying questions and
-`## Output Format`. The persona contributes domain expertise and judgment.
+`## Output Format`. The persona contributes domain expertise and judgment. The laws
+stand above the flow as well: no step of a flow takes a decision about a person's life,
+health or reputation, does harm, gets around a check or calls unchecked work done.
 
 `run_flow` then also returns `persona_activation`, a protocol 2 response for that
 persona built from the flow's title and `request`. Pass `current_persona` to
@@ -300,7 +306,8 @@ this order and each without its frontmatter:
 2. each `skills/<id>.mdc` from `persona.skills`, else the agent's `core_skills`;
 3. each `implants/<id>.mdc` from `persona.implants`, else the agent's
    `preferred_implants`;
-4. each rule from `persona.rules` (`rules/rule-<name>.mdc`), else every
+4. `rules/rule-human-decides.mdc` and `rules/rule-laiws.mdc`, whatever the flow
+   lists; then each rule from `persona.rules` (`rules/rule-<name>.mdc`), else every
    `rules/rule-*.mdc`, in the rules' `priority` order.
 
 Follow them as role guidance under the flow, the user's request and the target
@@ -360,6 +367,42 @@ Repository folders without an origin stay on this machine.
 `repo:` flows need the caller's workspace, like `run_flow`; without one,
 `get_flow`, `save_flow` and `delete_flow` return `repo_scope_unavailable` for them.
 
+### Attached libraries
+
+`AGENTS_FLOW_LIBRARIES` attaches more libraries of the same layout, for example a
+team's library with its own Git repository and sync, beside the personal one:
+`name=/absolute/path` entries separated by `;` or new lines, such as
+`AGENTS_FLOW_LIBRARIES=team=/srv/team-library`. The name is a lowercase ID other
+than `personal`; each directory must exist and must neither be nor contain nor lie
+inside another library. `list_flows` reports every library in `libraries` and an
+entry it could not attach there with `library_invalid`.
+
+The `user:` and `repo:` flows of every library join under the same IDs, and each
+flow names its `library`. Libraries must not overlap: a flow that two libraries
+hold is applied from neither. `list_flows` leaves it out of `flows` and lists it in
+`overlaps` with the libraries that hold it, `run_flow` and every tool without
+`library` refuse it with `flow_overlap`, and a bare ID that overlaps never falls
+back to a built-in of the same name: the built-in is marked `overridden_by`. An ID
+under `overlaps` is ambiguous, not absent, so a named flow there is reported to the
+user rather than skipped. To resolve an overlap, read each copy with
+`get_flow(flow, library=...)` and delete or rename all copies but one with
+`delete_flow(flow, revision, library=...)`.
+
+A save, deletion or persona choice goes to the library that holds the flow, and is
+committed in that library's own Git repository. A new flow goes to the personal
+library unless `save_flow(..., library=...)` names another; saving an ID that
+another library already holds is refused with `flow_overlap`, and so is a `library`
+that is not attached. Two processes that create one ID in two libraries at the same
+moment, or a sync that brings another machine's copy, leave an overlap like any
+other: both copies are kept, and the flow applies again once all but one are
+deleted. A deleted flow keeps its versions in its library, where
+`get_flow` still finds them. Each library syncs
+with its own remote: run sync with that library and its own state directory
+([Several libraries](../docs/user-sync.md#several-libraries)). The web editor and
+the overview's counts show the personal library only. The revision a save or delete
+checks is the text's hash, which does not name a library: with several libraries
+attached, pass `library` to pin a change to the copy that was read.
+
 Ask in chat, for example "save this as my flow", "save it only for this
 repository", "change pr-review for me" or "restore the previous version". The
 model uses these tools and says which scope it chose:
@@ -367,9 +410,9 @@ model uses these tools and says which scope it chose:
 | Tool | Purpose |
 |---|---|
 | `list_flows(scope="all")` | `all`, `builtin`, `user` or `repo`; `repo` reports whether the repository scope is available |
-| `get_flow(flow, version=None)` | Text, revision and saved versions; for a local copy of a built-in, `upstream` holds the current built-in text |
-| `save_flow(flow, content, scope="user", expected_revision=None, override=False)` | Create (no revision) or update (revision from `get_flow`) a personal or repository flow |
-| `delete_flow(flow, expected_revision)` | Delete a personal or repository flow; its text stays in history |
+| `get_flow(flow, version=None, library=None)` | Text, revision and saved versions; for a local copy of a built-in, `upstream` holds the current built-in text; `library` reads one copy of an overlapping flow |
+| `save_flow(flow, content, scope="user", expected_revision=None, override=False, library=None)` | Create (no revision) or update (revision from `get_flow`) a personal or repository flow; `library` names where a new flow goes |
+| `delete_flow(flow, expected_revision, library=None)` | Delete a personal or repository flow; its text stays in history; `library` picks one copy of an overlapping flow |
 
 A bare name resolves `repo:`, then `user:`, then the built-in. Built-in flows are
 never edited in place; saving or deleting `builtin:<id>` returns `flow_read_only`.

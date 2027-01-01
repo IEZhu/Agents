@@ -82,6 +82,27 @@ def test_probe_failures_are_bounded(monkeypatch):
     assert readiness.run_local(["git"], time.monotonic() - 1) is None
 
 
+def test_probes_never_get_the_server_stdin(monkeypatch):
+    stdin = []
+    def run(arguments, **options):
+        stdin.append(options.get("stdin"))
+        return subprocess.CompletedProcess(arguments, 0, stdout="answer", stderr="")
+    monkeypatch.setattr(readiness.shutil, "which", lambda _: "/fake")
+    monkeypatch.setattr(readiness.subprocess, "run", run)
+    assert readiness.run_local(["git", "status"], time.monotonic() + 3) == "answer"
+    assert stdin == [subprocess.DEVNULL]
+
+
+def test_a_probe_ends_while_the_server_reads_its_stdin(repository, pending_stdin_read):
+    """The MCP fallback never answered on Windows: git waited on the server's stdin, and
+    ``subprocess.run`` waited after its timeout for the pipes that git still held.
+
+    ``repository`` comes first: its own git calls would inherit the pending read."""
+    started = time.monotonic()
+    readiness.git_summary(str(repository), time.monotonic() + 3)  # within its 0.75 s it may find nothing
+    assert time.monotonic() - started < pending_stdin_read
+
+
 def test_ip_reads_local_interfaces_without_dns_or_network(monkeypatch):
     monkeypatch.setattr(readiness.sys, "platform", "darwin")
     calls = []
@@ -667,6 +688,20 @@ async def test_mcp_stdio_handshake_and_read_only_tool(tmp_path):
             assert unbound_document["workspace"] is None
 
 
+def test_mcp_helper_imports_runtime_under_safe_path(tmp_path):
+    """The installed helper sits beside its runtime; PYTHONSAFEPATH=1 must not break the import."""
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    for name in ("session_readiness.py", "session_readiness_mcp.py"):
+        (hooks / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+    environment = {**os.environ, "PYTHONSAFEPATH": "1"}
+    completed = subprocess.run([sys.executable, str(hooks / "session_readiness_mcp.py")],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               env=environment, cwd=str(tmp_path), timeout=60)
+    assert "ModuleNotFoundError" not in completed.stderr
+    assert completed.returncode == 0, completed.stderr
+
+
 def test_install_preserves_prior_backups_during_repeated_updates(tmp_path, monkeypatch):
     from datetime import datetime
     # Force the old timestamp naming scheme to collide without waiting for a clock tick.
@@ -707,6 +742,86 @@ def test_backup_failure_prevents_runtime_and_config_changes(tmp_path, monkeypatc
         installer.install("claude")
     assert target.read_bytes() == b"{}"
     assert script.read_bytes() == b"previous runtime"
+
+
+def test_failed_write_after_backup_leaves_no_unnamed_backup(tmp_path, monkeypatch):
+    monkeypatch.setattr(installer, "client_home", lambda _: tmp_path)
+    target = tmp_path / "settings.json"
+    target.write_bytes(b'{"model": "opus"}')
+    script = tmp_path / "hooks" / installer.SCRIPT_NAME
+    script.parent.mkdir()
+    script.write_bytes(b"previous runtime")
+    real_atomic_write = installer.atomic_write
+    def fail_runtime_write(path, content):
+        if path == script:
+            raise PermissionError("synthetic runtime write failure")
+        real_atomic_write(path, content)
+    monkeypatch.setattr(installer, "atomic_write", fail_runtime_write)
+    with pytest.raises(PermissionError, match="synthetic runtime write failure"):
+        installer.install("claude")
+    assert target.read_bytes() == b'{"model": "opus"}'
+    assert script.read_bytes() == b"previous runtime"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["hooks", "settings.json"]
+
+
+@pytest.mark.parametrize(("failure", "kind"), [(PermissionError("synthetic write failure"), OSError),
+                                               (ValueError("synthetic refusal"), ValueError)])
+def test_a_backup_is_kept_and_named_when_the_settings_changed_before_the_failure(tmp_path, monkeypatch, failure, kind):
+    monkeypatch.setattr(installer, "client_home", lambda _: tmp_path)
+    target, theirs = tmp_path / "settings.json", b'{"model": "sonnet"}'
+    target.write_bytes(b'{"model": "opus"}')
+
+    def change_and_fail(path, content):
+        target.write_bytes(theirs)  # another program saves the settings while setup writes the runtime
+        raise failure
+
+    monkeypatch.setattr(installer, "atomic_write", change_and_fail)
+    with pytest.raises(kind) as raised:
+        installer.install("claude")
+    [backup] = tmp_path.glob("settings.json.backup.*")
+    assert target.read_bytes() == theirs and backup.read_bytes() == b'{"model": "opus"}'
+    assert str(failure) in str(raised.value) and str(backup) in str(raised.value)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need rights on Windows")
+def test_a_backup_is_kept_when_a_link_took_the_place_of_the_settings(tmp_path, monkeypatch):
+    """The second review of #1191: the same bytes behind the link passed for the file that setup had read."""
+    monkeypatch.setattr(installer, "client_home", lambda _: tmp_path)
+    target = tmp_path / "settings.json"
+    target.write_bytes(b"{}")
+
+    def link_and_fail(path, content):
+        target.rename(tmp_path / "elsewhere.json")
+        target.symlink_to(tmp_path / "elsewhere.json")
+        raise PermissionError("synthetic write failure")
+
+    monkeypatch.setattr(installer, "atomic_write", link_and_fail)
+    with pytest.raises(OSError) as raised:
+        installer.install("claude")
+    [backup] = tmp_path.glob("settings.json.backup.*")
+    assert backup.read_bytes() == b"{}" and str(backup) in str(raised.value)
+
+
+def test_a_backup_is_kept_and_named_when_the_settings_cannot_be_looked_at_any_more(tmp_path, monkeypatch):
+    """CodeRabbit on #1191: the look itself failed, and its error took the place of the one that stopped setup."""
+    monkeypatch.setattr(installer, "client_home", lambda _: tmp_path)
+    target, real = tmp_path / "settings.json", installer.Path.is_symlink
+    target.write_bytes(b"{}")
+
+    def fail(path, content):
+        def look(self):
+            if self == target:
+                raise PermissionError("no look at the settings")
+            return real(self)
+
+        monkeypatch.setattr(installer.Path, "is_symlink", look)
+        raise PermissionError("synthetic write failure")
+
+    monkeypatch.setattr(installer, "atomic_write", fail)
+    with pytest.raises(OSError) as raised:
+        installer.install("claude")
+    [backup] = tmp_path.glob("settings.json.backup.*")
+    assert "synthetic write failure" in str(raised.value) and str(backup) in str(raised.value)
 
 
 def test_git_probe_ignores_inherited_repository_locations(repository, tmp_path, monkeypatch):

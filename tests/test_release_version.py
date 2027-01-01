@@ -1,10 +1,14 @@
-"""Release event, immutable tag, retry and calendar-version regressions."""
+"""Release event, immutable tag, retry, exception expiry and calendar-version regressions."""
 from copy import deepcopy
 import base64
+import datetime
 from pathlib import Path
 from urllib.error import HTTPError
 import importlib.util
 import json
+import shlex
+import subprocess
+import sys
 
 import pytest
 import yaml
@@ -576,6 +580,72 @@ def test_promotion_checks_require_one_new_calendar_version():
     assert version_check["env"]["PLUGIN_BASE_SHA"] == "${{ github.event.pull_request.base.sha }}"
     assert '--base "$PLUGIN_BASE_SHA"' in version_check["run"]
     assert steps[0]["with"]["fetch-depth"] == "0"
+
+
+EXCEPTION_CHECK = ".github/scripts/check_scan_exceptions.py"  # the check the scan runs before Trivy
+EXPIRY_CHECK_STEP = "Refuse publication while a scan exception has expired"
+
+
+def publish_job():
+    workflow = yaml.load((ROOT / ".github/workflows/release-version.yml").read_text(),
+                         Loader=yaml.BaseLoader)
+    return workflow["jobs"]["publish"]
+
+
+def test_every_publication_attempt_checks_exception_expiry_before_writing():
+    """The scan this job needs can pass before an exception expires, and a rerun of the
+    job alone keeps that result and any tag an earlier attempt created. Every attempt,
+    a resumed one included, checks the exceptions of the checked-out merge commit
+    between the checkout and the publisher, with nothing that could skip the check."""
+    job = publish_job()
+    assert [step.get("name") for step in job["steps"]] == [
+        "Check out the merged release", EXPIRY_CHECK_STEP, "Publish the calendar tag and GitHub Release"]
+    check = job["steps"][1]
+    assert set(check) == {"name", "run"}, check  # no condition, environment or continue-on-error
+    assert "continue-on-error" not in job
+    assert shlex.split(check["run"]) == ["python3", EXCEPTION_CHECK, "--unexpired", ".trivyignore.yaml"]
+
+
+def run_expiry_check(tmp_path, expiry):
+    """Run the publish job's check, from the checkout root, on one entry expiring on ``expiry``."""
+    check = next(step for step in publish_job()["steps"] if step.get("name") == EXPIRY_CHECK_STEP)
+    _, script, *arguments = shlex.split(check["run"])  # python3 is this interpreter here
+    (tmp_path / arguments[-1]).write_text(
+        "vulnerabilities:\n  - id: CVE-0000-0001\n    statement: No fixed version yet.\n"
+        f"    expired_at: {expiry.isoformat()}\n", encoding="utf-8")
+    return subprocess.run([sys.executable, str(ROOT / script), *arguments], cwd=tmp_path,
+                          capture_output=True, text=True)
+
+
+def utc_today():
+    return datetime.datetime.now(datetime.timezone.utc).date()
+
+
+@pytest.mark.parametrize("days", [-1, -30])
+def test_publication_refuses_an_exception_that_has_expired(tmp_path, days):
+    result = run_expiry_check(tmp_path, utc_today() + datetime.timedelta(days=days))
+    assert result.returncode == 1, result.stdout + result.stderr
+    message = result.stderr.lower()
+    assert "cve-0000-0001" in message and "publication refused" in message, message
+    assert all(word in message for word in ("rescan", "renew", "delete")), message
+
+
+def test_publication_goes_ahead_while_every_exception_is_current(tmp_path):
+    result = run_expiry_check(tmp_path, utc_today() + datetime.timedelta(days=30))
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_an_exception_stops_covering_publication_on_its_expiry_date():
+    """Trivy stops ignoring an entry from 00:00 UTC on its expired_at date, so publication
+    is refused on that date itself, and still goes ahead the day before."""
+    spec = importlib.util.spec_from_file_location("check_scan_exceptions", ROOT / EXCEPTION_CHECK)
+    policy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(policy)
+    expiry = datetime.date(2027, 1, 21)
+    text = f"vulnerabilities:\n  - id: CVE-0000-0001\n    statement: No fix.\n    expired_at: {expiry}\n"
+    listed = policy.entries(text, expiry)
+    assert policy.expired(listed, expiry) == listed
+    assert policy.expired(listed, expiry - datetime.timedelta(days=1)) == []
 
 
 def canonical_files(version="26.10.18.0805", plugin_version=None):

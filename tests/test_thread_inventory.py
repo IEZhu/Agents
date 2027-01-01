@@ -162,6 +162,50 @@ def test_task_markers_count_only_in_results_of_the_tools_that_start_or_stop_task
     assert tasks["real1"]["ended"] is None  # a log that mentions a stop stops nothing
 
 
+def test_a_command_that_printed_before_its_timeout_is_a_background_task():
+    moved = ("partial output\nCommand did not complete within its 120s timeout and was moved to the background "
+             "(ID: slow2). Output is being written to: y")
+    entries = [
+        *bash("python3 slow.py", "b1"),
+        {**result("b1", moved, "t1"), "toolUseResult": {"stdout": "partial output", "backgroundTaskId": "slow2",
+                                                        "timedOutAfterMs": 120000}},
+        *bash("cat old.log", "b2"),  # the same words printed by a command start nothing
+        {**result("b2", moved.replace("slow2", "fake3"), "t2"), "toolUseResult": {"stdout": moved}},
+        *assistant([tool("TaskStop", {"task_id": "slow2"}, "s1")], "2026-10-02T09:00:01Z", "ms"),
+        result("s1", "Successfully stopped task: slow2 (python3 slow.py)", "t3"),
+    ]
+    tasks = thread_inventory.inventory(entries)["background_tasks"]
+    assert [(task["id"], task["ended"]["status"]) for task in tasks] == [("slow2", "stopped")]
+
+
+def started_tasks(*entries):
+    return [task["id"] for task in thread_inventory.inventory(list(entries))["background_tasks"]]
+
+
+def test_the_clients_field_names_the_task_before_the_printed_words_do():
+    printed = "Command running in background with ID: old1. Output is being written to: y\n"
+    moved = printed + "Command did not complete within its 120s timeout and was moved to the background (ID: slow2)."
+    entry = {**result("b1", moved, "t1"), "toolUseResult": {"backgroundTaskId": "slow2"}}
+    assert started_tasks(*bash("cat old.log; sleep 999", "b1"), entry) == ["slow2"]
+    # A command started in the background has both the message and the field, and is one task.
+    entry = {**result("b1", printed.replace("old1", "bg3"), "t1"), "toolUseResult": {"backgroundTaskId": "bg3"}}
+    assert started_tasks(*bash("sleep 999", "b1", run_in_background=True), entry) == ["bg3"]
+
+
+@pytest.mark.parametrize("detail", ["Error: Exit code 1", [], None, {}, {"backgroundTaskId": None},
+                                    {"backgroundTaskId": ""}, {"backgroundTaskId": 7}])
+def test_a_field_that_names_no_task_starts_nothing(detail):
+    assert started_tasks(*bash("ls", "b1"), {**result("b1", "a\nb", "t1"), "toolUseResult": detail}) == []
+
+
+def test_the_field_of_an_entry_with_several_results_names_no_task():
+    # The field cannot say which of them it means. The client writes one result per entry today.
+    entry = result("b1", "done", "t1")
+    entry["message"]["content"] += result("b2", "partial output\n(ID: slow2)", "t1")["message"]["content"]
+    entry["toolUseResult"] = {"backgroundTaskId": "slow2"}
+    assert started_tasks(*bash("ls", "b1"), *bash("python3 slow.py", "b2"), entry) == []
+
+
 def test_prompt_sources():
     entries = [
         user("This session is being continued from a previous conversation...", "t1", isCompactSummary=True),
@@ -260,6 +304,7 @@ def test_mcp_tool_classification(name, expected):
     ("mcp__ccd_session__mark_chapter", "client_local"),
     ("mcp__ccd_session_mgmt__set_session_title", "client_local"),
     ("mcp__ccd_turn__wrap_up", "client_local"),
+    ("mcp__ccd_host__request_keep_awake", "client_local"),
     ("mcp__Agents-Core__run_flow", "read"),
     ("mcp__Agents-Core__validate_subagent_result", "read"),
     ("mcp__gitlab__get_merge_request_notes", "read"),
@@ -422,9 +467,9 @@ def test_heredocs_and_arithmetic_stay_linear():
     command = ("cat <<A\nbody\nA\n" * 5000 + "echo $((1<<2))\n" * 5000
                + "cat " + " ".join(f"<<B{i}" for i in range(2000)) + "\n"
                + "".join(f"x\nB{i}\n" for i in range(2000)) + "git push")
-    start = time.monotonic()
+    start = time.process_time()  # the wall clock also counts the wait for a CPU that other shards use
     inv = thread_inventory.inventory(bash(command, "big"))
-    assert time.monotonic() - start < 2
+    assert time.process_time() - start < 2
     assert [m["command"] for m in inv["git_mutations"]] == ["git push"]
 
 
@@ -444,6 +489,44 @@ def test_git_clone_and_init_destinations_are_directories():
     assert [d for d in unresolved["directories"] if "$" in d] == []  # a shell variable is not a path
 
 
+def test_a_redirection_is_not_an_operand_of_a_git_command():
+    inv = thread_inventory.inventory(bash(
+        "cd /w && git clone -q https://github.com/o/r.git 2>&1 | tail -1; git clone https://github.com/o/s.git > log"
+        " && git clone 2>/dev/null https://github.com/o/t.git named && git init new >/dev/null", "rd"))
+    assert set(inv["directories"]) == {"/work/repo", "/w", "/w/r", "/w/s", "/w/named", "/w/new"}
+    listed = thread_inventory.inventory(bash(
+        "git branch 2>&1 | head; git tag 2>/dev/null | tail -4; git tag > /tmp/tags; git config user.email 2>/dev/null;"
+        " git symbolic-ref HEAD 2>/dev/null; git symbolic-ref --short HEAD 2> /tmp/err; git notes 2>&1;"
+        " git submodule > /tmp/s",
+        "ls"))
+    assert listed["git_mutations"] == []  # each prints; none creates a ref or sets a value
+    assert listed["unclassified_commands"] == []
+    written = thread_inventory.inventory(bash(
+        "git tag -a v1 -m '> note' 2>&1; git tag -m '> note' v2; git branch topic 2>/dev/null;"
+        " git config user.email a@b.c >/dev/null; git symbolic-ref HEAD refs/heads/x 2>&1; git notes 2>&1 add -m x", "wr"))
+    assert len(written["git_mutations"]) == 6
+    teed = thread_inventory.inventory(bash("echo z | tee out.txt 2>/dev/null", "te"))
+    assert [w["files"] for w in teed["shell_writes"]] == [["/work/repo/out.txt"]]
+
+
+def test_a_quoted_word_that_begins_like_a_redirection_is_an_operand():
+    """CodeRabbit on #1191: the quotes were gone before the check, so the next word took the operand's place."""
+    inv = thread_inventory.inventory(bash(
+        "cd /w && git worktree add '>wt' main; git worktree add \\>two main; git branch '2>topic'; git tag \"<v1\"", "q"))
+    assert {"/w/>wt", "/w/>two"} <= set(inv["directories"]) and "/w/main" not in inv["directories"]
+    assert len(inv["git_mutations"]) == 4
+    # The review of #1139: the name of git can be quoted or escaped as well.
+    for git in ('"git"', "'/usr/bin/git'", "\\git"):
+        inv = thread_inventory.inventory(bash(f"cd /w && {git} worktree add '>wt' main; {git} tag '>v1'", "n"))
+        assert "/w/>wt" in inv["directories"] and len(inv["git_mutations"]) == 2, git
+    # Only where it is the program: a quoted folder of that name comes before code as well.
+    folder = thread_inventory.inventory(bash("eval 'FOO=/srv/git' '2>/dev/null git push'", "f"))
+    assert len(folder["git_mutations"]) == 1
+    # The second review of it: code in quotes may begin with a real redirection.
+    code = thread_inventory.inventory(bash("eval '2>/dev/null git push'", "e"))
+    assert [m["command"] for m in code["git_mutations"]] == ["2>/dev/null git push"]
+
+
 def test_cd_in_a_subshell_or_child_shell_stays_there():
     inv = thread_inventory.inventory(bash(
         "(cd /tmp/other); git init next && cd /a && (cd b && git init x) && git init y"
@@ -460,6 +543,14 @@ def test_cd_alone_goes_home_and_cd_dash_is_unknown():
     dash = set(thread_inventory.inventory(bash("cd /a && cd -- -repo && git init x", "cd2"))["directories"])
     assert "/a/-repo/x" in dash
     assert not [d for d in dirs if d.endswith("/d")]  # `cd -` returns to a directory the helper cannot know
+
+
+@pytest.mark.parametrize("before", ["", "2>/dev/null ", "2> /dev/null ", "2>&1 >log.txt "])
+def test_a_worktree_is_listed_whatever_redirection_stands_before_add(before):
+    """The second review of #1165: the command counted as a write and its new directory was left out."""
+    inv = thread_inventory.inventory(bash(f"cd /work/repo && git worktree {before}add ../wt main", "w"))
+    assert [m["command"] for m in inv["git_mutations"]] == [f"git worktree {before}add ../wt main"]
+    assert "/work/wt" in inv["directories"], inv["directories"]
 
 
 def test_shell_writes_list_redirection_and_tee_targets():
@@ -495,6 +586,30 @@ def test_pasted_notifications_end_no_task():
     ]
     tasks = thread_inventory.inventory(entries)["background_tasks"]
     assert [(t["id"], t["ended"]) for t in tasks] == [("bg9", None)]
+
+
+def test_a_response_counts_the_largest_count_its_entries_carry():
+    """#893: the entries of one response may carry its output count as it stood when each was
+    written. The first entry's count alone would then undercount the thread, and the turn record
+    with it; whichever entry holds the final count, the response counts once, at its largest."""
+    early, final = assistant([{"type": "thinking", "thinking": "..."}, {"type": "text", "text": "Done."}],
+                             "2026-10-02T09:00:00Z", "msg_a", output_tokens=1)
+    final["message"]["usage"].update(output_tokens=120, cache_read_input_tokens=150)
+    inv = thread_inventory.inventory([early, final, *assistant([{"type": "text", "text": "More."}],
+                                                               "2026-10-02T09:01:00Z", "msg_b", output_tokens=7)])
+    assert inv["responses"] == 2 and inv["models"] == {"claude-opus-5-5": 2}
+    assert inv["tokens"] == {"input_tokens": 2, "output_tokens": 127, "cache_read_input_tokens": 250,
+                             "cache_creation_input_tokens": 0}
+    assert thread_inventory.inventory([final, early])["tokens"]["output_tokens"] == 120  # in either order
+    assert thread_inventory.inventory([])["tokens"] == {} and thread_inventory.inventory([])["models"] == {}
+
+
+def test_the_inventory_and_the_worker_exchange_share_one_response_count():
+    """One implementation counts both: the helper holds no token arithmetic of its own."""
+    from src import transcript_usage
+
+    assert isinstance(thread_inventory.scan([])["responses"], transcript_usage.Responses)
+    assert thread_inventory.transcript_usage is transcript_usage
 
 
 def test_responses_without_an_id_are_counted_as_skipped():
@@ -538,16 +653,21 @@ def test_deep_nesting_never_raises():
 
 
 def test_long_parentheses_stay_linear():
-    start = time.monotonic()
+    start = time.process_time()
     for command in ("(" * 300_000, "((" + "x" * 300_000, "$((" * 100_000):
         thread_inventory.inventory(bash(command, "paren"))
-    assert time.monotonic() - start < 3
+    # The bound covers splitting commands made of long runs of parentheses, which must stay linear. The test
+    # takes 2.2 seconds on a recent Mac, close to its former bound of 3, which a slower hosted runner would cross.
+    assert time.process_time() - start < 10
 
 
 def test_scratchpad_scan_is_linear_on_long_tokens():
-    start = time.monotonic()
+    start = time.process_time()
     thread_inventory.inventory(bash("echo " + "/a" * 80_000 + " " + "A" * 200_000, "big"))
-    assert time.monotonic() - start < 2
+    # The bound covers parsing the command and extracting its scratchpad tokens, which must stay linear on long
+    # tokens. Nearly all of the time today is the standard library's shlex splitting the command: 1.6 seconds on a
+    # recent Mac, and 2.08 to 2.23 on a hosted macOS runner in December 2026, over the former bound of 2.
+    assert time.process_time() - start < 10
 
 
 def test_cli_reads_transcripts_subagents_and_git_roots(entries, tmp_path, capsys):
@@ -1344,6 +1464,22 @@ def test_queued_command_attachments_count_only_when_origin_says_human():
     assert 8 not in [r["number"] for r in inv["github_refs"]]  # an app event is not the user's text
 
 
+def test_a_queued_prompt_behind_system_reminder_blocks_is_counted():
+    """The desktop app puts its reminder blocks before the text the user typed."""
+    human_prompt = {"commandMode": "prompt", "origin": {"kind": "human"}}
+    reminder = "<system-reminder>linked https://github.com/Owner/Repo/pull/8</system-reminder>\n"
+    inv = thread_inventory.inventory([
+        human("start", "t1"),
+        queued([{"type": "text", "text": reminder},
+                {"type": "text", "text": "see https://github.com/Owner/Repo/pull/9"}], "t2", **human_prompt),
+        queued("why this? <system-reminder>https://github.com/Owner/Repo/pull/10</system-reminder>", "t3",
+               **human_prompt),  # quoted by the user, so it is the user's text
+        queued(reminder, "t4", **human_prompt),  # nothing typed
+    ])
+    assert inv["prompts"] == [{"ts": "t1"}, {"ts": "t2", "queued": True}, {"ts": "t3", "queued": True}]
+    assert sorted(r["number"] for r in inv["github_refs"]) == [9, 10]
+
+
 WIN_CWD = "C:\\work\\repo"
 WIN_SCRATCH = "C:\\Users\\u\\AppData\\Local\\Temp\\claude-501\\-proj\\scratchpad"
 WIN_SCRATCH_POSIX = WIN_SCRATCH.replace("\\", "/")
@@ -1770,3 +1906,27 @@ def test_powershell_background_start_is_a_task():
                "2026-10-02T09:00:05Z"),
     ])
     assert [(t["tool"], t["id"]) for t in inv["background_tasks"]] == [("PowerShell", "bg9")]
+
+
+@pytest.mark.parametrize("tracked", ["C:\\work\\repo\\doc\\a.md", "doc\\a.md"])
+def test_a_windows_file_edited_by_a_tool_is_not_listed_again_by_its_history_record(tracked):
+    """The client's file-history-delta names the same file with native separators, absolute or relative."""
+    inv = thread_inventory.inventory([
+        *[{**entry, "cwd": WIN_CWD} for entry in assistant([
+            tool("Edit", {"file_path": "C:\\work\\repo\\doc\\a.md", "old_string": "x", "new_string": "y"}, "e1")],
+            "2026-10-02T09:01:00Z", "m_e")],
+        {"type": "file-history-delta", "trackingPath": tracked, "timestamp": "2026-10-02T09:01:01Z",
+         "backup": {"realParentDir": "C:\\work\\repo\\doc"}},
+    ])
+    assert [f["path"] for f in inv["files_written"]] == ["C:/work/repo/doc/a.md"]
+
+
+def test_a_history_record_of_a_file_in_the_root_directory_joins_its_edit_call():
+    """A parent that already ends with a separator adds no second one: //a.md is another path."""
+    inv = thread_inventory.inventory([
+        *assistant([tool("Edit", {"file_path": "/a.md", "old_string": "x", "new_string": "y"}, "e1")],
+                   "2026-10-02T09:01:00Z", "m_e"),
+        {"type": "file-history-delta", "trackingPath": "a.md", "timestamp": "2026-10-02T09:01:01Z",
+         "backup": {"realParentDir": "/"}},
+    ])
+    assert len(inv["files_written"]) == 1

@@ -1,0 +1,14 @@
+---
+name: derived-values
+description: Re-derive values you computed; the check fixes mismatches only.
+priority: 25
+category: accuracy
+---
+# Derived values
+
+Scope: values you computed yourself and state in a deliverable, not ones you looked up.
+
+- Before delivery, re-derive each by a second path: a different formula, another aggregation order, a reverse check, or an independent recomputation from the raw inputs. Rereading the same calculation is not a second path.
+- A value that will not re-derive: correct it, or mark it unverified in the deliverable and name what would settle it. Never leave it stated as fact.
+- This check corrects discrepancies only. It never restructures, rewrites or regenerates the deliverable and never touches a section whose values agree: it is not permission to rebuild.
+- Nothing derived? Nothing to check, and no note saying so.

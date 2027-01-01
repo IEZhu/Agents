@@ -13,10 +13,12 @@ import http.client
 import json
 import os
 import re
+import secrets
 import socket
 import stat
 import sys
 import threading
+import time
 from urllib.parse import quote, unquote, urlsplit
 from urllib.request import url2pathname
 
@@ -24,6 +26,24 @@ from urllib.request import url2pathname
 MAX_BYTES = 16 * 1024 * 1024
 MAX_PENDING = 32
 HISTORY_TOOLS = {"log_interaction", "read_history"}
+# The cooperation calls that bind a participant's lease to this process (#900). After one,
+# the bridge renews that lease for as long as its client keeps it running.
+LEASE_TOOLS = {"cooperation_register", "cooperation_apply"}
+LEASE_INTERVAL = 30.0  # seconds; the daemon's answer names its own
+LEASE_INTERVAL_BOUNDS = (0.05, 60.0)  # what an answer may set it to
+LEASE_TIMEOUT = 10  # seconds to wait for one renewal's answer
+# How long unanswered renewals go on, in seconds after the last answer or the last binding call:
+# as long as one can still help, the time the coordinator lets a process carry a participant after
+# its own last call (LEASE_TTL_SECONDS in src/cooperation/service.py). A shorter silence proves
+# nothing, since the start that ends an absence opens a window in which a renewal counts (#901). A
+# daemon that is gone for good costs one local request per LEASE_INTERVAL until then.
+LEASE_UNANSWERED_FOR = 3600.0
+
+
+def seconds_within(value, bounds):
+    """Whether ``value`` is a number of seconds inside ``bounds``, as an answer may name one."""
+    low, high = bounds
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and low <= value <= high
 
 
 def load_config(path: str, *, allow_stdio: bool = False) -> tuple[dict, object]:
@@ -78,6 +98,29 @@ class RegistrationError(Exception):
         self.refused = refused
 
 
+def unawaited(loop, function, *arguments):
+    """The future of ``function`` in a thread that a process which ends does not wait for, as it does for an
+    executor's. Closing the socket of a call that waits for its answer wakes that thread on macOS and Linux only."""
+    outcome = loop.create_future()
+
+    def settle(method, value):
+        if not outcome.done():  # cancelled meanwhile
+            method(value)
+
+    def work():
+        try:
+            method, value = outcome.set_result, function(*arguments)
+        except Exception as error:
+            method, value = outcome.set_exception, error
+        try:
+            loop.call_soon_threadsafe(settle, method, value)
+        except RuntimeError:
+            pass  # the loop is closed: the process is ending
+
+    threading.Thread(target=work, name="agents-core-lease", daemon=True).start()
+    return outcome
+
+
 class Bridge:
     def __init__(self, config: dict, endpoint):
         self.config, self.endpoint = config, endpoint
@@ -91,6 +134,13 @@ class Bridge:
         self.signed: dict[str, asyncio.Task] = {}
         self.answers: dict[str, asyncio.Future] = {}
         self.requests = self.signed_request = self.bound_signed_request = 0
+        # A key of this process alone, which a model never sees. The daemon stores its digest
+        # with the participants whose cooperation calls it carried, and renews them for this key only.
+        self.lease = secrets.token_urlsafe(32)
+        self.armed = 0
+        self.renewal = None
+        self.lease_until = 0.0  # monotonic time from which an unanswered renewal ends the renewals
+        self.left = False  # the client closed this bridge
         overridden = os.environ.get("AGENTS_CLIENT_REPO_ROOT", "").strip()
         self.override = os.path.abspath(os.path.expanduser(overridden)) if config.get("workspace") == "auto" and overridden else None
         self.native_token = None
@@ -307,6 +357,83 @@ class Bridge:
             self.log(f"workspace refused ({error}); using this session's project.")
             return own
 
+    def arm(self):
+        """Renew this process's lease from now on, also across a refusal that is already on its way."""
+        if self.left:
+            return  # a call that the client sent before it left was answered
+        self.armed += 1
+        self.lease_until = time.monotonic() + LEASE_UNANSWERED_FOR
+        if self.renewal is None or self.renewal.done():
+            self.renewal = asyncio.create_task(self.renew())
+
+    def leave(self):
+        """The client is gone, and with it what this process vouched for: send no renewal any more.
+
+        One that is on its way ends with this process, which does not wait for its thread (``unawaited``). An
+        answer that does not come would hold the process for LEASE_TIMEOUT otherwise."""
+        self.left = True
+        if self.renewal is not None:
+            self.renewal.cancel()
+
+    async def renew(self):
+        """Tell the daemon that this session's client is alive, until it has nothing left to renew.
+
+        The model's own calls used to be the only proof of life, and a model makes none while
+        one of its tools runs or waits for an approval. This process lives exactly as long as
+        its client keeps it, so it vouches instead; the daemon bounds how long that counts
+        without a call of the model. A refusal ends the renewals until the next
+        cooperation_register or cooperation_apply, so a session that never coordinates sends
+        none. A renewal without an answer, or answered by a busy, draining or failing daemon,
+        proves nothing about the lease and ends nothing by itself: the coordinator may only be
+        away, and its next start gives the participants a window to reconnect (#901), which a
+        model inside one tool call cannot use and this process can. So the loop goes on until
+        LEASE_UNANSWERED_FOR has passed since the last answer or the last binding call.
+        After an answer the interval counts from when its renewal was sent, since the daemon
+        decided it on the way and a slow answer would otherwise push the next renewal past a
+        short deadline.
+        """
+        loop = asyncio.get_running_loop()
+        # Unanswered renewals keep the interval an answer named for the time it named with it (renew_for).
+        interval, interval_until = LEASE_INTERVAL, 0.0
+        headers = {"Authorization": self.config["headers"]["Authorization"], "Content-Type": "application/json"}
+        while True:
+            armed, sent = self.armed, time.monotonic()
+            try:
+                # Not the shared executor: forwarded calls that fill it must not keep a renewal
+                # waiting in its queue while the lease runs out.
+                status, _, raw = await unawaited(
+                    loop, self.http, "/cooperation/lease", {"lease": self.lease}, headers, LEASE_TIMEOUT)
+            except Exception:
+                status, raw = 0, b""
+            answered = 200 <= status < 300
+            if answered:
+                self.lease_until = time.monotonic() + LEASE_UNANSWERED_FOR
+                try:
+                    answer = json.loads(raw)
+                except ValueError:
+                    answer = None
+                answer = answer if isinstance(answer, dict) else {}
+                if seconds_within(answer.get("renew_after"), LEASE_INTERVAL_BOUNDS):
+                    interval = answer["renew_after"]
+                held = answer.get("renew_for")
+                interval_until = time.monotonic() + (held if seconds_within(held, (0, LEASE_UNANSWERED_FOR)) else 0)
+            if 400 <= status < 500 or (not answered and time.monotonic() >= self.lease_until):
+                # Nothing of this process's is live, or no renewal can help it any more: end here,
+                # with no further wait, so that the next cooperation call starts over at once. One
+                # that finished while a refused renewal was on its way may have bound a participant
+                # after the daemon decided, so then ask again now.
+                if armed == self.armed:
+                    return
+                continue
+            # Past the time that the answer named for its interval, unanswered renewals go at the
+            # default pace, not at the short one an answer names for a participant near its end.
+            if answered:
+                await asyncio.sleep(max(interval - (time.monotonic() - sent), 0))
+            elif time.monotonic() >= interval_until:
+                await asyncio.sleep(max(interval, LEASE_INTERVAL))
+            else:
+                await asyncio.sleep(interval)
+
     def claim(self, message):
         params = message.get("params")
         args = params.get("arguments") if isinstance(params, dict) else None
@@ -362,6 +489,8 @@ class Bridge:
                 headers["X-Agents-Claimed-Workspace"] = claim
         if refused:
             headers["X-Agents-Workspace-Refused"] = refused
+        if tool in LEASE_TOOLS:
+            headers["X-Agents-Lease"] = self.lease  # only the calls that bind it carry the key
         if method == "initialize":
             params = dict(params) if isinstance(params, dict) else {}
             params["capabilities"] = {}
@@ -398,8 +527,18 @@ class Bridge:
         except Exception:
             error(-32000, "Agents-Core unavailable or response uncertain; no automatic retry. Read state before repeating a write.")
             self.log("upstream request failed; not replayed.")
+        if tool in LEASE_TOOLS:
+            # Also after an uncertain answer: the call may have been accepted.
+            self.arm()
 
     async def run(self):
+        """Forward the client's messages until it closes its end, then finish the calls it sent."""
+        try:
+            await self.serve()
+        finally:
+            self.leave()  # also when the client closed its other end first, or the process is interrupted
+
+    async def serve(self):
         loop = asyncio.get_running_loop()
         lines = asyncio.Queue(maxsize=64)
 
@@ -443,6 +582,7 @@ class Bridge:
             task = asyncio.create_task(self.forward(message))
             pending.add(task)
             task.add_done_callback(pending.discard)
+        self.leave()  # before the calls that are still open: one of them can take two minutes
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
 

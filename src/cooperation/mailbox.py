@@ -14,6 +14,24 @@ from .store import CooperationError, canonical
 
 
 MAX_PENDING_MESSAGES = 1000
+# One wording for a recipient that does not exist and for one registered in another
+# repository, so the refusal discloses nothing about participants elsewhere (#633).
+UNKNOWN_RECIPIENT = ("Recipient is not a participant of this repository; nothing was stored and the "
+                     "operation_id may be reused. Take recipient_id from the participant_id of a participant "
+                     "that cooperation_read lists for this repository_id, active or suspect but not cancelled; "
+                     "its task_id, status and registration order only locate candidates, so confirm the one "
+                     "you mean as cooperation_send describes. "
+                     "The roster is whole only after following next_snapshot_offset until it is null, and a "
+                     "recent registration can be on a later page; task_ids narrows it to the peer's task. A session that has "
+                     "not registered here is not in it, and one registered from another clone or through "
+                     "another installation has its own repository_id. Neither this refusal nor "
+                     "cooperation_read refreshes your liveness: a claim holder heartbeats first.")
+# Cancelling ends one participant, not its task: any other attempt under that task_id, older
+# or newer and registered by any session of the repository, is a different participant, so
+# the refusal names no attempt.
+CANCELLED_RECIPIENT = ("Recipient participant is cancelled; nothing was stored. Any other attempt of that "
+                       "task, older or newer, is a different participant: confirm its participant_id as "
+                       "cooperation_send describes before sending to it.")
 TERMINAL_REQUEST_STATES = frozenset({"completed", "declined", "failed", "cancelled", "expired"})
 PROCESSING_TRANSITIONS = {
     "pending": {"accepted", "input_required", "completed", "declined", "failed", "cancelled"},
@@ -75,7 +93,7 @@ class Mailbox:
         for participant in participants:
             db.execute("INSERT OR IGNORE INTO participant_activity VALUES (?)", (participant["participant_id"],))
 
-    def _seen(self, db, *participants):
+    def _seen(self, db, *participants, retried=False):
         """Refresh liveness on the service clock for participants that acted.
 
         A send, an acknowledgement or a request update is an act of the
@@ -92,7 +110,15 @@ class Mailbox:
         Passive polls keep their documented promise not to renew a heartbeat,
         because a host-side listener could issue them with no model running.
         This bumps no repository revision, so peers keep their ownership
-        decisions, and it never changes ``status``: only ``cooperation_apply``
+        decisions. For an active participant that a coordinator restart left
+        waiting to reconnect, a new act also confirms it in the new epoch
+        (``CooperationService._refresh``, #901). A replay answered from its
+        stored receipt passes ``retried=True``: it keeps the participant live
+        as the original did, but it is no new act, so it leaves ``last_seen``
+        alone, confirms nobody and cannot make a participant eligible as the
+        new owner of a handoff (``CooperationService._refresh_retried``).
+        Neither changes
+        ``status``: only ``cooperation_apply``
         clears a suspicion, by ``recover``, or, for a ``heartbeat_overdue``
         suspicion of the current epoch, by the participant's own next action
         when its last checkpoint is release-ready and it holds nothing else
@@ -103,8 +129,11 @@ class Mailbox:
         for participant in {p["participant_id"]: p for p in participants}.values():
             if participant["status"] == "cancelled":
                 continue
-            participant["last_seen"] = now
-            self.service._save_participant(db, participant)
+            if retried:
+                self.service._refresh_retried(db, participant, now)
+            else:
+                self.service._refresh(participant, now)
+                self.service._save_participant(db, participant)
 
     @staticmethod
     def _message(row):
@@ -162,7 +191,7 @@ class Mailbox:
                 actor, subject = self._authenticate(db, data, identity)
                 request_digest, receipt = self._receipt(db, data, "send")
                 if receipt is not None:
-                    self._seen(db, actor, subject)
+                    self._seen(db, actor, subject, retried=True)
                     return self._response(SendResponse, receipt)
                 if actor["status"] == "cancelled" or subject["status"] == "cancelled":
                     raise CooperationError("unauthorized_actor")
@@ -172,9 +201,12 @@ class Mailbox:
                 now = self.service.clock()
                 if data.get("expires_at") is not None and data["expires_at"] <= now:
                     raise CooperationError("invalid_request", "Request deadline must be in the future")
-                recipient = self.service._participant(db, repo, data["recipient_id"])
+                try:
+                    recipient = self.service._participant(db, repo, data["recipient_id"])
+                except CooperationError as error:
+                    raise CooperationError(error.code, UNKNOWN_RECIPIENT) from error
                 if recipient["status"] == "cancelled":
-                    raise CooperationError("scope_denied", "Recipient task is cancelled; use its newly registered attempt")
+                    raise CooperationError("scope_denied", CANCELLED_RECIPIENT)
                 if data["reply_to"] is not None:
                     original = db.execute("SELECT sender_id,recipient_id FROM messages WHERE repository_id=? AND id=?",
                                           (repo, data["reply_to"])).fetchone()
@@ -246,7 +278,7 @@ class Mailbox:
                 actor, subject = self._authenticate(db, data, identity)
                 request_digest, receipt = self._receipt(db, data, "ack")
                 if receipt is not None:
-                    self._seen(db, actor, subject)
+                    self._seen(db, actor, subject, retried=True)
                     return self._response(AckResponse, receipt)
                 now = self.service.clock()
                 changed_keys = set()
@@ -296,7 +328,7 @@ class Mailbox:
                 actor, subject = self._authenticate(db, data, identity)
                 request_digest, receipt = self._receipt(db, data, "request_update")
                 if receipt is not None:
-                    self._seen(db, actor, subject)
+                    self._seen(db, actor, subject, retried=True)
                     return self._response(RequestStatusResponse, receipt)
                 if actor["status"] == "cancelled" or subject["status"] == "cancelled":
                     raise CooperationError("unauthorized_actor")

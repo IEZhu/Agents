@@ -260,9 +260,11 @@ used by the [ablation runbook](../evals/ablation/README.md) answered
    `EMBEDDING_MODEL_GENERATION` from `src/model_migration.py`, so the
    [model switch](configuration.md#model-switch-on-update) keeps the seeded model. The
    verification in step 6 fails if `.env` still enables auto-update.
-3. Runs `install.sh --skip-index`, which installs the dependencies, registers
-   Agents-Core as a user-scope stdio server in `~/.claude.json` and writes the
-   protocol 2 section to `~/.claude/CLAUDE.md`.
+3. Runs `install.sh --skip-index --skip-human-gate`, which installs the
+   dependencies, registers Agents-Core as a user-scope stdio server in
+   `~/.claude.json` and writes the protocol 2 section to `~/.claude/CLAUDE.md`. The
+   [gate for sends](human-gate.md) stays out: it asks a human, and an unattended
+   run has none.
 4. Downloads the embedding model, then builds the indexes with
    `python -m src.reindex`. For a model without a pinned copy, such as MiniLM-L12,
    the order matters: its index fingerprint includes the model revision from the
@@ -353,7 +355,8 @@ writes; describe the client repository or a separately authorized worktree.
 a review. Copilot is requested only through the GraphQL mutation
 `requestCopilotCodeReview` ([pr-review](../flows/pr-review.md)), and on 2026-12-05
 a cloud session's GraphQL call was answered "GitHub GraphQL is not available from
-Claude Code sessions". For pull requests into `dev` labelled `autodev`, the workflow
+Claude Code sessions". For pull requests labelled `autodev` into `dev`, or stacked
+on another autodev branch (a base named `claude/autodev-<issue>-<slug>`), the workflow
 [copilot-review-autodev](../.github/workflows/copilot-review-autodev.yml) asks
 instead, once per head, with the token of a user who has Copilot code review. It
 sweeps the open ones, from the default branch's copy of the workflow, each time a
@@ -395,9 +398,15 @@ implementation. The same cloud session opens the PR, waits for available bots,
 handles findings, pushes fixes and obtains fresh reviews of the resulting head
 under [pr-review](../flows/pr-review.md) in `no-merge` mode. It keeps its issue
 lock during review and records the current head, bot results and pending work in
-the trusted state summary. PR creation is an intermediate milestone. The owner
-uses `/agent review` to recover after an actual interruption or request later
-review work; it is not a required follow-up to a successful implementation run.
+the trusted state summary. PR creation is an intermediate milestone.
+
+Every plan is a [work map](../flows/issue-agent.md#6-work-map): numbered nodes, each
+with a check another session can repeat. An implementation run leaves its nodes `done`
+and names `/agent review` as the next step, because a run never verifies its own change:
+a separate `/agent review` checks each node on the pull request's head and marks it
+`verified` or `disputed`. A plan from before work maps has none and is reviewed as a
+whole. The owner also uses `/agent review` to recover after an actual
+interruption or to request later review work.
 
 Post commands as new ordinary comments in the issue or the PR's Conversation
 tab, starting with `/agent` as the first characters. The slash prefix avoids

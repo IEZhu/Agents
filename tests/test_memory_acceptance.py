@@ -441,7 +441,7 @@ async def test_stuck_writes_have_bounded_admission_and_wait(server_workspace, mo
     monkeypatch.setattr(server, "HISTORY_WAIT_SECONDS", 0.05, raising=False)
 
     def stuck(self, *args, **kwargs):
-        assert release.wait(5)
+        assert release.wait(60)
         return real_append(self, *args, **kwargs)
 
     monkeypatch.setattr(HistoryWriter, "append_entry", stuck)
@@ -450,7 +450,9 @@ async def test_stuck_writes_have_bounded_admission_and_wait(server_workspace, mo
     try:
         tasks = [asyncio.create_task(server.log_interaction("software_engineer", str(i), "r",
                                                           idempotency_key=str(i))) for i in range(40)]
-        results = [json.loads(value) for value in await asyncio.wait_for(asyncio.gather(*tasks), 1)]
+        # The writes stay stuck until these answers are in, so any bound shows that no call waits for them. A second
+        # was too short for forty calls on a busy runner (#1191): each of them also looks for secrets in its fields.
+        results = [json.loads(value) for value in await asyncio.wait_for(asyncio.gather(*tasks), 30)]
         assert 0 < len(jobs) <= 8 < MAX_INFLIGHT
         assert sum(item["history"]["error"] == "history_busy" for item in results) >= 32
         assert any(item["history"]["error"] == "history_timeout" for item in results)

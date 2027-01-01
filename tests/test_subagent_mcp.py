@@ -65,6 +65,24 @@ async def test_mcp_does_not_coerce_invalid_inputs(worker_tree, extra):
 
 
 @pytest.mark.asyncio
+async def test_mcp_default_context_budget_and_range(worker_tree):
+    """An omitted max_context_chars budgets the worker at the advertised 24000; the range stays 2000..64000."""
+    package = await call("get_subagent_context", inline())
+    assert package["status"] == "prepared"
+    assert package["contract"]["budgets"]["max_context_chars"] == 24000
+    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+    advertised = tools["get_subagent_context"].inputSchema["properties"]["max_context_chars"]
+    assert advertised["default"] == 24000
+    assert advertised["description"].endswith("integer 2000..64000; default 24000.")
+    widest = await call("get_subagent_context", inline(max_context_chars=64000))
+    assert widest["contract"]["budgets"]["max_context_chars"] == 64000
+    for outside in (1999, 64001):
+        refused = await call("get_subagent_context", inline(max_context_chars=outside))
+        assert refused["status"] == "error" and "worker_context" not in refused
+        assert [error["path"] for error in refused["errors"]] == ["$.max_context_chars"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["generic", "review", "implementation", "research"])
 @pytest.mark.parametrize("status", ["completed", "partial", "input_required", "failed"])
 async def test_mcp_all_payloads_and_statuses(worker_tree, kind, status):
@@ -258,3 +276,49 @@ async def test_the_tool_descriptions_carry_the_transcript_paths_and_the_marker(w
     assert "workflows/wf_<id>/" in reference and "Workflow transcript dir" not in reference
     assert "truncated.produced" in tools["validate_subagent_result"].description
     assert "omitted" in tools["get_subagent_context"].description
+
+
+@pytest.mark.asyncio
+async def test_listed_subagent_output_schemas_accept_additive_optional_fields(worker_tree):
+    """Rolling daemon updates must not fail client-side schema validation on additive optional fields."""
+    from datetime import timedelta
+    from mcp.shared.memory import create_connected_server_and_client_session
+    from pydantic import ValidationError
+    from src.schemas.subagent import PreparationResponse, ValidationResponse
+
+    async with create_connected_server_and_client_session(
+        server.mcp, read_timeout_seconds=timedelta(seconds=30),
+    ) as client:
+        listed = {tool.name: tool.outputSchema for tool in (await client.list_tools()).tools}
+        for name in ("get_subagent_context", "validate_subagent_result"):
+            schema = listed[name]
+            assert schema["type"] == "object"
+            assert {"properties", "$defs", "anyOf", "required", "additionalProperties"}.isdisjoint(schema), name
+
+        receipt_res = await client.call_tool("get_subagent_context", request())
+        assert not receipt_res.isError
+        receipt = receipt_res.structuredContent
+        jsonschema.validate({**receipt, "warnings": ["future additive warning"], "hints": ["future hint"]},
+                            listed["get_subagent_context"])
+
+        inline_res = await client.call_tool("get_subagent_context", inline())
+        assert not inline_res.isError
+        package = inline_res.structuredContent
+        assert package["result_schema"]["additionalProperties"] is False
+        jsonschema.validate({**package, "warnings": ["future additive warning"]},
+                            listed["get_subagent_context"])
+
+        value = report(PreparedPackage.model_validate(package))
+        val_res = await client.call_tool("validate_subagent_result",
+                                         {"contract": package["contract"], "result": value})
+        assert not val_res.isError
+        validated = val_res.structuredContent
+        jsonschema.validate({**validated, "instruction": "future additive guidance", "hints": ["future hint"]},
+                            listed["validate_subagent_result"])
+
+    # Server-side StrictModel validation stays closed for both tools.
+    with pytest.raises(ValidationError):
+        PreparationResponse.model_validate({**package, "unexpected_future_field": "rejected"})
+    with pytest.raises(ValidationError):
+        ValidationResponse.model_validate({**validated, "unexpected_future_field": "rejected"})
+

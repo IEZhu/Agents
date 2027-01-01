@@ -8,7 +8,7 @@ Three classes:
   ``HISTORY_ROTATION_THRESHOLD_KB``.
 
 * ``HistoryReader`` — stdlib-only. Parses entries from disk and serves
-  recency / ``since`` queries.
+  recency queries, optionally between ``since`` and ``until``.
 
 * ``HistoryStore`` — lazy ``NumpyVectorStore`` wrapper. Built only on the
   first ``read_history(query=...)`` call; rebuilds when the content of the
@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from src.file_lock import file_lock
 
+import calendar
 import contextlib
 import datetime as _dt
 from datetime import datetime as _datetime, timedelta as _timedelta  # reading times; _dt.datetime.now gives them
@@ -445,12 +446,17 @@ def set_sync(integration):
     return previous
 
 
-def _machine_history(history_path: str) -> Optional[MachineHistory]:
+def _machines(history_path: str) -> Optional[MachineHistory]:
+    """The other machines' history as the sync lists it; None without a sync, or when the repository
+    takes no part in it. A listing that fails raises: that is not the answer None is."""
     integration = _sync
-    if integration is None:
-        return None
+    return integration.machines(history_path) if integration is not None else None
+
+
+def _machine_history(history_path: str) -> Optional[MachineHistory]:
+    """``_machines`` for a reader of the journal, which shows this machine's when the listing fails."""
     try:
-        return integration.machines(history_path)
+        return _machines(history_path)
     except Exception:
         logger.warning("could not list other machines' history for %s", history_path, exc_info=True)
         return None
@@ -1123,6 +1129,95 @@ def _both(first, second):
     if first is None or second is None:
         return first or second
     return lambda entry: first(entry) and second(entry)
+
+
+class RangeError(ValueError):
+    """A ``since`` or ``until`` of ``read_history`` that names no date or time."""
+
+
+# A date or a time of ISO 8601 in its extended form, whole or cut after any of its parts: a year,
+# a month, a day, an hour, a minute or a second. Only a time can name its zone. ASCII digits only:
+# without the flag ``\d`` also takes the digits of other scripts, which ``int`` would then read.
+_PERIOD = re.compile(
+    r"(?P<year>\d{4})(?:-(?P<month>\d{2})(?:-(?P<day>\d{2})"
+    r"(?:[Tt ](?P<hour>\d{2})(?::(?P<minute>\d{2})(?::(?P<second>\d{2})(?:\.\d+)?)?)?"
+    r"(?P<zone>[Zz]|[+-]\d{2}(?::?[0-5]\d)?)?)?)?)?", re.ASCII)
+_SHOWN_BOUND = 40  # characters of a refused bound that its error repeats
+
+
+def _period(name: str, value: str) -> Tuple[_datetime, _datetime]:
+    """The first and the last second, in UTC, of the period that the bound ``value`` names.
+
+    ``2026-12`` is a month, ``2026-12-07`` a day, ``2026-12-07T10`` an hour and a time to the
+    second is that second; a fraction of a second is dropped. Without a zone the period is
+    UTC's, as the journal's times are; with ``Z`` or an offset it is that zone's. ``name`` is
+    the argument, for the error of a value that is no such date or time.
+    """
+    match = _PERIOD.fullmatch(value)
+    try:
+        if match is None:
+            raise ValueError(value)
+        year, month, day, hour, minute, second = (
+            None if match[part] is None else int(match[part])
+            for part in ("year", "month", "day", "hour", "minute", "second"))
+        zone = match["zone"]
+        if zone is None or zone in "Zz":
+            tzinfo = _dt.timezone.utc
+        else:
+            offset = _timedelta(hours=int(zone[1:3]), minutes=int(zone[-2:]) if len(zone) > 3 else 0)
+            tzinfo = _dt.timezone(-offset if zone[0] == "-" else offset)
+        # A part that is absent starts its period; one that is written 00 is no month or day,
+        # and the constructor refuses it.
+        first = _datetime(year, 1 if month is None else month, 1 if day is None else day,
+                          hour or 0, minute or 0, second or 0, tzinfo=tzinfo)
+        if month is None:
+            last = first.replace(month=12, day=31, hour=23, minute=59, second=59)
+        elif day is None:
+            last = first.replace(day=calendar.monthrange(year, month)[1], hour=23, minute=59, second=59)
+        elif hour is None:
+            last = first.replace(hour=23, minute=59, second=59)
+        elif minute is None:
+            last = first.replace(minute=59, second=59)
+        elif second is None:
+            last = first.replace(second=59)
+        else:
+            last = first
+        return first.astimezone(_dt.timezone.utc), last.astimezone(_dt.timezone.utc)
+    except (ValueError, OverflowError):  # no such date, or one its offset moves off the calendar
+        shown = value if len(value) <= _SHOWN_BOUND else value[:_SHOWN_BOUND] + "..."
+        raise RangeError(f"{name} is an ISO 8601 date or time, whole or cut after a part of it, such as 2026-12, "
+                         f"2026-12-07 or 2026-12-07T10:00:00Z; got {shown!r}") from None
+
+
+def range_bounds(since: Optional[str], until: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+    """The two bounds of ``read_history(since=..., until=...)`` as the journal's clock reads them.
+
+    ``since`` becomes the first second of the period it names and ``until`` the last second of
+    its own, each as the 19 characters ``YYYY-MM-DDTHH:MM:SS`` in UTC that every timestamp the
+    writer spells starts with; a blank bound is None. So ``until="2026-12-07"`` reaches the end
+    of that day, and ``13:00+03:00`` and ``10:00Z`` are one moment. A bound that names no date
+    or time raises ``RangeError``: it is refused, never compared as the text it happens to be.
+    """
+    since, until = (since or "").strip(), (until or "").strip()
+    first = _period("since", since)[0] if since else None
+    last = _period("until", until)[1] if until else None
+    return (None if first is None else first.isoformat(timespec="seconds")[:19],
+            None if last is None else last.isoformat(timespec="seconds")[:19])
+
+
+def _range_filter(since: Optional[str], until: Optional[str]):
+    """A predicate on an entry's timestamp for the bounds ``range_bounds`` returned, or None for every entry.
+
+    Both bounds are inclusive and are compared with the timestamp's own first 19 characters, its
+    clock reading without the zone the writer appends.
+    """
+    if not since and not until:
+        return None
+
+    def within(timestamp: str) -> bool:
+        clock = timestamp[:19]
+        return (not since or clock >= since) and (not until or clock <= until)
+    return within
 
 
 # --- Writer ------------------------------------------------------------------
@@ -1848,7 +1943,7 @@ class HistoryWriter:
 # --- Reader ------------------------------------------------------------------
 
 class HistoryReader:
-    """Parses ``history.md`` and serves recency/since/tag queries."""
+    """Parses ``history.md`` and serves recency/since/until/tag queries."""
 
     def __init__(self, history_path: Optional[str] = None, archive_dir: Optional[str] = None):
         self.history_path = history_path or _memory_config.HISTORY_FILE
@@ -1929,6 +2024,18 @@ class HistoryReader:
                 entries.extend(parsed[1])
         return entries
 
+    def search_entries(self) -> List[HistoryEntry]:
+        """The entries a ``HistoryStore`` search ranks, with their metadata, which its rows lack.
+
+        With the user library sync set up for the repository that is the merged history, else
+        ``history.md`` (with a pending rotation, which the index does not hold). Read through the
+        parse cache, as the index's own check reads them.
+        """
+        machines = _machine_history(self.history_path)
+        if machines is not None:
+            return self.read_merged(machines)
+        return [entry for _path, _digest, entries in self._live_files() for entry in entries]
+
     def read_merged(self, machines: MachineHistory) -> List[HistoryEntry]:
         """Every entry of the merged history, oldest first; see ``merge_entries``."""
         return merge_entries((machine, entries) for machine, _, _, entries in self.merged_files(machines))
@@ -1939,26 +2046,29 @@ class HistoryReader:
         since: Optional[str] = None,
         machine: Optional[str] = None,
         tag: Optional[str] = None,
+        until: Optional[str] = None,
     ) -> List[HistoryEntry]:
-        """Newest-first list, optionally filtered by ``since`` (ISO timestamp prefix).
+        """Newest-first list, optionally within ``since`` and ``until`` (ISO timestamp prefixes).
 
         The list is this checkout's journal (``history.md``, a pending rotation and
         ``history/*.md``) and, with the user library sync set up for this repository,
         the synced segments too, one entry per id (see ``merge_entries``), read
         newest month first until ``limit`` is filled. ``machine`` filters as
-        ``_machine_filter`` says, ``tag`` as ``_tag_filter``.
+        ``_machine_filter`` says, ``tag`` as ``_tag_filter``, and the two bounds as
+        ``range_bounds`` reads them, which raises ``RangeError`` for one that is no date.
         """
         limit = max(1, limit) if limit > 0 else 20
         machines = _machine_history(self.history_path)
         tags = _tag_filter(tag)
-        keep = _both(_machine_filter(machine, machines), tags and (lambda entry: tags(entry.tags)))
+        since, until = range_bounds(since, until)
+        within = _range_filter(since, until)
+        keep = _both(_both(_machine_filter(machine, machines), tags and (lambda entry: tags(entry.tags))),
+                     within and (lambda entry: within(entry.timestamp)))
         # Without sync, the archives alone: a record a later run looks for may have been rotated (#584).
         entries = self._recent_merged(machines or MachineHistory(""), limit, since, keep)
         if keep is not None:
             entries = [e for e in entries if keep(e)]
         entries.sort(key=lambda e: e.timestamp, reverse=True)
-        if since:
-            entries = [e for e in entries if e.timestamp >= since]
         return entries[:limit]
 
     def find(self, entry_id: str) -> Optional[HistoryEntry]:
@@ -2001,6 +2111,8 @@ class HistoryReader:
         everything an older file can hold, the older files are not read. (An
         entry in both this machine's journal and a newer segment may then show
         the segment's copy: the journal copy is older than every entry shown.)
+        ``keep`` already holds the caller's ``since`` and ``until``; ``since`` is
+        passed as well because no file older than it needs reading.
         """
         chosen: Dict[str, HistoryEntry] = {}
         for _path, _digest, entries in self._live_files():
@@ -2009,8 +2121,7 @@ class HistoryReader:
         def enough(bound: str) -> bool:
             if since and bound <= since:
                 return True
-            times = sorted((e.timestamp for e in chosen.values() if (keep is None or keep(e))
-                            and (not since or e.timestamp >= since)), reverse=True)
+            times = sorted((e.timestamp for e in chosen.values() if keep is None or keep(e)), reverse=True)
             return len(times) >= limit and bound <= times[limit - 1]
 
         sources = _older_sources(self.archive_dir, machines)
@@ -2088,6 +2199,33 @@ class HistoryReader:
 
 # --- Lazy semantic store -----------------------------------------------------
 
+UNFINISHED = "unfinished"  # stands for the content hash in the marker of an index still being refreshed
+CHECKPOINT_SECONDS = 60.0  # how much embedding an interrupted refresh loses at most, and one more part
+EMBED_AT_ONCE = 32  # entries
+
+
+class IndexRefreshing(RuntimeError):
+    """The index is still being refreshed when a search has waited as long as its caller allows.
+
+    ``embedded`` of ``total`` entries have a vector so far; ``total`` is 0 before they are counted.
+    """
+
+    def __init__(self, embedded: int, total: int):
+        super().__init__(f"the history index is being refreshed: {embedded} of {total} entries are embedded")
+        self.embedded, self.total = embedded, total
+
+
+class _Refresh:
+    """One refresh that runs beside the searches waiting for it."""
+
+    def __init__(self):
+        self.begun = time.monotonic()
+        self.done = threading.Event()
+        self.result = None  # what ``HistoryStore._indexed`` returns
+        # Holds until there is a result: a thread can also end by something that is no ``Exception``.
+        self.error: Optional[Exception] = RuntimeError("the history index refresh ended without a result")
+
+
 class HistoryStore:
     """Lazy semantic recall over history entries.
 
@@ -2109,9 +2247,19 @@ class HistoryStore:
         self.store_name = store_name
         self.archive_dir = archive_dir or os.path.join(os.path.dirname(self.history_path), "history")
         self._store = None  # lazy
+        self._stamp: Optional[Tuple[int, int, int]] = None  # of the files that ``_store`` was read from or saved to
+        self._save_lock = os.path.join(self.data_dir, f".{store_name}.save.lock")
         self._index_lock = threading.RLock()
+        self._refreshing: Optional[_Refresh] = None
+        self._refreshing_guard = threading.Lock()
+        self._embedded = (0, 0)  # entries with a vector, and all of them, in the refresh that runs
 
     # ------------------------------------------------------------------ public
+    @property
+    def refreshing(self) -> bool:
+        """Whether a refresh that a search with ``wait`` began still runs."""
+        return self._refreshing is not None
+
     def search(
         self,
         query: str,
@@ -2120,20 +2268,58 @@ class HistoryStore:
         embed_texts=None,
         machine: Optional[str] = None,
         tag: Optional[str] = None,
+        since: Optional[str] = None,
+        until: Optional[str] = None,
+        counts: Optional[Dict[str, Any]] = None,
+        wait: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """Return top-``limit`` entries with semantic distance.
 
+        The index is refreshed first. With ``wait`` that runs on a thread of
+        its own, and a search that has waited ``wait`` seconds raises
+        ``IndexRefreshing`` while the refresh goes on (#582); without it the
+        caller embeds whatever is missing itself.
+
         ``embed_query`` / ``embed_texts`` are injectable so tests can swap in
         deterministic fakes; production callers leave them None and the
-        ONNX-backed defaults are loaded lazily. ``machine`` and ``tag`` filter
-        as in ``HistoryReader.read_recent``.
+        ONNX-backed defaults are loaded lazily. ``machine``, ``tag``, ``since``
+        and ``until`` filter as in ``HistoryReader.read_recent``. With a bound,
+        ``counts`` (when given) receives ``range_excluded``: how many entries
+        that ``machine`` and ``tag`` keep lie outside the range. It also
+        receives ``unsearched_before`` when entries in the range may lie in
+        archives or a pending rotation this index does not hold: without a
+        merged history the index is ``history.md`` alone, and the value is the
+        clock reading of its oldest entry, or "" when it holds none.
+        ``counts`` receives ``not_refreshed``, the reason, when the other machines'
+        history could not be listed and the search ran on the index as it was
+        last stored (see ``_ensure``).
         """
         from src.engine.embedder import model_fingerprint
-        with self._index_lock:
-            machines = _machine_history(self.history_path)
+        first, last = range_bounds(since, until)
+        within = _range_filter(first, last)
+        if within is not None and counts is not None:
+            counts["range_excluded"] = 0  # an empty index excludes nothing
+        deadline = None if wait is None else time.monotonic() + wait
+
+        def index():
+            return self._indexed(embed_texts) if deadline is None else self._refreshed(embed_texts, deadline)
+
+        # A search beside the refreshes takes no part in their lock: each works on a store of its own.
+        with self._index_lock if deadline is None else contextlib.nullcontext():
             checked = model_fingerprint()
-            store = self._ensure(machines, embed_texts)
+            store, machines = index()
+
+            def unsearched(oldest: str) -> None:
+                # Called only after ``_ensure`` read history.md: a rotation that finished before that
+                # read has written its archive or pending file by then, so the check sees it. One that
+                # finishes after the read is seen too, although the index already holds its entries:
+                # the note then asks for a repeat that was not needed, which is the safe side.
+                local = within is not None and counts is not None and machines is None
+                if local and self._unindexed_may_reach(first):
+                    counts["unsearched_before"] = oldest
+
             if store.count() == 0:
+                unsearched("")
                 return []
             if embed_query is None:
                 from src.engine.embedder import embed_query as _eq
@@ -2142,31 +2328,80 @@ class HistoryStore:
             if model_fingerprint() != checked:
                 # Loading the model changed the fingerprint the index was
                 # checked against: check it again for the loaded snapshot.
-                store = self._ensure(machines, embed_texts)
+                store, machines = index()
                 if store.count() == 0:
+                    unsearched("")
                     return []
-            keep = _machine_filter(machine, machines)
+            if isinstance(machines, Exception) and counts is not None:
+                counts["not_refreshed"] = str(machines) or type(machines).__name__
+            keep = _machine_filter(machine, machines if isinstance(machines, MachineHistory) else None)
             tags = _tag_filter(tag)
-            result = store.query(vec, n_results=store.count() if keep or tags else limit)
+            result = store.query(vec, n_results=store.count() if keep or tags or within else limit)
             out: List[Dict[str, Any]] = []
+            excluded = 0
+            oldest = ""  # the earliest clock reading in the index; a bounded search sees every entry
             for i, eid in enumerate(result.ids):
                 meta = result.metadatas[i] or {}
+                clock = (meta.get("timestamp") or "")[:19]
+                if clock and (not oldest or clock < oldest):
+                    oldest = clock
                 if keep is not None and not keep(HistoryEntry(eid, "", "", "", "", machine=meta.get("machine"))):
                     continue
                 if tags is not None and not tags(meta.get("tags")):
                     continue
-                out.append({
-                    "id": eid,
-                    "distance": float(result.distances[i]),
-                    "timestamp": meta.get("timestamp", ""),
-                    "intent": meta.get("intent", ""),
-                    **self._document_fields(result.documents[i]),
-                    "tags": meta.get("tags", []),
-                    "machine": meta.get("machine"),
-                })
-                if len(out) >= limit:
-                    break
+                if within is not None and not within(meta.get("timestamp") or ""):
+                    excluded += 1
+                    continue
+                if len(out) < limit:
+                    out.append({
+                        "id": eid,
+                        "distance": float(result.distances[i]),
+                        "timestamp": meta.get("timestamp", ""),
+                        "intent": meta.get("intent", ""),
+                        **self._document_fields(result.documents[i]),
+                        "tags": meta.get("tags", []),
+                        "machine": meta.get("machine"),
+                    })
+                if len(out) >= limit and within is None:
+                    break  # with a range the loop goes on, to count what the range left out
+            if within is not None and counts is not None:
+                counts["range_excluded"] = excluded
+                unsearched(oldest)
             return out
+
+    def _unindexed_may_reach(self, first: Optional[str]) -> bool:
+        """Whether entries at or after ``first`` (None: from the start) may lie where rotation moved
+        them out of ``history.md``, beyond this index.
+
+        An archive ``history/YYYY-MM.md`` holds nothing later than its month, so the archives of
+        earlier months end before the newest archive's month begins, and that archive's own
+        newest entry bounds the rest; it is read through the shared parse cache only when
+        ``first`` falls inside that month. The index's oldest entry bounds nothing: adoption from
+        the fallback journal appends entries to ``history.md`` with their earlier times. Coverage
+        that cannot be read reaches every range: the pending ``history.md.rotating`` that an
+        interrupted rotation leaves, possibly before the first archive exists, and an archive
+        directory that cannot be listed, which a recency read reports as an error. A newest
+        archive that cannot be read reaches every range that starts before the month after it,
+        since no archive holds anything later. The pending file is checked first, because
+        rotation moves the archive into place before it discards the pending file: in that order,
+        once history.md has been moved aside, no step of a rotation hides its entries."""
+        if os.path.lexists(self.history_path + ".rotating"):
+            return True
+        try:
+            names = _archive_names(self.archive_dir)
+            if not names:
+                return False
+            month = names[-1][:7]
+            if first is None or first < f"{month}-01T00:00:00":
+                return True
+            if first >= _month_after(month):
+                return False
+            parsed = parsed_file(os.path.join(self.archive_dir, names[-1]),
+                                 root=_archive_root(self.history_path, self.archive_dir))
+        except OSError:
+            return True
+        clocks = [entry.timestamp[:19] for entry in parsed[1] if entry.timestamp] if parsed else []
+        return not clocks or first <= max(clocks)
 
     def ensure_index(self, embed_texts=None):
         """Build / refresh the vector index when its content fingerprint changes.
@@ -2183,15 +2418,120 @@ class HistoryStore:
 
         Returns the underlying ``NumpyVectorStore``.
         """
-        with self._index_lock:
-            return self._ensure(_machine_history(self.history_path), embed_texts)
+        return self._indexed(embed_texts)[0]
 
     # ------------------------------------------------------------------ helpers
-    def _ensure(self, machines: Optional[MachineHistory], embed_texts=None):
+    def _indexed(self, embed_texts=None):
+        """The refreshed store and what ``_listed`` said of the machines whose history it covers."""
         with self._index_lock:
-            from src.engine.vector_store import NumpyVectorStore  # heavy import — defer
-            if self._store is None:
-                self._store = NumpyVectorStore(name=self.store_name, data_dir=self.data_dir)
+            machines = self._listed()
+            return self._ensure(machines, embed_texts), machines
+
+    def _refreshed(self, embed_texts, deadline: float):
+        """``_indexed`` from a refresh that began after this call, waited for until ``deadline``.
+
+        Searches share the one refresh that runs. A long one held the request that started it, every
+        other search of the repository and, through the inference queue, persona routing, until the
+        shared service had no thread left to answer with.
+        """
+        arrived = time.monotonic()
+        while True:
+            with self._refreshing_guard:
+                refresh = self._refreshing
+                if refresh is None:
+                    refresh, self._embedded = _Refresh(), (0, 0)
+                    # Assigned once the thread runs: one that cannot start leaves nothing to wait for.
+                    threading.Thread(target=self._run, args=(refresh, embed_texts), name="history-index",
+                                     daemon=True).start()
+                    self._refreshing = refresh
+            if not refresh.done.wait(max(0.0, deadline - time.monotonic())):
+                raise IndexRefreshing(*self._embedded)
+            if refresh.begun >= arrived:  # an earlier one may have read the journal before its last entry
+                if refresh.error is not None:
+                    raise refresh.error
+                return refresh.result
+
+    def _run(self, refresh: _Refresh, embed_texts) -> None:
+        try:
+            refresh.result = self._indexed(embed_texts)
+            refresh.error = None
+        except Exception as error:  # for the searches that wait; one that left finds it in the log
+            logger.warning("could not refresh the history index of %s: %s", self.history_path, error)
+            refresh.error = error
+        finally:
+            with self._refreshing_guard:
+                self._refreshing = None
+            refresh.done.set()
+
+    def _listed(self) -> "MachineHistory | Exception | None":
+        """The machines whose history the index covers, or the error that kept them from being listed
+        while a stored index can still be searched. Without one, the error leaves the local journal."""
+        try:
+            return _machines(self.history_path)
+        except Exception as error:
+            stored = self._searchable()
+            logger.warning("could not list other machines' history for %s; %s", self.history_path,
+                           "its index stays as it is" if stored else "its index covers this machine's journal",
+                           exc_info=True)
+            return error if stored else None
+
+    def _searchable(self) -> bool:
+        """Whether the stored index loads and holds vectors of the current embedding configuration."""
+        from src.engine.embedder import model_fingerprint
+        # The marker goes before vectors of another model are saved and comes back after, so one that is
+        # read while no save can run describes the files that are read with it.
+        with self._no_save():
+            try:
+                with open(os.path.join(self.data_dir, ".history_fingerprint")) as stream:
+                    saved = stream.read()
+            except FileNotFoundError:
+                return False
+            if saved.partition(":")[2] != model_fingerprint():
+                return False
+            self._load()
+        return self._store.count() > 0  # files that do not belong together load as an empty store
+
+    def _no_save(self):
+        """No save runs in this block: it shares the save lock, which a save holds alone.
+
+        A save replaces two files one after the other, and a load that meets half of one takes it for
+        damage and removes both. The lock of the index does not serve for this: a rebuild holds it for
+        as long as it embeds. Without the directory there is nothing to load and nothing is created.
+        """
+        return file_lock(self._save_lock, shared=True) if os.path.isdir(self.data_dir) else contextlib.nullcontext()
+
+    def _load(self, again: bool = False) -> None:
+        """Read the stored index, inside ``_no_save``, unless ``_store`` holds what was saved last."""
+        from src.engine.vector_store import NumpyVectorStore  # heavy import — defer
+        stamp = self._saved_stamp()
+        if again or self._store is None or stamp != self._stamp:
+            self._store, self._stamp = NumpyVectorStore(name=self.store_name, data_dir=self.data_dir), stamp
+
+    def _save(self) -> None:
+        with file_lock(self._save_lock):
+            self._store.save()
+            self._stamp = self._saved_stamp()
+
+    def _saved_stamp(self) -> Optional[Tuple[int, int, int]]:
+        """What tells one save from the next, or None when nothing is stored."""
+        try:
+            info = os.stat(os.path.join(self.data_dir, f"{self.store_name}.json"))
+        except FileNotFoundError:
+            return None
+        return info.st_mtime_ns, info.st_ino, info.st_size
+
+    def _ensure(self, machines: "MachineHistory | Exception | None", embed_texts=None):
+        """The index of the history that ``machines`` describes, see ``_listed``.
+
+        An error in place of the machines leaves the stored index alone. Taken for "no other
+        machine", one failed listing replaced the vectors of a merged history with those of the
+        local journal, and the next search embedded thousands of entries again.
+        """
+        with self._index_lock:
+            if isinstance(machines, Exception):
+                return self._store  # ``_searchable`` has loaded it
+            with self._no_save():
+                self._load()
             if machines is not None:
                 return self._ensure_merged(machines, embed_texts)
 
@@ -2205,7 +2545,7 @@ class HistoryStore:
                     # embedding model. Unsafe artifacts remain storage errors.
                     if self._store.count() > 0:
                         self._store.clear()
-                        self._store.save()
+                        self._save()
                     return self._store
             from src.engine.embedder import model_fingerprint
             digest = hashlib.sha256(data).hexdigest() + ":" + model_fingerprint()
@@ -2227,7 +2567,7 @@ class HistoryStore:
         if not files:
             if self._store.count() > 0:
                 self._store.clear()
-                self._store.save()
+                self._save()
             # Content that comes back must be indexed again, not matched with an empty store.
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(self.data_dir, ".history_fingerprint"))
@@ -2250,33 +2590,45 @@ class HistoryStore:
         ``load`` returns the entries to index (default: those of ``history.md``);
         it runs only when a rebuild is needed.
         """
-        from src.engine.vector_store import NumpyVectorStore
         from src.daemon.state import atomic_private
         marker = os.path.join(self.data_dir, ".history_fingerprint")
         try:
             with open(marker) as stream: saved = stream.read()
         except FileNotFoundError:
             saved = None
-        if saved != digest or not os.path.exists(os.path.join(self.data_dir, f"{self.store_name}.npz")):
+        vectors = os.path.join(self.data_dir, f"{self.store_name}.npz")
+        with self._no_save():
+            # Another process may have rebuilt the index while this one waited for its lock. A rebuild
+            # here takes a store of its own, since searches may still read the one before.
+            self._load(again=saved != digest or not os.path.exists(vectors))
+        if saved != digest or not os.path.exists(vectors):  # a load removes files that are damaged
             # Stored vectors stay valid only for the embedding
             # configuration that produced them.
             reuse = saved is not None and saved.partition(":")[2] == digest.partition(":")[2]
+
+            def unfinished():
+                # Vouches for the model of every stored vector and for no
+                # content: a refresh that ends here goes on from them.
+                atomic_private(marker, UNFINISHED + ":" + digest.partition(":")[2])
+
             if reuse:
-                # Reuse the vectors this marker describes: another
-                # process may have rewritten the store since it loaded.
-                self._store = NumpyVectorStore(name=self.store_name, data_dir=self.data_dir)
-            if saved is not None:
+                unfinished()
+            elif saved is not None:
                 # A rebuild that saves the store but dies before the
                 # new marker must not leave the old marker vouching
                 # for vectors from another configuration.
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(marker)
-            self._rebuild(embed_texts=embed_texts, reuse_vectors=reuse, entries=load() if load else None)
+            self._rebuild(embed_texts=embed_texts, reuse_vectors=reuse, entries=load() if load else None,
+                          saved=unfinished)
             atomic_private(marker, digest)
 
     def _rebuild(self, embed_texts=None, reuse_vectors: bool = False,
-                 entries: Optional[List[HistoryEntry]] = None) -> None:
+                 entries: Optional[List[HistoryEntry]] = None, saved: Callable[[], None] = lambda: None) -> None:
         """Replace the index with every current entry.
+
+        A long rebuild stores what it has embedded every ``CHECKPOINT_SECONDS``
+        and calls ``saved`` after it, so an interrupted one does not start over.
 
         ``entries`` defaults to those of ``history.md``; the callers pass the
         entries they hashed. With *reuse_vectors*, an entry
@@ -2288,7 +2640,7 @@ class HistoryStore:
             entries = HistoryReader(self.history_path).read_all()
         if not entries:
             self._store.clear()
-            self._store.save()
+            self._save()
             return
 
         if embed_texts is None:
@@ -2308,26 +2660,40 @@ class HistoryStore:
         ids = [e.id for e in entries]
         documents = [self._format_for_embedding(e) for e in entries]
         vectors = self._reusable_vectors(dict(zip(ids, documents))) if reuse_vectors else {}
-        missing = [i for i, id_ in enumerate(ids) if id_ not in vectors]
-        if missing:
-            fresh = list(embed_texts([documents[i] for i in missing]))
-            if len(fresh) != len(missing):
-                raise ValueError(f"Embedder returned {len(fresh)} vectors for {len(missing)} history entries")
-            vectors.update((ids[i], vector) for i, vector in zip(missing, fresh))
-        embeddings = np.stack([np.asarray(vectors[id_], dtype=np.float32) for id_ in ids])
 
-        metadatas = [
-            {
-                "timestamp": e.timestamp,
-                "intent": e.intent,
-                "tags": e.tags,
-                "files": e.files,
-                "machine": e.machine,
-            }
-            for e in entries
-        ]
-        self._store.replace(ids=ids, embeddings=embeddings, documents=documents, metadatas=metadatas)
-        self._store.save()
+        def store() -> None:
+            held = [i for i, id_ in enumerate(ids) if id_ in vectors]
+            self._store.replace(
+                ids=[ids[i] for i in held],
+                embeddings=np.stack([np.asarray(vectors[ids[i]], dtype=np.float32) for i in held]),
+                documents=[documents[i] for i in held],
+                metadatas=[
+                    {
+                        "timestamp": entries[i].timestamp,
+                        "intent": entries[i].intent,
+                        "tags": entries[i].tags,
+                        "files": entries[i].files,
+                        "machine": entries[i].machine,
+                    }
+                    for i in held
+                ])
+            self._save()
+
+        # Documents of similar length share a batch, which is padded to its longest one.
+        missing = sorted((i for i, id_ in enumerate(ids) if id_ not in vectors), key=lambda i: len(documents[i]))
+        stored = time.monotonic()
+        for start in range(0, len(missing), EMBED_AT_ONCE):
+            self._embedded = (len(vectors), len(ids))
+            if start and time.monotonic() - stored >= CHECKPOINT_SECONDS:
+                store()
+                saved()
+                stored = time.monotonic()
+            part = missing[start:start + EMBED_AT_ONCE]
+            fresh = list(embed_texts([documents[i] for i in part]))
+            if len(fresh) != len(part):
+                raise ValueError(f"Embedder returned {len(fresh)} vectors for {len(part)} history entries")
+            vectors.update((ids[i], vector) for i, vector in zip(part, fresh))
+        store()
 
     def _reusable_vectors(self, documents: dict[str, str]) -> dict:
         """Map each id whose stored document equals ``documents[id]`` to its stored vector."""
@@ -2369,11 +2735,13 @@ __all__ = [
     "HistoryStore",
     "HistoryWriter",
     "MachineHistory",
+    "RangeError",
     "delete_entry",
     "entry_blocks",
     "journal_blocks",
     "merge_entries",
     "parsed_file",
+    "range_bounds",
     "set_sync",
     "without_entry",
 ]

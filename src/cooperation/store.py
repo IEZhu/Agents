@@ -129,17 +129,40 @@ CREATE INDEX participants_repository ON participants(repository_id);
 """ + MAILBOX_SCHEMA + NOTIFICATIONS_SCHEMA
 
 
-#: The liveness window of each participant's latest work unit (#628). It stays
+#: Each participant's liveness window: the time until which it stays live with
+#: no call of its own. Its latest work unit sets it (#628). It stays
 #: out of the participant body, which every snapshot returns through a closed
 #: schema: a new key there would fail a client that listed the tools before an
-#: update, and an older coordinator reading this journal. Older code never
-#: reads this table, so it carries no schema version: a downgrade keeps the
+#: update, and an older coordinator reading this journal. Code older than the
+#: table never reads it, so it carries no schema version: a downgrade keeps the
 #: journal readable and only falls back to the plain heartbeat deadline. A row
 #: counts only for the generation it names, because older code recovers and
-#: cleans up participants without deleting it.
+#: cleans up participants without deleting it. A coordinator start writes the
+#: reconnection deadline of each participant it finds active to the same row
+#: (#901), and a renewal by a participant's session process the time it gives
+#: (#900), never an earlier time than the row already holds. A coordinator from
+#: before #901 reads such a time as a work-unit window, so after a downgrade
+#: to it a suspect holder's quarantined allowance excludes others until then.
 WINDOWS_TABLE = """CREATE TABLE IF NOT EXISTS participant_windows (
     participant_id TEXT PRIMARY KEY REFERENCES participants(id), generation INTEGER NOT NULL,
     checkpoint_due REAL NOT NULL)"""
+
+#: Which session processes may renew a participant's window (#900). ``holder``
+#: is the SHA-256 of the lease key that process sends, never the key itself. A
+#: participant has at most two rows: ``relayed`` 0 names the process of its own
+#: latest accepted call, and ``relayed`` 1 the process through which its parent
+#: registered it or relayed its latest call for it. They stand side by side, so
+#: a relayed call takes no lease away from the child's own process.
+#: The time a renewal gives is in the window table, so a grant holds none. It
+#: stays out of the participant body and carries no schema version for the
+#: reasons given there: an older coordinator ignores it. Like a window, a row
+#: counts only for the generation it names: the grant ends where the execution
+#: it vouched for ends, so a recovery or a revival leaves it behind unless the
+#: call that starts the new generation comes through the same process and binds
+#: it again. A coordinator start changes no generation, so it ends no grant (#901).
+LEASES_TABLE = """CREATE TABLE IF NOT EXISTS participant_leases (
+    participant_id TEXT NOT NULL REFERENCES participants(id), relayed INTEGER NOT NULL,
+    holder TEXT NOT NULL, generation INTEGER NOT NULL, PRIMARY KEY(participant_id, relayed))"""
 
 
 class Store:
@@ -201,6 +224,14 @@ class Store:
                         db.rollback()
                     raise
             db.execute(WINDOWS_TABLE)
+            db.execute(LEASES_TABLE)
+            columns = [column["name"] for column in db.execute("PRAGMA table_info(participant_leases)")]
+            if columns != ["participant_id", "relayed", "holder", "generation"]:
+                # Written by an earlier build of #900, whose grants held the time of the last renewal, named no
+                # generation or knew one process per participant: the next binding call through each process
+                # writes its grant again.
+                db.execute("DROP TABLE participant_leases")
+                db.execute(LEASES_TABLE)
         if os.name != "nt":
             self.path.chmod(0o600)
 

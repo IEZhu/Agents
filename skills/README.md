@@ -154,6 +154,8 @@ limits-of-verification record.
 | `skill-tech-writing` | Technical documentation best practices |
 | `skill-git-conventions` | Conventional Commits, atomic commits |
 | `skill-clickup-markdown` | ClickUp-compatible markdown formatting |
+| `skill-telegram-messaging` | Telegram Bot API messages: HTML parse mode, 4096-character splitting, plain-text fallback, collapsible details, verdict-first layout for phones |
+| `skill-chat-reaction-feedback` | Emoji reactions and emoji-only replies as feedback on one message: intent map with honest ambiguity, response per intent without reply spam, latest state and the asker win, never consent for side effects, Telegram `message_reaction` delivery |
 | `skill-mermaid-best-practices` | Diagram creation with Mermaid |
 | `skill-literary-devices` | Literary devices, tropes, sound symbolism |
 | `skill-narrative-craft` | Story building, voice, pacing, emotional arcs |
@@ -310,8 +312,8 @@ default). The bundle uses the tier budgets above, even when the intent classifie
 is enabled. Request
 `refresh_persona_context` when a continuing task needs a different skill selection.
 
-Universal rules are a separate layer: every bundle carries all enabled rules (or a
-flow persona's exact list), without semantic retrieval. See the [rules reference](../rules/README.md).
+Universal rules are a separate layer: every bundle carries the laws and all enabled
+rules (or a flow persona's exact list), without semantic retrieval. See the [rules reference](../rules/README.md).
 
 ## Creating a New Skill
 

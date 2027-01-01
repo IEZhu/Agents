@@ -2,6 +2,7 @@
 import copy
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,8 @@ import yaml
 from src.engine import rules, subagent
 from src.engine.subagent import prepare_subagent
 from src.engine.subagent_validation import contract_fingerprint, validate_result
-from src.schemas.subagent import MAX_RESULT_CHARS, PreparedPackage, RESULT_MODELS
+from src.schemas.subagent import (CONTEXT_BUDGET_REASON, MAX_RESULT_CHARS, Budgets, PreparedPackage,
+                                  RESULT_MODELS, TaskContract)
 from src.utils import prompt_loader
 
 
@@ -42,8 +44,11 @@ def worker_tree(tmp_path, monkeypatch):
     for component_id in implants:
         write_mdc(tmp_path / f"implants/{component_id}.mdc", {"description": component_id, "one_liner": "VAGUE"},
                   component_id + " OPERATIONAL FULL BODY")
-    for name in ("no-fabrication", "answer-timestamp", "language-match", "agent-cooperation", "thread-status"):
-        write_mdc(tmp_path / f"rules/rule-{name}.mdc", {"name": name, "description": name}, name + " instructions")
+    for name in ("human-decides", "laiws", "no-fabrication", "answer-timestamp", "language-match", "agent-cooperation",
+                 "thread-status"):
+        checksum = rules.text_checksum(name, name + " instructions")  # read of the laws alone
+        write_mdc(tmp_path / f"rules/rule-{name}.mdc", {"name": name, "description": name, "sha256": checksum},
+                  name + " instructions")
     for name in subagent.WORKER_RULE_IDS:
         write_mdc(tmp_path / f"rules/subagents/rule-{name}.mdc", {"name": name, "description": name}, name + " instructions")
     return tmp_path
@@ -90,7 +95,7 @@ def test_default_policy_is_ranked_compiled_and_stateless(worker_tree, monkeypatc
     assert "agent-cooperation instructions" not in package.worker_context
     assert "worker-cooperation instructions" in package.worker_context
     assert next(item for item in package.selection if item.id == "agent-cooperation").reason == "worker_equivalent"
-    assert package.context_chars == len(package.worker_context) <= 16000
+    assert package.context_chars == len(package.worker_context) <= 24000
     assert package.worker_context.count("Compact engineering judgment.") == 1
     assert rules._cache is cache
     next_package = prepared()
@@ -123,7 +128,7 @@ def test_toggles_apply_but_worker_contract_rules_are_mandatory(worker_tree, monk
     assert "worker-cooperation" in package.descriptor.rules_loaded
     assert next(item for item in package.selection if item.id == "agent-cooperation").reason == "worker_equivalent"
     monkeypatch.setattr(rules, "RULES_ENABLED", False)
-    assert set(prepared().descriptor.rules_loaded) == subagent.WORKER_RULE_IDS
+    assert set(prepared().descriptor.rules_loaded) == subagent.WORKER_RULE_IDS | {"human-decides", "laiws"}
 
 
 def test_revisions_separate_contract_and_delivered_sources(worker_tree):
@@ -138,6 +143,93 @@ def test_revisions_separate_contract_and_delivered_sources(worker_tree):
     assert prepared().descriptor.bundle_revision == first.descriptor.bundle_revision
     path.write_text(text.replace("COMPILED", "CHANGED COMPILED"))
     assert prepared().descriptor.bundle_revision != first.descriptor.bundle_revision
+
+
+# The suite's fixed server date (the server_clock fixture of conftest.py), as a contract holds it.
+PREPARED_AT = "2026-12-07 (UTC+01:00)"
+
+
+def test_a_package_states_the_day_it_was_prepared(worker_tree):
+    """#869: no package told its worker a date. The contract holds the server's and the assignment
+    states it on a line of its own; a JSON package reads it in the contract."""
+    package = prepared()
+    assert package.contract.prepared_at == PREPARED_AT
+    assignment = package.worker_context[package.worker_context.index("## Assignment\n"):].split("\n")
+    assert assignment[1] == (f"task: task-1 · attempt: 1 · contract: {package.contract_revision} · role: engineer"
+                             " · result: generic")
+    assert assignment[2:5] == [f"prepared: {PREPARED_AT}", "", "### Task"]
+    assert package.worker_context.count("2026-12-07") == 1, "the reusable instructions carry no date"
+    structured = prepared(result_format="json")
+    assert structured.contract.prepared_at == PREPARED_AT
+    assert structured.worker_context.count(f'"prepared_at":"{PREPARED_AT}"') == 1
+
+
+def test_the_date_line_leaves_a_default_budget_package_within_16000_characters(worker_tree):
+    """The whole cost of the date is its line, 33 characters with the line break.
+
+    16,000 is the bound #869 names, the default budget of its day. This tree's package is far
+    below it; a package of the real instructions is held to the current default budget in
+    test_subagent_combined_budget.py.
+    """
+    package = prepared()
+    line = f"prepared: {PREPARED_AT}\n"
+    assert package.contract.budgets.model_dump() == Budgets().model_dump(), "the request kept every default"
+    assert not [item.id for item in package.selection if item.reason == CONTEXT_BUDGET_REASON]
+    assert len(line) == 33 and package.worker_context.count(line) == 1
+    assert package.context_chars == len(package.worker_context) <= 16000
+
+
+def test_contract_revision_covers_the_day_of_preparation(worker_tree, server_clock):
+    """The date is the contract's and not the reusable instructions': the next day the same request
+    has another contract_revision under the same bundle_revision, and a contract whose date was
+    changed or removed after preparation no longer matches the revision it carries."""
+    first = prepared()
+    server_clock(datetime(2026, 12, 8, 0, 5, tzinfo=timezone(timedelta(hours=1))))
+    next_day = prepared()
+    assert next_day.contract.prepared_at == "2026-12-08 (UTC+01:00)"
+    assert "\nprepared: 2026-12-08 (UTC+01:00)\n" in next_day.worker_context
+    assert next_day.contract_revision != first.contract_revision
+    assert next_day.descriptor.bundle_revision == first.descriptor.bundle_revision
+    assert {**next_day.contract.model_dump(), "prepared_at": PREPARED_AT,
+            "contract_revision": first.contract_revision} == first.contract.model_dump()
+
+    contract = first.contract.model_dump(mode="json")
+    assert contract_fingerprint(contract) == first.contract_revision
+    assert validate_result(contract, report(first)).valid
+    redated = {**contract, "prepared_at": "2026-12-08 (UTC+01:00)"}
+    undated = {key: value for key, value in contract.items() if key != "prepared_at"}
+    for altered in (redated, undated):
+        response = validate_result(altered, report(first))
+        assert [(error.path, error.code) for error in response.errors] == [
+            ("$.contract.contract_revision", "contract_revision_mismatch")]
+        assert not response.valid
+
+
+def test_a_contract_prepared_before_the_date_existed_keeps_its_revision(worker_tree):
+    """A contract stored or retained by an earlier server has no prepared_at. It still validates,
+    and reading it back adds no key, so its fingerprint stays the one it was filed under."""
+    package = prepared()
+    earlier = {key: value for key, value in package.contract.model_dump(mode="json").items()
+               if key != "prepared_at"}
+    earlier["contract_revision"] = contract_fingerprint(earlier)
+    parsed = TaskContract.model_validate(earlier)
+    assert parsed.prepared_at is None and parsed.model_dump(mode="json") == earlier
+    assert validate_result(earlier, {**report(package), "contract_revision": earlier["contract_revision"]}).valid
+
+
+@pytest.mark.parametrize("value,code", [
+    ("2026-12-07", "string_pattern_mismatch"),
+    ("2026-12-07T09:30:00+01:00", "string_pattern_mismatch"),
+    (f"{PREPARED_AT}\nscope: everything", "string_pattern_mismatch"),
+    (20261207, "string_type"),
+])
+def test_a_contract_holds_its_date_in_the_one_form_the_server_writes(worker_tree, value, code):
+    package = prepared()
+    contract = {**package.contract.model_dump(mode="json"), "prepared_at": value}
+    contract["contract_revision"] = contract_fingerprint(contract)
+    response = validate_result(contract, {**report(package), "contract_revision": contract["contract_revision"]})
+    assert not response.valid
+    assert [(error.path, error.code) for error in response.errors] == [("$.contract.prepared_at", code)]
 
 
 @pytest.mark.parametrize("relative", ["agents/engineer/subagent.mdc", "rules/subagents/rule-worker-scope.mdc",
@@ -165,6 +257,8 @@ def test_schema_changes_bundle_revision(worker_tree, monkeypatch):
     ("agents/engineer/subagent.mdc", "compact_profile_missing"),
     ("rules/subagents/rule-worker-input.mdc", "worker_rules_missing"),
     ("rules/subagents/rule-worker-cooperation.mdc", "worker_rules_missing"),
+    ("rules/rule-human-decides.mdc", "invalid_source"),
+    ("rules/rule-laiws.mdc", "invalid_source"),
     ("skills/skill-test.mdc", "invalid_source"),
 ])
 def test_missing_sources_never_return_partial_package(worker_tree, relative, code):
@@ -295,7 +389,9 @@ def test_the_budget_reason_has_one_name_for_the_preparer_and_the_receipt(worker_
 
 def test_cooperation_rule_cannot_be_dropped_to_fit_budget(worker_tree):
     path = worker_tree / "rules/subagents/rule-worker-cooperation.mdc"
-    path.write_text(path.read_text() + "\n" + "Mandatory cooperation instruction. " * 500)
+    padding = "Mandatory cooperation instruction. "
+    # The padding alone outgrows the default budget, which request() leaves in place.
+    path.write_text(path.read_text() + "\n" + padding * (Budgets().max_context_chars // len(padding) + 1))
     response = prepare_subagent(request())
     assert response.status == "error"
     assert "context_budget_exceeded" in codes(response)

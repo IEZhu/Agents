@@ -71,7 +71,7 @@ mcp = FastMCP("Agents-Core")
 
 def answer():
     if os.environ.get("FAKE_HANG"):
-        time.sleep(60)
+        time.sleep(float(os.environ["FAKE_HANG"]))
     return json.dumps({"protocol_version": int(os.environ.get("FAKE_PROTOCOL_VERSION", "2")),
                        "status": os.environ.get("FAKE_ROUTE_STATUS", "ROUTE_REQUIRED"), "message": "fake"})
 
@@ -186,7 +186,7 @@ def test_fresh_setup_seeds_env_and_verifies(tmp_path, upstream):
     result = run_setup(tmp_path, upstream)
     assert result.returncode == 0, result.stderr
     checkout = tmp_path / "home/.agents-core"
-    assert (checkout / "ran.txt").read_text().strip() == "init:--yes --skip-index"
+    assert (checkout / "ran.txt").read_text().strip() == "init:--yes --skip-index --skip-human-gate"
     # The generation marks the seeded model as chosen, so model_migration keeps it.
     assert env_values(checkout) == {"EMBEDDING_MODEL_GENERATION": "2", "EMBEDDING_MODEL": DEFAULT,
                                     "AGENTS_AUTO_UPDATE": "0"}
@@ -211,10 +211,12 @@ def test_fresh_setup_seeds_env_and_verifies(tmp_path, upstream):
     ({"FAKE_PROTOCOL_VERSION": "1"}, "route_and_load returned protocol 1"),
     ({"FAKE_ROUTE_STATUS": "ERROR"}, "route_and_load returned protocol 2, ERROR"),
     ({"FAKE_IMPLANTS": "Error loading implants: no model"}, "load_implants returned: Error loading implants"),
-    ({"FAKE_HANG": "1", "AGENTS_SETUP_VERIFY_TIMEOUT": "2"}, "Agents-Core server did not start or answer"),
+    ({"FAKE_HANG": "60", "AGENTS_SETUP_VERIFY_TIMEOUT": "2"}, "Agents-Core server did not start or answer"),
+    # Its answer comes while the client that gave up waits for it to end.
+    ({"FAKE_HANG": "3", "AGENTS_SETUP_VERIFY_TIMEOUT": "2"}, "Agents-Core server did not start or answer"),
 ], ids=["no-registration", "no-instructions", "truncated-instructions", "duplicate-instructions",
         "legacy-instructions", "old-route-schema", "old-context-schema", "protocol-1", "route-error",
-        "implants-error", "server-hangs"])
+        "implants-error", "server-hangs", "server-answers-late"])
 def test_verification_failures_fail_setup(tmp_path, upstream, extra_env, message):
     result = run_setup(tmp_path, upstream, extra_env)
     assert result.returncode != 0

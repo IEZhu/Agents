@@ -672,9 +672,10 @@ def test_pr_create_needs_the_accepted_premortem_in_a_new_run(world, tmp_path):
 
 
 def test_the_implement_session_cannot_push_or_open_a_pull_request(world):
-    """Security review #347: the implement session gets gh.read and gh.threads only. A push and a
-    pull request it asks for after a validated review are refused and logged with the stage, and
-    the runner's checks after the stage still decide (here: no pre-mortem)."""
+    """Security review #347: the implement session gets the reads gh.read, gh.threads and
+    gh.check_complete only. A push and a pull request it asks for after a validated review are
+    refused and logged with the stage, and the runner's checks after the stage still decide (here:
+    no pre-mortem)."""
     world.scenario(stages_plan(implement_script=COMMIT + REVIEW + [SUBMIT[0], SUBMIT[1]]))
     code, record = world.run("run")
     assert code == 1 and record["status"] == "blocked" and record["blockers"] == [sequence.NO_PREMORTEM]
@@ -1171,14 +1172,17 @@ def test_a_block_whose_label_fails_posts_no_second_comment(world):
 
 def test_a_submit_output_naming_another_pull_request_is_invalid(world):
     """Security review #347: the PR link comes from the broker; a session's other link blocks."""
-    other = f"https://github.com/{REPOSITORY}/pull/999"
+    # The notification also names the run, whose id ends in six random hexadecimal digits: they held 999 in one
+    # run of about a thousand, and never hold seven nines.
+    number = "9999999"
+    other = f"https://github.com/{REPOSITORY}/pull/{number}"
     world.scenario(stages_plan(submit_out={**submit_output(), "pr_url": other}))
     code, record = world.run("run")
     assert code == 1 and record["status"] == "blocked" and record["pr"] == PR and record["pr_url"] == PR_URL
     assert record["submit_problems"] == ["pr_url: not this run's pull request"]
     assert record["pr_url_reported"] == other and record["review_status"] == "blocked"
     [argv] = world.notifications
-    assert "999" not in argv[-1] and PR_URL in argv[-1]
+    assert number not in argv[-1] and PR_URL in argv[-1]
     assert "unclaim" not in world.ops(record)  # the claim stays while the PR is open
 
 

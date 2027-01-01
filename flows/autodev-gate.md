@@ -42,8 +42,8 @@ starts with the line `<!-- autodev -->`, then `<!-- autodev:state {JSON} -->`;
 the JSON holds `head`, `next_attempt`, `rounds`, `review_status` and `findings`.
 A state comment counts only when its ID is in the runner's run records; a copy
 is ignored however well formed, and the notes count the ignored ones. **Trusted
-bots** are CodeRabbit and Copilot, matched by login and numeric account ID
-together (`gate.TRUSTED_BOTS`).
+bots** are CodeRabbit, Copilot and Gemini Code Assist, matched by login and
+numeric account ID together (`gate.TRUSTED_BOTS`).
 
 0. **Before the gate** the runner reads the time, computes `pinned` (the commit
    of `origin/main` in its trusted repository) and checks its own code for
@@ -69,7 +69,10 @@ together (`gate.TRUSTED_BOTS`).
    - `next_attempt` has come: `resume`;
    - a finding from a trusted bot that the state's `findings` does not list
      (a review, an inline comment, or a bot's reply in a thread that the owner
-     account or a trusted bot started): `resume`;
+     account or a trusted bot started): `resume`. Copilot's answer that it "was
+     unable to review this pull request", for a quota or an error, is a review
+     object but not a finding, and resumes nothing: a pull request that waits
+     for the bots is taken up at its `next_attempt`;
    - the PR conflicts with its base: `resume`;
    - the PR's head differs from the state's `head`: `resume`;
    - otherwise `wait` for the bots.

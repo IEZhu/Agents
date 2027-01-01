@@ -75,7 +75,7 @@ import traceback
 from src import executables, user_library
 from src.file_lock import file_lock
 from src.library_history import HistoryError
-from src.user_library import FORMAT, MARKER, REPO_LOCAL, REPO_META
+from src.user_library import FORMAT, MARKER, MEMORY_FORMAT, READABLE_FORMAT, REPO_LOCAL, REPO_META
 from src.user_sync import github as github_api, gitcmd, keys, merge as merging, scope
 from src.user_sync import versions
 from src.user_sync.gitcmd import Git, GitError, Remote, RemoteError, parse_remote
@@ -633,6 +633,38 @@ class _Plan:
     base_commit: str | None = None          # a commit the remote held: ``head``, unless ``outside``
 
 
+def library_format(paths) -> int:
+    """The format a library tree needs: ``MEMORY_FORMAT`` once it holds agents' memory.
+
+    A version that does not know the ``memory`` group would keep those files on the remote yet
+    never write them, so a rollback or an older machine could neither receive nor safely delete
+    them. The raised format makes such a version stop syncing the library and ask for an update
+    (``format_newer``) instead; ``memory/`` then syncs like any other group, with no approval."""
+    return MEMORY_FORMAT if any("memory" in (scope.groups(path) or ()) for path in paths) else FORMAT
+
+
+def _raise_format(tree: dict, read, floor: int = FORMAT) -> bytes | None:
+    """The marker of ``tree`` raised to the format its paths need and never below ``floor``, or None
+    when it needs no change: a format is never lowered, also after the last note is deleted."""
+    marker = tree.get(MARKER)
+    if marker is None:
+        return None
+    value = json.loads(marker if isinstance(marker, bytes) else read(marker))
+    needed = max(library_format(tree), floor)
+    if value.get("format", needed) >= needed:
+        return None
+    value["format"] = needed
+    return _json_bytes(value)
+
+
+def _marker_format(blob: str | None, read) -> int:
+    try:
+        value = json.loads(read(blob))["format"] if blob else FORMAT
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+        return FORMAT
+    return value if isinstance(value, int) else FORMAT
+
+
 class Syncer:
     """Sync of one library. Tests pass a local bare repository with ``allow_file_remote``.
 
@@ -881,9 +913,11 @@ class Syncer:
         incoming = backend.accepted_refs() if generation else git.text(
             "for-each-ref", "--format=%(refname)", versions.INCOMING_REFS,
             versions.RECEIVED_REFS).splitlines()
-        for event in backend.events(incoming):
-            raw = event["content"] if event["archive"] else event["previous"]
-            if event["path"] and raw is not None:
+        # One version's bytes at a time: the whole incoming history can be gigabytes (#1239).
+        for event in backend.events(incoming, hydrate=False):
+            oid = event["content"] if event["archive"] else event["previous"]
+            if event["path"] and oid is not None:
+                raw = dict(backend.read_blobs([oid]))[oid]
                 backend.record(event["path"], raw, version=event["id"], deleted=event["deleted"])
 
     def _rev(self, git: Git, ref: str) -> str | None:
@@ -1454,7 +1488,7 @@ class Syncer:
                 raise TypeError
         except (UnicodeDecodeError, ValueError, KeyError, TypeError):
             raise SyncError("unknown_remote", f"the remote's {MARKER} is not readable") from None
-        if version > FORMAT:
+        if version > READABLE_FORMAT:
             raise SyncError("format_newer", f"the library uses format {version}; update Agents-Core "
                                             "on this machine to keep syncing")
 
@@ -1817,7 +1851,7 @@ class Syncer:
         if settings.started and not details:
             return self._with_versions(plan, git)
         plan.shape_holds = self._shape_holds(plan) if not settings.started else {}
-        local_versions = self._version_count(backend.events([HISTORY_REF]))
+        local_versions = self._version_count(backend.events([HISTORY_REF], hydrate=False))
         has_local = local_versions > 0 or any(self._meaningful(path, plan.snapshot)
             for path in set(plan.snapshot.files) | set(plan.snapshot.outside) | set(plan.snapshot.blocked)
             | set(plan.snapshot.held))
@@ -1903,7 +1937,7 @@ class Syncer:
                 after = plan.scopes.dump()  # accepting a library never lifts this machine's exclusions
             elif path == MARKER and after:
                 marker = json.loads(self._read_blobs(git, [after])[after])
-                marker["format"] = FORMAT
+                marker["format"] = max(marker["format"], library_format(plan.remote_tree))
                 after = _json_bytes(marker)
             elif path.startswith("repos/") and path.count("/") == 2 and path.endswith("/" + REPO_META) and after:
                 origin = scope.portable_origin(self._read_blobs(git, [after])[after])
@@ -2050,7 +2084,7 @@ class Syncer:
                          "replace": {"action": replace_action, "result_blob": replace_id}})
         from src.library_history import LibraryHistory
         remote_events = LibraryHistory(self.library).events(
-            [versions.INCOMING_REFS + key for key in plan.accepted_tips])
+            [versions.INCOMING_REFS + key for key in plan.accepted_tips], hydrate=False)
         remote_versions = self._version_count(remote_events) + sum(self._legacy_version(p) is not None
                                                                   for p in plan.remote_tree)
         return {"summary": summary, "files": rows,
@@ -2118,6 +2152,14 @@ class Syncer:
         desired = self._desired(snap, current, state.get("held_remote", ()), held_files=held_files)
         if SCOPES_PATH not in desired and SCOPES_PATH in current:
             desired[SCOPES_PATH] = current[SCOPES_PATH]  # the same: an upload never deletes the exclusions
+        floor = _marker_format(current.get(MARKER), read)
+        raised = _raise_format(desired, read, floor) if max(library_format(desired), floor) > FORMAT else None
+        if raised is not None:
+            # Committed with the files that need it, so no tree with memory goes up at an older format.
+            # The file here follows once the commit exists (_settle_marker), so this machine's older
+            # versions refuse the library as well.
+            blob = scope.blob_id(raised)
+            desired[MARKER] = blob if blob in set(current.values()) else self._store_bytes(git, raised)
         plan = _Plan(head, remote_head, snap, current, desired, remote_tree, remote_other, base,
                      remote_executable=remote_executable,
                      target=desired, rewritten=rewritten, held_groups=held_groups, held_files=held_files,
@@ -2162,12 +2204,9 @@ class Syncer:
         merged = merging.merge(base, desired, remote_tree, read, label=settings.label, now=self._clock(),
                                local_commit=head if settings.started and not outside else base_commit,
                                remote_commit=remote_head)
-        marker = merged.tree.get(MARKER)
-        if marker is not None:
-            value = json.loads(marker if isinstance(marker, bytes) else read(marker))
-            if value.get("format", FORMAT) < FORMAT:
-                value["format"] = FORMAT
-                merged.tree[MARKER] = _json_bytes(value)
+        raised = _raise_format(merged.tree, read)
+        if raised is not None:
+            merged.tree[MARKER] = raised
         self._drop_known_conflicts(merged, desired)
         # New archives and records; merged components.json and scopes.json replace existing files
         plan.generated = {path: value for path, value in merged.tree.items() if isinstance(value, bytes)
@@ -2775,6 +2814,27 @@ class Syncer:
         except FileNotFoundError:
             return None
 
+    def _settle_marker(self, git: Git, plan: _Plan) -> None:
+        """Write a marker the cycle raised over the file here, which still holds the older format.
+
+        A push commits the raised marker without touching the working tree, and a cycle with
+        nothing to send leaves a file an earlier push did not settle; both follow it now. A
+        marker changed since the snapshot stays as it is, and the next cycle settles it.
+        """
+        after, local = plan.target.get(MARKER), plan.snapshot.local_blob(MARKER)
+        if after is None or local is None:
+            return
+        data = after if isinstance(after, bytes) else self._read_blobs(git, [after])[after]
+        if scope.blob_id(data) == local or _marker_format(data, lambda blob: data) <= \
+                _marker_format(local, lambda blob: (self.library / MARKER).read_bytes()):
+            return
+        try:
+            _retrying(self._replace, MARKER, local, data)
+        except _Changed:
+            return
+        except OSError as error:
+            self._log(f"could not raise the format of {MARKER}: {error}")
+
     def _replace(self, path: str, expected: str | None, data: bytes | None) -> None:
         """Write ``data`` over ``path``, or delete it for ``None``, while it still holds ``expected``.
 
@@ -3224,6 +3284,8 @@ class Syncer:
                 outcome["push"] = self._commit_target(git, settings, plan)
             if plan.kind == "push":
                 self._keep_local_commits(git, state, plan, outcome["push"])  # the push moves the branch there
+            if plan.kind in ("push", "none"):
+                self._settle_marker(git, plan)  # a merge writes it through _apply
             if plan.kind in ("merge", "join", "fast_forward"):
                 outcome["received_from"] = senders
                 applied = self._apply(git, state, plan)

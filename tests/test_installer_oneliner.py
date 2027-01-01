@@ -735,7 +735,7 @@ def test_oneliner_reaches_real_lifecycle_hook_setup(tmp_path, upstream, binaries
     parse = source[parse_start:source.index("# ============== Helper Functions ==============", parse_start)]
     start = source.index("# ============== Client Lifecycle Hooks ==============")
     hooks = source[start:source.index("# ============== Sync Between Machines ==============", start)]
-    for name in ("install_setup_options.py", "install_client_hooks.py", "install_session_readiness.py", "install_thread_status.py", "thread_status.py", "session_readiness.py", "session_readiness_mcp.py"):
+    for name in ("install_setup_options.py", "install_client_hooks.py", "install_session_readiness.py", "install_thread_status.py", "install_human_gate.py", "install_merge_guard.py", "merge_protection_guard.py", "thread_status.py", "session_readiness.py", "session_readiness_mcp.py"):
         shutil.copyfile(ROOT / "scripts" / name, upstream / "scripts" / name)
     for name in ("install_codex_instructions.py", "inject_claude_md.py", "backup_file.py"):
         target = upstream / "scripts/_helpers" / name

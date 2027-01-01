@@ -6,8 +6,14 @@
 # Claude Code cloud sessions get no GraphQL (docs/cloud-runs.md). This job asks
 # instead, with the token of a user who has Copilot code review, once per head.
 #
-# A sweep asks for every open autodev pull request into dev whose head has neither a
-# Copilot review nor a pending request. Copilot takes one request per pull request at
+# A sweep asks for every open autodev pull request whose head has neither a Copilot
+# review nor a pending request, whether it targets dev or is stacked on another autodev
+# branch (a base that matches claude/autodev-<issue>-<slug> whole, as the branch pattern
+# in flows/autodev-implement.md states it, within the runner's bounds in
+# src/schedules/repos.py: an issue of at most nine digits, a slug of at most 60
+# characters); a
+# stacked pull request is reviewed against its own base, so it never waits for the one
+# below it to merge. Copilot takes one request per pull request at
 # a time and answers REQUEST_CONFLICT while an earlier one is pending, so a head
 # pushed during a review is asked for by a later sweep.
 #
@@ -104,14 +110,14 @@ jobs:
                 node(id: $pr) { ... on PullRequest {
                   state isDraft baseRefName labels(first: 100) { nodes { name } }
                   headRefOid reviewRequests(first: 20) { nodes { requestedReviewer { ... on Bot { login } } } } } }
-              }' --jq '.data.node | "\(.headRefOid) \(if .state == "OPEN" and (.isDraft | not) and .baseRefName == "dev" and any(.labels.nodes[]; .name == "autodev") then "eligible" else "ineligible" end) \([.reviewRequests.nodes[].requestedReviewer.login // empty] | join(","))"') || return 1
+              }' --jq '.data.node | "\(.headRefOid) \(if .state == "OPEN" and (.isDraft | not) and (.baseRefName == "dev" or (.baseRefName | test("^claude/autodev-[1-9][0-9]{0,8}-[a-z0-9]+(-[a-z0-9]+)*$") and (sub("^claude/autodev-[0-9]+-"; "") | length <= 60))) and any(.labels.nodes[]; .name == "autodev") then "eligible" else "ineligible" end) \([.reviewRequests.nodes[].requestedReviewer.login // empty] | join(","))"') || return 1
             read -r current eligible requests <<<"$state"
             if [ "$current" != "$head" ]; then
               echo "#$number: the head moved from $head to $current; the next sweep asks for it"
               return 0
             fi
             if [ "$eligible" != eligible ]; then
-              echo "#$number: no longer an open, non-draft autodev pull request into dev; not requested"
+              echo "#$number: no longer an open, non-draft autodev pull request into dev or an autodev branch; not requested"
               return 0
             fi
             case ",${requests:-}," in
@@ -135,10 +141,12 @@ jobs:
             esac
           }
 
-          # Every open, non-draft autodev pull request into dev from this repository. The
-          # list is read first, so a failed listing fails the job.
-          pulls=$(gh api --paginate "repos/$REPO/pulls?state=open&base=dev&per_page=100" \
+          # Every open, non-draft autodev pull request from this repository into dev or
+          # stacked on an autodev branch. The list is read first, so a failed listing fails
+          # the job.
+          pulls=$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
             --jq ".[] | select(.draft | not) | select(.head.repo.full_name == \"$REPO\")
+                  | select(.base.ref == \"dev\" or (.base.ref | test(\"^claude/autodev-[1-9][0-9]{0,8}-[a-z0-9]+(-[a-z0-9]+)*\$\") and (sub(\"^claude/autodev-[0-9]+-\"; \"\") | length <= 60)))
                   | select(any(.labels[]; .name == \"autodev\")) | \"\(.number) \(.node_id) \(.head.sha)\"")
           while read -r number node head; do
             [ -n "$number" ] || continue

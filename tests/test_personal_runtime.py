@@ -4,7 +4,6 @@ The stdio checks execute the actual server file's __main__ path after the lease
 bootstrap; lease behavior is covered separately in test_startup.py. No model,
 GitHub, updater, user configuration or live daemon is used here.
 """
-import asyncio
 import atexit
 import runpy
 from pathlib import Path
@@ -13,6 +12,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from mcp.server.fastmcp import FastMCP
+
+from tests.service_ready import service_ready
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "x" * 48
@@ -204,9 +205,7 @@ async def test_daemon_lifecycle_keeps_personal_start_drain_resume_and_finish(tmp
     monkeypatch.setattr(service, "retain_diagnostics", wait_for_stop)
     monkeypatch.setattr(service, "monitor_loop", wait_for_stop)
     async with application.router.lifespan_context(application):
-        async with asyncio.timeout(5):
-            while service.state == "starting":
-                await asyncio.sleep(.001)
+        await service_ready(service)
         assert service.state == "ready"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(application),
                                      base_url="http://127.0.0.1:8765",

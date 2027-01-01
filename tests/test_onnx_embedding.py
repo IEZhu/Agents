@@ -2,7 +2,11 @@
 import io
 from http.client import IncompleteRead
 import json
+import os
 from pathlib import Path
+import re
+import subprocess
+import sys
 import tarfile
 from types import SimpleNamespace
 import weakref
@@ -36,29 +40,106 @@ def test_catalog_preserves_all_dense_model_variants():
         runtime.TextEmbedding._spec("missing/model")
 
 
+def _field(number, value):
+    """One protobuf field: a small integer, or bytes with their length."""
+    if isinstance(value, int):
+        return bytes([number << 3, value])
+    assert len(value) < 128
+    return bytes([number << 3 | 2, len(value)]) + value
+
+
+def _smallest_model():
+    """An ONNX model that hands `input_ids` through, by the field numbers of onnx.proto."""
+    tensor = _field(2, _field(1, _field(1, 7) + _field(2, _field(1, _field(2, b"n")))))  # int64, one free dimension
+    node = _field(1, b"input_ids") + _field(2, b"out") + _field(4, b"Identity")
+    graph = (_field(1, node) + _field(2, b"g") + _field(11, _field(1, b"input_ids") + tensor)
+             + _field(12, _field(1, b"out") + tensor))
+    return _field(1, 8) + _field(7, graph) + _field(8, _field(2, 13))
+
+
+#: The watcher sees the switch at the first request for the library, before any of its code runs. Then a
+#: session is created, by which time the library has written what it writes.
+_A_SESSION = """
+import importlib.abc, json, os, sys
+
+class Watch(importlib.abc.MetaPathFinder):
+    seen = []
+    def find_spec(self, name, path, target=None):
+        if name == "onnxruntime":
+            self.seen.append(os.environ.get("ORT_DISABLE_TELEMETRY"))
+
+sys.meta_path.insert(0, Watch())
+from src.engine import onnx_embedding
+assert not Watch.seen
+model = onnx_embedding.TextEmbedding(specific_model_path=sys.argv[1], cache_dir=sys.argv[2], local_files_only=True)
+assert model._input_names == {"input_ids"}
+print(json.dumps(Watch.seen))
+"""
+#: The variables by which the library knows a CI runner or its own unit tests, and stays silent by
+#: itself (telemetry_environment.h of 1.32.0). The child gets none of them.
+_SILENT_BY_ITSELF = {"CI", "TF_BUILD", "GITHUB_ACTIONS", "GITLAB_CI", "CIRCLECI", "TRAVIS", "JENKINS_URL",
+                     "CODEBUILD_BUILD_ID", "BUILDKITE", "TEAMCITY_VERSION", "APPVEYOR", "BITBUCKET_BUILD_NUMBER",
+                     "SYSTEM_TEAMFOUNDATIONCOLLECTIONURI", "ORT_RUNNING_UNIT_TESTS"}
+
+
+def test_a_session_starts_with_the_telemetry_off_and_leaves_no_file(tmp_path, model_dir):
+    # Through the constructor that the product uses, in a process of its own: this one has the switch
+    # from tests/conftest.py.
+    profile, cache = tmp_path / "profile", tmp_path / "cache"
+    model = model_dir / runtime.TextEmbedding._spec("BAAI/bge-small-en-v1.5")["model_file"]
+    for directory in (profile, cache, model.parent):
+        directory.mkdir(parents=True, exist_ok=True)
+    model.write_bytes(_smallest_model())
+    env = {name: value for name, value in os.environ.items() if name not in {*_SILENT_BY_ITSELF, "ORT_DISABLE_TELEMETRY"}}
+    env.update(dict.fromkeys(("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+                              "XDG_CONFIG_HOME", "XDG_STATE_HOME", "TMPDIR", "TEMP", "TMP"), str(profile)))
+    child = subprocess.run([sys.executable, "-B", "-c", _A_SESSION, str(model_dir), str(cache)], env=env,
+                           cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120)
+    assert child.returncode == 0 and json.loads(child.stdout) == ["1"], child.stdout + child.stderr
+    # On Windows the library's identifier is a registry value, which this does not see.
+    assert [path.relative_to(profile).as_posix() for path in profile.rglob("*")] == []
+
+
+def test_nothing_else_in_the_product_imports_the_runtime():
+    root = Path(__file__).resolve().parents[1]
+    importers = [path.relative_to(root).as_posix() for top in ("src", "scripts", "evals", "bridge", "plugins")
+                 for path in (root / top).rglob("*.py")
+                 if re.search(r"^\s*(?:import|from)\s+onnxruntime\b", path.read_text(encoding="utf-8"), re.M)]
+    assert importers == ["src/engine/onnx_embedding.py"]
+    source = (root / importers[0]).read_text(encoding="utf-8")
+    assert re.findall(r"^\s*import onnxruntime.*$", source, re.M) == ["    import onnxruntime"]  # in _onnxruntime()
+
+
+@pytest.mark.parametrize("chosen, kept", [("0", "0"), ("false", "false"), (" Off ", " Off "), ("no", "no"),
+                                          ("1", "1"), ("", "1"), (" ", "1"), ("enabled", "1"), ("2", "1")])
+def test_only_a_plain_choice_of_the_user_keeps_the_telemetry(monkeypatch, chosen, kept):
+    calls = []  # a stand-in, since the import itself would start it
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(disable_telemetry_events=lambda: calls.append(1)))
+    monkeypatch.setenv("ORT_DISABLE_TELEMETRY", chosen)
+    runtime._onnxruntime()
+    assert os.environ["ORT_DISABLE_TELEMETRY"] == kept
+    assert calls == ([1] if kept == "1" else [])  # what Windows builds before 1.31 listen to
+
+
 # The dense catalog is a class-level list, so a registration outlives the test that made it
-# unless tests/conftest.py restores it. These two run in file order: the second one fails if
-# that fixture is removed, which is how the full-run-only catalog failure reached dev. A
-# selection or a shard can run the second one without the first, and then it skips rather
-# than pass an assertion it never exercised; tests/ci_shard.py shards by node id, so demanding
-# the order instead would fail there without protecting anything.
+# unless tests/conftest.py restores it, which is how the full-run-only catalog failure reached
+# dev. A second test could check that only after this one in the same process, and a shard or a
+# selection that split the two skipped it. A module-scoped fixture checks it wherever this test
+# runs: pytest tears it down after every function-scoped one, the restoring one included.
 _LEAK_PROBE = "tests/leak-probe"
-_probe_registered = False
 
 
-def test_a_custom_model_registers_into_the_catalog():
-    global _probe_registered
+@pytest.fixture(scope="module")
+def registration_that_ends_with_its_test():
+    yield
+    assert all(m["model"] != _LEAK_PROBE for m in runtime.TextEmbedding.list_supported_models())
+
+
+def test_a_custom_model_registers_into_the_catalog(registration_that_ends_with_its_test):
     runtime.TextEmbedding.add_custom_model(
         model=_LEAK_PROBE, pooling=runtime.PoolingType.DISABLED, normalization=True,
         sources=runtime.ModelSource(hf=_LEAK_PROBE), dim=8)
-    _probe_registered = True
     assert any(m["model"] == _LEAK_PROBE for m in runtime.TextEmbedding.list_supported_models())
-
-
-def test_the_previous_registration_did_not_leak_into_this_test():
-    if not _probe_registered:
-        pytest.skip("needs the registration above in this process: undoing it is what this asserts")
-    assert all(m["model"] != _LEAK_PROBE for m in runtime.TextEmbedding.list_supported_models())
 
 
 @pytest.mark.parametrize("pooling,normalized,expected", [

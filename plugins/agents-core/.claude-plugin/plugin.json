@@ -1,7 +1,7 @@
 {
   "name": "agents-core",
   "displayName": "Agents-Core",
-  "version": "26.12.06.2124",
+  "version": "27.01.01.0530",
   "description": "Specialist personas, workflows and per-repository memory for Claude, served by a local Agents-Core MCP server that runs on your own machine.",
   "author": {
     "name": "WonderMr",

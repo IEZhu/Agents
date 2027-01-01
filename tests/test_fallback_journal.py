@@ -7,6 +7,7 @@ import pytest
 from src import server
 from src.daemon.app import claimed_workspace
 from src.daemon.workspaces import ClientContext, WorkspaceError
+from tests.service_ready import service_ready
 
 
 def refusing(claimed, client="claude-code"):
@@ -46,6 +47,33 @@ async def test_a_session_reads_back_the_turns_it_kept(monkeypatch, fallback_jour
     assert whole["mode"] == "entry" and whole["entries"][0]["intent"] == "second question"
     assert (await read(monkeypatch, "/work/two", entry_id=found["entries"][0]["id"]))["entries"] == []
     assert (fallback_journal / "history.md").is_file()
+
+
+@pytest.mark.asyncio
+async def test_the_fallback_listing_is_dated_and_bounded_like_a_projects(monkeypatch, fallback_journal):
+    """Without a project the same ``since``, ``until`` and row dates apply (#867)."""
+    monkeypatch.setattr(server, "is_langfuse_configured", lambda: False)
+    await log(monkeypatch, "/work/one", "first question")
+    await log(monkeypatch, "/work/one", "second question")
+    assert server.drain_pending_logs(5)
+
+    everything = await read(monkeypatch, "/work/one", since="2000", until="9999")
+    assert {entry["intent"] for entry in everything["entries"]} == {"first question", "second question"}
+    assert everything["now"].endswith("Z") and everything["workspace"]["source"] == "fallback"
+    assert everything["range"] == {"since": "2000-01-01T00:00:00Z", "until": "9999-12-31T23:59:59Z"}
+    for entry in everything["entries"]:
+        assert (entry["as_of_source"], entry["age_days"]) == ("entry_time", 0.0)
+        assert entry["as_of"][:19] == entry["timestamp"][:19] and entry["as_of"] <= everything["now"]
+    assert (await read(monkeypatch, "/work/one", until="2000"))["entries"] == []
+    assert (await read(monkeypatch, "/work/one", since="9999"))["entries"] == []
+    assert [entry["intent"] for entry in (await read(monkeypatch, "/work/one", query="second",
+                                                     until="9999"))["entries"]] == ["second question"]
+    assert (await read(monkeypatch, "/work/one", query="second", until="2000"))["entries"] == []
+    # A bound that names no date is refused here as in a project, under the fallback's own report.
+    for arguments in ({"until": "yesterday"}, {"query": "second", "until": "yesterday"}):
+        refused = await read(monkeypatch, "/work/one", **arguments)
+        assert refused["status"] == "error" and refused["error"].startswith("until is an ISO 8601 date or time")
+        assert refused["now"].endswith("Z") and refused["workspace"]["source"] == "fallback" and "entries" not in refused
 
 
 @pytest.mark.asyncio
@@ -89,7 +117,6 @@ async def test_a_call_cannot_forge_entry_fields_through_its_workspace(monkeypatc
 @pytest.mark.asyncio
 async def test_the_claim_reaches_the_call_through_the_daemon(tmp_path):
     """A bridge's X-Agents-Claimed-Workspace and refusal reason end up in the call's context."""
-    import asyncio
     import httpx
     from mcp.server.fastmcp import Context, FastMCP
     from src.daemon.app import create_app
@@ -107,10 +134,7 @@ async def test_the_claim_reaches_the_call_through_the_daemon(tmp_path):
     token = "t" * 48
     app = create_app(WorkspaceRegistry(tmp_path / "service").directory, token, runtime_loader=runtime)
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if app.state.service.state != "starting":
-                break
-            await asyncio.sleep(.01)
+        await service_ready(app.state.service)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
             response = await http.post("/mcp", headers={
                 "Authorization": "Bearer " + token, "Accept": "application/json, text/event-stream",
@@ -131,6 +155,7 @@ async def test_a_roots_client_is_asked_to_name_its_workspace_when_reading(monkey
         "client": "local-agent-mode-x", "roots": True})
     result = json.loads(await server.read_history())
     assert result["status"] == "error" and "pass workspace" in result["error"]
+    assert result["now"].endswith("Z")  # an answer without a workspace still says what time it is (#867)
 
 
 @pytest.mark.asyncio

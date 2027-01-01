@@ -54,7 +54,8 @@ def test_a_run_may_start_unbound_but_not_with_a_bad_issue():
     ("gh.pr_edit", {"body": "b"}), ("gh.comment", {"number": ISSUE, "body": f"{MARKER}\nx"}),
     ("gh.comment_edit", {"comment_id": 1, "body": f"{MARKER}\nx"}),
     ("gh.label", {"number": ISSUE, "label": "autodev", "action": "add"}), ("gh.threads", {}),
-    ("gh.resolve_thread", {"thread_id": "PRRT_bot"}), ("gh.read", {"endpoint": "issue", "number": ISSUE})])
+    ("gh.resolve_thread", {"thread_id": "PRRT_bot"}), ("gh.check_complete", {}),
+    ("gh.read", {"endpoint": "issue", "number": ISSUE})])
 def test_every_session_operation_refuses_while_unbound(tmp_path, credentials, request_type, args):
     _, registry, api = unbound(tmp_path, credentials)
     refused(ask(registry, request_type, args), "bound to no issue yet")
@@ -345,13 +346,16 @@ SESSION_WRITES = {
 
 @pytest.mark.parametrize("stage", [None, "select", "implement"])
 def test_only_the_submit_stage_session_writes(tmp_path, credentials, stage):
-    """The implement session gets gh.read and gh.threads only: every session write refuses outside
-    the submit stage, is logged with the stage, and nothing is written to GitHub."""
+    """The implement session gets the reads only, gh.read, gh.threads and gh.check_complete: every
+    session write refuses outside the submit stage, is logged with the stage, and nothing is written
+    to GitHub."""
     found, registry, api = make(tmp_path, credentials, pr=501, stage=stage)
     for request_type, args in SESSION_WRITES.items():
         refused(ask(registry, request_type, args), "only the submit stage does")
     assert ask(registry, "gh.read", {"endpoint": "issue", "number": ISSUE})["ok"]
     assert ask(registry, "gh.threads")["ok"]
+    assert ask(registry, "gh.check_complete") == {"ok": True, "result": {"passed": True, "blocking": [],
+                                                                         "for_owner": []}}
     assert api.writes() == []
     entries = [entry for entry in logged(tmp_path) if entry["phase"] == "refused"]
     assert [entry["op"] for entry in entries] == [name.removeprefix("gh.") for name in SESSION_WRITES]
