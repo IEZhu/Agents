@@ -913,9 +913,11 @@ class Syncer:
         incoming = backend.accepted_refs() if generation else git.text(
             "for-each-ref", "--format=%(refname)", versions.INCOMING_REFS,
             versions.RECEIVED_REFS).splitlines()
-        for event in backend.events(incoming):
-            raw = event["content"] if event["archive"] else event["previous"]
-            if event["path"] and raw is not None:
+        # One version's bytes at a time: the whole incoming history can be gigabytes (#1239).
+        for event in backend.events(incoming, hydrate=False):
+            oid = event["content"] if event["archive"] else event["previous"]
+            if event["path"] and oid is not None:
+                raw = dict(backend.read_blobs([oid]))[oid]
                 backend.record(event["path"], raw, version=event["id"], deleted=event["deleted"])
 
     def _rev(self, git: Git, ref: str) -> str | None:
@@ -1849,7 +1851,7 @@ class Syncer:
         if settings.started and not details:
             return self._with_versions(plan, git)
         plan.shape_holds = self._shape_holds(plan) if not settings.started else {}
-        local_versions = self._version_count(backend.events([HISTORY_REF]))
+        local_versions = self._version_count(backend.events([HISTORY_REF], hydrate=False))
         has_local = local_versions > 0 or any(self._meaningful(path, plan.snapshot)
             for path in set(plan.snapshot.files) | set(plan.snapshot.outside) | set(plan.snapshot.blocked)
             | set(plan.snapshot.held))
@@ -2082,7 +2084,7 @@ class Syncer:
                          "replace": {"action": replace_action, "result_blob": replace_id}})
         from src.library_history import LibraryHistory
         remote_events = LibraryHistory(self.library).events(
-            [versions.INCOMING_REFS + key for key in plan.accepted_tips])
+            [versions.INCOMING_REFS + key for key in plan.accepted_tips], hydrate=False)
         remote_versions = self._version_count(remote_events) + sum(self._legacy_version(p) is not None
                                                                   for p in plan.remote_tree)
         return {"summary": summary, "files": rows,

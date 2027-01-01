@@ -64,9 +64,9 @@ a model or requires Redis.
 |---|---|
 | `artifact_publish` | Required `name`; optional `media_type` defaults to `text/plain`; supply exactly one of `content` or `source_path`. Returns an immutable descriptor with `artifact_id`, `sha256`, `size_bytes`, `media_type` and `name`. |
 | `artifact_manifest_create` | Required `task_id` and `entries` (1 to 32 per manifest); optional `ttl_seconds`. Each entry supplies `artifact_id`, expected `sha256`, `purpose` and optional `required` (default `true`). Returns the complete `agents-core/artifact-manifest/1` manifest with pinned descriptors. |
-| `artifact_manifest_get` | Required `manifest_id` and `manifest_sha256`. Returns the exact active manifest in the caller's workspace without returning artifact bodies. |
-| `artifact_read` | Required `manifest_id`, `manifest_sha256` and listed `artifact_id`; optional `offset` and `max_bytes`. Returns the descriptor, pinned references, byte offsets, `text`, `next_offset` and `eof`. |
-| `artifact_manifest_verify` | Required `manifest_id` and `manifest_sha256`. Rechecks active access and every selected artifact's full bytes, descriptor and hash; returns `verified: true` and verified descriptors on success. |
+| `artifact_manifest_get` | Required `manifest_id` and `manifest_sha256`; optional `workspace`. Returns the exact active manifest in the caller's workspace without returning artifact bodies. |
+| `artifact_read` | Required `manifest_id`, `manifest_sha256` and listed `artifact_id`; optional `offset`, `max_bytes` and `workspace`. Returns the descriptor, pinned references, byte offsets, `text`, `next_offset` and `eof`. |
+| `artifact_manifest_verify` | Required `manifest_id` and `manifest_sha256`; optional `workspace`. Rechecks active access and every selected artifact's full bytes, descriptor and hash; returns `verified: true` and verified descriptors on success. |
 | `artifact_manifest_release` | Required `manifest_id` and `manifest_sha256`. Revokes subsequent access and returns `released: true`, retaining immutable data. |
 
 For publication, the successful response's `data` is the artifact descriptor.
@@ -94,11 +94,27 @@ before returning. Integrity checks do not establish the truth of its contents.
 
 Every call requires a valid resolved client workspace, with no installation
 fallback. HTTP uses the authenticated registration identified by
-`X-Agents-Workspace`. Stdio uses its explicitly resolved client root; the
-artifact tools do not accept an arbitrary `workspace`, root or absolute source
-path. Configure the client's project root using the
+`X-Agents-Workspace`. Stdio uses its explicitly resolved client root. No
+artifact tool accepts an arbitrary root or absolute source path. Configure the
+client's project root using the
 [workspace rules](shared-mcp-daemon.md#installation-and-client-migration), then keep that
 same workspace when preparing and reading a manifest.
+
+The three readers, `artifact_manifest_get`, `artifact_read` and
+`artifact_manifest_verify`, take an optional `workspace`, resolved as
+`workmap_update` and `get_subagent_context` resolve theirs: it never widens the
+session's grant, and a workspace outside the registered root is refused with
+`workspace_mismatch` before anything is read. A reader does not answer for the
+registered root with a `workspace_note`, as `workmap_view` does. A bridge
+serving several sessions has no project bound of its own: it binds a call to
+the workspace the call names inside the client's MCP roots, and a call that
+names none only while the client declares a single distinct root
+([memory and errors](shared-mcp-daemon.md#memory-and-errors)). A package
+prepared with a `workspace` therefore names it in each `artifact_read` call it
+prints, whether the server pinned `workmap_inputs` there or verified the
+caller's own `artifact_manifest` there, and its worker reads the manifest in
+the workspace it was checked in. `artifact_publish`, `artifact_manifest_create`
+and `artifact_manifest_release` take no `workspace`.
 
 `artifact_publish(source_path=...)` captures a regular UTF-8 file relative to
 that exact `ClientContext.root`. It rejects absolute paths, empty/`.`/`..`
@@ -240,7 +256,8 @@ for transport, owner configuration, capability and cache limits.
 ## Failures and verification
 
 Workspace failures use `workspace_required`, `workspace_invalid` or
-`workspace_unsafe`. `artifact_unavailable` covers inaccessible, absent, expired
+`workspace_unsafe`; a reader's `workspace` outside the registered root answers
+`workspace_mismatch`, whose message names both roots. `artifact_unavailable` covers inaccessible, absent, expired
 or released references; `integrity_error` refuses changed metadata or bytes.
 Capture can return `permission_denied`, `source_changed`, `unsupported` or
 `artifact_too_large`. `quota_exceeded` requires reducing publication demand or

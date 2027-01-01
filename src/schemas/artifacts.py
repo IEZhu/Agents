@@ -12,6 +12,9 @@ from pydantic import (BaseModel, ConfigDict, Field, StringConstraints,
 
 ARTIFACT_MANIFEST_SCHEMA = "agents-core/artifact-manifest/1"
 MAX_ARTIFACT_BYTES = 4194304
+# The longest workspace a reader takes (src/artifacts/service.py ManifestRead); preparation checks
+# its own workspace against it, so no artifact_read call a package prints is refused (#1092).
+MAX_WORKSPACE_CHARS = 4096
 SHA256 = Annotated[str, StringConstraints(strict=True, pattern=r"^[a-f0-9]{64}$")]
 ArtifactID = Annotated[str, StringConstraints(strict=True, pattern=r"^art_[a-f0-9]{64}$")]
 TaskID = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=128,

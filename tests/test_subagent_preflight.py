@@ -968,7 +968,7 @@ async def test_a_refused_worktree_publishes_no_package_and_stores_no_contract(wo
 ], ids=["work-map-without-task", "repeated-input", "malformed-manifest"])
 async def test_an_invalid_request_keeps_its_own_error_at_the_endpoint(worker_tree, monkeypatch, extra, code):
     """The whole request is validated before the preflight answers (CR #1056), as prepare_subagent does."""
-    async def unavailable(ctx, value):
+    async def unavailable(ctx, value, workspace=None):
         raise ArtifactError("artifact_unavailable", "The artifact manifest is unavailable.")
 
     monkeypatch.setattr(server.artifact_tools, "verify_preparation", unavailable)

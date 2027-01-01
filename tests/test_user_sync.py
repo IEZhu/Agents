@@ -807,6 +807,20 @@ def test_disconnect_keeps_the_files_and_git_directory(pair):
     assert (a.lib / ".git").is_dir() and (a.lib / "common/shared.md").exists()
 
 
+def test_disconnect_never_holds_the_whole_incoming_history(pair, monkeypatch):
+    """It keeps the received versions, and reads each one's bytes alone (#1239)."""
+    _, b = pair
+    before = {event["id"] for event in LibraryHistory(b.lib).events() if event["path"]}
+
+    def whole(self, events):
+        raise AssertionError("the whole history was read at once")
+    monkeypatch.setattr(LibraryHistory, "_hydrate", whole)
+    assert b.sync.disconnect()["status"] == "off"
+    monkeypatch.undo()
+    kept = {event["id"] for event in LibraryHistory(b.lib).events() if event["path"]}
+    assert before and before <= kept
+
+
 def test_a_settings_change_racing_disconnect_never_brings_the_settings_back(pair, monkeypatch):
     a, _ = pair
     with file_lock(a.state / "settings.lock"):  # a pause or approval between its read and its save
