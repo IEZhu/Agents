@@ -2967,6 +2967,9 @@ def test_a_carry_copies_no_title_and_the_new_map_takes_its_own_in_the_same_call(
     named = store.load("task-3")
     assert named.title == "Tuesday" and named.edges == untitled.edges
     assert named.nodes == {**untitled.nodes, "goal": {**untitled.nodes["goal"], "changed": named.revision}}
+    # Or after it, and of two titles in a call the last one counts.
+    store.apply("task-4", [{"op": "carry", "from": TASK}, title("Wednesday"), title("Thursday")])
+    assert store.load("task-4").title == "Thursday"
     assert map_file(tmp_path).read_bytes() == written and map_title(store.load(TASK)) == "Monday"
 
 

@@ -1054,8 +1054,8 @@ seconds while the browser tab is visible (see
   (`GET /ui/api/workmap/maps`, `/map`, `/node`, `/result`, `workmap_ui.py`) need the
   page's `X-Agents-UI` header, as History's do, and none of them writes; they fold each
   map file once per change, on two threads of their own, draw no log over 2 MiB, and
-  name no path in an answer. Signing out takes the map and a shown result off the page
-  and stops its polls. The header's **Auto**, **Light** and **Dark** switch sets the
+  name no path in an answer. Signing out takes the map, a shown result and every name of a
+  map off the page and stops its polls. The header's **Auto**, **Light** and **Dark** switch sets the
   theme of every tab; in Present, which hides the header, a **Dark** switch in the
   summary stands in for it.
 

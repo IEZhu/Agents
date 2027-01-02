@@ -6509,7 +6509,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const wm = { shown: false, gen: 0, listGen: 0, list: null, open: null, data: null, view: null, node: null,
   record: null, timer: null, ticks: 0, result: null, zoom: 100, autoFit: true, whole: false, refit: true,
   filter: null, hovered: null, frame: 0, structure: "", ages: [], changed: new Map(), cards: new Map(), slots: [],
-  present: false, pick: null, expanded: new Set(), nodeRead: 0, want: null, panelWidth: 0 };
+  present: false, pick: null, expanded: new Set(), nodeRead: 0, mapRead: 0, want: null, panelWidth: 0 };
 
 // #workmap, #workmap/<task id> or #workmap/<workspace>/<task id>; null for any other fragment.
 function workmapLink(hash) {
@@ -6517,7 +6517,8 @@ function workmapLink(hash) {
   if (!match) return null;
   // A part that cannot be decoded stays as it is: an id no map has, never a link that names none.
   const decode = (part) => { try { return decodeURIComponent(part || ""); } catch (_) { return part; } };
-  if (match[2] !== undefined) return { workspace: decode(match[1]), task: decode(match[2]) };
+  // Nor is one that names a repository and no map: "/" is such an id too.
+  if (match[2] !== undefined) return { workspace: decode(match[1]), task: decode(match[2]) || "/" };
   return { workspace: "", task: decode(match[1]) };
 }
 
@@ -8451,7 +8452,7 @@ async function showWorkmapPage(link) {
       const kept = link ? null : wm.open || wm.want;
       const target = kept || workmapLatest(wm.list);
       if (target && target.task) await openWorkmap(target.workspace, target.task, Boolean(wm.open && !link), kept ? kept.why || null : "latest").catch(workmapFailed);
-      else if (wm.list && !wm.list.length) setWorkmapState("empty");
+      else if (wm.list && !wm.data) { wm.want = null; setWorkmapState("empty"); }
     }
   }
   if (!wm.timer) scheduleWorkmapPoll();
@@ -8480,8 +8481,17 @@ function stopWorkmap() {
   $("wm-layers").replaceChildren();
   $("wm-edges").replaceChildren();
   $("wm-lists").replaceChildren();
+  wm.pick = null;
+  renderWorkmapPick();
+  renderWorkmapPicker();
   renderWorkmapName();
-  $("wm-result-text").textContent = "";  // the closed dialog no longer holds the result it showed
+  workmapAlert("");
+  // Nor does any text of the hidden page name a map or hold a result.
+  for (const id of ["wm-ids", "wm-path", "wm-progress-text", "wm-tiles", "wm-missing-task", "wm-error-text",
+    "wm-result-title", "wm-result-note", "wm-result-text"]) {
+    $(id).replaceChildren();
+    $(id).textContent = $(id).title = "";
+  }
   setWorkmapState("loading");
 }
 
@@ -8511,7 +8521,7 @@ function workmapOption(parent, workspace, item) {
 // option, even when it is older than the maps a repository lists. Whether it was listed comes from the
 // comparison, never from reading `selected` back: a browser's select keeps one option selected, so the
 // first option reads true even right after it was set to false. That is also why an option of its own
-// stands first while no map is open. With no map to name the select is not shown.
+// stands first while no map is open. With no map and no repository's trouble to name the select is not shown.
 function renderWorkmapPicker() {
   const select = $("wm-map"), shown = wm.open && (wm.data || { task_id: wm.open.task });
   select.replaceChildren();
@@ -8535,9 +8545,9 @@ function renderWorkmapPicker() {
   }
   if (shown && !found) workmapOption(select, wm.open.workspace, shown).selected = true;
   select.title = shown ? workmapName(shown) : "";
-  const none = !shown && !(wm.list || []).some((repo) => repo.maps.length);
-  $("wm-pick-row").hidden = none;
-  $("wm-missing-list").hidden = none;
+  const listed = Boolean(shown) || (wm.list || []).some((repo) => repo.maps.length);
+  $("wm-pick-row").hidden = !listed && !(wm.list || []).some((repo) => repo.unreadable || repo.too_large || repo.skipped);
+  $("wm-missing-list").hidden = !listed;
 }
 
 $("wm-map").addEventListener("change", () => {
@@ -8625,18 +8635,30 @@ function scheduleWorkmapPoll() {
 }
 
 async function pollWorkmap() {
+  const gen = wm.gen;
+  // The reader went on, to another map, another tab or signed out: what this poll began is no longer wanted,
+  // its failure as little as its answer.
+  const over = () => gen !== wm.gen || !wm.shown || state.signedOut;
   wm.ticks += 1;
   // While a wanted map is missing the list keeps its pace too: the reader may have the select open.
   if (!wm.list || !(wm.open || wm.want) || wm.ticks % WORKMAP_LIST_EVERY === 0) await loadWorkmapList();
+  if (over()) return;
   if (!wm.open) {
     if (wm.want && wm.want.refused) return;
     const target = wm.want || workmapLatest(wm.list);  // a wanted map before the latest one
     if (target) await openWorkmap(target.workspace, target.task, false, wm.want ? wm.want.why : "latest");
     return;
   }
-  const gen = wm.gen, { workspace, task } = wm.open;
-  const data = await api("/ui/api/workmap/map?" + new URLSearchParams({ workspace, task_id: task }).toString());
-  if (gen !== wm.gen || !wm.shown || !wm.open || wm.open.workspace !== workspace || wm.open.task !== task) return;
+  const { workspace, task } = wm.open, read = ++wm.mapRead;
+  let data;
+  try {
+    data = await api("/ui/api/workmap/map?" + new URLSearchParams({ workspace, task_id: task }).toString());
+  } catch (error) {
+    if (over() || read !== wm.mapRead) return;
+    throw error;
+  }
+  // Only the newest read applies: an older one that answers last would put an earlier revision back.
+  if (over() || read !== wm.mapRead) return;
   workmapAlert("");
   if (wm.data && data.revision === wm.data.revision && data.closed === wm.data.closed) {
     refreshWorkmapAges();
@@ -9553,9 +9575,16 @@ document.addEventListener("keydown", (event) => {
 async function loadWorkmapNode(id) {
   if (!wm.open) return;
   const gen = wm.gen, read = ++wm.nodeRead, { workspace, task } = wm.open;
-  const record = await api("/ui/api/workmap/node?" + new URLSearchParams({ workspace, task_id: task, node: id }).toString());
   // Only the newest read applies: an older one that answers last would put an earlier record back.
-  if (gen !== wm.gen || wm.node !== id || read !== wm.nodeRead) return;
+  const over = () => gen !== wm.gen || wm.node !== id || read !== wm.nodeRead;
+  let record;
+  try {
+    record = await api("/ui/api/workmap/node?" + new URLSearchParams({ workspace, task_id: task, node: id }).toString());
+  } catch (error) {
+    if (over()) return;
+    throw error;
+  }
+  if (over()) return;
   if (wm.result && wm.result.sha256 !== record.node.result_sha256) {  // a new result replaced the one shown
     wm.result = null;
     $("wm-result-note").textContent = "A newer result replaced this one: close this and open the new one.";
@@ -9979,20 +10008,27 @@ async function openWorkmapLink(link) {
   if (state.tab !== "workmap") await showTab("workmap", link);
   else if (link.task) await openWorkmap(link.workspace, link.task, false, link.workspace ? null : "task");
   else {
-    const navigation = wm.gen;  // a map opened while the list loads wins over the latest one
+    // The page chooses, so nothing asked for before opens any more: no map on its way, none that was missing,
+    // and not the one this page showed last, which coming back from another page would open. A map opened while
+    // the list loads wins over the latest one.
+    const navigation = ++wm.gen;
+    wm.want = null;
     await loadWorkmapList();  // a list loaded earlier may no longer name the map changed last
+    if (wm.gen !== navigation) return;
     const latest = workmapLatest(wm.list);
-    if (latest && wm.gen === navigation) await openWorkmap(latest.workspace, latest.task, false, "latest");
+    if (latest) await openWorkmap(latest.workspace, latest.task, false, "latest");
+    else if (wm.list && !wm.data) setWorkmapState("empty");
   }
 }
 window.addEventListener("hashchange", () => {
   const link = workmapLink(location.hash);
-  // Nothing to do only for a link to the map on screen, or to the one on its way there; the last map shown
-  // is not on screen while another tab or page is.
+  // Nothing to do only for a link to the map on screen, or for the same link as the one whose map is on its way
+  // there; the last map shown is not on screen while another tab or page is. A link that names no repository asks
+  // them all, so one that waits for the map of a single repository does not stand for it.
   const now = wm.shown ? wm.want || wm.open : null;
-  if (link && !(now && link.task === now.task && (!link.workspace || link.workspace === now.workspace))) {
-    openWorkmapLink(link).catch(workmapFailed);
-  }
+  const same = now && link && link.task === now.task && !now.refused
+    && (link.workspace === now.workspace || (!link.workspace && !wm.want));
+  if (link && !same) openWorkmapLink(link).catch(workmapFailed);
 });
 
 // --- Decisions: the questions sessions put to the user, answered here ---------------------------

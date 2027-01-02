@@ -1117,14 +1117,17 @@ place of the revision line, so neither rescales the graph.
 registered workspaces. Such a link opens the map it names and no other: when there is none, the
 page says so beside the list, asks for it again with every poll and opens it once it is written.
 A map too large to draw, one that cannot be read and an id that no map can have are refused with
-their reason, beside the list as well; the last is asked for again only by Try again. A
-repository whose maps cannot be opened at all is marked unreadable in the list and says nothing
-of the map a link names. A link that names only a task id keeps a map of that id that is on
+their reason, beside the list as well; the last is asked for again only by Try again. A link that
+names a repository and no task (`#workmap/<workspace id>/`) is refused like such an id. A
+repository whose maps cannot be opened at all is marked unreadable in the list, which shows also
+when no other repository has a map, and says nothing of the map a link names. A link that names only a task id keeps a map of that id that is on
 screen, whichever repository holds it.
 A link followed while the page is open changes the page to its map, also from another of its
 tabs. `/ui#workmap` opens the open map that changed last among each repository's 20 most
 recently written maps, the ones the list reads, so an open map with 20 more recently written
-maps in its repository is not chosen. When the page chose among several (more than one open
+maps in its repository is not chosen. It ends the wait for a map asked for before, and with no
+map to choose the page says that there are none. What was asked for the map the reader left
+changes nothing when it answers or fails late. When the page chose among several (more than one open
 map, or one task id in several repositories), a line beside the select says so and the select
 stays ringed until the viewer picks. The select always names the open map, also one older than
 the maps a repository lists.

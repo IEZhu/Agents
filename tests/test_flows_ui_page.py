@@ -2656,6 +2656,53 @@ def test_a_map_the_page_chose_itself_keeps_its_note_and_gives_way_once_it_is_ref
     assert (workmap_link["chosen_next"]["state"], workmap_link["chosen_next"]["title"]) == ("ready", "Other work")
 
 
+@pytest.fixture(scope="module")
+def workmap_races():
+    return run_sync("workmap_races")
+
+
+def test_a_link_that_asks_every_repository_is_followed_from_one_that_waits_for_a_single_one(workmap_races):
+    assert workmap_races["one_repository"]["state"] == "missing"  # #workmap/ws-2/task:1, which ws-2 does not hold
+    there = workmap_races["every_repository"]
+    assert (there["state"], there["title"]) == ("ready", "Ship the demo")
+
+
+@pytest.mark.parametrize("step, state, title", [
+    ("late_failure_missing", "missing", ""), ("late_failure_another", "ready", "Other work"), ("late_node", "missing", "")])
+def test_a_read_of_the_map_the_reader_left_changes_nothing_when_it_fails_late(workmap_races, step, state, title):
+    shown = workmap_races[step]
+    assert (shown["state"], shown["title"], shown["alert"]) == (state, title, False)
+    assert shown.get("asked", 1) == 1  # the node's record was on its way
+
+
+def test_of_two_polls_the_one_sent_last_decides_and_none_goes_out_behind_another_tab(workmap_races):
+    assert workmap_races["two_polls"]["title"] == "Later"
+    assert workmap_races["read_behind"] == 0
+
+
+@pytest.mark.parametrize("step", ["latest_from_landing", "latest_over_pending"])
+def test_a_link_that_names_no_map_opens_the_latest_whatever_the_page_waited_for(workmap_races, step):
+    shown = workmap_races[step]
+    assert (shown["state"], shown["title"], shown["note"]) == ("ready", "Ship the demo", "Opened the map changed last, 1 of 2 open")
+
+
+def test_a_link_to_a_repository_without_a_map_opens_none(workmap_races):
+    shown = workmap_races["no_task"]  # #workmap/ws-1/
+    assert shown["state"] == "error" and shown["error"].startswith("invalid_request") and shown["title"] == ""
+    assert shown["reads"] == ["task_id=%2F&workspace=ws-1"]
+
+
+def test_with_no_map_to_choose_the_page_says_so_and_names_a_repository_it_cannot_read(workmap_races):
+    none, unreadable = workmap_races["none"], workmap_races["unreadable"]
+    assert (none["state"], none["list"], none["hint"], none["reads"]) == ("empty", False, False, [])
+    assert (unreadable["state"], unreadable["list"], unreadable["hint"]) == ("empty", True, False)
+    assert unreadable["groups"] == ["Choose a map", "broken (unreadable)"]
+
+
+def test_signing_out_leaves_no_name_of_a_map_on_the_hidden_page(workmap_races):
+    assert workmap_races["signed_out"] == []
+
+
 def test_the_missing_state_has_a_text_of_its_own_and_the_list_shows_in_present_too():
     page, _, style = page_parts()
     assert '#workmap-page[data-state="missing"] .wm-state[data-for="missing"],' in style
