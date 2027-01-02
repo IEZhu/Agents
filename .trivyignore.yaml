@@ -10,13 +10,4 @@
 # tests/test_vulnerability_gate.py loads, rejects an entry without a reason or
 # with a missing, zero or far expiry, and any field Trivy does not read; each
 # release publication also refuses while an entry has expired.
-vulnerabilities:
-  - id: CVE-2026-137940
-    statement: >-
-      Pillow 13.0.0, the newest release on 2026-12-22, has no fixed version for
-      this MEDIUM denial of service: an integer overflow in the ImageMath integer
-      divide and modulo operators crashes an application that runs such an
-      operation on a crafted image. Pillow is a direct dependency and a
-      dependency of pdf2image, and this repository does not call ImageMath.
-      When Pillow ships a fix, bump Pillow and delete this entry.
-    expired_at: 2027-01-21
+vulnerabilities: []

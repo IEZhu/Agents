@@ -48,7 +48,7 @@ pins its model in its own configuration.
 
 The dense adapter in `src/engine/onnx_embedding.py` retains the catalog, model
 files, pooling, dimensions and cache locations from FastEmbed 0.8.1 while using
-the maintained inference and tokenizer packages directly. OCR uses Pillow 13 or
+the maintained inference and tokenizer packages directly. OCR uses Pillow 13.1 or
 newer independently. The explicit embedding contract and ONNX Runtime version
 now enter the derived-index fingerprint, so the first start rebuilds vector
 indexes once; source history and cached model weights are retained. Changes to
