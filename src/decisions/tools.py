@@ -54,6 +54,9 @@ REGISTERED = frozenset({"user", "local", "managed", "enterprise"})
 PAGES = "claude-artifacts"
 NEW_PAGE = {f"mcp__{PAGES}__publish_files": "files", f"mcp__{PAGES}__publish_version": "content"}
 NEW_PAGE_FIELDS = frozenset("contract icon label shared_live title".split())
+# The one of them whose update of a page can pass: the server says of it that it refuses an update which does not name the
+# page's readers. Nobody has read what it says of the other.
+UPDATES_PAGE = f"mcp__{PAGES}__publish_files"
 # What an update of a page that is there names besides: which page, by its id, and the version that it replaces.
 UPDATE_FIELDS = frozenset({"slug", "base_version"})
 PAGE_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -157,7 +160,8 @@ def page_update(tool: str, value: dict, event: dict) -> bool:
     """Whether the call puts a new version of its one file on a page that is there, on the same server and in the same
     form, and names nobody else. Somebody can open such a page even where its readers are the ``owner``, which the call
     does not show: ``pages.users_alone`` looks at what the server said of it."""
-    return _one_file(tool, value, event, UPDATE_FIELDS) and PAGE_ID.fullmatch(value["slug"]) is not None
+    return (tool == UPDATES_PAGE and _one_file(tool, value, event, UPDATE_FIELDS)
+            and PAGE_ID.fullmatch(value["slug"]) is not None)
 
 
 def _one_file(tool: str, value: dict, event: dict, names: frozenset[str]) -> bool:

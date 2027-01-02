@@ -522,7 +522,7 @@ def _reaches(tool: str, value: dict, event: dict, directory: Path, now: float) -
     if beside is not None:
         return beside
     alone = tools.new_page(tool, value, event) or tools.page_update(tool, value, event) and pages.users_alone(
-        event.get("transcript_path"), value["slug"], value["base_version"], now)
+        event, value["slug"], value["base_version"], now)
     if alone or does != "sends" and tool in tools.CHANGES_PAGE:
         asks = _anything_held(names, directory, now)  # neither the call nor the server names another reader
     else:

@@ -380,25 +380,37 @@ version, and the client writes the answer into its transcript of the session. Th
 there (`users_alone` in [src/decisions/pages.py](../src/decisions/pages.py)) and says nothing when
 all of this holds:
 
-- The call has the form of [the one for a new page](#a-new-page-of-the-users-own), on the client's
-  own server, and names besides only the page's id (`slug`) and the version it replaces
-  (`base_version`). So a `mode`, a `remove`, a second file and every `shared_live` but `owner` are
-  asked about.
+- The tool is `publish_files`, and the call has the form of [the one for a new
+  page](#a-new-page-of-the-users-own), on the client's own server. It names besides only the
+  page's id (`slug`) and the version it replaces (`base_version`). So a `mode`, a `remove`, a
+  second file and every `shared_live` but `owner` are asked about, and so is every update with
+  `publish_version`.
 - The newest answer about the page in this session is at most two hours old and gave the very
   version that the call replaces.
 - This answer says `owner` in both fields. So does every answer before it, back to one that speaks
   of everybody and is at most twelve hours old: a look at the page (`get_artifact` or
   `read_artifact`), which says that the link fails for "everyone but the user", or the answer to
-  the call that made the page in this session. None of them says that the page is open to guests
-  from outside or belongs to another organization.
+  the call that made the page in this session.
+- None of these answers has a field that the gate does not know (`KNOWN` in the same file). The
+  server names guests and other organizations in fields of their own, so an unknown one may say
+  that somebody else can open the page.
+- No look at the page and no save of it since then went without an answer that the gate
+  understands: one that failed, that is not there yet, that the client put into a file, or that
+  names the page in another way than by its id.
+- No save of the page failed since it was last saved with one of the two publishing tools. A save
+  that the human refused is such a one. So a No is not taken back by another look at the page: the
+  gate asks again until the human lets an update pass.
+- The call comes from the session itself. The client writes the calls of a subagent into another
+  file, so an update by one is asked about.
 - No decision about a person is held, as [for a new page](#a-new-page-of-the-users-own). What is
   marked, and what is like it, is looked at first here too, and the same two things pass.
 
 Every other update is asked about as before, unless a rule of the human covers the tool. That is
-so when the session has no answer about the page, when the newest is too old, is about another
-version, lacks one of the fields or is in words the gate does not know, and when the transcript
-cannot be read. An agent whose last answer is too old can look at the page with `get_artifact`,
-which is not asked about, and update it then.
+so when the session has no answer about the page, when the newest is too old or is about another
+version, and when the transcript cannot be read or its last row is still being written. An agent
+whose last answer is too old can look at the page with `get_artifact`, which is not asked about,
+and update it then. A transcript that is cut short in the moment in which the gate reads it ends
+the hook, and the client refuses the call.
 
 The gate keeps nothing about pages and takes no answer from a hook's event, so this needs no new
 entry in the client's settings. An agent with a shell can write such an answer into the
@@ -412,18 +424,22 @@ one session had that server first and the client's own later.
 They can do it right after the server's last answer, and the gate does not see it. What holds the
 next update then depends on how they did it:
 
-- **They shared it with people, with the organization or with everybody.** Then `read` changes,
-  and the server says that it rejects a call whose `shared_live` is absent or is another value. So
-  the update reaches nobody, and the call that names the readers is asked about. Nobody has tried
-  this refusal on a page.
+- **They shared it with people, with the organization or with everybody.** Then `read` changes.
+  The server says that it rejects a `publish_files` call whose `shared_live` is absent or is
+  another value. If it does, the update reaches nobody, and the call that names the readers is
+  asked about. Nobody has tried this on a page. If it does not, one update passes without a
+  question when it comes within two hours of the last answer.
 - **They put it into a folder that others can open.** `read` stays `owner`, so the server refuses
   nothing. One update passes without a question when it comes within two hours of the last answer.
-  The answer to it should name the folder's readers, and from then on the gate asks.
+  The answer to it should name the folder's readers, and from then on the gate asks about both
+  publishing tools. [The tools that change a page](#a-change-of-a-page) pass as before.
 - **They gave somebody access in a way that leaves `read` at `owner`.** Only a look at the page
   says for whom its link fails. So updates pass without a question until the next look, at most for
-  twelve hours after the last one, or after the page was made.
+  twelve hours after the last one, or after the page was made, unless the answer to a save has a
+  field that the gate does not know.
 
-The last two are not closed, only short.
+None of the three is closed, they are only short. A clock that is set back makes an old answer
+look young.
 
 ### A change of a page
 
