@@ -571,6 +571,46 @@ def test_a_late_watcher_whose_records_precede_the_lookback_does_not_replace_a_ne
     assert newer_result["code"] == 2
 
 
+def filler(size):
+    """An assistant record of exactly ``size`` bytes."""
+    return reply("x" * (size - len(reply("")))).encode()
+
+
+def before_the_edge(line, inside):
+    """A transcript that ends ``LOOKBACK_BYTES`` after a window's first byte, which lies ``inside`` bytes
+    before the record."""
+    # What the edge leaves of a record that began a byte earlier still parses: only its start tells.
+    line = (b" " if inside < 0 else b"") + line.encode()
+    return filler(1000) + line + filler(watcher.LOOKBACK_BYTES - inside - len(line))
+
+
+window_edge = pytest.mark.parametrize("inside,read", [(0, True), (1, True), (-1, False)],
+                                      ids=["on-the-first-byte", "one-byte-inside", "one-byte-before"])
+
+
+@window_edge
+def test_the_last_window_reads_a_record_from_its_first_byte_on(tmp_path, capsys, inside, read):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_bytes(before_the_edge(interrupt(), inside))
+    assert transcript.stat().st_size - watcher.LOOKBACK_BYTES == 1000 - inside
+    code = watcher.watch(event(transcript), tmp_path / "state", environ=DESKTOP, poll=0.01, settle=0.01,
+                         seconds=5 if read else 0.2)
+    assert code == (watcher.WAKE if read else 0)
+    assert ("🛑" in capsys.readouterr().err) is read
+
+
+@window_edge
+def test_the_window_before_a_registration_reads_a_record_from_its_first_byte_on(tmp_path, inside, read):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_bytes(before_the_edge(typed(), inside))
+    state = tmp_path / "state"
+    register(state, NEWER, transcript.stat().st_size)
+    append(transcript, typed(NEWER) + reply("y" * watcher.LOOKBACK_BYTES))
+    assert watcher.watch(event(transcript), state, environ=DESKTOP, poll=0.01, seconds=1, appear=0.05) == 0
+    # Only a record that was read shows that this prompt is the older one.
+    assert record(state)["prompt"] == NEWER and record(state).get("history", []) == ([PROMPT] if read else [])
+
+
 def test_a_newer_prompt_after_a_turn_longer_than_the_lookback_still_supersedes_it(transcript, tmp_path):
     state = tmp_path / "state"
     old, old_result = start(transcript, state)

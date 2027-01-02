@@ -177,7 +177,9 @@ class _Follower:
         self._reset(offset)
 
     def _reset(self, offset: int) -> None:
-        self.offset, self.partial, self.skip = offset, b"", offset > 0
+        # From the byte before the offset: a newline there ends an empty rest, and dropping that
+        # keeps a record that starts on the offset itself.
+        self.offset, self.partial, self.skip = max(0, offset - 1), b"", offset > 0
         self.own_end = None   # end of this prompt's latest user record
         self.activity = -1    # start of its latest user record other than an interrupt
         self.interrupt = None  # end of its latest interrupt record
