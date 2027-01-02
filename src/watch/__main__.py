@@ -4,6 +4,7 @@ A session starts it as a background command, and the end of that command wakes t
 tokens. The command needs no package but this source tree: the service's address and token come from its private folder.
 """
 import argparse
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -48,7 +49,7 @@ def wait(directory: Path, ids: list[str], *, ask=ask, clock=time.time, sleep=tim
             return ABANDONED, "The session that waited is gone."
         try:
             code, answer = ask(directory, ids)
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, HTTPException, ValueError, KeyError, TypeError):  # HTTPException: an answer cut off halfway
             code, answer = 0, {}
         if code == 200 and answer.get("status") == "ended":
             return OUTCOME, "\n".join(map(models.line, answer["watches"]))

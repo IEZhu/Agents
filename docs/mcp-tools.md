@@ -85,9 +85,9 @@ without the service refuses them with `service_unavailable`.
 
 | Tool | Purpose and boundary | Reference |
 |---|---|---|
-| `watch_create` | Set a timer with a purpose, at a time or after a number of seconds up to 366 days ahead, optionally for a step of a work map; returns the `wait_command` whose end wakes the chat. It starts nothing itself | [Durable timers](watches.md) |
-| `watch_list` | List the project's timers: by default those that wait and those that fired and were not closed, with `waited_on` for one that a command waits for now | [Durable timers](watches.md) |
-| `watch_read` | Read timers by id; notes when a fired one was first told to somebody | [Durable timers](watches.md) |
+| `watch_create` | Set a timer with a purpose, at a time or after a number of seconds up to 366 days ahead, optionally for a step of a work map; a time without an offset is the computer's local time on that date. Returns the `wait_command` whose end wakes the chat. It starts nothing itself | [Durable timers](watches.md) |
+| `watch_list` | List the project's timers: by default those that wait and those that fired and were not closed, with `waited_on` for one that a command waits for now and `taken_at` for one that a chat has in hand; `lost` counts the open timers of projects whose folder is gone, and `state: lost` lists them | [Durable timers](watches.md) |
+| `watch_read` | Read timers by id; with `take` a fired one goes to one chat for six hours, so that two do not act on it. Notes when a fired one was first told to somebody | [Durable timers](watches.md) |
 | `watch_cancel` | Close timers: a waiting one is cancelled, a fired one marked handled; a closed one stays readable for 30 days | [Durable timers](watches.md) |
 
 ## Reusable flows and user rules

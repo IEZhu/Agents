@@ -9,22 +9,24 @@ import uuid
 from src.cooperation.store import Store
 from src.daemon.state import private_dir
 
-from .models import CANCELLED, FIRED, HANDLED, VIEWS, WAITING, WatchError
+from .models import CANCELLED, FIRED, HANDLED, OPEN, WAITING, WatchError
 
 SCHEMA_VERSION = 1
 SCHEMA = f"""
 CREATE TABLE watches (cursor INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, workspace TEXT NOT NULL,
-    state TEXT NOT NULL, purpose TEXT NOT NULL, task_id TEXT, node TEXT, session_id TEXT,
-    created_at REAL NOT NULL, due_at REAL NOT NULL, fired_at REAL, told_at REAL, ended_at REAL, note TEXT);
+    folder TEXT, state TEXT NOT NULL, purpose TEXT NOT NULL, task_id TEXT, node TEXT, session_id TEXT,
+    created_at REAL NOT NULL, due_at REAL NOT NULL, fired_at REAL, told_at REAL, taken_at REAL, taken_by TEXT,
+    ended_at REAL, note TEXT, operation_id TEXT, digest TEXT);
 CREATE INDEX watches_due ON watches(due_at) WHERE state='{WAITING}';
 CREATE INDEX watches_workspace ON watches(workspace, cursor);
-CREATE TABLE receipts (workspace TEXT NOT NULL, operation_id TEXT NOT NULL, digest TEXT NOT NULL,
-    watch_id TEXT NOT NULL REFERENCES watches(id) ON DELETE CASCADE, PRIMARY KEY(workspace, operation_id));
 """
 
-#: Open timers, the waiting ones and the fired ones that nobody handled yet.
+#: A project counts its open timers, the waiting ones and the fired ones that nobody handled yet, since it can close them.
+#: The service counts only the waiting ones: fired timers of projects that nobody opens any more must not stop the others.
 MAX_OPEN_PER_WORKSPACE = 50
-MAX_OPEN = 200
+MAX_WAITING = 500
+#: How long a fired timer belongs to the chat that took it. After that another one may, as the first may be gone.
+TAKE_SECONDS = 6 * 60 * 60
 #: How long a timer that ended stays readable.
 KEEP_ENDED_SECONDS = 30 * 24 * 60 * 60
 
@@ -64,42 +66,50 @@ def fire(db, now: float) -> list[str]:
 
 def facts(db) -> dict:
     """How many timers wait and how many fired with nobody having handled them, and when the next one is due."""
-    counts = dict(db.execute("SELECT state, COUNT(*) FROM watches WHERE state IN (?,?) GROUP BY state", VIEWS["open"]).fetchall())
+    counts = dict(db.execute("SELECT state, COUNT(*) FROM watches WHERE state IN (?,?) GROUP BY state", OPEN).fetchall())
     return {"waiting": counts.get(WAITING, 0), "fired": counts.get(FIRED, 0),
             "next_due": db.execute("SELECT MIN(due_at) FROM watches WHERE state=?", (WAITING,)).fetchone()[0]}
 
 
+def adopt(db, workspace: str, folder: str | None) -> None:
+    """A project that was renamed or moved keeps its timers: the folder is the one they were set in, at another path."""
+    if folder is not None:
+        db.execute("UPDATE watches SET workspace=? WHERE folder=? AND workspace<>?", (workspace, folder, workspace))
+
+
+def elsewhere(db, workspace: str) -> list[str]:
+    """The paths of the other projects with open timers."""
+    return [row[0] for row in db.execute("SELECT DISTINCT workspace FROM watches WHERE workspace<>? AND state IN (?,?)",
+                                         (workspace, *OPEN))]
+
+
 def made_before(db, workspace: str, operation_id: str | None, digest: str) -> dict | None:
     """The timer that the same request made before."""
-    receipt = None if operation_id is None else db.execute(
-        "SELECT digest, watch_id FROM receipts WHERE workspace=? AND operation_id=?", (workspace, operation_id)).fetchone()
-    if receipt is None:
-        return None
-    if receipt["digest"] != digest:
+    row = None if operation_id is None else db.execute(
+        "SELECT * FROM watches WHERE workspace=? AND operation_id=?", (workspace, operation_id)).fetchone()
+    if row is not None and row["digest"] != digest:
         raise WatchError("operation_conflict", "This operation_id made another timer; use a fresh one")
-    return read(db, workspace, [receipt["watch_id"]])[0]
+    return None if row is None else dict(row)
 
 
-def create(db, now: float, workspace: str, fields: dict, operation_id: str | None, digest: str) -> dict:
-    marks = ",".join("?" * len(VIEWS["open"]))
-    used, here = db.execute(f"SELECT COUNT(*), COALESCE(SUM(workspace=?), 0) FROM watches WHERE state IN ({marks})",
-                            (workspace, *VIEWS["open"])).fetchone()
-    if here >= MAX_OPEN_PER_WORKSPACE or used >= MAX_OPEN:
-        raise WatchError("limit_reached", f"Open timers: {here} of {MAX_OPEN_PER_WORKSPACE} in this project, {used} of "
-                                          f"{MAX_OPEN} in all; close the ones that are done with watch_cancel")
-    row = {"id": str(uuid.uuid4()), "workspace": workspace, "state": WAITING, "created_at": now, **fields}
+def create(db, now: float, workspace: str, folder: str | None, fields: dict) -> dict:
+    here = db.execute("SELECT COUNT(*) FROM watches WHERE workspace=? AND state IN (?,?)", (workspace, *OPEN)).fetchone()[0]
+    waiting = db.execute("SELECT COUNT(*) FROM watches WHERE state=?", (WAITING,)).fetchone()[0]
+    if here >= MAX_OPEN_PER_WORKSPACE or waiting >= MAX_WAITING:
+        raise WatchError("limit_reached", f"Open timers: {here} of {MAX_OPEN_PER_WORKSPACE} in this project; waiting in all "
+                                          f"projects: {waiting} of {MAX_WAITING}. Close with watch_cancel what is done, and "
+                                          "look with watch_list and state=lost for timers of projects that are gone")
+    row = {"id": str(uuid.uuid4()), "workspace": workspace, "folder": folder, "state": WAITING, "created_at": now, **fields}
     db.execute(f"INSERT INTO watches ({','.join(row)}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
-    if operation_id is not None:
-        db.execute("INSERT INTO receipts VALUES (?,?,?,?)", (workspace, operation_id, digest, row["id"]))
-    return read(db, workspace, [row["id"]])[0]
+    return read(db, [workspace], [row["id"]])[0]
 
 
-def read(db, workspace: str | None, ids: list[str]) -> list[dict]:
-    """The named timers in the order they were named. A workspace sees only its own; None is the service's waiter, which
-    was given the ids."""
+def read(db, workspaces: list[str] | None, ids: list[str]) -> list[dict]:
+    """The named timers of these projects, in the order they were named. None is the service's waiter, which was given the
+    ids."""
     found = {row["id"]: dict(row) for row in db.execute(
         f"SELECT * FROM watches WHERE id IN ({','.join('?' * len(ids))})", ids)
-        if workspace is None or row["workspace"] == workspace}
+        if workspaces is None or row["workspace"] in workspaces}
     missing = [watch_id for watch_id in ids if watch_id not in found]
     if missing:
         raise WatchError("unknown_watch", f"No such timer in this project: {', '.join(missing)}")
@@ -115,24 +125,37 @@ def tell(db, now: float, rows: list[dict]) -> list[dict]:
     return rows
 
 
-def close(db, now: float, workspace: str, ids: list[str], note: str | None) -> list[dict]:
+def take(db, now: float, rows: list[dict], by: str | None) -> set[str]:
+    """Gives the fired timers among ``rows`` to the caller and returns their ids. One that another chat holds stays with
+    it, so two chats that were told of one timer do not both act on it."""
+    taken = set()
+    for row in rows:
+        if row["state"] == FIRED and (row["taken_at"] is None or now - row["taken_at"] >= TAKE_SECONDS):
+            db.execute("UPDATE watches SET taken_at=?, taken_by=? WHERE id=?", (now, by, row["id"]))
+            row.update(taken_at=now, taken_by=by)
+            taken.add(row["id"])
+    return taken
+
+
+def close(db, now: float, workspaces: list[str], ids: list[str], note: str | None) -> list[dict]:
     """Ends the named timers: a waiting one is cancelled, a fired one handled. One that ended before stays as it is."""
-    for row in read(db, workspace, ids):
+    for row in read(db, workspaces, ids):
         ended = {WAITING: CANCELLED, FIRED: HANDLED}.get(row["state"])
         if ended is not None:
             db.execute("UPDATE watches SET state=?, ended_at=?, note=? WHERE id=?", (ended, now, note, row["id"]))
-    return read(db, workspace, ids)
+    return read(db, workspaces, ids)
 
 
-def listing(db, workspace: str, states: tuple[str, ...], task_id: str | None, after: int, limit: int) -> tuple[list[dict], int | None]:
+def listing(db, workspaces: list[str], states: tuple[str, ...], task_id: str | None, after: int,
+            limit: int) -> tuple[list[dict], int | None]:
     """One page, oldest first, and the cursor of the next one or None."""
     rows = [dict(row) for row in db.execute(
-        f"SELECT * FROM watches WHERE workspace=? AND cursor>? AND state IN ({','.join('?' * len(states))})"
-        " AND (? IS NULL OR task_id=?) ORDER BY cursor LIMIT ?",
-        (workspace, after, *states, task_id, task_id, limit + 1))]
+        f"SELECT * FROM watches WHERE workspace IN ({','.join('?' * len(workspaces))}) AND cursor>?"
+        f" AND state IN ({','.join('?' * len(states))}) AND (? IS NULL OR task_id=?) ORDER BY cursor LIMIT ?",
+        (*workspaces, after, *states, task_id, task_id, limit + 1))]
     return rows[:limit], rows[limit - 1]["cursor"] if len(rows) > limit else None
 
 
 def prune(db, now: float) -> None:
-    """Drops the timers that ended long ago, with their receipts."""
+    """Drops the timers that ended long ago."""
     db.execute("DELETE FROM watches WHERE ended_at<?", (now - KEEP_ENDED_SECONDS,))

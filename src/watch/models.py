@@ -10,8 +10,10 @@ from src.cooperation.store import CooperationError
 
 #: A timer's life: it waits, fires once, and stays open until somebody has handled it. A cancelled one never fired.
 WAITING, FIRED, HANDLED, CANCELLED = STATES = ("waiting", "fired", "handled", "cancelled")
-#: What a listing can keep: one state, the ones that still need somebody (the default), or all of them.
-VIEWS = {**{state: (state,) for state in STATES}, "open": (WAITING, FIRED), "all": STATES}
+OPEN = (WAITING, FIRED)
+#: What a listing can keep: one state, the ones that still need somebody (the default), or all of them. ``lost`` holds the
+#: open timers of every project whose folder is gone.
+VIEWS = {**{state: (state,) for state in STATES}, "open": OPEN, "all": STATES, "lost": OPEN}
 
 MIN_SECONDS = 1
 MAX_SECONDS = 366 * 24 * 60 * 60  # a year, so that a yearly date fits
@@ -34,6 +36,11 @@ def iso(moment: float) -> str:
     return datetime.fromtimestamp(math.floor(moment), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def local(moment: float) -> str:
+    """The same moment on this computer's clock, with the offset that holds on that date."""
+    return datetime.fromtimestamp(math.floor(moment)).astimezone().isoformat()
+
+
 def text(value, name: str, limit: int, *, required: bool = False) -> str | None:
     """One line of printable text, or None for an absent or blank optional value."""
     if value is not None and not isinstance(value, str):
@@ -51,7 +58,10 @@ def text(value, name: str, limit: int, *, required: bool = False) -> str | None:
 
 
 def due(now: float, due_at=None, due_in_seconds=None) -> float:
-    """When the timer fires, on the service's clock: from a time with its offset, or from a number of seconds."""
+    """When the timer fires: from a time, or from a number of seconds on the service's clock.
+
+    A time without an offset is this computer's local time on that date. So "six o'clock in July" that is set in January
+    stays six o'clock, where the offset of January would make it seven."""
     if (due_at is None) == (due_in_seconds is None):
         raise invalid("give exactly one of due_at and due_in_seconds")
     if due_in_seconds is not None:
@@ -60,14 +70,9 @@ def due(now: float, due_at=None, due_in_seconds=None) -> float:
         moment = now + due_in_seconds
     else:
         try:
-            parsed = datetime.fromisoformat(due_at.strip())
-            if parsed.utcoffset() is None:
-                raise invalid("due_at needs its UTC offset, as in 2027-01-05T06:00:00+01:00")
-            moment = parsed.timestamp()
-        except WatchError:
-            raise
-        except (AttributeError, ValueError, OverflowError):
-            raise invalid("due_at must be an ISO 8601 time, as in 2027-01-05T06:00:00+01:00") from None
+            moment = datetime.fromisoformat(due_at.strip()).timestamp()
+        except (AttributeError, ValueError, OverflowError, OSError):  # OSError: a year outside the platform's range
+            raise invalid("due_at must be an ISO 8601 time, as in 2027-01-05T06:00:00") from None
     # Not "moment < ...": a NaN compares false with everything and would pass.
     if not now + MIN_SECONDS <= moment:
         raise invalid(f"the time has passed or is less than {MIN_SECONDS} second ahead; the service's clock says {iso(now)}")
@@ -90,18 +95,20 @@ def identifiers(values) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def view(row: dict, now: float, *, waited_on: bool | None = None) -> dict:
+def view(row: dict, now: float, *, waited_on: bool | None = None, lost: bool = False) -> dict:
     """One watch as the tools and the waiter show it, without the fields that are empty."""
     shown = {"watch_id": row["id"], "kind": "timer", "state": row["state"], "purpose": row["purpose"],
-             "due_at": iso(row["due_at"])}
+             "due_at": iso(row["due_at"]), "due_local": local(row["due_at"])}
+    if lost:
+        shown["project"] = row["workspace"]
     if row["state"] == WAITING:
         shown["due_in_seconds"] = max(0, math.ceil(row["due_at"] - now))
         if waited_on is not None:
             shown["waited_on"] = waited_on
-    for name in ("task_id", "node", "session_id", "note"):
+    for name in ("task_id", "node", "session_id", "taken_by", "note"):
         if row[name] is not None:
             shown[name] = row[name]
-    for name in ("created_at", "fired_at", "told_at", "ended_at"):
+    for name in ("created_at", "fired_at", "told_at", "taken_at", "ended_at"):
         if row[name] is not None:
             shown[name] = iso(row[name])
     if row["fired_at"] is not None:
@@ -113,6 +120,6 @@ def line(shown: dict) -> str:
     """The one line a waiter ends with. Everything but the purpose comes from the service, and the purpose is quoted."""
     purpose = json.dumps(shown["purpose"], ensure_ascii=False)
     if shown["state"] == FIRED:
-        return (f"Timer {shown['watch_id']} fired at {shown['fired_at']} (due {shown['due_at']}): {purpose}. "
-                "When this is done, close it with watch_cancel.")
+        return (f"Timer {shown['watch_id']} fired at {shown['fired_at']} (due {shown['due_at']}). Its note: {purpose}. "
+                "Take it with watch_read and take=true before you act, and close it with watch_cancel when it is done.")
     return f"Timer {shown['watch_id']} is {shown['state']} and no longer waits: {purpose}."

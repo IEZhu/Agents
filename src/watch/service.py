@@ -5,7 +5,10 @@ import asyncio
 from contextlib import contextmanager
 import hashlib
 import logging
+import os
+import stat
 import time
+from typing import NamedTuple
 
 from src.cooperation.store import canonical
 
@@ -20,6 +23,22 @@ TICK = 15.0
 PRUNE_INTERVAL = 24 * 60 * 60
 MAX_WAIT_SECONDS = 50.0
 MAX_WAITS = 64
+
+
+class Project(NamedTuple):
+    """Where a session works: the path of its project, and the folder's own mark, which a rename does not change."""
+    root: str
+    folder: str | None = None
+
+
+def _is_gone(path: str) -> bool:
+    """Whether no folder stands there. One that cannot be looked at now may still be there."""
+    try:
+        return not stat.S_ISDIR(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
 
 
 class WatchService:
@@ -102,7 +121,16 @@ class WatchService:
         self.closing = False
         self._changed.set()
 
-    async def create(self, workspace: str, *, purpose, due_at=None, due_in_seconds=None, task_id=None, node=None,
+    async def _gone(self, project: Project) -> list[str]:
+        """The projects with open timers whose folder no longer exists. Nobody can open them, so any project may look after
+        their timers. The folders are looked at outside a transaction: one on a slow volume must not hold the store."""
+        def work(db, now):
+            store.adopt(db, *project)
+            return store.elsewhere(db, project.root)
+        others = await self._run(work)
+        return await asyncio.to_thread(lambda: list(filter(_is_gone, others)))
+
+    async def create(self, project: Project, *, purpose, due_at=None, due_in_seconds=None, task_id=None, node=None,
                      session_id=None, operation_id=None) -> tuple[dict, bool]:
         fields = {"purpose": models.text(purpose, "purpose", models.MAX_PURPOSE, required=True),
                   "task_id": models.text(task_id, "task_id", models.MAX_LABEL),
@@ -115,18 +143,19 @@ class WatchService:
         digest = hashlib.sha256(canonical([fields, repr(due_at), repr(due_in_seconds)]).encode()).hexdigest()
 
         def work(db, now):
+            store.adopt(db, *project)
             # A repeat is answered before its time is read, which may have passed by then.
-            row = store.made_before(db, workspace, operation_id, digest)
+            row = store.made_before(db, project.root, operation_id, digest)
             new = row is None
             if new:
-                row = store.create(db, now, workspace, {**fields, "due_at": models.due(now, due_at, due_in_seconds)},
-                                   operation_id, digest)
+                row = store.create(db, now, *project, {**fields, "due_at": models.due(now, due_at, due_in_seconds),
+                                                       "operation_id": operation_id, "digest": digest})
             return models.view(row, now), new
         made = await self._run(work)
         self._changed.set()
         return made
 
-    async def listing(self, workspace: str, *, state=None, task_id=None, cursor=None, limit=models.LIST_DEFAULT) -> dict:
+    async def listing(self, project: Project, *, state=None, task_id=None, cursor=None, limit=models.LIST_DEFAULT) -> dict:
         state = models.text(state, "state", models.MAX_LABEL) or "open"
         if state not in models.VIEWS:
             raise models.invalid(f"state is one of {', '.join(models.VIEWS)}")
@@ -134,33 +163,45 @@ class WatchService:
             if isinstance(value, bool) or not isinstance(value, int) or not least <= value <= most:
                 raise models.invalid(f"{name} must be a whole number from {least} to {most}")
         task_id = models.text(task_id, "task_id", models.MAX_LABEL)
+        gone = await self._gone(project)
 
         def work(db, now):
-            rows, following = store.listing(db, workspace, models.VIEWS[state], task_id, cursor or 0, limit)
-            return {"now": models.iso(now), "watches": [self._view(row, now) for row in rows], "next_cursor": following}
+            lost = state == "lost"
+            rows, following = store.listing(db, gone if lost else [project.root], models.VIEWS[state], task_id, cursor or 0,
+                                            limit)
+            left = len(store.listing(db, gone, models.OPEN, None, 0, models.LIST_MAX)[0])
+            return {"now": models.iso(now), "watches": [self._view(row, now, lost) for row in rows], "next_cursor": following,
+                    **({"lost": left} if left and not lost else {})}
         return await self._run(work)
 
-    async def read(self, workspace: str, ids) -> dict:
-        ids = models.identifiers(ids)
+    async def read(self, project: Project, ids, *, take=False, session_id=None) -> dict:
+        ids, by = models.identifiers(ids), models.text(session_id, "session_id", models.MAX_LABEL)
+        if not isinstance(take, bool):
+            raise models.invalid("take must be true or false")
+        gone = await self._gone(project)
 
         def work(db, now):
-            rows = store.tell(db, now, store.read(db, workspace, ids))
-            return {"now": models.iso(now), "watches": [self._view(row, now) for row in rows]}
+            rows = store.tell(db, now, store.read(db, [project.root, *gone], ids))
+            taken = store.take(db, now, rows, by) if take else set()
+            watches = [self._view(row, now, row["workspace"] in gone) for row in rows]
+            return {"now": models.iso(now), "watches": [
+                {**watch, "yours": watch["watch_id"] in taken} if take else watch for watch in watches]}
         return await self._run(work)
 
-    async def cancel(self, workspace: str, ids, note=None) -> dict:
+    async def cancel(self, project: Project, ids, note=None) -> dict:
         ids, note = models.identifiers(ids), models.text(note, "note", models.MAX_PURPOSE)
+        gone = await self._gone(project)
 
         def work(db, now):
-            return {"now": models.iso(now),
-                    "watches": [self._view(row, now) for row in store.close(db, now, workspace, ids, note)]}
+            return {"now": models.iso(now), "watches": [self._view(row, now, row["workspace"] in gone) for row in
+                                                        store.close(db, now, [project.root, *gone], ids, note)]}
         ended = await self._run(work)
         self._wake(ids)
         self._changed.set()
         return ended
 
-    def _view(self, row, now):
-        return models.view(row, now, waited_on=row["id"] in self._listeners)
+    def _view(self, row, now, lost=False):
+        return models.view(row, now, waited_on=row["id"] in self._listeners, lost=lost)
 
     @contextmanager
     def _listening(self, ids):

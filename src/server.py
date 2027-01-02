@@ -735,10 +735,10 @@ TOOL_HINTS = {
     "decision_update": tool_hints("Update the decision queue", read_only=False, destructive=False,
                                   idempotent=False),
     "decision_view": tool_hints("View the decision queue", read_only=True),
-    # A listing and a read fire what is due and note who was told first; nothing else changes.
+    # A listing fires what is due, as time does by itself; a read also notes who was told and who took the timer.
     "watch_create": tool_hints("Set a durable timer", read_only=False, destructive=False, idempotent=False),
     "watch_list": tool_hints("List timers", read_only=True),
-    "watch_read": tool_hints("Read timers", read_only=True),
+    "watch_read": tool_hints("Read and take timers", read_only=False, destructive=False, idempotent=False),
     "watch_cancel": tool_hints("Close timers", read_only=False, destructive=True, idempotent=True),
     "local_inference_status": tool_hints("Read local inference status", read_only=True, idempotent=True),
     "local_context_create": tool_hints("Capture local inference context", read_only=False, destructive=False, idempotent=False),
