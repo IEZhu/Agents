@@ -1,6 +1,6 @@
 # Watch service design
 
-**Status:** proposal of 2026-12-07; the owner decided D1 and D8 on 2026-12-08, and D2 to D7, D9 and D10 await the owner in [Decisions for the owner](#decisions-for-the-owner); nothing in it is implemented. It condenses a research report of the same day whose source reading was done at `dev` `476305f7`; the source facts cited here were spot-checked at `06a5575a`, the next merge.
+**Status:** proposal of 2026-12-07; the owner decided D1 and D8 on 2026-12-08, and D2 to D7, D9 and D10 await the owner in [Decisions for the owner](#decisions-for-the-owner); of the plan, PR 1 (#878) is implemented as [durable timers](../watches.md), which reach 366 days ahead instead of the 7 days proposed here. A chat also hears of them in the answer to its first activation and to `log_interaction`, without a hook. It condenses a research report of the same day whose source reading was done at `dev` `476305f7`; the source facts cited here were spot-checked at `06a5575a`, the next merge.
 
 ## Summary
 

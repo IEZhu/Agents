@@ -21,6 +21,11 @@ intfloat/multilingual-e5-large` pins a cached e5-large snapshot instead. See
 environment, not from `.env`, so export a custom cache directory before running
 it; the service then always uses the path recorded at installation.
 
+`GET /watches/wait` (bearer token; not an MCP tool) answers when one of the named
+[durable timers](watches.md) no longer waits, or after at most 50 seconds. Like a
+notification stream it is idle: it takes none of the slots for requests, does not count as
+activity, and ends on a drain. At most 64 run at once, and a 503 is asked again.
+
 A stdio bridge also names its own process to the daemon. It sends a random key in
 `X-Agents-Lease` with the `cooperation_register` and `cooperation_apply` calls it
 forwards and, once its session has made one, posts that key to

@@ -331,6 +331,9 @@ candidates carry `name`, `display_name` and `role`; the slash command
 (`trigger_command`) is for people and stays out of them. A workspace that is a plain
 folder (no git work tree, no `CLAUDE.md` or `AGENTS.md` of its own) reports no `repo_context`
 at all, as `describe_repo` answers `not_a_repository` there (#734).
+On the shared service a first `SUCCESS` and a restored one also carry `timers`, one text about
+the project's [timers](watches.md#what-a-chat-hears-without-asking) that wait for somebody, and
+only when there is one.
 
 Over HTTP the server instructions answered at `initialize` keep their opening
 lines, the rules only they state (the answer language and footer, the workspace

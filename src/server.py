@@ -113,6 +113,7 @@ from src.engine.persona import (
 from src.schemas import tool_args as ta
 from src.local_inference import tools as local_inference_tools
 from src.artifacts import tools as artifact_tools
+from src.watch import tools as watch_tools
 from src.artifacts.store import ArtifactError
 from src.engine import protocol_text, readiness
 from src.engine import model_tiers, subagent_exchange, subagent_ledger, subagent_preflight
@@ -734,6 +735,11 @@ TOOL_HINTS = {
     "decision_update": tool_hints("Update the decision queue", read_only=False, destructive=False,
                                   idempotent=False),
     "decision_view": tool_hints("View the decision queue", read_only=True),
+    # A listing fires what is due, as time does by itself; a read also notes who was told and who took the timer.
+    "watch_create": tool_hints("Set a durable timer", read_only=False, destructive=False, idempotent=False),
+    "watch_list": tool_hints("List timers", read_only=True),
+    "watch_read": tool_hints("Read and take timers", read_only=False, destructive=False, idempotent=False),
+    "watch_cancel": tool_hints("Close timers", read_only=False, destructive=True, idempotent=True),
     "local_inference_status": tool_hints("Read local inference status", read_only=True, idempotent=True),
     "local_context_create": tool_hints("Capture local inference context", read_only=False, destructive=False, idempotent=False),
     "local_context_grant": tool_hints("Grant local context access", read_only=False, destructive=False, idempotent=False),
@@ -766,6 +772,7 @@ def protocol_tool(name: str, **options):
 
 local_inference_tools.register_tools(mcp, TOOL_HINTS, describe=protocol_text.tool_description)
 artifact_tools.register_tools(mcp, TOOL_HINTS)
+watch_tools.register_tools(mcp, TOOL_HINTS)
 
 
 def _cooperation_error(code: str, message: str) -> dict:
@@ -1529,6 +1536,15 @@ async def _persona_debug_response(tool: str, call_id: str, response: str) -> str
     return response
 
 
+async def _with_timers(response: str, ctx, workspace, *, restore: bool = False) -> str:
+    """A chat's first SUCCESS, and a restored one, names the project's timers that wait for somebody (#881)."""
+    payload = json.loads(response)
+    if payload.get("status") != "SUCCESS" or not (restore or payload.get("replaces_activation_id") is None):
+        return response
+    told = await watch_tools.news(ctx, workspace, start=True)
+    return response if told is None else json.dumps({**payload, "timers": told}, ensure_ascii=False)
+
+
 async def _with_drift_warnings(response: str) -> str:
     """A first activation's SUCCESS names the outdated managed routing sections (#433).
 
@@ -1980,6 +1996,7 @@ async def route_and_load(
             router, query, _normalize_chat_history(chat_history), current_persona, _is_meta_query,
             ctx=ctx, workspace=workspace,
         )
+        response = await _with_timers(response, ctx, workspace)
     return await _persona_debug_response("route_and_load", call_id, await _with_drift_warnings(response))
 
 @mcp.tool(**TOOL_HINTS["get_agent_context"], meta=PERSONA_RESULT_META)
@@ -2024,6 +2041,7 @@ async def get_agent_context(
             current_persona, force_reload=force_reload, reasoning=reasoning,
             ctx=ctx, workspace=workspace,
         )
+        response = await _with_timers(response, ctx, workspace, restore=force_reload)
     return await _persona_debug_response("get_agent_context", call_id, await _with_drift_warnings(response))
 
 @mcp.tool(**TOOL_HINTS["refresh_persona_context"], meta=PERSONA_RESULT_META)
@@ -2541,6 +2559,8 @@ async def log_interaction(
         )
     if write_warnings:
         payload["write_warnings"] = write_warnings
+    if (told := await watch_tools.news(ctx, workspace, start=False)) is not None:
+        payload["timers"] = told
     instructions = []
     written = history_result.get("status")
     if revises and written == "kept":

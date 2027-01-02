@@ -184,6 +184,7 @@ def no_real_notifications(monkeypatch):
     if os.name == "nt":  # the runner needs POSIX signals (client_stub) and never notifies on Windows
         return
     try:
+        from src import mac_notification
         from src.schedules import report
     except ImportError:  # a platform the runner does not load on: nothing can notify
         return
@@ -195,6 +196,7 @@ def no_real_notifications(monkeypatch):
         return real(title, message, runner=runner, platform=platform, **options)
 
     monkeypatch.setattr(report, "notify", guarded)
+    monkeypatch.setattr(mac_notification, "notify", guarded)  # the timers of a test's own service
 
 
 @pytest.fixture(autouse=True)

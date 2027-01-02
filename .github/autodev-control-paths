@@ -18,6 +18,7 @@ src/daemon/execution.py
 src/daemon/state.py
 src/executables.py
 src/file_lock.py
+src/mac_notification.py
 src/model_migration.py
 src/runtime_paths.py
 src/schemas/__init__.py
