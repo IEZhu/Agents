@@ -130,6 +130,13 @@ set 🔄 before the first command, set the attention statuses last, and mark a c
 when the work changes phase. The Claude Code CLI and Codex still get the full policy on
 every prompt.
 
+The client puts the whole text of a prompt into the hook's event, so a long pasted log
+makes a long event. Both hook scripts read an event of up to 16 MiB. A larger one
+still gets the policy that needs no field of the event, with the reason on stderr: the
+same text without the chat identity, the helper's argument array and the working
+prefix in the title. On Codex the turn of such a prompt is not recorded, and the
+desktop app's interrupt watcher does not follow it.
+
 Claude Code passes its environment to hook processes, and the desktop app sets the
 entrypoint on the Claude Code process it starts, so the hook needs no other signal.
 The app's own session ID (`local_…`) is in `CLAUDE_CODE_HOST_SESSION_ID`; the
@@ -148,7 +155,10 @@ saved title. A monotonic timestamp before the script's other imports lets parsin
 lock waiting and receipt preparation consume the same budget. Loading the title
 adapter also consumes the writer's allowance; an exhausted allowance starts no
 App Server. The next prompt waits for the full Interrupt window before recording
-its turn. The exit margin covers the final receipt and hook shutdown, but time
+its turn. A prompt whose turn cannot be recorded, because the state directory is
+read-only or the record stays locked beyond that window, still gets the full policy,
+with the reason on stderr; an interrupt that cannot write its record changes no title.
+The exit margin covers the final receipt and hook shutdown, but time
 before Python begins, including Windows PowerShell startup, is outside this
 clock; this is a bounded best-effort update, not a host-level timing guarantee.
 This also covers an early Stop before `UserPromptSubmit` has recorded the turn.
@@ -225,16 +235,21 @@ locked with `flock` on POSIX and `msvcrt.locking` on Windows, serializes
 registration, `Stop` records and the wake; every access, reads included, takes the
 lock. A watcher that starts late, after a newer prompt registered or after the
 transcript recorded one, neither replaces that prompt nor wakes into its turn, and
-its own prompt cannot become current again. It looks for its prompt's records in
-the transcript's last 64 KiB and in the 64 KiB before the newer prompt registered,
-however long that prompt's turn has run since. When neither window holds one and
-they do not reach back to the transcript's start, the order is unknown: a new
+its own prompt cannot become current again. The first record of its prompt decides
+which of the two is newer. A later one does not: the interrupt record of a stopped
+prompt, or the result of the tool call that was broken off, can reach the transcript
+after the next prompt registered. The watcher looks for the first record in the
+transcript's last 64 KiB. When it is not there, the watcher reads everything from
+64 KiB before the newer prompt registered on, however long that prompt's turn has
+run since. An interrupt record or a tool result without the first record means that
+the watcher's prompt began further back and is the older one. When there is no record
+of it at all and the transcript reaches further back, the order is unknown: a new
 prompt whose watcher starts before Claude Code writes its first record looks the
 same as a late watcher whose records lie further back. The watcher then leaves the
 current prompt, with any `Stop` recorded for it, in place, and registers only once
-a record of its own prompt reaches the transcript, which shows that prompt is the
-newer. It waits up to two minutes for that record and otherwise exits quietly, so a
-late watcher, which sees none, ends there. In a chat's first turn the hook can
+the first record of its own prompt reaches the transcript, which shows that prompt is
+the newer. It waits up to two minutes for that record and otherwise exits quietly, so a
+late watcher, which never sees it, ends there. In a chat's first turn the hook can
 also start before Claude Code creates the transcript; the watcher then waits up to
 two minutes for the file in the same way. Before exiting with 2, a watcher claims
 its prompt's single wake in the record. Duplicate watchers of one prompt therefore
@@ -333,7 +348,10 @@ and a `note`: the helper writes the CLI session title, which a Claude desktop ap
 sidebar does not show. Run from a desktop Code tab, where the entrypoint is
 `claude-desktop`, the note says that the sidebar title did not change and names
 `mcp__ccd_session_mgmt__set_session_title` with `session_id: "self"`; the write
-itself still happens. Failures return nonzero and do not claim application.
+itself still happens. Failures return nonzero and do not claim application, also when
+`--title`, `--session-id` or `--directory` is given without `--set-status`. A call with
+none of these four options is a hook call, and a failure of it returns zero, so that it
+never blocks the user's work.
 The helper never picks the newest session as a substitute for an unknown ID.
 It consumes no transcript paths and contains no client storage-format writer.
 
@@ -375,16 +393,20 @@ PYTHONDONTWRITEBYTECODE=1 LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pyt
 
 Tests use temporary profiles and fake SDKs; they check preservation, idempotence,
 event/output compatibility, stale-interrupt races, bounded transport, failure
-readback and worker exclusion. The interrupt watcher tests cover record matching
+readback and worker exclusion, and also a prompt longer than 64 KiB and an event over
+the limit for every client, a turn that cannot be recorded, and the exit code of a
+failed helper call. The interrupt watcher tests cover record matching
 through the transcript follower, the reminder's contract, supersession by
 registration or by a newer prompt's transcript record, a prompt typed within the
 settle window, an interrupt written before the watcher started, a stop that
 another hook blocks (with its feedback recorded before or after the `Stop`
 handler), retirement after a normal stop, including one recorded before the
 session's first watcher, a normal end after an interrupt, a late watcher that
-must yield to a newer prompt, also when its records precede the lookback, a late
+must yield to a newer prompt, also when its records precede the lookback or its
+interrupt record follows the newer prompt's registration, a late
 watcher whose records precede both windows, which leaves the current prompt and its
-`Stop` in place, a new prompt that registers once its first record follows, a newer
+`Stop` in place, a new prompt that registers once its first record follows, a prompt
+longer than the lookback, a record on the first byte of a window, a newer
 prompt after a turn longer than the lookback, a superseded prompt's record after
 the current prompt's own, two watchers of one prompt waking once, the session
 lock, corrupt session records, the history and stop caps, a first-turn transcript

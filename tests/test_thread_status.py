@@ -1,6 +1,8 @@
 """Title preservation, real hook contracts and explicit SDK-write failure paths."""
 import importlib.util
+import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -77,6 +79,77 @@ def test_invalid_or_missing_title_never_becomes_invented_title(title):
 
 def event(name="UserPromptSubmit", **values):
     return {"hook_event_name": name, "session_id": SESSION, **values}
+
+
+HOOK_CLIENTS = ["claude", "claude-desktop", "codex", "cursor"]
+
+
+@pytest.fixture
+def ask(monkeypatch, capsys, tmp_path):
+    """Run the hook in this process on the bytes of an event, with a state folder of its own; what it
+    answers and what it says on stderr."""
+    monkeypatch.setattr(runtime, "__file__", str(tmp_path / "hook.py"))
+
+    def run(client, raw):
+        if client == "claude-desktop":
+            monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", runtime.DESKTOP_ENTRYPOINT)
+        monkeypatch.setattr(runtime.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw)))
+        assert runtime.main(["--client", client.removesuffix("-desktop")]) == 0
+        output, reason = capsys.readouterr()
+        return json.loads(output), reason
+    return run
+
+
+def prompt_event(client, size, turn_id="turn-1"):
+    """An event of exactly ``size`` bytes that gives the client its policy; the prompt's text fills it up."""
+    fields = event("sessionStart" if client == "cursor" else "UserPromptSubmit", conversation_id=SESSION,
+                   turn_id=turn_id, session_title="Task", cwd=str(ROOT))
+    fields["prompt"] = "x" * (size - len(json.dumps({**fields, "prompt": ""})))
+    return json.dumps(fields).encode()
+
+
+def policy_of(output):
+    return output["additional_context"] if "additional_context" in output else (
+        output["hookSpecificOutput"]["additionalContext"])
+
+
+@pytest.mark.parametrize("size", [70_000, runtime.MAX_EVENT_BYTES], ids=["70-kb", "at-the-limit"])
+@pytest.mark.parametrize("client", HOOK_CLIENTS)
+def test_a_long_prompt_gets_the_answer_of_a_short_one(ask, client, size):
+    # The client sends the whole text of a prompt, so a long pasted log makes the event long.
+    short = ask(client, prompt_event(client, 1000))
+    assert policy_of(short[0]) and short[1] == ""
+    assert ask(client, prompt_event(client, size)) == short
+
+
+def test_both_hooks_read_an_event_as_long_as_the_gate_for_decisions_does():
+    from scripts import human_gate, thread_status_interrupt
+    assert runtime.MAX_EVENT_BYTES == thread_status_interrupt.MAX_EVENT_BYTES == human_gate.MAX_INPUT_BYTES
+
+
+@pytest.mark.parametrize("client", HOOK_CLIENTS)
+def test_an_event_over_the_limit_gets_the_policy_that_needs_no_field_of_it(ask, client):
+    output, reason = ask(client, prompt_event(client, runtime.MAX_EVENT_BYTES + 1))
+    assert "exceeds its byte limit" in reason
+    context = policy_of(output)
+    if client == "claude-desktop":
+        assert context == runtime.DESKTOP_PROMPT_LINE
+    else:
+        assert context.startswith(STATUS_GUIDANCE)
+    if client != "cursor":
+        assert set(output["hookSpecificOutput"]) == {"hookEventName", "additionalContext"}
+        assert output["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    assert SESSION not in context and "--set-status" not in context
+
+
+def test_an_event_over_the_limit_is_taken_to_its_end():
+    # A hook that stopped reading would break the client's pipe, and the client may then drop the answer.
+    with subprocess.Popen([sys.executable, str(ROOT / "scripts/thread_status.py"), "--client", "claude"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        process.stdin.write(prompt_event("claude", runtime.MAX_EVENT_BYTES + (2 << 20)))
+        process.stdin.close()
+        output = json.loads(process.stdout.read())
+    assert process.returncode == 0 and policy_of(output).startswith(STATUS_GUIDANCE)
 
 
 def test_claude_prompt_adds_native_title_without_reading_transcript(tmp_path):
@@ -286,8 +359,30 @@ def test_stale_interrupt_and_normal_completion_do_not_overwrite_new_work(monkeyp
     assert saved["turn_id"] == "new-turn" and saved["last_interrupt"]["outcome"] == "skipped"
 
 
+def test_a_long_prompt_between_an_interrupt_and_its_write_keeps_the_title(monkeypatch, still_clock, ask, tmp_path):
+    monkeypatch.setattr(runtime, "_HOOK_STARTED_AT", 0.0)
+    # How the metadata adapter answers while the App Server's turn list still lacks the new prompt.
+    monkeypatch.setattr(runtime, "rename_codex_session", lambda *a, expected_turn_id, recorded_turn_id, **kw: (
+        {"persisted": True} if recorded_turn_id == expected_turn_id
+        else {"persisted": False, "reason": "unconfirmed_prompt_order"}))
+    ask("codex", json.dumps(event(turn_id="old-turn")).encode())
+    take_record = runtime._turn_record
+
+    def overtaken(*args):
+        monkeypatch.setattr(runtime, "_turn_record", take_record)
+        assert policy_of(ask("codex", prompt_event("codex", 70_000, turn_id="new-turn"))[0])
+        return take_record(*args)
+
+    monkeypatch.setattr(runtime, "_turn_record", overtaken)
+    assert ask("codex", json.dumps(event("Interrupt", turn_id="old-turn")).encode()) == ({}, "")
+    saved = json.loads((tmp_path / "agents-core-thread-status-state" / (SESSION + ".json")).read_text())
+    assert saved["turn_id"] == "new-turn" and saved["last_interrupt"]["outcome"] == "skipped"
+
+
 @pytest.mark.parametrize("hold_seconds", [0.05, 2.6])
 def test_new_prompt_waits_for_our_older_interrupt_write(monkeypatch, tmp_path, hold_seconds):
+    assert hold_seconds < runtime._INTERRUPT_LIMIT
+    monkeypatch.setattr(runtime, "_INTERRUPT_LIMIT", 60)  # a busy runner can hold either thread for seconds
     started, release, prompt_finished = threading.Event(), threading.Event(), threading.Event()
     def writer(*a, **kw):
         started.set()
@@ -382,14 +477,48 @@ def test_interrupt_writer_failure_is_not_reported_as_saved(monkeypatch, tmp_path
     assert saved["error"] == "write failed"
 
 
-def test_turn_state_never_follows_links_into_client_files(monkeypatch, tmp_path):
+@pytest.fixture(params=["read-only-folder", "held-lock"])
+def unwritable_record(request, still_clock, tmp_path):
+    """A turn record that cannot be written while the test runs; what the hook says about it."""
+    folder = tmp_path / "agents-core-thread-status-state"
+    folder.mkdir()
+    if request.param == "held-lock":
+        with runtime._turn_record(folder, SESSION, 1):
+            yield "turn record is busy"
+        return
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("the folder's mode stops no write here")
+    folder.chmod(0o500)
+    yield "Permission denied"
+    folder.chmod(0o700)
+
+
+def test_a_prompt_whose_turn_cannot_be_recorded_still_gets_the_full_policy(ask, unwritable_record):
+    output, reason = ask("codex", prompt_event("codex", 1000))
+    assert output == runtime.hook_output(event(), "codex") and policy_of(output).startswith(STATUS_GUIDANCE)
+    assert reason.startswith("Thread status: ") and unwritable_record in reason
+
+
+def test_an_interrupt_whose_record_cannot_be_written_writes_no_title(monkeypatch, ask, tmp_path, unwritable_record):
+    writes = []
+    monkeypatch.setattr(runtime, "rename_codex_session", lambda *a, **kw: writes.append(a) or {"persisted": True})
+    stopped = event("Interrupt", turn_id="turn-1")
+    with pytest.raises((OSError, RuntimeError), match=unwritable_record):
+        runtime.handle_hook_event(stopped, "codex", state_directory=tmp_path / "agents-core-thread-status-state")
+    output, reason = ask("codex", json.dumps(stopped).encode())
+    assert output == {} and unwritable_record in reason and writes == []
+
+
+def test_turn_state_never_follows_links_into_client_files(tmp_path, capsys):
     victim = tmp_path / "client.json"
     victim.write_text("preserve")
     state = tmp_path / "state"
     state.mkdir()
     (state / (SESSION + ".json")).symlink_to(victim)
     with pytest.raises(ValueError, match="symbolic link"):
-        runtime.handle_hook_event(event(turn_id="turn-1"), "codex", state_directory=state)
+        runtime.handle_hook_event(event("Interrupt", turn_id="turn-1"), "codex", state_directory=state)
+    assert policy_of(runtime.handle_hook_event(event(turn_id="turn-1"), "codex", state_directory=state))
+    assert "symbolic link" in capsys.readouterr().err
     assert victim.read_text() == "preserve"
 
 
@@ -501,8 +630,34 @@ def test_cli_format_is_explicitly_not_an_applied_write(client, status, prefix):
     assert json.loads(result.stdout) == {"title": prefix + " Task", "applied": False}
 
 
-@pytest.mark.parametrize("raw", [b"not json", b"\xff", b"x" * 65537],
-                         ids=["invalid-json", "invalid-utf8", "oversized-event"])
+@pytest.mark.parametrize("options,reason", [
+    (["--title", "Review API changes"], "require --set-status"),
+    (["--title", ""], "require --set-status"),
+    (["--session-id", SESSION], "require --set-status"),
+    (["--directory", str(ROOT)], "require --set-status"),
+    (["--session-id", SESSION, "--directory", str(ROOT)], "require --set-status"),
+    (["--title", "", "--set-status", "review"], "title"),
+    (["--set-status", "review"], "--session-id"),
+    (["--session-id", "unknown", "--directory", str(ROOT), "--set-status", "review"], "UUID"),
+], ids=["title", "empty-title", "session", "directory", "session-and-directory", "nothing-to-format",
+        "nothing-to-rename", "unknown-session"])
+@pytest.mark.parametrize("client", ["claude", "codex"])
+def test_a_failed_helper_call_ends_nonzero_and_is_never_taken_for_a_hook(client, options, reason):
+    # A good event stands on stdin, and a helper call must not answer it.
+    result = subprocess.run([sys.executable, str(ROOT / "scripts/thread_status.py"), "--client", client, *options],
+                            input=json.dumps(event("SessionStart")), capture_output=True, text=True)
+    assert result.returncode == 1 and json.loads(result.stdout) == {}
+    assert result.stderr.startswith("Thread status: ") and reason in result.stderr
+
+
+def test_help_names_both_title_writers():
+    result = subprocess.run([sys.executable, str(ROOT / "scripts/thread_status.py"), "--help"],
+                            capture_output=True, text=True, check=True)
+    summary = " ".join(result.stdout.split())
+    assert "Claude SDK" in summary and "Codex App Server" in summary
+
+
+@pytest.mark.parametrize("raw", [b"not json", b"\xff"], ids=["invalid-json", "invalid-utf8"])
 def test_bad_hook_input_fails_open_without_leaking_input(raw):
     result = subprocess.run([sys.executable, str(ROOT / "scripts/thread_status.py"), "--client", "codex"],
                             input=raw, capture_output=True, check=True)

@@ -553,6 +553,159 @@ def test_a_late_watcher_neither_replaces_a_newer_prompt_nor_wakes(tmp_path, caps
         assert newer_result["code"] == 2
 
 
+def assert_only_the_newer_prompt_wakes(transcript, state, capsys, newer, newer_result):
+    """This prompt's late watcher is over: the newer one is still current, and its own stop wakes Claude."""
+    assert capsys.readouterr().err == ""
+    current = record(state)
+    assert current["prompt"] == NEWER and current["history"] == [PROMPT] and not current["woken"]
+    assert newer.is_alive()
+    append(transcript, typed(NEWER) + interrupt(NEWER))
+    newer.join(30)
+    assert newer_result["code"] == 2
+
+
+@pytest.mark.parametrize("stopped", [
+    interrupt(), tool_result() + interrupt(text="[Request interrupted by user for tool use]"),
+], ids=["in-a-reply", "in-a-tool-call"])
+@pytest.mark.parametrize("before,after", [(0, 0), (40_000, 40_000), (watcher.LOOKBACK_BYTES, 0)],
+                         ids=["in-the-last-window", "in-the-window-before-the-registration", "in-neither-window"])
+def test_a_late_watcher_whose_interrupt_record_follows_the_newer_registration_does_not_wake(
+        tmp_path, capsys, before, after, stopped):
+    # The newer prompt registers between this prompt's first record and its last ones.
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(typed() + reply("x" * before))
+    state = tmp_path / "state"
+    newer, newer_result = start(transcript, state, NEWER, seconds=30)
+    wait_started(state, NEWER)
+    append(transcript, reply("y" * after) + stopped)
+    assert watcher.watch(event(transcript), state, environ=DESKTOP, poll=0.01, settle=0.01, seconds=2) == 0
+    assert_only_the_newer_prompt_wakes(transcript, state, capsys, newer, newer_result)
+
+
+def test_a_late_watcher_that_waits_does_not_take_its_interrupt_record_for_its_first(tmp_path, capsys):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(typed() + reply("x" * watcher.LOOKBACK_BYTES))
+    state = tmp_path / "state"
+    newer, newer_result = start(transcript, state, NEWER, seconds=30)
+    wait_started(state, NEWER)
+    late, late_result = start(transcript, state, seconds=30)  # neither window shows this prompt
+    time.sleep(0.1)
+    assert late.is_alive()
+    append(transcript, interrupt())
+    late.join(30)
+    assert late_result["code"] == 0
+    assert_only_the_newer_prompt_wakes(transcript, state, capsys, newer, newer_result)
+
+
+@pytest.mark.parametrize("fields", [
+    lambda message: {"type": "user", "promptId": PROMPT, "message": message},
+    lambda message: {"type": "user", "message": message, "promptId": PROMPT},
+], ids=["id-first", "id-last"])
+def test_a_late_watcher_does_not_take_an_oversized_tool_result_for_its_first_record(tmp_path, monkeypatch, capsys, fields):
+    monkeypatch.setattr(watcher, "MAX_READ_BYTES", 30_000)
+    monkeypatch.setattr(watcher, "MAX_PARTIAL_BYTES", 20_000)
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(typed() + reply("x" * watcher.LOOKBACK_BYTES))
+    state = tmp_path / "state"
+    newer, newer_result = start(transcript, state, NEWER, seconds=30)
+    wait_started(state, NEWER)
+    append(transcript, entry(**fields({"content": [{"type": "tool_result", "content": "y" * 100_000}]})) + interrupt())
+    assert watcher.watch(event(transcript), state, environ=DESKTOP, poll=0.01, settle=0.01, seconds=2) == 0
+    assert_only_the_newer_prompt_wakes(transcript, state, capsys, newer, newer_result)
+
+
+def follow_in_parts(monkeypatch, tmp_path, *lines, offset=0):
+    """A follower that read these records in small parts, each too large to keep."""
+    monkeypatch.setattr(watcher, "MAX_READ_BYTES", 3_001)
+    monkeypatch.setattr(watcher, "MAX_PARTIAL_BYTES", 2_000)
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_bytes("".join(lines).encode())  # as the client writes it: no line ending of Windows
+    follower = watcher._Follower(transcript, PROMPT, offset)
+    while follower.read():
+        pass
+    return follower
+
+
+@pytest.mark.parametrize("message, opens", [
+    ({"content": [{"type": "text", "text": "tool_result"}, {"type": "image", "data": "y" * 50_000}]}, True),
+    ({"content": [{"type": "text", "text": '{"type":"tool_result", "type": "tool_result"}' + "y" * 50_000}]}, True),
+    ({"content": [{"type": "tool_result", "content": "y" * 50_000}]}, False),
+    ({"content": [{"type": "text", "text": "y" * 50_000}, {"type": "tool_result", "content": "done"}]}, False),
+], ids=["its-name-as-a-text", "its-json-as-a-text", "first", "behind-the-first-part"])
+@pytest.mark.parametrize("id_first", [True, False], ids=["id-first", "id-last"])
+def test_a_huge_record_is_judged_by_all_its_parts_and_not_by_words_in_a_text(monkeypatch, tmp_path, message, opens, id_first):
+    fields = {"type": "user", "isSidechain": False, "promptId": PROMPT, "message": message}
+    line = entry(**(fields if id_first else dict(reversed(fields.items()))))
+    follower = follow_in_parts(monkeypatch, tmp_path, typed("earlier-prompt"), line, reply("done"))
+    assert follower.opened is opens and follower.first_end == len(typed("earlier-prompt") + line)
+
+
+def test_a_mark_on_the_edge_between_two_parts_is_seen(monkeypatch, tmp_path):
+    def line(padding):
+        return entry(type="user", promptId=PROMPT, text="y" * padding, message={"content": [
+            {"type": "tool_result", "content": "y" * 9_000}]})
+
+    mark = '"type": "tool_result"'
+    for before in range(1, len(mark)):  # so many of its letters end the first part
+        divided = line(3_001 - before - line(0).index(mark))
+        assert divided[3_001 - before:].startswith(mark)
+        assert follow_in_parts(monkeypatch, tmp_path, divided).opened is False, before
+
+
+def test_a_huge_record_counts_as_a_short_one_does(monkeypatch, tmp_path):
+    huge = {"content": [{"type": "image", "data": "y" * 50_000}]}
+    own, newer = entry(type="user", promptId=PROMPT, message=huge), entry(type="user", promptId=NEWER, message=huge)
+    result = entry(type="user", promptId=PROMPT, message={"content": [{"type": "tool_result", "content": "y" * 50_000}]})
+    follower = follow_in_parts(monkeypatch, tmp_path, own, typed(NEWER))
+    assert follower.newer and follower.own_end == len(own) and follower.activity == 0
+    follower = follow_in_parts(monkeypatch, tmp_path, typed(), interrupt(), result)
+    assert follower.activity == len(typed() + interrupt()) and follower.own_end == follower.offset and not follower.newer
+    assert follow_in_parts(monkeypatch, tmp_path, typed(), newer).after == {NEWER}
+    assert not follow_in_parts(monkeypatch, tmp_path, newer, typed()).newer  # it came before, so it is no newer one
+
+
+@pytest.mark.parametrize("line", [
+    entry(type="user", isSidechain=True, promptId=PROMPT, message={"content": "y" * 50_000}),
+    entry(type="user", isSidechain=False, promptId="another", message={"content": f'"promptId": "{PROMPT}"' + "y" * 50_000}),
+    entry(type="assistant", promptId=PROMPT, message={"content": "y" * 50_000}),
+], ids=["a-subagents", "the-id-in-a-text", "an-answer"])
+def test_a_huge_record_of_somebody_else_is_not_the_prompts_first(monkeypatch, tmp_path, line):
+    assert follow_in_parts(monkeypatch, tmp_path, line).first_end is None
+
+
+def test_the_rest_of_a_huge_record_that_began_before_the_window_says_nothing(monkeypatch, tmp_path):
+    line = entry(type="user", message={"content": "y" * 50_000}, promptId=PROMPT)
+    follower = follow_in_parts(monkeypatch, tmp_path, line, typed(), offset=20_000)
+    assert follower.opened is True and follower.first_end == len(line + typed())
+
+
+@pytest.mark.parametrize("buffered", [True, False], ids=["buffered", "too-large-to-buffer"])
+@pytest.mark.parametrize("before_the_watcher", ["record-and-stop", "record", "nothing"])
+def test_a_new_prompt_longer_than_the_lookback_registers_by_its_first_record(tmp_path, monkeypatch, capsys,
+                                                                            before_the_watcher, buffered):
+    # The last window begins inside the prompt's own record, so it shows at most the interrupt.
+    if not buffered:
+        monkeypatch.setattr(watcher, "MAX_READ_BYTES", 30_000)
+        monkeypatch.setattr(watcher, "MAX_PARTIAL_BYTES", 20_000)
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(typed("earlier-prompt") + reply("x" * watcher.LOOKBACK_BYTES))
+    state = tmp_path / "state"
+    register(state, "earlier-prompt", transcript.stat().st_size)
+    own = typed(text="y" * 100_000)
+    append(transcript, {"record-and-stop": own + interrupt(), "record": own, "nothing": ""}[before_the_watcher])
+    thread, result = start(transcript, state, seconds=30)
+    if before_the_watcher == "nothing":
+        time.sleep(0.2)
+        assert record(state)["prompt"] == "earlier-prompt" and thread.is_alive()  # it waits for the record
+        append(transcript, own)
+    wait_started(state)
+    assert record(state)["history"] == ["earlier-prompt"]
+    if before_the_watcher != "record-and-stop":
+        append(transcript, interrupt())
+    thread.join(30)
+    assert result["code"] == 2 and capsys.readouterr().err.count("set_session_title") == 1
+
+
 def test_a_late_watcher_whose_records_precede_the_lookback_does_not_replace_a_newer_prompt(tmp_path, capsys):
     transcript = tmp_path / "session.jsonl"
     transcript.write_text(typed() + interrupt())  # this prompt was stopped; its watcher is delayed
@@ -569,6 +722,46 @@ def test_a_late_watcher_whose_records_precede_the_lookback_does_not_replace_a_ne
     append(transcript, interrupt(NEWER))
     newer.join(5)
     assert newer_result["code"] == 2
+
+
+def filler(size):
+    """An assistant record of exactly ``size`` bytes."""
+    return reply("x" * (size - len(reply("")))).encode()
+
+
+def before_the_edge(line, inside):
+    """A transcript that ends ``LOOKBACK_BYTES`` after a window's first byte, which lies ``inside`` bytes
+    before the record."""
+    # What the edge leaves of a record that began a byte earlier still parses: only its start tells.
+    line = (b" " if inside < 0 else b"") + line.encode()
+    return filler(1000) + line + filler(watcher.LOOKBACK_BYTES - inside - len(line))
+
+
+window_edge = pytest.mark.parametrize("inside,read", [(0, True), (1, True), (-1, False)],
+                                      ids=["on-the-first-byte", "one-byte-inside", "one-byte-before"])
+
+
+@window_edge
+def test_the_last_window_reads_a_record_from_its_first_byte_on(tmp_path, capsys, inside, read):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_bytes(before_the_edge(interrupt(), inside))
+    assert transcript.stat().st_size - watcher.LOOKBACK_BYTES == 1000 - inside
+    code = watcher.watch(event(transcript), tmp_path / "state", environ=DESKTOP, poll=0.01, settle=0.01,
+                         seconds=5 if read else 0.2)
+    assert code == (watcher.WAKE if read else 0)
+    assert ("🛑" in capsys.readouterr().err) is read
+
+
+@window_edge
+def test_the_window_before_a_registration_reads_a_record_from_its_first_byte_on(tmp_path, inside, read):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_bytes(before_the_edge(typed(), inside))
+    state = tmp_path / "state"
+    register(state, NEWER, transcript.stat().st_size)
+    append(transcript, typed(NEWER) + reply("y" * watcher.LOOKBACK_BYTES))
+    assert watcher.watch(event(transcript), state, environ=DESKTOP, poll=0.01, seconds=1, appear=0.05) == 0
+    # Only a record that was read shows that this prompt is the older one.
+    assert record(state)["prompt"] == NEWER and record(state).get("history", []) == ([PROMPT] if read else [])
 
 
 def test_a_newer_prompt_after_a_turn_longer_than_the_lookback_still_supersedes_it(transcript, tmp_path):
@@ -869,18 +1062,34 @@ def test_linked_state_directory_is_refused(transcript, tmp_path):
     assert not list(real.iterdir())
 
 
-@pytest.mark.parametrize("arguments,stdin", [
-    (["--watch", "extra"], b"{}"), (["--unknown"], b"{}"), ([], b"{}"),
-    (["--watch"], b"not json"), (["--done"], b"\xff"), (["--watch"], b"x" * 65537),
-# Short IDs: Windows rejects PYTEST_CURRENT_TEST longer than 32767 characters.
-], ids=["extra-argument", "unknown-mode", "no-mode", "invalid-json", "invalid-utf8", "oversized-event"])
-def test_cli_failures_exit_zero_never_the_wake_code(tmp_path, arguments, stdin):
+def run_installed(tmp_path, arguments, stdin):
     script = tmp_path / "hooks" / "agents-core-thread-status-interrupt.py"
     script.parent.mkdir()
     script.write_bytes((ROOT / "scripts/thread_status_interrupt.py").read_bytes())
-    completed = subprocess.run([sys.executable, str(script), *arguments], input=stdin, capture_output=True,
-                               env={**os.environ, **DESKTOP})
+    return subprocess.run([sys.executable, str(script), *arguments], input=stdin, capture_output=True,
+                          env={**os.environ, **DESKTOP})
+
+
+@pytest.mark.parametrize("arguments,stdin", [
+    (["--watch", "extra"], b"{}"), (["--unknown"], b"{}"), ([], b"{}"),
+    (["--watch"], b"not json"), (["--done"], b"\xff"), (["--watch"], b"x" * (watcher.MAX_EVENT_BYTES + 1)),
+# Short IDs: Windows rejects PYTEST_CURRENT_TEST longer than 32767 characters.
+], ids=["extra-argument", "unknown-mode", "no-mode", "invalid-json", "invalid-utf8", "oversized-event"])
+def test_cli_failures_exit_zero_never_the_wake_code(tmp_path, arguments, stdin):
+    completed = run_installed(tmp_path, arguments, stdin)
     assert completed.returncode == 0 and completed.stderr == b""
+
+
+@pytest.mark.parametrize("size,code", [(70_000, watcher.WAKE), (watcher.MAX_EVENT_BYTES, watcher.WAKE),
+                                       (watcher.MAX_EVENT_BYTES + 1, 0)],
+                         ids=["70-kb", "at-the-limit", "over-the-limit"])
+def test_the_stop_of_a_long_prompt_wakes_claude_up_to_the_limit_of_its_event(transcript, tmp_path, size, code):
+    append(transcript, interrupt())
+    hook = {**event(transcript), "prompt": ""}
+    hook["prompt"] = "x" * (size - len(json.dumps(hook)))
+    completed = run_installed(tmp_path, ["--watch"], json.dumps(hook).encode())
+    assert completed.returncode == code
+    assert ("🛑" in completed.stderr.decode("utf-8")) is (code == watcher.WAKE)
 
 
 def test_a_rewritten_shorter_transcript_is_rescanned(transcript, tmp_path):

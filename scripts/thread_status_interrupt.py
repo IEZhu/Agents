@@ -16,8 +16,8 @@ One locked record per session (``flock`` on POSIX, ``msvcrt.locking`` on Windows
 serializes registration, Stop records and the wake claim. A watcher that starts after
 a newer prompt registered, or after the transcript moved on to a newer prompt, neither
 replaces it nor wakes, and each prompt wakes at most once, however many watchers run. When
-the transcript cannot show the order yet, a watcher registers only once a record of its
-prompt follows, which a late watcher never sees.
+the transcript cannot show the order yet, a watcher registers only once the first record
+of its prompt follows, which a late watcher never sees.
 
 Every other path exits 0, because exit 2 is the wake-up signal. The watcher acts only
 in the desktop app, from the Claude Code version whose asyncRewake handling is
@@ -65,7 +65,7 @@ _MINIMUM = (*MIN_CLAUDE_CODE, 1)
 _IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 INTERRUPT_MARKER = "[Request interrupted by user"
 STATE_NAME = "agents-core-thread-status-interrupt-state"
-MAX_EVENT_BYTES = 65536
+MAX_EVENT_BYTES = 16 * 1024 * 1024  # the same as in scripts/thread_status.py
 # The installed handler's timeout is six hours; finish before Claude Code cancels it.
 WATCH_SECONDS = 6 * 3600 - 60
 POLL_SECONDS = 0.5
@@ -88,6 +88,13 @@ LOOKBACK_BYTES = 65536
 MAX_READ_BYTES = 1 << 20
 # Longer unterminated text cannot be the short interrupt record (a large tool result).
 MAX_PARTIAL_BYTES = 4 << 20
+# What the parts of a longer record show: whose it is, a tool's result in it, a subagent's, and its prompt. A quotation
+# mark inside a text is escaped, so words in a prompt never match.
+_USER = re.compile(rb'"type":\s*"user"')
+_RESULT = re.compile(rb'"type":\s*"tool_result"')
+_SIDECHAIN = re.compile(rb'"isSidechain":\s*true')
+_PROMPT = re.compile(rb'"promptId":\s*"([A-Za-z0-9_.:-]{1,128})"')
+MARK_BYTES = 256  # longer than any of them
 WAKE = 2
 REMINDER = (
     "Agents-Core thread status: the user stopped the previous turn (a confirmed interrupt). "
@@ -162,6 +169,14 @@ def _interrupted(record: dict) -> bool:
             and str(content[0].get("text", "")).startswith(INTERRUPT_MARKER))
 
 
+def _opens(record: dict) -> bool:
+    """Whether the record can be its prompt's first: an interrupt or a tool result always follows another."""
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return not _interrupted(record) and not (isinstance(content, list) and any(
+        isinstance(block, dict) and block.get("type") == "tool_result" for block in content))
+
+
 class _Follower:
     """Complete transcript records from a byte offset, and what they say about one prompt.
 
@@ -177,7 +192,12 @@ class _Follower:
         self._reset(offset)
 
     def _reset(self, offset: int) -> None:
-        self.offset, self.partial, self.skip = offset, b"", offset > 0
+        # From the byte before the offset: a newline there ends an empty rest, and dropping that
+        # keeps a record that starts on the offset itself.
+        self.offset, self.partial, self.skip = max(0, offset - 1), b"", offset > 0
+        self.seen = None      # a huge record whose beginning was read: its start, its marks and its last bytes
+        self.first_end = None  # end of the first of this prompt's user records from the offset on
+        self.opened = False   # whether that record can be the prompt's very first
         self.own_end = None   # end of this prompt's latest user record
         self.activity = -1    # start of its latest user record other than an interrupt
         self.interrupt = None  # end of its latest interrupt record
@@ -211,13 +231,40 @@ class _Follower:
         for line in lines:
             start, position = position, position + len(line) + 1
             if self.skip:
-                self.skip = False  # the lookback, or a dropped oversized record, began mid-record
+                # The lookback began inside a record, or this is the end of a dropped one.
+                self._mark(line)
+                if self.seen:
+                    self._judge(*self.seen[:2], position)
+                self.skip, self.seen = False, None
             else:
                 self._consume(line, start, position)
         if len(self.partial) > MAX_PARTIAL_BYTES:
-            # Drop a huge record up to its newline instead of buffering it whole.
+            # Drop a huge record up to its newline instead of buffering it whole. A prompt with
+            # several pictures opens with such a record, so what its parts show still counts.
+            if not self.skip:
+                self.seen = self.offset - len(self.partial), frozenset(), b""
+            self._mark(self.partial)
             self.partial, self.skip = b"", True
         return True
+
+    def _mark(self, part: bytes) -> None:
+        """Note what the next part of a huge record shows, also across the edge to the part before."""
+        if self.seen:
+            start, marks, before = self.seen
+            part = before + part
+            marks |= {mark for mark in (_USER, _RESULT, _SIDECHAIN) if mark.search(part)}
+            self.seen = start, marks | {found.decode() for found in _PROMPT.findall(part)}, part[-MARK_BYTES:]
+
+    def _judge(self, start: int, marks: frozenset, end: int) -> None:
+        """Count a huge record by its marks as ``_consume`` counts a whole one. It is never an interrupt: that is short."""
+        if _USER not in marks or _SIDECHAIN in marks:
+            return
+        if self.prompt in marks:
+            if self.first_end is None:
+                self.first_end, self.opened = end, _RESULT not in marks
+            self.own_end, self.activity = end, start
+        elif self.own_end is not None:
+            self.after |= {mark for mark in marks if isinstance(mark, str)}
 
     def _consume(self, line: bytes, start: int, end: int) -> None:
         if b"promptId" not in line:
@@ -234,6 +281,8 @@ class _Follower:
                 # The Claude Code serving this prompt wrote it; another prompt's record may
                 # come from an earlier or later one, so it never decides.
                 self.release = record["version"]
+            if self.first_end is None:
+                self.first_end, self.opened = end, _opens(record)
             self.own_end = end
             if _interrupted(record):
                 self.interrupt = end
@@ -330,28 +379,28 @@ def _stops(record: dict) -> dict[str, int]:
 
 
 def _written_before(follower: _Follower, registered: int, size: int) -> bool | None:
-    """Whether the follower's prompt has a user record from before ``registered``; None when
-    the scanned windows cannot tell.
+    """Whether the follower's prompt opened before ``registered``; None when the transcript
+    cannot tell yet.
 
-    The registration scan covers only the transcript's last ``LOOKBACK_BYTES``. When it saw
-    none of the prompt's records, the current prompt registered before the transcript's end
-    and the transcript is longer than ``LOOKBACK_BYTES``, the ``LOOKBACK_BYTES`` that end at
-    the registration are read as well: a late watcher's last records usually lie just before
-    it, however long the current turn has run since. When neither window holds one and they
-    do not reach back to the transcript's start, a new prompt whose first record is not
-    written yet and a late watcher whose records lie further back look the same.
+    Only the prompt's first record settles it: a stopped prompt's interrupt record can reach
+    the transcript after the next prompt registered. The registration scan covers the
+    transcript's last ``LOOKBACK_BYTES``. When the first record is not among them, everything
+    from ``LOOKBACK_BYTES`` before the registration on is read: a late watcher's records
+    usually lie just before the registration, however long the current turn has run since, and
+    a new prompt's lie after it, however long the prompt is. A later record without the first
+    one means that the prompt opened further back. Without any, unless the scan reached the
+    transcript's start, a new prompt whose first record is not written yet and a late watcher
+    whose records lie further back look the same.
     """
-    if follower.own_end is not None:
-        return follower.own_end <= registered
-    end = min(size, registered)
-    if end < size and size > LOOKBACK_BYTES:
-        earlier = _Follower(follower.path, follower.prompt, max(0, end - LOOKBACK_BYTES))
-        while earlier.read(until=end):
-            pass
-        if earlier.own_end is not None:
-            return True
-    # With none in either window, only windows that reach the transcript's start settle it.
-    return False if end <= LOOKBACK_BYTES else None
+    if follower.first_end is not None and (follower.opened or follower.first_end <= registered):
+        return follower.first_end <= registered
+    begin = max(0, min(size, registered) - LOOKBACK_BYTES)
+    since = _Follower(follower.path, follower.prompt, begin)
+    while since.read(until=size):
+        pass
+    if since.first_end is None:
+        return None if begin else False
+    return since.first_end <= registered or not since.opened
 
 
 def _register(record: dict, prompt: str, size: int, follower: _Follower) -> bool | None:
@@ -457,14 +506,14 @@ def watch(event: object, state_directory: Path, *, environ=os.environ, poll: flo
             # woken turn keeps its ID, so its records can follow ours without any newer prompt.
             follower.older = frozenset(_history(record) if registered else (*older, current))
         while registered is None:
-            # The transcript did not show whether this prompt is older than the current one. A
-            # record of it written from now on shows it is newer; a late watcher sees none and
-            # leaves the current prompt, with its Stop, in place.
+            # The transcript did not show whether this prompt is older than the current one. Its
+            # first record written from now on shows it is newer; a late watcher sees none, or
+            # only a later one, and leaves the current prompt, with its Stop, in place.
             if clock() >= started + min(appear, seconds):
                 return 0
             if not follower.read():
                 sleep(poll)
-            if follower.own_end is None:
+            if follower.first_end is None:
                 continue
             while follower.read():
                 pass  # catch up first, so that the lock covers only the newest bytes
