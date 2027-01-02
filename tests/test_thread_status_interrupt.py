@@ -553,6 +553,91 @@ def test_a_late_watcher_neither_replaces_a_newer_prompt_nor_wakes(tmp_path, caps
         assert newer_result["code"] == 2
 
 
+def assert_only_the_newer_prompt_wakes(transcript, state, capsys, newer, newer_result):
+    """This prompt's late watcher is over: the newer one is still current, and its own stop wakes Claude."""
+    assert capsys.readouterr().err == ""
+    current = record(state)
+    assert current["prompt"] == NEWER and current["history"] == [PROMPT] and not current["woken"]
+    assert newer.is_alive()
+    append(transcript, typed(NEWER) + interrupt(NEWER))
+    newer.join(30)
+    assert newer_result["code"] == 2
+
+
+@pytest.mark.parametrize("stopped", [
+    interrupt(), tool_result() + interrupt(text="[Request interrupted by user for tool use]"),
+], ids=["in-a-reply", "in-a-tool-call"])
+@pytest.mark.parametrize("before,after", [(0, 0), (40_000, 40_000), (watcher.LOOKBACK_BYTES, 0)],
+                         ids=["in-the-last-window", "in-the-window-before-the-registration", "in-neither-window"])
+def test_a_late_watcher_whose_interrupt_record_follows_the_newer_registration_does_not_wake(
+        tmp_path, capsys, before, after, stopped):
+    # The newer prompt registers between this prompt's first record and its last ones.
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(typed() + reply("x" * before))
+    state = tmp_path / "state"
+    newer, newer_result = start(transcript, state, NEWER, seconds=30)
+    wait_started(state, NEWER)
+    append(transcript, reply("y" * after) + stopped)
+    assert watcher.watch(event(transcript), state, environ=DESKTOP, poll=0.01, settle=0.01, seconds=2) == 0
+    assert_only_the_newer_prompt_wakes(transcript, state, capsys, newer, newer_result)
+
+
+def test_a_late_watcher_that_waits_does_not_take_its_interrupt_record_for_its_first(tmp_path, capsys):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(typed() + reply("x" * watcher.LOOKBACK_BYTES))
+    state = tmp_path / "state"
+    newer, newer_result = start(transcript, state, NEWER, seconds=30)
+    wait_started(state, NEWER)
+    late, late_result = start(transcript, state, seconds=30)  # neither window shows this prompt
+    time.sleep(0.1)
+    assert late.is_alive()
+    append(transcript, interrupt())
+    late.join(30)
+    assert late_result["code"] == 0
+    assert_only_the_newer_prompt_wakes(transcript, state, capsys, newer, newer_result)
+
+
+def test_a_late_watcher_does_not_take_an_oversized_tool_result_for_its_first_record(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(watcher, "MAX_READ_BYTES", 30_000)
+    monkeypatch.setattr(watcher, "MAX_PARTIAL_BYTES", 20_000)
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(typed() + reply("x" * watcher.LOOKBACK_BYTES))
+    state = tmp_path / "state"
+    newer, newer_result = start(transcript, state, NEWER, seconds=30)
+    wait_started(state, NEWER)
+    append(transcript, entry(type="user", promptId=PROMPT, message={"content": [
+        {"type": "tool_result", "content": "y" * 100_000}]}) + interrupt())
+    assert watcher.watch(event(transcript), state, environ=DESKTOP, poll=0.01, settle=0.01, seconds=2) == 0
+    assert_only_the_newer_prompt_wakes(transcript, state, capsys, newer, newer_result)
+
+
+@pytest.mark.parametrize("buffered", [True, False], ids=["buffered", "too-large-to-buffer"])
+@pytest.mark.parametrize("before_the_watcher", ["record-and-stop", "record", "nothing"])
+def test_a_new_prompt_longer_than_the_lookback_registers_by_its_first_record(tmp_path, monkeypatch, capsys,
+                                                                            before_the_watcher, buffered):
+    # The last window begins inside the prompt's own record, so it shows at most the interrupt.
+    if not buffered:
+        monkeypatch.setattr(watcher, "MAX_READ_BYTES", 30_000)
+        monkeypatch.setattr(watcher, "MAX_PARTIAL_BYTES", 20_000)
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(typed("earlier-prompt") + reply("x" * watcher.LOOKBACK_BYTES))
+    state = tmp_path / "state"
+    register(state, "earlier-prompt", transcript.stat().st_size)
+    own = typed(text="y" * 100_000)
+    append(transcript, {"record-and-stop": own + interrupt(), "record": own, "nothing": ""}[before_the_watcher])
+    thread, result = start(transcript, state, seconds=30)
+    if before_the_watcher == "nothing":
+        time.sleep(0.2)
+        assert record(state)["prompt"] == "earlier-prompt" and thread.is_alive()  # it waits for the record
+        append(transcript, own)
+    wait_started(state)
+    assert record(state)["history"] == ["earlier-prompt"]
+    if before_the_watcher != "record-and-stop":
+        append(transcript, interrupt())
+    thread.join(30)
+    assert result["code"] == 2 and capsys.readouterr().err.count("set_session_title") == 1
+
+
 def test_a_late_watcher_whose_records_precede_the_lookback_does_not_replace_a_newer_prompt(tmp_path, capsys):
     transcript = tmp_path / "session.jsonl"
     transcript.write_text(typed() + interrupt())  # this prompt was stopped; its watcher is delayed

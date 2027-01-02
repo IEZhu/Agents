@@ -235,16 +235,21 @@ locked with `flock` on POSIX and `msvcrt.locking` on Windows, serializes
 registration, `Stop` records and the wake; every access, reads included, takes the
 lock. A watcher that starts late, after a newer prompt registered or after the
 transcript recorded one, neither replaces that prompt nor wakes into its turn, and
-its own prompt cannot become current again. It looks for its prompt's records in
-the transcript's last 64 KiB and in the 64 KiB before the newer prompt registered,
-however long that prompt's turn has run since. When neither window holds one and
-they do not reach back to the transcript's start, the order is unknown: a new
+its own prompt cannot become current again. The first record of its prompt decides
+which of the two is newer. A later one does not: the interrupt record of a stopped
+prompt, or the result of the tool call that was broken off, can reach the transcript
+after the next prompt registered. The watcher looks for the first record in the
+transcript's last 64 KiB. When it is not there, the watcher reads everything from
+64 KiB before the newer prompt registered on, however long that prompt's turn has
+run since. An interrupt record or a tool result without the first record means that
+the watcher's prompt began further back and is the older one. When there is no record
+of it at all and the transcript reaches further back, the order is unknown: a new
 prompt whose watcher starts before Claude Code writes its first record looks the
 same as a late watcher whose records lie further back. The watcher then leaves the
 current prompt, with any `Stop` recorded for it, in place, and registers only once
-a record of its own prompt reaches the transcript, which shows that prompt is the
-newer. It waits up to two minutes for that record and otherwise exits quietly, so a
-late watcher, which sees none, ends there. In a chat's first turn the hook can
+the first record of its own prompt reaches the transcript, which shows that prompt is
+the newer. It waits up to two minutes for that record and otherwise exits quietly, so a
+late watcher, which never sees it, ends there. In a chat's first turn the hook can
 also start before Claude Code creates the transcript; the watcher then waits up to
 two minutes for the file in the same way. Before exiting with 2, a watcher claims
 its prompt's single wake in the record. Duplicate watchers of one prompt therefore
@@ -397,9 +402,11 @@ settle window, an interrupt written before the watcher started, a stop that
 another hook blocks (with its feedback recorded before or after the `Stop`
 handler), retirement after a normal stop, including one recorded before the
 session's first watcher, a normal end after an interrupt, a late watcher that
-must yield to a newer prompt, also when its records precede the lookback, a late
+must yield to a newer prompt, also when its records precede the lookback or its
+interrupt record follows the newer prompt's registration, a late
 watcher whose records precede both windows, which leaves the current prompt and its
-`Stop` in place, a new prompt that registers once its first record follows, a newer
+`Stop` in place, a new prompt that registers once its first record follows, a prompt
+longer than the lookback, a record on the first byte of a window, a newer
 prompt after a turn longer than the lookback, a superseded prompt's record after
 the current prompt's own, two watchers of one prompt waking once, the session
 lock, corrupt session records, the history and stop caps, a first-turn transcript
