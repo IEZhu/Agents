@@ -754,7 +754,9 @@ async def test_the_tools_set_read_and_close_a_timer_through_the_service(daemon):
         watch_id = made["watch"]["watch_id"]
         assert made["status"] == "ok" and made["created"] is True and made["workspace"] == str(project.resolve())
         words = shlex.split(made["wait_command"])
-        assert words[0] == sys.executable and words[-2:] == [str(app.state.service.directory), watch_id]
+        written = [word.replace("\\", "/") if os.name == "nt" else word for word in (
+            sys.executable, str(app.state.service.directory))]
+        assert words[0] == written[0] and words[-2:] == [written[1], watch_id]
         listed = value(await rpc(http, "watch_list"))
         assert [watch["watch_id"] for watch in listed["watches"]] == [watch_id] and listed["next_cursor"] is None
         read = value(await rpc(http, "watch_read", {"watch_id": watch_id}))
