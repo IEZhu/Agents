@@ -381,6 +381,8 @@ def test_a_long_prompt_between_an_interrupt_and_its_write_keeps_the_title(monkey
 
 @pytest.mark.parametrize("hold_seconds", [0.05, 2.6])
 def test_new_prompt_waits_for_our_older_interrupt_write(monkeypatch, tmp_path, hold_seconds):
+    assert hold_seconds < runtime._INTERRUPT_LIMIT
+    monkeypatch.setattr(runtime, "_INTERRUPT_LIMIT", 60)  # a busy runner can hold either thread for seconds
     started, release, prompt_finished = threading.Event(), threading.Event(), threading.Event()
     def writer(*a, **kw):
         started.set()
