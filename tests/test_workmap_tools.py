@@ -277,7 +277,16 @@ async def test_the_view_tells_the_parent_to_link_the_map_in_its_footer():
     assert "one line each with its title" in description
     plan = (Path(__file__).resolve().parents[1] / "docs" / "workmap-plan.md").read_text(encoding="utf-8")
     assert "` · [Work map](<url>#workmap/<task id>)`" in plan and "[Work map](<url>#workmap)" not in plan
-    assert len(tools["workmap_view"].description) + _stripped_indent(tools["workmap_view"].description) < 2_048
+
+
+@pytest.mark.asyncio
+async def test_the_view_description_fits_claude_codes_limit():
+    """Every interpreter serves this one alike: protocol_text.tool_description strips the docstring's indent."""
+    tool = {tool.name: tool for tool in await server.mcp.list_tools()}["workmap_view"]
+    assert "\n    " not in tool.description and len(tool.description) < 2_048
+    assert tool.description.endswith("it carries result_sha256 and result_chars instead.")
+    # What a short view drops stands in the argument that makes it short, which the cut does not reach.
+    assert "the summaries are dropped first" in tool.inputSchema["properties"]["budget"]["description"]
 
 
 def _stripped_indent(description):

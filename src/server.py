@@ -3400,21 +3400,18 @@ async def workmap_update(
 ) -> str:
     """Write the work map of one task: the parent's top-down view of staged, delegated work.
 
-    Operations: add_node {id, kind (goal, stage, decision, question), title, summary?, risk?
-    (routine, load_bearing, critical)}; update_node {id, title?, summary?, risk?, status?,
-    reason?, ref?, level?}; add_edge and remove_edge {from, to, type (depends_on, verifies,
-    supersedes, contradicts)}; carry {from, except?}; set_title {title} (see ops); close {}. The
-    parent sets only planned, accepted, done, refuted, superseded and blocked (the last four with
-    a reason), and level V4 only with accepted or done, when the user accepted the node; a
-    critical node below V3 is accepted only with that V4. done records work finished before the
-    map or outside it, with a ref to check it by (a commit or journal entry id in hex,
-    owner/repo#12 or an https link). It goes only on a node in a parent status that holds no
-    result, never on a goal or a node that verifies others. It settles dependants as accepted
-    does, a node needing V3 only with that V4, and is never an input or a verifier's target.
-    prepared, validated, needs_attention, verified and
-    disputed come from get_subagent_context and workmap_submit and are refused here
-    with status_reserved. A depends_on cycle is refused, and so is a depends_on edge onto a
-    goal, which never settles. The first call creates the map.
+    Operations: add_node {id, kind (goal, stage, decision, question), title, summary?, risk? (routine, load_bearing,
+    critical)}; update_node {id, title?, summary?, risk?, status?, reason?, ref?, level?}; add_edge and remove_edge
+    {from, to, type (depends_on, verifies, supersedes, contradicts)}; carry {from, except?}; set_title {title} (see
+    ops); close {}. The parent sets only planned, accepted, done, refuted, superseded and blocked (the last four with a
+    reason), and level V4 only with accepted or done, when the user accepted the node; a critical node below V3 is
+    accepted only with that V4. done records work finished before the map or outside it, with a ref to check it by (a
+    commit or journal entry id in hex, owner/repo#12 or an https link). It goes only on a node in a parent status that
+    holds no result, never on a goal or a node that verifies others. It settles dependants as accepted does, a node
+    needing V3 only with that V4, and is never an input or a verifier's target. prepared, validated, needs_attention,
+    verified and disputed come from get_subagent_context and workmap_submit and are refused here with status_reserved.
+    A depends_on cycle is refused, and so is a depends_on edge onto a goal, which never settles. The first call creates
+    the map.
 
     update_node also takes failure_class (see ops): triage, never a gate. carry copies another
     map's open nodes (see ops).
@@ -3498,19 +3495,19 @@ async def workmap_view(
     since: ta.unparsed_arg("integer", "Optional revision: only the nodes changed after it.") = None,
     detail: ta.opt_str('Optional, with node: "result" for the stored result in full, "evidence" for a '
                        'sample of its evidence.') = None,
-    budget: ta.unparsed_arg("integer", "Characters for the map, 500 to 8000; default 3000.") = None,
+    budget: ta.unparsed_arg("integer", "Characters for the map, 500 to 8000; default 3000. When they run short, the "
+                                       "summaries are dropped first.") = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> str:
     """Read work maps without their stage results: the parent's top-down view.
 
-    - No task_id: the workspace's maps, one line each with its title, the most recently
-      changed first, as many as fit 3000 characters, then how many more there are; total
-      counts them all.
+    - No task_id: the workspace's maps, one line each with its title, the newest change first,
+      as many as fit 3000 characters, then how many more; total counts them all.
     - task_id: the map within budget characters, one line per node in dependency order,
       [status level] id: title (after ...) — summary, then the ready nodes, those that
       need the parent and those that loop or stall; check a prepared one's worker before
-      a new attempt. Summaries go first when the budget runs short.
+      a new attempt.
     - since: only the nodes changed after that revision; read the map this way after each
       worker's one-line hand-back.
     - node: that node's record: relations, references, check and finding counts.
@@ -3527,9 +3524,8 @@ async def workmap_view(
     Returns JSON: {status: ok, mode (list, map, node, result or evidence), revision?, view,
     result or sample, workspace}. Errors: {status: error, code (invalid_request, unknown_map,
     unknown_node, no_result, result_too_large, unreadable_result, unsafe_store, workspace),
-    error}. result_too_large is a stored
-    result whose escaped text would exceed the 500,000 characters a result may take; it carries
-    result_sha256 and result_chars instead of the text.
+    error}. result_too_large is a stored result whose escaped text would exceed 500,000
+    characters; it carries result_sha256 and result_chars instead.
     """
     debug_log("workmap_view", "req", {"task": task_id is not None, "node": node is not None,
                                       "since": since, "detail": detail})

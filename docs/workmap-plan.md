@@ -1289,18 +1289,20 @@ the previous version reads and is taken meanwhile.
   (#329). The two new descriptions are held to about 1,500 characters each and measured
   with the context-size audit before merging; `detail="evidence"` (#999) took
   `workmap_view`'s to about 1,800, the field list and the order staying in this document.
-  A test holds the `workmap_update` description below the 2,048 characters at which Claude
-  Code cuts one, so the rules of `failure_class` and of `carry` with its close precondition
-  stand in the description of `ops`, which that cut does not reach.
+  Tests hold both descriptions below the 2,048 characters at which Claude Code cuts one, so
+  the rules of `failure_class`, of `carry` with its close precondition and of `set_title`
+  stand in the description of `ops`, and what a short view drops first in that of `budget`,
+  which that cut does not reach.
 - **Views.** A full view is up to 3,000 characters; reading it after every hand-back
   would cost what the results did. `since` keeps a routine re-read to the changed nodes.
 - **Workers.** A worker now makes at least one more tool call. Its correction rounds move
   from the parent's context, where every later request pays for them again, to its own.
-- **Titles and the footer's link.** Measured on 2026-12-26 as Python 3.11 serves the tools:
-  `set_title` adds 29 characters to the description of `workmap_update`, 1,945 of the 2,048 at
-  which Claude Code cuts one, and 290 to its `ops` argument. The description of `workmap_view`
-  grows by 210 to 1,807: 193 for the longer footer rule and 17 for the title in the list. That
-  is 529 characters in all, for a session that loads both tools.
+- **Titles and the footer's link.** Measured on 2027-01-02 as Python 3.11 serves the tools,
+  against the version before them: the description of `workmap_update` grows from 2,015 to
+  2,032 characters and its `ops` argument by 290, for `set_title`; the description of
+  `workmap_view` grows from 1,921 to 2,030, 193 of it for the longer footer rule, and its
+  `budget` argument by 54. That is 470 characters in all, for a session that loads both
+  tools. `workmap_update` is wrapped wide because each line of it costs its indent as well.
 
 ## Evaluation
 
