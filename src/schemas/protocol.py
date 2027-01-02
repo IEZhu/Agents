@@ -70,6 +70,10 @@ class PersonaResponse(BaseModel):
     message: Optional[str] = None
     # Outdated managed routing sections in the client's instruction files, on a first activation.
     warnings: Optional[List[str]] = None
+    # Timers of this project that a chat which starts now should know of, in one text
+    # (src/watch, docs/watches.md): on a first activation and on a restore, and only when there
+    # is one. Nothing about the activation depends on it.
+    timers: Optional[str] = None
     # The describe_repo result for this workspace, on this caller's first activation in it
     # (#459). Absent on a later activation of the same caller in the same unchanged workspace,
     # and absent for a caller whose workspace this handler cannot see. One process serves

@@ -88,7 +88,22 @@ On Windows the command is written for Git Bash and for PowerShell. When the path
 service's Python holds a space, PowerShell needs `& ` in front of it.
 
 The command asks the service again after an update or a restart, so neither ends the wait.
-Without the command a timer still fires, and the next session finds it in `watch_list`.
+Without the command a timer still fires, and a session hears of it in one of the ways below.
+
+## What a chat hears without asking
+
+A command that waits ends with its client, and a chat can forget what it set. So two answers
+that every chat gets anyway carry a `timers` text when there is something to say:
+
+- **The first activation of a role, and a restore after a compaction.** It names the fired
+  timers that no chat has in hand, the first three of them with their notes, and says how many
+  timers wait with no command waiting for them.
+- **The answer of `log_interaction`, at the end of a turn.** It names a fired timer that nobody
+  has been told of yet, once for all chats of the project.
+
+A chat to which the timer does not belong names it to the user and leaves it alone. A client
+whose Stop hook logs the turn does not see the second one. A server without the shared service
+says nothing.
 
 ## When it fires
 
@@ -102,7 +117,7 @@ before it answers any call about timers. So a timer fires once in each of these 
 - **Two processes read the store.** Firing is one transaction, so only one of them fires it.
 
 Nothing runs while the computer sleeps or is off, and nothing opens a chat or shows a
-notification when no session waits.
+notification when no chat is at work.
 
 ## Limits and storage
 

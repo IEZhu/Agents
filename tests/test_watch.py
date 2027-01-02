@@ -382,6 +382,41 @@ async def test_a_timer_that_ended_long_ago_goes_and_an_open_one_never(tmp_path, 
     assert (await later.create(HERE, purpose="closed", due_in_seconds=10, operation_id="op"))[1] is True
 
 
+# What a chat is told that did not ask
+
+@pytest.mark.asyncio
+async def test_a_chat_that_starts_hears_of_every_timer_that_needs_somebody(timers, clock):
+    assert await timers.news(HERE, start=True) is None
+    fired = [await made(timers, purpose, 10) for purpose in ("one", "two", "p" * 400, "four")]
+    await made(timers, "much later", 90000)
+    await made(timers, "of another project", 10, workspace=THERE)
+    clock.now += 10
+    told = await timers.news(HERE, start=True)
+    assert all(watch["watch_id"] in told for watch in fired[:3]) and fired[3]["watch_id"] not in told
+    assert '"one"' in told and "p" * 159 + "…" in told and "p" * 160 not in told and "and 1 more" in told
+    assert "take=true" in told and "permits nothing" in told and "no command waiting for them: 1." in told
+    assert "another project" not in told
+    assert await timers.news(HERE, start=False) is None, "they were told at the start"
+    await timers.read(HERE, [watch["watch_id"] for watch in fired], take=True)
+    with timers._listening([(await timers.listing(HERE, state="waiting"))["watches"][0]["watch_id"]]):
+        assert await timers.news(HERE, start=True) is None, "one chat has the fired ones, a command waits for the other"
+    clock.now += store.TAKE_SECONDS  # that chat may be gone
+    assert fired[0]["watch_id"] in await timers.news(HERE, start=True)
+
+
+@pytest.mark.asyncio
+async def test_a_chat_at_work_hears_once_of_a_timer_that_nobody_was_told_of(timers, clock):
+    early, known, late = await made(timers, "early", 10), await made(timers, "known", 10), await made(timers, "late", 20)
+    assert await timers.news(HERE, start=False) is None, "what still waits is no news"
+    clock.now += 10
+    await timers.wait([known["watch_id"]], 0)  # its own chat was waiting
+    told = await timers.news(HERE, start=False)
+    assert early["watch_id"] in told and known["watch_id"] not in told and "no command" not in told
+    assert await timers.news(HERE, start=False) is None
+    clock.now += 10
+    assert late["watch_id"] in await timers.news(HERE, start=False)
+
+
 # The store
 
 def test_the_file_is_private_and_a_newer_one_is_left_alone(tmp_path, clock):
@@ -589,6 +624,8 @@ def test_the_command_ends_with_the_session_that_started_it(clock):
 def runtime(port):
     mcp = server._WorkerInputMCP("timers", host="127.0.0.1", port=port, stateless_http=True, json_response=True)
     server.watch_tools.register_tools(mcp, server.TOOL_HINTS)
+    for name in ("log_interaction", "get_agent_context", "route_and_load"):
+        mcp.add_tool(getattr(server, name), **server.TOOL_HINTS[name])
     return mcp, None
 
 
@@ -709,6 +746,50 @@ async def test_a_chat_takes_a_fired_timer_of_a_renamed_project_through_the_tools
         assert [(answer["watches"][0]["yours"], answer["watches"][0]["taken_by"]) for answer in answers] == [
             (True, "chat-1"), (False, "chat-1")]
         assert "project" not in answers[0]["watches"][0], "the project is not gone, it has another name"
+
+
+@pytest.mark.asyncio
+async def test_the_first_activation_a_restore_and_a_turn_log_carry_the_news(daemon, monkeypatch):
+    app, client, _ = daemon
+
+    def activation(replaces, status="SUCCESS"):
+        async def load(*arguments, **options):
+            return json.dumps({"protocol_version": 2, "status": status, "replaces_activation_id": replaces})
+        return load
+
+    async def ready(tool):
+        return None
+    monkeypatch.setattr(server, "_readiness_problem", ready)
+
+    async def answer(http, tool, **arguments):
+        return json.loads((await rpc(http, tool, arguments))["content"][0]["text"])
+    log = {"agent_name": "universal_agent", "query": "q", "response_content": "a"}
+    load = {"agent_name": "universal_agent", "query": "q"}
+    async with app.router.lifespan_context(app), client as http:
+        await service_ready(app.state.service)
+        monkeypatch.setattr(server, "load_persona", activation(None))
+        assert "timers" not in await answer(http, "get_agent_context", **load)
+        ids = [value(await rpc(http, "watch_create", {"purpose": purpose, "due_in_seconds": seconds}))["watch"]["watch_id"]
+               for purpose, seconds in (("first", 60), ("second", 120))]
+        app.state.service.watches.clock = lambda: time.time() + 60
+        logged = await answer(http, "log_interaction", **log)
+        assert logged["history"]["status"] == "recorded" and ids[0] in logged["timers"] and ids[1] not in logged["timers"]
+        assert "timers" not in await answer(http, "log_interaction", **{**log, "response_content": "b"})
+        first = await answer(http, "get_agent_context", **load)
+        assert ids[0] in first["timers"] and "no command waiting for them: 1." in first["timers"]
+        monkeypatch.setattr(server, "route_persona", activation(None))
+        assert ids[0] in (await answer(http, "route_and_load", query="q"))["timers"]
+        monkeypatch.setattr(server, "route_persona", activation(None, "ROUTE_REQUIRED"))
+        assert "timers" not in await answer(http, "route_and_load", query="q")
+        monkeypatch.setattr(server, "load_persona", activation("another"))
+        assert "timers" not in await answer(http, "get_agent_context", **load), "a switch in the middle of the work"
+        assert ids[0] in (await answer(http, "get_agent_context", **load, force_reload=True))["timers"]
+
+        def broken(*arguments):
+            raise OSError("disk")
+        monkeypatch.setattr(app.state.service.watches, "_transact", broken)
+        quiet = await answer(http, "log_interaction", **{**log, "response_content": "c"})
+        assert quiet["history"]["status"] == "recorded" and "timers" not in quiet
 
 
 @pytest.mark.asyncio

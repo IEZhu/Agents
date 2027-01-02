@@ -125,16 +125,19 @@ def tell(db, now: float, rows: list[dict]) -> list[dict]:
     return rows
 
 
+def free(rows: list[dict], now: float) -> list[dict]:
+    """The fired timers among ``rows`` that no chat has in hand."""
+    return [row for row in rows if row["state"] == FIRED and (row["taken_at"] is None or now - row["taken_at"] >= TAKE_SECONDS)]
+
+
 def take(db, now: float, rows: list[dict], by: str | None) -> set[str]:
     """Gives the fired timers among ``rows`` to the caller and returns their ids. One that another chat holds stays with
     it, so two chats that were told of one timer do not both act on it."""
-    taken = set()
-    for row in rows:
-        if row["state"] == FIRED and (row["taken_at"] is None or now - row["taken_at"] >= TAKE_SECONDS):
-            db.execute("UPDATE watches SET taken_at=?, taken_by=? WHERE id=?", (now, by, row["id"]))
-            row.update(taken_at=now, taken_by=by)
-            taken.add(row["id"])
-    return taken
+    taken = free(rows, now)
+    for row in taken:
+        db.execute("UPDATE watches SET taken_at=?, taken_by=? WHERE id=?", (now, by, row["id"]))
+        row.update(taken_at=now, taken_by=by)
+    return {row["id"] for row in taken}
 
 
 def close(db, now: float, workspaces: list[str], ids: list[str], note: str | None) -> list[dict]:

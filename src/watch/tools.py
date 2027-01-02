@@ -1,6 +1,7 @@
 """The four tools over the service's timers. Only the shared service holds timers, so a stdio server refuses."""
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 import shlex
@@ -15,6 +16,8 @@ from src.daemon.workspaces import WorkspaceError, WorkspaceMismatch, directory_m
 from src.schemas import tool_args as ta
 
 from .service import Project
+
+logger = logging.getLogger(__name__)
 
 TOOL_NAMES = ("watch_create", "watch_list", "watch_read", "watch_cancel")
 IDS = "The watch_id that watch_create returned, or a JSON array of up to 20."
@@ -38,13 +41,35 @@ def wait_command(directory, watch_id: str) -> str:
     return " ".join(f'"{word}"' if " " in word else word for word in words)
 
 
-async def _call(ctx, workspace, work) -> dict[str, Any]:
-    """``work(service, project)`` for the session's own project, or the refusal."""
+def _service(ctx):
+    """The timers of the shared service that carries this call, or None on a server without it."""
     try:
         request = ctx.request_context.request
     except (AttributeError, ValueError):
-        request = None
-    service = getattr(getattr(request, "state", None), "watch_service", None)
+        return None
+    return getattr(getattr(request, "state", None), "watch_service", None)
+
+
+async def news(ctx, workspace=None, *, start: bool) -> str | None:
+    """What the chat behind this call should know of its project's timers (``WatchService.news``), for an answer that is
+    about something else. So it is None whenever there is nothing to say, and also when the timers cannot be read."""
+    service = _service(ctx)
+    if service is None:
+        return None
+    try:
+        client = await resolve_client_context(ctx, workspace, allow_install_fallback=False)
+        root = str(client.require_root())
+        return await service.news(Project(root, directory_mark(root)), start=start)
+    except WorkspaceError:
+        return None  # a chat without a project has no timers
+    except Exception:
+        logger.warning("Timers could not be read for an answer")
+        return None
+
+
+async def _call(ctx, workspace, work) -> dict[str, Any]:
+    """``work(service, project)`` for the session's own project, or the refusal."""
+    service = _service(ctx)
     if service is None:
         return _refusal("service_unavailable", "Timers need the shared Agents-Core service, and this server runs without "
                                                "it. Use the client's own timer instead.")

@@ -1536,6 +1536,15 @@ async def _persona_debug_response(tool: str, call_id: str, response: str) -> str
     return response
 
 
+async def _with_timers(response: str, ctx, workspace, *, restore: bool = False) -> str:
+    """A chat's first SUCCESS, and a restored one, names the project's timers that wait for somebody (#881)."""
+    payload = json.loads(response)
+    if payload.get("status") != "SUCCESS" or not (restore or payload.get("replaces_activation_id") is None):
+        return response
+    told = await watch_tools.news(ctx, workspace, start=True)
+    return response if told is None else json.dumps({**payload, "timers": told}, ensure_ascii=False)
+
+
 async def _with_drift_warnings(response: str) -> str:
     """A first activation's SUCCESS names the outdated managed routing sections (#433).
 
@@ -1987,6 +1996,7 @@ async def route_and_load(
             router, query, _normalize_chat_history(chat_history), current_persona, _is_meta_query,
             ctx=ctx, workspace=workspace,
         )
+        response = await _with_timers(response, ctx, workspace)
     return await _persona_debug_response("route_and_load", call_id, await _with_drift_warnings(response))
 
 @mcp.tool(**TOOL_HINTS["get_agent_context"], meta=PERSONA_RESULT_META)
@@ -2031,6 +2041,7 @@ async def get_agent_context(
             current_persona, force_reload=force_reload, reasoning=reasoning,
             ctx=ctx, workspace=workspace,
         )
+        response = await _with_timers(response, ctx, workspace, restore=force_reload)
     return await _persona_debug_response("get_agent_context", call_id, await _with_drift_warnings(response))
 
 @mcp.tool(**TOOL_HINTS["refresh_persona_context"], meta=PERSONA_RESULT_META)
@@ -2548,6 +2559,8 @@ async def log_interaction(
         )
     if write_warnings:
         payload["write_warnings"] = write_warnings
+    if (told := await watch_tools.news(ctx, workspace, start=False)) is not None:
+        payload["timers"] = told
     instructions = []
     written = history_result.get("status")
     if revises and written == "kept":

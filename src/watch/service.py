@@ -200,6 +200,19 @@ class WatchService:
         self._changed.set()
         return ended
 
+    async def news(self, project: Project, *, start: bool) -> str | None:
+        """What a chat is told that did not ask. At its start: every fired timer that no chat has in hand, and how many
+        waiting ones no command waits for. Later: only the fired ones that nobody has been told of, each of them once."""
+        def work(db, now):
+            store.adopt(db, *project)
+            rows = store.listing(db, [project.root], models.OPEN, None, 0, models.LIST_MAX)[0]
+            fired = store.free(rows, now)
+            if not start:
+                return models.news(store.tell(db, now, [row for row in fired if row["told_at"] is None]))
+            store.tell(db, now, fired)
+            return models.news(fired, sum(row["state"] == models.WAITING and row["id"] not in self._listeners for row in rows))
+        return await self._run(work)
+
     def _view(self, row, now, lost=False):
         return models.view(row, now, waited_on=row["id"] in self._listeners, lost=lost)
 
