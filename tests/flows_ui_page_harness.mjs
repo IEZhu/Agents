@@ -4202,10 +4202,20 @@ if (scenario === "workmap" || scenario === "workmap_signout" || scenario === "wo
 // behaves as a browser's (browserSelect). The select must still name the open map.
 if (scenario === "workmap_picker") {
   await sleep(40);
-  const select = byId("wm-map");
-  const options = select.children.flatMap((child) => (child.tag === "optgroup"
+  const select = byId("wm-map"), button = byId("wm-archive");
+  const options = () => select.children.flatMap((child) => (child.tag === "optgroup"
     ? child.children.map((option) => [child.label, option.textContent, option.selected]) : [[null, child.textContent, child.selected]]));
-  await finish({ options, value: select.value, url: replacedUrls.at(-1)[2] });
+  const archive = () => ({ options: options(), button: [button.textContent, button.attrs["aria-pressed"], button.hidden] });
+  const out = { options: options(), value: select.value, url: replacedUrls.at(-1)[2], open: archive() };
+  fire(button, "click");
+  out.closed = archive();
+  select.children[0].children[0].selected = true;  // a closed map from the archive opens, and the list stays what it is
+  fire(select, "change");
+  await sleep(60);
+  out.chosen = { ...archive(), asked: requests.at(-1) };
+  fire(button, "click");
+  out.back = archive();
+  await finish(out);
 }
 
 // workmap_retry: a link names a map whose first read fails as a draining daemon answers (503). The page

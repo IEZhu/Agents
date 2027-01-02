@@ -503,6 +503,9 @@ details.persona summary { cursor: pointer; }
 /* The select and its copy button stay together; a note before them says why this map was opened. */
 .wm-pick-row { flex: 0 1 auto; display: inline-flex; align-items: center; gap: var(--s2); min-width: 0; }
 .wm-pick select { max-width: 22em; padding: var(--s2) var(--s4); color: var(--text); }
+#wm-archive { flex: none; padding: var(--s2) var(--s4); color: var(--muted); font-size: var(--f-meta); white-space: nowrap; }
+#wm-archive:hover, #wm-archive[aria-pressed="true"] { color: var(--text); }
+#wm-archive[aria-pressed="true"] { border-color: var(--text); }
 .wm-pick-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--f-meta);
   font-weight: 600; color: var(--st-attn); }
 /* Its options hold titles, longer than the row may be: the select shrinks with the row, not past it. */
@@ -1379,7 +1382,7 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
       <!-- A refresh that failed keeps the last map on screen and says so here, in the place of the revision line. -->
       <div class="notice bar wm-alert" id="wm-alert" role="status" data-when="ready" hidden><span id="wm-alert-text"></span><button type="button" id="wm-alert-retry">Try again</button></div>
       <span class="wm-ids" id="wm-ids" data-when="ready"></span>
-      <span class="wm-pick-row" id="wm-pick-row" hidden><span class="wm-pick-note" id="wm-pick-note" role="status" hidden></span><label class="wm-pick">Map <select id="wm-map" aria-label="Work map"></select></label><button type="button" class="wm-copy" id="wm-copy-task" data-when="ready" aria-label="Copy the task id"><svg class="wm-i" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#wm-i-copy"/></svg></button></span>
+      <span class="wm-pick-row" id="wm-pick-row" hidden><span class="wm-pick-note" id="wm-pick-note" role="status" hidden></span><label class="wm-pick">Map <select id="wm-map" aria-label="Work map"></select></label><button type="button" id="wm-archive" aria-pressed="false" hidden></button><button type="button" class="wm-copy" id="wm-copy-task" data-when="ready" aria-label="Copy the task id"><svg class="wm-i" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#wm-i-copy"/></svg></button></span>
       <!-- Present hides the page header and its theme switch: this one stands in for it, in the room Present leaves here. -->
       <button type="button" id="wm-theme" aria-pressed="false" title="Dark theme: switch the page between light and dark, as the header's switch does"><svg class="wm-i" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#wm-i-theme"/></svg>Dark</button>
     </div>
@@ -6509,7 +6512,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const wm = { shown: false, gen: 0, listGen: 0, list: null, open: null, data: null, view: null, node: null,
   record: null, timer: null, ticks: 0, result: null, zoom: 100, autoFit: true, whole: false, refit: true,
   filter: null, hovered: null, frame: 0, structure: "", ages: [], changed: new Map(), cards: new Map(), slots: [],
-  present: false, pick: null, expanded: new Set(), nodeRead: 0, mapRead: 0, want: null, choosing: null, panelWidth: 0 };
+  present: false, pick: null, archive: false, expanded: new Set(), nodeRead: 0, mapRead: 0, want: null, choosing: null, panelWidth: 0 };
 
 // #workmap, #workmap/<task id> or #workmap/<workspace>/<task id>; null for any other fragment.
 function workmapLink(hash) {
@@ -6527,7 +6530,7 @@ function workmapHash(workspace, task) {
 }
 
 // The map #workmap opens: the open map changed last among the maps the list holds (each registered
-// workspace's 20 most recently written, the store's LIST_LIMIT), else the map changed last. With more open
+// workspace's 20 most recently written open ones and its closed ones), else the map changed last. With more open
 // maps the page says so beside the select (setWorkmapPick). The daemon sends no
 // time more than five minutes ahead (FUTURE_SKEW), so a planted log cannot stay the latest for longer.
 function workmapLatest(list) {
@@ -8487,6 +8490,7 @@ function stopWorkmap() {
   $("wm-edges").replaceChildren();
   $("wm-lists").replaceChildren();
   wm.pick = null;
+  wm.archive = false;
   renderWorkmapPick();
   renderWorkmapPicker();
   renderWorkmapName();
@@ -8525,8 +8529,9 @@ function workmapOption(parent, workspace, item) {
   return option;
 }
 
-// The select names every listed map, grouped by repository, newest first; the open map always has an
-// option, even when it is older than the maps a repository lists. Whether it was listed comes from the
+// The select names every listed open map, grouped by repository, newest first. Closed maps are the archive: they
+// stand there instead while the Archive button is pressed. The map on screen always has an
+// option, even when it is not among them. Whether it was listed comes from the
 // comparison, never from reading `selected` back: a browser's select keeps one option selected, so the
 // first option reads true even right after it was set to false. That is also why an option of its own
 // stands first while no map is open. With no map and no repository's trouble to name the select is not shown.
@@ -8535,7 +8540,16 @@ function renderWorkmapPicker() {
   select.replaceChildren();
   if (!shown) node("option", select, "Choose a map").value = "";
   let found = false;
+  const closed = (wm.list || []).reduce((sum, repo) => sum + repo.maps.filter((item) => item.closed).length, 0);
+  wm.archive = wm.archive && closed > 0;
+  const archive = $("wm-archive");
+  archive.hidden = !closed;
+  archive.textContent = `Archive ${closed}`;
+  archive.setAttribute("aria-pressed", String(wm.archive));
+  archive.title = wm.archive ? "The list holds the closed maps: press to get back to the open ones" : "Put the closed maps into the list";
   for (const repo of wm.list || []) {
+    const maps = repo.maps.filter((item) => Boolean(item.closed) === wm.archive);
+    if (!maps.length && repo.maps.length) continue;  // it has maps of the other kind only
     const group = node("optgroup", select);
     const notes = [], older = (repo.total || 0) - repo.maps.length - (repo.too_large || 0) - (repo.skipped || 0);
     if (repo.unreadable) notes.push("unreadable");
@@ -8543,7 +8557,7 @@ function renderWorkmapPicker() {
     if (repo.too_large) notes.push(`${repo.too_large} too large to draw`);
     if (repo.skipped) notes.push(`${repo.skipped} unreadable`);
     group.label = repo.name + notes.map((note) => ` (${note})`).join("");
-    for (const item of repo.maps) {
+    for (const item of maps) {
       const open = Boolean(wm.open && wm.open.workspace === repo.workspace && wm.open.task === item.task_id);
       // The open map goes by what the page last read of it: the list is older by up to six polls.
       const option = workmapOption(group, repo.workspace, open && wm.data ? wm.data : item);
@@ -8564,6 +8578,12 @@ $("wm-map").addEventListener("change", () => {
   wm.pick = null;  // the viewer picked: the page's own choice needs no note any more
   renderWorkmapPick();
   openWorkmap(choice[0], choice[1]).catch(workmapFailed);
+});
+
+$("wm-archive").addEventListener("click", () => {
+  wm.archive = !wm.archive;
+  renderWorkmapPicker();
+  $("wm-map").focus();
 });
 
 // Why this map is open when the page chose it: a bare #workmap with more than one open map, or a link
