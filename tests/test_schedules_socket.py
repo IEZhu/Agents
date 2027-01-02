@@ -568,12 +568,15 @@ def test_the_socket_is_removed_when_the_run_raises(tmp_path, short):
     assert not endpoint.socket.exists() and not endpoint.directory.exists()
 
 
+# The child waits in short sleeps: Python runs a signal's handler between byte codes, so a signal that arrives right before
+# a sleep would be noticed only after it.
 SERVING_CHILD = """
 import json, sys, time
 from src.schedules.socket_service import Registry, serve
 with serve(sys.argv[1], Registry(), temp_root=sys.argv[2]) as endpoint:
     print(json.dumps(endpoint.to_record()), flush=True)
-    time.sleep(60)
+    for _ in range(600):
+        time.sleep(0.1)
 """
 
 
