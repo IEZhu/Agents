@@ -2540,11 +2540,13 @@ def test_escape_closes_the_panel_and_leaving_the_tab_stops_the_polls(workmap_pag
 
 def test_signing_out_takes_the_map_off_the_page_and_stops_its_polls():
     result = run_sync("workmap_signout")
-    assert result["before"] == {"hidden": False, "cards": 11, "polls": 1}
+    assert result["before"] == {"hidden": False, "cards": 11, "polls": 1,
+                                "named": ["Ship the demo", "Ship the demo · task:1", "Ship the demo · task:1"]}
     after = result["after"]
     assert after["hidden"] and after["cards"] == 0 and after["polls"] == 0 and after["signin"]
     assert after["requests_later"] == after["requests"]  # nothing more is asked once signed out
     assert after["result_text"] == ""  # the closed dialog keeps no result it showed
+    assert after["named"] == ["", "", "Agents-Core Settings"]  # nor do the header and the browser tab keep the map's name
 
 
 def test_the_map_select_names_the_open_map_even_when_the_list_leaves_it_out():
@@ -2600,6 +2602,11 @@ def test_a_page_that_is_open_changes_to_the_map_of_the_link_that_is_followed(wor
     assert (shown["on_screen"], shown["state"], shown["title"], shown["url"]) == (True, "ready", title, url)
 
 
+def test_a_link_that_names_only_the_task_of_the_map_on_screen_keeps_that_map(workmap_link):
+    kept = workmap_link["same_task"]
+    assert kept["reads"] == [] and (kept["state"], kept["url"]) == ("ready", "/ui#workmap/ws-2/task%3A2")
+
+
 def test_an_id_no_repository_holds_is_said_to_be_unknown_and_no_other_map_opens(workmap_link):
     unknown = workmap_link["unknown"]
     assert (unknown["state"], unknown["named"], unknown["where"]) == ("missing", "thread-0badc0de", "any registered repository")
@@ -2616,6 +2623,8 @@ def test_an_id_no_repository_holds_is_said_to_be_unknown_and_no_other_map_opens(
     assert (back["on_screen"], back["state"], back["named"], back["title"]) == (True, "missing", "thread-0badc0de", "")
     there = workmap_link["unknown_there"]  # a link that names the repository too
     assert (there["state"], there["where"]) == ("missing", "its repository")
+    alone = workmap_link["unknown_alone"]  # no map anywhere: the page neither shows a list nor speaks of one
+    assert (alone["state"], alone["list"], alone["hint"]) == ("missing", False, False)
     # Once a session writes the map, the page that waits for it opens it: without a title it goes by its id.
     written = workmap_link["written"]
     assert (written["state"], written["title"], written["tab"]) == ("ready", "thread-0badc0de", "thread-0badc0de")
@@ -2630,10 +2639,12 @@ def test_an_id_that_can_be_no_map_opens_no_other_map_either(workmap_link):
     assert workmap_link["garbled_retried"] == ["task_id=task%253"] * 2  # only Try again asks for it again
 
 
-def test_a_map_renamed_on_screen_has_its_new_name_in_the_select_at_once(workmap_link):
+def test_a_map_renamed_or_closed_on_screen_says_so_in_the_select_at_once(workmap_link):
     renamed = workmap_link["renamed"]
     assert renamed["title"] == "The demo, renamed" and renamed["tab"] == "The demo, renamed · task:1"
     assert ["The demo, renamed · task:1", True] in renamed["options"]
+    closed = workmap_link["closed"]
+    assert closed["flag"] == "closed" and ["The demo, renamed · task:1 (closed)", True] in closed["options"]
 
 
 def test_a_map_the_page_chose_itself_keeps_its_note_and_gives_way_once_it_is_refused(workmap_link):
@@ -2686,7 +2697,8 @@ def test_the_header_the_browser_tab_and_present_name_the_map_as_text(workmap_nam
     assert (maps["task:bare"]["title"], maps["task:bare"]["tooltip"], maps["task:bare"]["tab"]) == ("task:bare",) * 3
     # The browser tab has the page's own name before the map, while another tab of the page is open, and never after.
     assert workmap_names["left"] == workmap_names["tab_before"] == "Agents-Core Settings"
-    assert workmap_names["back"] == f"{markup} · task:markup"
+    # Back on the page it names the map it still holds, before the next read of it is answered.
+    assert workmap_names["returning"] == workmap_names["back"] == f"{markup} · task:markup"
 
 
 def test_a_long_title_leaves_the_task_id_its_room_and_the_select_shrinks_with_its_row():

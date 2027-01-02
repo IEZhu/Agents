@@ -314,7 +314,8 @@ async def test_set_title_names_the_map_where_maps_are_listed_and_its_description
     argument = tool.inputSchema["properties"]["ops"]["description"]
     for phrase in ("set_title names the map wherever maps are listed, in at most 120 characters",
                    "until it has a title, the goal's stands in",
-                   "A chat gives its map the chat's own title, without a status sign, and again when the chat is renamed."):
+                   "A chat gives its map the chat's own title, without a status sign, and again when the chat is renamed.",
+                   "The browser's tab and history show it, so no secret belongs in it."):  # no text of a map is searched for one
         assert phrase in argument, phrase
 
 

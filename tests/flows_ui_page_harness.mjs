@@ -194,10 +194,10 @@ let workmapRevision = 9, workmapExtra = false, workmapServedSha = null;
 // workmap_choice also holds the reads of `holdMapTask` until the scenario releases them.
 const WORKMAP_RETRIED = ["workmap_retry", "workmap_choice"];
 // workmap_link: a map that no repository holds until the scenario writes it, and how task:1 answers, a status
-// for the reads that fail, and whether the list still names it.
+// for the reads that fail, whether the list still names it, and whether any map is left to list.
 const WORKMAP_LATER = "thread-0badc0de";
-let workmapWritten = false, workmapRefused = null, workmapListed = true;
-let workmapRenamed = null;  // the title task:1 has now, which the list does not carry yet
+let workmapWritten = false, workmapRefused = null, workmapListed = true, workmapNone = false;
+let workmapChanged = null;  // what a later revision of task:1 says of it, which the list does not carry yet
 // workmap_names: a title of 120 characters with markup in it, and one of emoji, which UTF-16 counts twice.
 const WORKMAP_MARKUP = ("<img src=x onerror=alert(1)> <b>Release</b> " + "of the week ".repeat(8)).slice(0, 119) + ".";
 const WORKMAP_EMOJI = "\u{1f680}".repeat(100);
@@ -259,6 +259,7 @@ function workmapData(path) {
   const summary = { task_id: "task:1", title: "Ship the demo", closed: false, revision: workmapRevision + (workmapExtra ? 1 : 0),
     updated: "2026-11-27T10:00:00Z", counts: {}, nodes: 11, edges: 10, running: ["check-fix", "build"] };
   if (path === "/ui/api/workmap/maps") {
+    if (workmapNone) return [200, { workspaces: [] }];
     // workmap_picker: the open map is older than the maps its repository lists, so the list leaves it out.
     return [200, { workspaces: [{ workspace: "ws-1", name: "agents", total: 3, skipped: 0, too_large: 0, maps: [
       { ...summary, task_id: "task:old", title: "Older work", closed: true, updated: "2026-11-27T11:00:00Z" },
@@ -285,7 +286,7 @@ function workmapData(path) {
     if (task !== "task:1" || workmapRefused) return [404, { status: "error", error: "unknown_map: no registered workspace has a work map for task " + task }];
     const last = workmapExtra ? ["extra", "docs"] : workmapRevision > 9 ? ["build"] : ["docs", "old"];
     return [200, { ...summary, workspace: "ws-1", name: "agents", nodes: workmapNodes(), edges, verdicts: WORKMAP_VERDICTS,
-                   last_change: last, ...(workmapRenamed ? { title: workmapRenamed, revision: 99 } : {}),
+                   last_change: last, ...(workmapChanged || {}),
                    ...(params.get("workspace") ? {} : { candidates: 2 }) }];
   }
   if (path.startsWith("/ui/api/workmap/node?")) {
@@ -4015,8 +4016,9 @@ if (scenario === "workmap" || scenario === "workmap_signout" || scenario === "wo
   out.legend = classed(byId("wm-legend"), "wm-lg-item").map((entry) => ({ text: texts(entry).join(" "),
     paths: walk(entry, [], (child) => child.tag === "path").map((path) => [path.attrs.d, path.attrs["marker-end"] || null]) }));
   if (scenario === "workmap_signout") {
+    const named = () => [byId("wm-goal").textContent, byId("wm-title").title, documentStub.title];
     out.before = { hidden: byId("workmap-page").classes.has("hidden"), cards: Object.keys(cards()).length,
-                   polls: pendingTimers(5000).length };
+                   polls: pendingTimers(5000).length, named: named() };
     byId("wm-result-text").textContent = "a result shown before";  // as the dialog holds one it showed
     refuseSignIn = true;  // the session is revoked with automatic sign-in off
     signedIn = false;
@@ -4024,7 +4026,7 @@ if (scenario === "workmap" || scenario === "workmap_signout" || scenario === "wo
     await sleep(50);
     out.after = { hidden: byId("workmap-page").classes.has("hidden"), cards: walk(byId("wm-layers")).length,
                   polls: pendingTimers(5000).length, signin: !byId("signin").classList.contains("hidden"),
-                  requests: mapRequests().length, result_text: byId("wm-result-text").textContent };
+                  requests: mapRequests().length, result_text: byId("wm-result-text").textContent, named: named() };
     await fireTimers(5000);
     out.after.requests_later = mapRequests().length;
     await finish(out);
@@ -4244,11 +4246,15 @@ if (scenario === "workmap_link") {
   const out = { opened: { ...shown(), reads: mapReads() } };
   await follow("#workmap/task%3A1");
   out.followed = shown();
-  // A map renamed while it is on screen: the select names it as the header does, before the list is read again.
-  workmapRenamed = "The demo, renamed";
+  // A map renamed, then closed, while it is on screen: the select says so as the header does, before the list
+  // is read again.
+  workmapChanged = { title: "The demo, renamed", revision: 99 };
   await poll();
   out.renamed = { ...shown(), options: options() };
-  workmapRenamed = null;
+  workmapChanged = { ...workmapChanged, revision: 100, closed: true };
+  await poll();
+  out.closed = { ...shown(), flag: byId("wm-flag").textContent, options: options() };
+  workmapChanged = null;
   // An id no repository holds: the page says so, the list stays, and the polls ask for that map only.
   let before = mapReads().length;
   await follow("#workmap/" + WORKMAP_LATER);
@@ -4291,6 +4297,10 @@ if (scenario === "workmap_link") {
   for (const release of heldMaps.splice(0)) release();
   await sleep(80);
   out.last_link = shown();
+  // A link that names only the task of the map on screen: that map stays, whichever repository holds it.
+  before = mapReads().length;
+  await follow("#workmap/task%3A2");
+  out.same_task = { ...shown(), reads: mapReads().slice(before) };
   // An id cut short in the middle of an escape is refused for its form, never read as a link that names no map.
   before = mapReads().length;
   await follow("#workmap/task%3");
@@ -4321,6 +4331,11 @@ if (scenario === "workmap_link") {
   workmapListed = false;
   await poll();
   out.chosen_next = shown();
+  // No repository holds any map: there is no list to offer beside the map that was not found.
+  await openTab("flows");
+  workmapNone = true;
+  await follow("#workmap/" + WORKMAP_LATER);
+  out.unknown_alone = { ...shown(), hint: !byId("wm-missing-list").hidden };
   await finish(out);
 }
 
@@ -4351,7 +4366,12 @@ if (scenario === "workmap_names") {
   fire(byId("wm-present"), "click");
   await openTab("flows");
   out.left = documentStub.title;
+  holdMapTask = "task:markup";  // on the way back the page still holds the map, whose next read is not answered yet
   await openTab("workmap");
+  out.returning = documentStub.title;
+  holdMapTask = null;
+  for (const release of heldMaps.splice(0)) release();
+  await sleep(40);
   out.back = documentStub.title;
   out.titles = [WORKMAP_MARKUP, WORKMAP_EMOJI];
   await finish(out);
