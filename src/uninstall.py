@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import binascii
 import csv
 from dataclasses import dataclass, field
 import io
@@ -937,7 +936,7 @@ def _readiness_arguments(command: str, *, windows: bool) -> list[str] | None:
             return None
         try:
             decoded = base64.b64decode(arguments[4], validate=True).decode("utf-16-le")
-        except (binascii.Error, UnicodeDecodeError):
+        except ValueError:  # also for a letter that is not ASCII
             return None
         match = re.search(r"\$readinessInputJson \| & (.+); exit \$LASTEXITCODE$", decoded)
         if not match:
@@ -1035,6 +1034,33 @@ def _runs_a_gate(handler: dict) -> bool:
             and arguments[-1].replace("\\", "/").endswith("/" + HUMAN_GATE_SCRIPT))
 
 
+def _carried_lines(value: dict | list) -> list[str]:
+    """The command lines inside the arguments of an entry or of a command: what follows a shell's ``-c``, and
+    PowerShell's encoded command, decoded. One that cannot be decoded keeps its option, which the callers take for an
+    uncertain reference. The gate's own arguments are known and hold none."""
+    if isinstance(value, dict):
+        arguments = value.get("args")
+        value = [value.get("command"), *arguments] if isinstance(arguments, list) and not _runs_a_gate(value) else []
+    words = [word for word in value if isinstance(word, str)]
+    lines, powershell = [], False
+    for index, word in enumerate(words):
+        option = word[1:].casefold() if word[:1] in ("-", "/") else ""
+        # Also -lc. Options may stand before the line, and PowerShell takes a shorter name and a line in parts.
+        if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", word) or powershell and option and "command".startswith(option):
+            lines += [text for text in words[index + 1:] if not text.startswith("-")]
+        if option and ("encodedcommand".startswith(option) or option == "ec"):
+            encoded = "".join(words[index + 1:index + 2])
+            try:
+                lines.append(base64.b64decode("".join(encoded.split()) or "?", validate=True).decode("utf-16-le"))
+            except ValueError:
+                if powershell or len(option) > 2:  # other programs have a short one too: bash -e file
+                    lines.append(f"-EncodedCommand {encoded}")
+        elif re.search(r"-EncodedCommand\b", word, re.IGNORECASE):
+            lines.append(word)
+        powershell |= re.search(r"(?:powershell|pwsh)(?:\.exe)?$", word, re.IGNORECASE) is not None
+    return lines
+
+
 def _readiness_referenced(content: bytes | None, path: Path) -> bool:
     """Decode quoted commands without running them; uncertain references keep the runtime."""
     if content is None:
@@ -1050,7 +1076,8 @@ def _readiness_referenced(content: bytes | None, path: Path) -> bool:
         """Scan nested values for the runtime path, treating uncertain commands as references."""
         if isinstance(value, dict):
             shell = not _runs_a_gate(value)
-            return any(refers(child, command=shell and key == "command") for key, child in value.items())
+            return (any(refers(child, command=shell and key == "command") for key, child in value.items())
+                    or any(refers(line, command=True) for line in _carried_lines(value)))
         if isinstance(value, list):
             return any(refers(child, command=command) for child in value)
         if isinstance(value, str):
@@ -1065,7 +1092,8 @@ def _readiness_referenced(content: bytes | None, path: Path) -> bool:
                 if encoded and not value.startswith("powershell.exe -NoProfile -NonInteractive -EncodedCommand "):
                     return True  # an unfamiliar wrapper cannot establish that the runtime is unused
                 arguments = _readiness_arguments(value, windows=encoded)
-                return arguments is None or any(str(path) in argument for argument in arguments)
+                return (arguments is None or any(str(path) in argument for argument in arguments)
+                        or any(refers(line, command=True) for line in _carried_lines(arguments)))
         return False
     return refers(document)
 
@@ -1312,7 +1340,8 @@ def _thread_status_referenced(content: bytes | None, configuration: Path,
     def refers(value, *, command=False) -> bool:
         if isinstance(value, dict):
             shell = not _runs_a_gate(value)
-            return any(refers(child, command=shell and key == "command") for key, child in value.items())
+            return (any(refers(child, command=shell and key == "command") for key, child in value.items())
+                    or any(refers(line, command=True) for line in _carried_lines(value)))
         if isinstance(value, list):
             return any(refers(child, command=command) for child in value)
         if isinstance(value, str):
@@ -1322,7 +1351,7 @@ def _thread_status_referenced(content: bytes | None, configuration: Path,
                 arguments = _readiness_arguments(value, windows=windows or encoded)
                 if arguments is None:
                     return True
-                values += arguments
+                values += [value.replace("''", "'"), *arguments]  # PowerShell doubles an apostrophe
             return any(name in normalized(text) for name in names for text in values)
         return False
     return refers(document)
