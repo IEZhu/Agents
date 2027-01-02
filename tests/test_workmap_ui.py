@@ -15,7 +15,7 @@ import pytest_asyncio
 from src.daemon.app import create_app
 from src.daemon.workspaces import WorkspaceRegistry
 from src.workmap import web
-from src.workmap.store import WorkmapStore, _iso, map_key
+from src.workmap.store import WorkmapError, WorkmapStore, _iso, map_key
 from tests.service_ready import service_ready
 
 TOKEN = "s" * 48
@@ -123,9 +123,32 @@ async def test_the_list_shows_each_workspaces_maps_newest_first(daemon):
     listed = (await http.get("/ui/api/workmap/maps", headers=UI)).json()["workspaces"]
     assert [item["workspace"] for item in listed] == [ids["project"], ids["other"]]  # the empty one is left out
     first = listed[0]["maps"][0]
-    assert first["task_id"] == TASK and first["goal"] == "Ship the demo" and first["closed"] is False
+    assert first["task_id"] == TASK and first["title"] == "Ship the demo" and first["closed"] is False
     assert first["counts"] == {"planned": 3, "validated": 1} and first["nodes"] == 4 and first["running"] == []
     assert first["updated"] == "2025-11-24T16:00:00Z"
+
+
+@pytest.mark.asyncio
+async def test_a_map_goes_by_its_title_then_its_goals_and_without_either_by_its_task_id(daemon):
+    """The list and the map say the same, as data: markup in a title is the title's own characters."""
+    http, ids, project, _ = daemon
+    markup = "<img src=x onerror=alert(1)> <b>Release</b> & more"
+    store = WorkmapStore(project, clock=lambda: 1_764_000_100.0)
+    store.apply("titled", [{"op": "add_node", "id": "goal", "kind": "goal", "title": "The goal"},
+                           {"op": "set_title", "title": markup}, {"op": "close"}])
+    store.apply("neither", [{"op": "add_node", "id": "a", "title": "Only a stage"}])
+    await login(http)
+    listed = (await http.get("/ui/api/workmap/maps", headers=UI)).json()["workspaces"]
+    maps = next(repo["maps"] for repo in listed if repo["workspace"] == ids["project"])
+    names = {"titled": markup, "neither": None, TASK: "Ship the demo"}
+    assert {item["task_id"]: item["title"] for item in maps} == names
+    for task, name in names.items():
+        graph = (await http.get(f"/ui/api/workmap/map?task_id={task}", headers=UI)).json()
+        assert (graph["task_id"], graph["title"]) == (task, name)
+    # A new title is a change like any other: the page's next poll sees another revision.
+    store.apply(TASK, [{"op": "set_title", "title": "Release 26.12"}])
+    graph = (await http.get(f"/ui/api/workmap/map?workspace={ids['project']}&task_id={TASK}", headers=UI)).json()
+    assert (graph["title"], graph["revision"], graph["last_change"]) == ("Release 26.12", 11, ["goal"])
 
 
 @pytest.mark.asyncio
@@ -178,10 +201,76 @@ async def test_a_node_carries_the_time_of_its_status_and_counts_its_attempts(dae
 
 @pytest.mark.asyncio
 async def test_a_link_without_a_workspace_finds_the_map(daemon):
+    """The form a chat's footer uses (#1132): the map it names, though another open one changed later."""
     http, ids, _, _ = daemon
     await login(http)
     graph = (await http.get("/ui/api/workmap/map?task_id=older-task", headers=UI)).json()
     assert graph["workspace"] == ids["other"] and graph["task_id"] == "older-task"
+    assert graph["candidates"] == 1 and graph["closed"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_link_to_a_map_too_large_to_draw_never_calls_it_unknown(daemon, monkeypatch):
+    http, _, project, _ = daemon
+    await login(http)
+    monkeypatch.setattr(web, "WEB_MAX_BYTES", 100)
+    response = await http.get(f"/ui/api/workmap/map?task_id={TASK}", headers=UI)
+    assert response.status_code == 413 and "map_too_large" in response.text and str(project) not in response.text
+    response = await http.get("/ui/api/workmap/map?task_id=thread-0badc0de", headers=UI)
+    assert response.status_code == 404 and "unknown_map" in response.text  # another map's size says nothing of this one
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", [WorkmapError("map_too_large", "too large to draw"), PermissionError(13, "Permission denied")])
+async def test_a_map_one_repository_cannot_show_never_hides_the_same_tasks_map_in_another(daemon, monkeypatch, refusal):
+    http, ids, project, _ = daemon
+    await login(http)
+    build_map(project, task="older-task")  # written later than the other repository's, so a link opens this one
+    link = "/ui/api/workmap/map?task_id=older-task"
+    assert (await http.get(link, headers=UI)).json()["workspace"] == ids["project"]
+    real = web.FoldCache.history
+
+    def history(self, store, task_id):
+        if store.root.name == project.name:
+            raise refusal
+        return real(self, store, task_id)
+
+    monkeypatch.setattr(web.FoldCache, "history", history)
+    response = await http.get(link, headers=UI)
+    assert response.status_code == 200 and response.json()["workspace"] == ids["other"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal, said", [
+    (PermissionError(13, "Permission denied"), "storage_error: Permission denied"),
+    (WorkmapError("unsafe_store", "the map's file is a link"), "unsafe_store: the repository's work map files cannot be read")])
+async def test_a_link_to_a_map_that_cannot_be_read_never_calls_it_unknown(daemon, monkeypatch, refusal, said):
+    http, _, project, _ = daemon
+    await login(http)
+    real = web.FoldCache.history
+
+    def history(self, store, task_id):
+        if task_id == TASK:
+            raise refusal
+        return real(self, store, task_id)
+
+    monkeypatch.setattr(web.FoldCache, "history", history)
+    response = await http.get(f"/ui/api/workmap/map?task_id={TASK}", headers=UI)
+    assert response.status_code == 500 and response.json()["error"] == said and str(project) not in response.text
+    response = await http.get("/ui/api/workmap/map?task_id=thread-0badc0de", headers=UI)
+    assert response.status_code == 404 and "unknown_map" in response.text
+
+
+@pytest.mark.asyncio
+async def test_a_repository_whose_maps_cannot_be_opened_does_not_change_what_an_unknown_id_is_called(daemon):
+    http, ids, _, _ = daemon
+    await login(http)
+    (http.roots["empty"] / "data").write_text("a file where the store's directory goes", encoding="utf-8")
+    listed = (await http.get("/ui/api/workmap/maps", headers=UI)).json()["workspaces"]
+    assert [item["workspace"] for item in listed if item.get("unreadable")] == [ids["empty"]]
+    response = await http.get("/ui/api/workmap/map?task_id=thread-0badc0de", headers=UI)
+    assert response.status_code == 404 and "unknown_map" in response.text
+    assert (await http.get(f"/ui/api/workmap/map?task_id={TASK}", headers=UI)).json()["workspace"] == ids["project"]
 
 
 @pytest.mark.asyncio

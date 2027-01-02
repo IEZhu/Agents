@@ -23,7 +23,7 @@ import time
 from src.safe_store import StoreError
 from src.workmap.store import (NODE_ID, EdgeIndex, History, WorkMap, WorkmapError, WorkmapStore, _task_id,
                                is_ready, is_stale, map_key, required_level, settled)
-from src.workmap.view import needs_attention, ordered
+from src.workmap.view import map_title, needs_attention, ordered
 
 # What a node shows of its stored result's artifacts: the items of its artifacts section, then every
 # other reference of the form the result format gives one, artifact://<manifest>/<sha256>/<artifact>.
@@ -69,11 +69,10 @@ def _counts(workmap: WorkMap) -> dict[str, int]:
 
 
 def summary(workmap: WorkMap, now: float | None = None) -> dict:
-    """One map's line in the list. ``goal`` is the first goal created, as the text views name it."""
-    goals = [node["title"] for node in workmap.nodes.values() if node["kind"] == "goal"]
-    return {"task_id": workmap.task_id, "revision": workmap.revision, "closed": workmap.closed,
+    """One map's line in the list. ``title`` is what the text views call it: its own title or its goal's."""
+    return {"task_id": workmap.task_id, "title": map_title(workmap), "revision": workmap.revision, "closed": workmap.closed,
             "updated": _time(workmap.updated, time.time() if now is None else now),
-            "goal": goals[0] if goals else None, "nodes": len(workmap.nodes), "edges": len(workmap.edges),
+            "nodes": len(workmap.nodes), "edges": len(workmap.edges),
             "counts": _counts(workmap),
             "running": [node["id"] for node in workmap.nodes.values() if node["status"] == "prepared"]}
 

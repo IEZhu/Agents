@@ -2394,8 +2394,9 @@ def test_status_words_level_badges_and_links(workmap_layout):
     assert layout["invalid"] == ["2/5 invalid", "5/5 invalid", "7 invalid"]  # past the limit, no limit
     assert layout["ages"] == ["0m", "13m", "2h 5m", "3d"]
     assert layout["when"] == ["09:05", "11-18 20:40", "2025-11-18 20:40"]  # a history row dated unless today's
+    # A part that cannot be decoded stays an id, one no map has: the link never reads as the bare #workmap.
     assert layout["links"] == [{"workspace": "", "task": ""}, {"workspace": "", "task": "task:1"},
-                               {"workspace": "ws-1", "task": "task:1"}, {"workspace": "ws", "task": ""}, None, None]
+                               {"workspace": "ws-1", "task": "task:1"}, {"workspace": "ws", "task": "%E0%A4%A"}, None, None]
     assert layout["hashes"] == ["#workmap/ws-1/task%3A1", "#workmap/a%2Fb"]
     assert layout["latest"] == {"workspace": "ws-1", "task": "task:1"}  # the open map, though a closed one changed later
 
@@ -2411,8 +2412,9 @@ def test_a_bare_work_map_link_opens_the_open_map_changed_last_and_says_so(workma
     assert opened["landing_hidden"] and opened["state"] == "ready"
     assert opened["requests"] == ["/ui/api/workmap/maps", "/ui/api/workmap/map?task_id=task%3A1&workspace=ws-1"]
     assert opened["url"] == "/ui#workmap/ws-1/task%3A1"  # the address bar keeps the map's own link
-    assert opened["picker"] == [["agents (1 older not listed)", [["task:old (closed)", False], ["task:1", True]]],
-                                ["other", [["task:2", False]]]]
+    assert opened["picker"] == [
+        ["agents (1 older not listed)", [["Older work · task:old (closed)", False], ["Ship the demo · task:1", True]]],
+        ["other", [["Other work · task:2", False]]]]
     # Two maps are open: the line beside the select says which one the link chose, and the select is rung.
     assert opened["pick"] == ["Opened the map changed last, 1 of 2 open", False, True]
     assert opened["polls"] == 1
@@ -2538,11 +2540,13 @@ def test_escape_closes_the_panel_and_leaving_the_tab_stops_the_polls(workmap_pag
 
 def test_signing_out_takes_the_map_off_the_page_and_stops_its_polls():
     result = run_sync("workmap_signout")
-    assert result["before"] == {"hidden": False, "cards": 11, "polls": 1}
+    assert result["before"] == {"hidden": False, "cards": 11, "polls": 1,
+                                "named": ["Ship the demo", "Ship the demo · task:1", "Ship the demo · task:1"]}
     after = result["after"]
     assert after["hidden"] and after["cards"] == 0 and after["polls"] == 0 and after["signin"]
     assert after["requests_later"] == after["requests"]  # nothing more is asked once signed out
     assert after["result_text"] == ""  # the closed dialog keeps no result it showed
+    assert after["named"] == ["", "", "Agents-Core Settings"]  # nor do the header and the browser tab keep the map's name
 
 
 def test_the_map_select_names_the_open_map_even_when_the_list_leaves_it_out():
@@ -2550,8 +2554,8 @@ def test_the_map_select_names_the_open_map_even_when_the_list_leaves_it_out():
     # the first option reads selected right after it was set to false, so the page decides from the
     # comparison and adds the open map's own option.
     result = run_sync("workmap_picker")
-    assert result["options"] == [["agents (2 older not listed)", "task:old (closed)", False], ["other", "task:2", False],
-                                 [None, "task:1", True]]
+    assert result["options"] == [["agents (2 older not listed)", "Older work · task:old (closed)", False],
+                                 ["other", "Other work · task:2", False], [None, "Ship the demo · task:1", True]]
     assert json.loads(result["value"]) == ["ws-1", "task:1"] and result["url"] == "/ui#workmap/ws-1/task%3A1"
 
 
@@ -2570,6 +2574,213 @@ def test_a_map_chosen_while_a_failed_one_is_still_wanted_is_the_one_that_opens()
     result = run_sync("workmap_choice")
     assert result["state"] == "ready" and result["url"] == "/ui#workmap/ws-1/task%3A1"
     assert result["reads"] == ["/ui/api/workmap/map?task_id=task%3A1&workspace=ws-1"] * 2
+
+
+@pytest.fixture(scope="module")
+def workmap_link():
+    return run_sync("workmap_link")
+
+
+def test_a_link_that_names_its_map_opens_that_one_though_another_open_map_changed_later(workmap_link):
+    opened = workmap_link["opened"]
+    assert opened["reads"] == ["task_id=task%3A2"]  # the only map the page asked for: task:1 changed later
+    assert (opened["state"], opened["title"], opened["url"]) == ("ready", "Other work", "/ui#workmap/ws-2/task%3A2")
+    assert json.loads(opened["select"]) == ["ws-2", "task:2"] and opened["note"] == ""
+
+
+@pytest.mark.parametrize("step, title, url", [
+    ("followed", "Ship the demo", "/ui#workmap/ws-1/task%3A1"),
+    # The link names the map shown last, but another tab, or another page over the Work map, is on screen.
+    ("from_tab", "Other work", "/ui#workmap/ws-2/task%3A2"),
+    ("from_landing", "Other work", "/ui#workmap/ws-2/task%3A2"),
+    # A link back to the map on screen while an earlier link's map is on its way: the last link wins.
+    ("last_link", "Other work", "/ui#workmap/ws-2/task%3A2"),
+])
+def test_a_page_that_is_open_changes_to_the_map_of_the_link_that_is_followed(workmap_link, step, title, url):
+    before, shown = workmap_link["left" if step == "from_tab" else "covered"], workmap_link[step]
+    assert not before["on_screen"]
+    assert (shown["on_screen"], shown["state"], shown["title"], shown["url"]) == (True, "ready", title, url)
+
+
+def test_a_link_that_names_only_the_task_of_the_map_on_screen_keeps_that_map(workmap_link):
+    kept = workmap_link["same_task"]
+    assert kept["reads"] == [] and (kept["state"], kept["url"]) == ("ready", "/ui#workmap/ws-2/task%3A2")
+
+
+def test_an_id_no_repository_holds_is_said_to_be_unknown_and_no_other_map_opens(workmap_link):
+    unknown = workmap_link["unknown"]
+    assert (unknown["state"], unknown["named"], unknown["where"]) == ("missing", "thread-0badc0de", "any registered repository")
+    # The map that was on screen is gone, with its name and its note; the list is there to choose from.
+    assert unknown["title"] == "" and unknown["note"] == "" and unknown["tab"] == "Agents-Core Settings"
+    assert unknown["list"] and unknown["hint"] and unknown["select"] == ""
+    assert unknown["options"] == [["Choose a map", True], ["Older work · task:old (closed)", False],
+                                  ["Ship the demo · task:1", False], ["Other work · task:2", False]]
+    # Seven polls later it still says so: they asked for that map alone, and left the select as it was.
+    later = workmap_link["unknown_later"]
+    assert later["state"] == "missing" and later["reads"] == ["task_id=thread-0badc0de"] and workmap_link["select_kept"]
+    # Another tab and back again: the page waits for that map still, and opens no other.
+    back = workmap_link["unknown_back"]
+    assert (back["on_screen"], back["state"], back["named"], back["title"]) == (True, "missing", "thread-0badc0de", "")
+    there = workmap_link["unknown_there"]  # a link that names the repository too
+    assert (there["state"], there["where"]) == ("missing", "its repository")
+    alone = workmap_link["unknown_alone"]  # no map anywhere: the page neither shows a list nor speaks of one
+    assert (alone["state"], alone["list"], alone["hint"]) == ("missing", False, False)
+    # Once a session writes the map, the page that waits for it opens it: without a title it goes by its id.
+    written = workmap_link["written"]
+    assert (written["state"], written["title"], written["tab"]) == ("ready", "thread-0badc0de", "thread-0badc0de")
+    # Or the reader picks another one in the list.
+    assert workmap_link["picked"]["state"] == "ready" and json.loads(workmap_link["picked"]["select"]) == ["ws-2", "task:2"]
+
+
+def test_an_id_that_can_be_no_map_opens_no_other_map_either(workmap_link):
+    garbled = workmap_link["garbled"]  # a link cut short in the middle of an escape: #workmap/task%3
+    assert garbled["state"] == "error" and garbled["error"].startswith("invalid_request")
+    assert garbled["reads"] == ["task_id=task%253"] and garbled["list"] and garbled["select"] == ""  # three polls later
+    assert workmap_link["garbled_retried"] == ["task_id=task%253"] * 2  # only Try again asks for it again
+
+
+def test_a_map_renamed_or_closed_on_screen_says_so_in_the_select_at_once(workmap_link):
+    renamed = workmap_link["renamed"]
+    assert renamed["title"] == "The demo, renamed" and renamed["tab"] == "The demo, renamed · task:1"
+    assert ["The demo, renamed · task:1", True] in renamed["options"]
+    closed = workmap_link["closed"]
+    assert closed["flag"] == "closed" and ["The demo, renamed · task:1 (closed)", True] in closed["options"]
+
+
+def test_a_map_the_page_chose_itself_keeps_its_note_and_gives_way_once_it_is_refused(workmap_link):
+    chosen = workmap_link["chosen"]  # a bare #workmap whose first read failed as a draining daemon answers it
+    assert (chosen["state"], chosen["title"], chosen["note"]) == (
+        "ready", "Ship the demo", "Opened the map changed last, 1 of 2 open")
+    assert workmap_link["chosen_retried"]["state"] == "error"  # refused after Try again: not a map somebody named
+    assert workmap_link["chosen_gone"]["state"] == "error" and workmap_link["chosen_gone"]["note"] == ""
+    assert (workmap_link["chosen_next"]["state"], workmap_link["chosen_next"]["title"]) == ("ready", "Other work")
+
+
+@pytest.fixture(scope="module")
+def workmap_races():
+    return run_sync("workmap_races")
+
+
+def test_a_link_that_asks_every_repository_is_followed_from_one_that_waits_for_a_single_one(workmap_races):
+    assert workmap_races["one_repository"]["state"] == "missing"  # #workmap/ws-2/task:1, which ws-2 does not hold
+    there = workmap_races["every_repository"]
+    assert (there["state"], there["title"]) == ("ready", "Ship the demo")
+
+
+@pytest.mark.parametrize("step, state, title", [
+    ("late_failure_missing", "missing", ""), ("late_failure_another", "ready", "Other work"), ("late_node", "missing", "")])
+def test_a_read_of_the_map_the_reader_left_changes_nothing_when_it_fails_late(workmap_races, step, state, title):
+    shown = workmap_races[step]
+    assert (shown["state"], shown["title"], shown["alert"]) == (state, title, False)
+    assert shown.get("asked", 1) == 1  # the node's record was on its way
+
+
+@pytest.mark.parametrize("step", ["late_answer", "late_choice_from_workmap", "late_choice_from_flows"])
+def test_the_map_the_reader_opened_last_stays_when_something_older_answers(workmap_races, step):
+    assert (workmap_races[step]["state"], workmap_races[step]["title"]) == ("ready", "Other work")
+
+
+def test_of_two_polls_the_one_sent_last_decides_and_none_goes_out_behind_another_tab(workmap_races):
+    assert workmap_races["two_polls"]["title"] == "Later"
+    assert workmap_races["read_behind"] == 0
+
+
+@pytest.mark.parametrize("step", ["latest_from_landing", "latest_over_pending"])
+def test_a_link_that_names_no_map_opens_the_latest_whatever_the_page_waited_for(workmap_races, step):
+    shown = workmap_races[step]
+    assert (shown["state"], shown["title"], shown["note"]) == ("ready", "Ship the demo", "Opened the map changed last, 1 of 2 open")
+
+
+def test_a_link_to_a_repository_without_a_map_opens_none(workmap_races):
+    shown = workmap_races["no_task"]  # #workmap/ws-1/
+    assert shown["state"] == "error" and shown["error"].startswith("invalid_request") and shown["title"] == ""
+    assert shown["reads"] == ["task_id=%2F&workspace=ws-1"]
+    assert workmap_races["no_task_again"] == shown["reads"] * 2  # the same link once more asks again
+
+
+def test_with_no_map_to_choose_the_page_says_so_and_names_a_repository_it_cannot_read(workmap_races):
+    none, unreadable = workmap_races["none"], workmap_races["unreadable"]
+    assert (none["state"], none["list"], none["hint"], none["reads"]) == ("empty", False, False, [])
+    assert (unreadable["state"], unreadable["list"], unreadable["hint"]) == ("empty", True, False)
+    assert unreadable["groups"] == ["Choose a map", "broken (unreadable)"]
+    assert (workmap_races["no_list"], workmap_races["list_again"]) == ("error", "empty")
+
+
+def test_a_choice_needs_a_list_of_its_own(workmap_races):
+    kept = workmap_races["kept_without_list"]  # the list could not be read: no map of an older list comes in its place
+    assert (kept["state"], kept["title"], kept["alert"]) == ("ready", "Other work", True)
+    polled = workmap_races["poll_without_list"]
+    assert (polled["state"], polled["title"]) == ("error", "")
+    chosen = workmap_races["chosen_beside_a_poll"]
+    assert (chosen["state"], chosen["title"], chosen["alert"]) == ("ready", "Ship the demo", False)
+
+
+def test_a_map_that_goes_closes_the_result_that_was_open_over_it(workmap_races):
+    assert workmap_races["dialog"] is False
+
+
+def test_a_choice_among_no_maps_takes_the_one_on_screen_off_the_page(workmap_races):
+    before, gone = workmap_races["before_gone"], workmap_races["gone"]
+    assert (before["title"], before["alert"]) == ("Ship the demo", True)
+    assert (gone["state"], gone["title"], gone["note"], gone["list"], gone["alert"]) == ("empty", "", "", False, False)
+    assert gone["groups"] == ["Choose a map"] and gone["tab"] == "Agents-Core Settings"
+
+
+def test_signing_out_leaves_no_name_of_a_map_on_the_hidden_page(workmap_races):
+    before = workmap_races["before_sign_out"]
+    assert (before["state"], before["title"]) == ("ready", "Ship the demo") and before["note"]
+    assert workmap_races["signed_out"] == {"named": [], "note": ""}
+
+
+def test_the_missing_state_has_a_text_of_its_own_and_the_list_shows_in_present_too():
+    page, _, style = page_parts()
+    assert '#workmap-page[data-state="missing"] .wm-state[data-for="missing"],' in style
+    box = re.search(r'<div class="wm-state" data-for="missing" role="alert">(.*?)</div>', page).group(1)
+    text = re.sub(r"<[^>]+>", "", box.replace("</strong>", ". "))
+    assert text == ("This work map was not found. There is no map named  in . It opens here as soon as it is written. "
+                    "The list above names the others.")
+    # Present hides the select only while there is a map to present, or one on its way.
+    assert ('#workmap-page[data-present]:not([data-state="missing"], [data-state="error"]) .wm-pick-row '
+            '{ display: none; }') in style
+    assert '<span class="wm-pick-row" id="wm-pick-row" hidden>' in page and "has-maps" not in page  # shown once it holds a map
+
+
+@pytest.fixture(scope="module")
+def workmap_names():
+    return run_sync("workmap_names")
+
+
+def test_the_select_names_a_map_by_its_title_then_its_id_and_cuts_a_long_title(workmap_names):
+    options, (markup, emoji) = workmap_names["options"], workmap_names["titles"]
+    assert options["task:1"] == {"text": "Ship the demo · task:1", "tooltip": "Ship the demo · task:1", "children": 0}
+    assert options["task:old"]["text"] == "Older work · task:old (closed)"
+    assert options["task:bare"]["text"] == options["task:bare"]["tooltip"] == "task:bare"  # neither a title nor a goal
+    # 60 characters of a long title, whole in the tooltip; an emoji counts as one and is never cut in half.
+    assert len(markup) == 120 and options["task:markup"]["text"] == markup[:59] + "… · task:markup"
+    assert options["task:markup"]["tooltip"] == markup + " · task:markup"
+    assert len(emoji) == 100 and options["task:emoji"]["text"] == emoji[:59] + "… · task:emoji"
+
+
+def test_the_header_the_browser_tab_and_present_name_the_map_as_text(workmap_names):
+    maps, (markup, emoji) = workmap_names["maps"], workmap_names["titles"]
+    assert maps["task:1"] == {"title": "Ship the demo", "children": 0, "tooltip": "Ship the demo · task:1",
+                              "ids": "task:1 in agents", "tab": "Ship the demo · task:1", "select": "Ship the demo · task:1"}
+    named = {"title": markup, "children": 0, "tooltip": f"{markup} · task:markup", "ids": "task:markup in other",
+             "tab": f"{markup} · task:markup", "select": f"{markup} · task:markup"}
+    assert maps["task:markup"] == named  # markup in a title is the title's own characters, everywhere
+    assert workmap_names["present"] == {**named, "on": True}
+    assert maps["task:emoji"]["title"] == emoji
+    assert (maps["task:bare"]["title"], maps["task:bare"]["tooltip"], maps["task:bare"]["tab"]) == ("task:bare",) * 3
+    # The browser tab has the page's own name before the map, while another tab of the page is open, and never after.
+    assert workmap_names["left"] == workmap_names["tab_before"] == "Agents-Core Settings"
+    # Back on the page it names the map it still holds, before the next read of it is answered.
+    assert workmap_names["returning"] == workmap_names["back"] == f"{markup} · task:markup"
+
+
+def test_a_long_title_leaves_the_task_id_its_room_and_the_select_shrinks_with_its_row():
+    _, _, style = page_parts()
+    assert "#wm-ids { min-width: 10em; }" in style and "#wm-map { min-width: 0; }" in style
+    assert re.search(r"\.wm-title \{[^}]*overflow: hidden; text-overflow: ellipsis;", style)
 
 
 def test_a_panel_the_window_narrows_measures_its_summaries_again():

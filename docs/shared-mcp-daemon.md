@@ -1045,14 +1045,17 @@ seconds while the browser tab is visible (see
   browser tab keeps it. Everything is drawn in the browser, so following a map costs no
   model tokens. The open map is polled every
   five seconds; the polls are not activity, so an open map never holds back an automatic
-  update. `/ui#workmap` opens the open map that changed last among each repository's 20
-  most recently written maps, and says so when another is open;
-  `/ui#workmap/<workspace id>/<task id>` opens one map. The reads
+  update. The header, the map select and the browser tab name a map by its title, then its
+  task id. `/ui#workmap/<task id>`, the link in a chat's footer, and
+  `/ui#workmap/<workspace id>/<task id>` open the map they name and no other, also in a page
+  that is open already; when there is none the page says so beside the list.
+  `/ui#workmap` opens the open map that changed last among each repository's 20
+  most recently written maps, and says so when another is open. The reads
   (`GET /ui/api/workmap/maps`, `/map`, `/node`, `/result`, `workmap_ui.py`) need the
   page's `X-Agents-UI` header, as History's do, and none of them writes; they fold each
   map file once per change, on two threads of their own, draw no log over 2 MiB, and
-  name no path in an answer. Signing out takes the map and a shown result off the page
-  and stops its polls. The header's **Auto**, **Light** and **Dark** switch sets the
+  name no path in an answer. Signing out takes the map, a shown result and every name of a
+  map off the page and stops its polls. The header's **Auto**, **Light** and **Dark** switch sets the
   theme of every tab; in Present, which hides the header, a **Dark** switch in the
   summary stands in for it.
 

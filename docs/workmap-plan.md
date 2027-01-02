@@ -92,7 +92,9 @@ receipt's `Agent` arguments on `haiku`) was asked to call two Agents-Core tools 
 
 ### Data model
 
-One map per workspace and `task_id`. It holds nodes and edges.
+One map per workspace and `task_id`. It holds nodes and edges, and once `set_title` gave it
+one, a title of at most 120 characters. Until then the title of the first goal created stands
+in for it, and a map with neither goes by its task id.
 
 | Node field | Content |
 |---|---|
@@ -205,7 +207,7 @@ Two new tools and two changed ones.
 **`workmap_update(task_id, ops, expected_revision?, workspace?)`** applies up to 50
 operations atomically: `add_node`, `update_node` (title, summary, risk, a parent-owned
 status with the reason it needs, and with `done` its `ref`), `add_edge`, `remove_edge`, `carry`,
-`close`. It returns the new
+`set_title`, `close`. It returns the new
 `revision` and the changed node ids, not the map. The first call creates the map; with
 `expected_revision=0` it is refused with `revision_conflict` when a map of that `task_id`
 already exists, and any other `expected_revision` refuses a stale write the same way. A
@@ -225,6 +227,14 @@ takes a [`failure_class`](#failure-classes): one outside the closed set is refus
 `invalid_request`, and one on a node the operation leaves `accepted` or `done` with
 `invalid_transition`.
 
+`set_title {title}` names the map wherever maps are listed: a chat gives its map the chat's own
+title, without a status sign, and sets it again when the chat is renamed. A title passes the
+checks of a node's title. None of these texts is searched for secrets, so write none into a
+title, which the browser's tab and history show as well. It is kept with the goal, or with the
+first node of a map without one, and the answer names that node as changed. So a map needs a
+node before it takes a title; the title may stand anywhere in the call that adds the first one.
+A closed map keeps its title and takes no other (`map_closed`).
+
 `{"op": "carry", "from": "<task_id>", "except": ["<id>", ...]}` starts a map from another
 map of the same workspace, or adds that map's open work to one that exists, so a map kept
 per day or per shift is not written again node by node (#973). It reads the other map,
@@ -240,7 +250,10 @@ open or closed, and never writes it.
   highest complexity it was prepared with, so a node that needed V3 because it was once
   prepared as `high` still does. A result left behind stays in the other map:
   `workmap_inputs` cannot pin it here, so read it there with
-  `workmap_view(node=..., detail="result")`, or finish the stage that needs it there.
+  `workmap_view(node=..., detail="result")`, or finish the stage that needs it there. The
+  other map's own title stays there too, open or closed: a map without one goes by the first
+  goal it holds, a copied one included, until `set_title` names it, which may stand in the
+  same call, before the carry or after it.
 - **The status a node arrives with.** `planned` stays `planned` and `blocked` stays
   `blocked` with its reason, unless it also loses what it needs (below). A `needs_attention` or `disputed` node waited for the
   parent's decision, and a copied `done` node waited for the user's, so it arrives `blocked` too, with the reason `Carried from <task_id>
@@ -336,7 +349,7 @@ result then refused with `store_full` survives only in the worker's full hand-ba
 never the raw event log.
 
 - Without `task_id`: the maps of the workspace, the most recently changed first, one line
-  each, `<task_id> · revision <n> · <first goal title> · <count per status>` with
+  each, `<task_id> · revision <n> · <title> · <count per status>` with
   `· closed` after the revision of a closed map and `done outside` counting the `done`
   nodes, as many as fit 3,000 characters, then
   `… <n> more maps: name a task_id to read one`; `total` counts them all.
@@ -761,8 +774,8 @@ description of `validate_subagent_result` states the exception for bound package
 
 1. Write the map with `expected_revision=0` and a `task_id` no other map of the workspace
    uses (a date or a random suffix): a goal node, stage nodes with their risk,
-   `depends_on` edges, and a `done` node with a reason and a `ref` for each piece of work
-   finished before the map.
+   `depends_on` edges, a `done` node with a reason and a `ref` for each piece of work
+   finished before the map, and with `set_title` the name the user knows the work by.
 2. Read `workmap_view(task_id)` for the `ready:` list. For each ready stage, prepare a
    bound package with its `workmap_inputs`, launch the worker in the background with the
    receipt's arguments, and keep working.
@@ -878,10 +891,14 @@ drawn in the browser from the daemon's read-only routes below, so following a ma
 model tokens; the page calls no model.
 
 - **Summary.** Three rows that never wrap, so the summary keeps one height whatever the
-  map holds. The goal's title (the first goal created, as the text views name it), `open`
-  or `closed`, then the task id, the repository, the revision, the time and age of the
-  last change with every node its last commit touched, and the poll interval; a select
-  of the registered repositories' maps. Then a stacked bar, the settled count, the
+  map holds. The map's title as the text views name it (its own, else its first goal's, else
+  its task id), `open` or `closed`, then the task id, the repository, the revision, the time
+  and age of the last change with every node its last commit touched, and the poll interval; a
+  select of the registered repositories' maps. A long title is cut in the row, is whole in its
+  tooltip and leaves the task id its room. The select and the browser tab name a map by its
+  title, then its task id; the select cuts a title over 60 characters and keeps it whole in the
+  tooltip. A title is set as text everywhere, never as markup.
+  Then a stacked bar, the settled count, the
   **critical path** (the longest chain of stages still to settle, with a sample of the
   bar that underlines the cards the goal waits on now), a tile per category (waiting for
   you, needs attention, running, ready, waiting, done, blocked, set aside), each dimming
@@ -1097,12 +1114,24 @@ opens over the canvas and the refresh alert stands in the summary's first row, i
 place of the revision line, so neither rescales the graph.
 `/ui#workmap/<workspace id>/<task id>` opens one map and the address bar keeps that link;
 `/ui#workmap/<task id>` finds the most recently written map of that task id among the
-registered workspaces; `/ui#workmap` opens the open map that changed last among each
-repository's 20 most recently written maps, the ones the list reads, so an open map with 20
-more recently written maps in its repository is not chosen. When the page
-chose among several (more than one open map, or one task id in several repositories), a
-line beside the select says so and the select stays ringed until the viewer picks. The
-select always names the open map, also one older than the maps a repository lists.
+registered workspaces. Such a link opens the map it names and no other: when there is none, the
+page says so beside the list, asks for it again with every poll and opens it once it is written.
+A map too large to draw, one that cannot be read and an id that no map can have are refused with
+their reason, beside the list as well; the last is asked for again only by Try again. A link that
+names a repository and no task (`#workmap/<workspace id>/`) is refused like such an id. A
+repository whose maps cannot be opened at all is marked unreadable in the list, which shows also
+when no other repository has a map, and says nothing of the map a link names. A link that names only a task id keeps a map of that id that is on
+screen, whichever repository holds it.
+A link followed while the page is open changes the page to its map, also from another of its
+tabs. `/ui#workmap` opens the open map that changed last among each repository's 20 most
+recently written maps, the ones the list reads, so an open map with 20 more recently written
+maps in its repository is not chosen. It ends the wait for a map asked for before, and with no
+map to choose the page says that there are none. When the list cannot be read, the page keeps
+the map it shows and says why. What was asked for the map the reader left
+changes nothing when it answers or fails late. When the page chose among several (more than one open
+map, or one task id in several repositories), a line beside the select says so and the select
+stays ringed until the viewer picks. The select always names the open map, also one older than
+the maps a repository lists.
 
 The data comes from `GET /ui/api/workmap/maps`, `/ui/api/workmap/map?workspace=&task_id=`,
 `/ui/api/workmap/node?workspace=&task_id=&node=` and
@@ -1161,22 +1190,25 @@ changed-since-your-last-visit dot and the narrow layout's graph toggle; the list
 panel carry what they would show.
 
 **Footer link.** While a thread works on an open map, each answer's footer ends with
-` · [Work map](<url>#workmap)`, where `<url>` is the footer's own Agents-Core link, the
-bare UI link the persona footer carries under the daemon; a footer without that link (a
-stdio server, which has no page) gets nothing. The rule lives in the description of
-`workmap_view`. The link is the same for every map, so no tool answer carries a URL: the
-page opens the open map changed last, which is the thread's own while it alone writes a
-map, and the select switches. With two open maps the link may open the other thread's;
-the page then says which one it chose and of how many, and rings the select. A link
-naming the task (`#workmap/<task id>`) would avoid that at 27 more characters per footer
-for this task; it is left out to keep the footer's cost below. Measured against the first version, which returned a per-map
-`map_url` in every answer about a map and linked it in the footer:
+` · [Work map](<url>#workmap/<task id>)`, where `<url>` is the footer's own Agents-Core link,
+the bare UI link the persona footer carries under the daemon; a footer without that link (a
+stdio server, which has no page) gets nothing. `<task id>` is the task id of the thread's own
+map, the one the thread wrote for its own work, else of the map it changed last. A thread that
+keeps a map of its own work calls it `thread-<first 8 characters of the session id>` by
+convention; nothing checks the name. The rule lives in the description of `workmap_view`, so no
+tool answer carries a URL.
 
-| Model-side cost | First version | Now |
-|---|---|---|
-| Tool descriptions (`workmap_update`, `workmap_view`), against dev | +435 characters | +175 characters |
-| Each `workmap_update` or `workmap_view` answer about a map | +111 characters | 0 |
-| Each answer's footer | +111 characters | +47 characters |
+Until #1132 the link was a bare `#workmap` for every map, which opens the open map changed last.
+That saved the task id in each footer, and with several threads at work it opened another
+thread's map, so each click cost its reader a search in the list. The name is worth its
+characters. Measured against the first version, which returned a per-map `map_url` in every
+answer about a map and linked it in the footer:
+
+| Model-side cost | First version | Bare `#workmap` | Now |
+|---|---|---|---|
+| The rule in the tool descriptions (`workmap_update`, `workmap_view`) | +435 characters | +175 characters | +368 characters |
+| Each `workmap_update` or `workmap_view` answer about a map | +111 characters | 0 | 0 |
+| Each answer's footer | +111 characters | +47 characters | +63 characters for `thread-` and 8 characters |
 
 The persona footer itself is unchanged, since it belongs to an activation and a map to a
 task.
@@ -1227,6 +1259,12 @@ dependant again, or accept it again, after the node reaches V3. The origin's fou
 are fixed: a reader of this version skips the whole commit of a node whose origin holds
 any other.
 
+**A title needs no rollout.** `set_title` is recorded as an `update_node` of the node that keeps
+the title, which changes no field of it and carries the title as `map_title`. A version without
+titles applies that event and passes over the field: it shows the node as changed, reads every
+later commit, and what it writes to the map is read here. It names the map by its goal. An
+operation of its own in the log would end the map there for that version, as `done` does.
+
 **Rollout of `done`.** Every server and the daemon must run a version with `done` before
 the first `done` on a real map, and nothing is rolled back to a version without it once a
 map holds a `done` node. An older version's fold refuses the unknown status: it skips the
@@ -1261,13 +1299,20 @@ the previous version reads and is taken meanwhile.
   (#329). The two new descriptions are held to about 1,500 characters each and measured
   with the context-size audit before merging; `detail="evidence"` (#999) took
   `workmap_view`'s to about 1,800, the field list and the order staying in this document.
-  A test holds the `workmap_update` description below the 2,048 characters at which Claude
-  Code cuts one, so the rules of `failure_class` and of `carry` with its close precondition
-  stand in the description of `ops`, which that cut does not reach.
+  Tests hold both descriptions below the 2,048 characters at which Claude Code cuts one, so
+  the rules of `failure_class`, of `carry` with its close precondition and of `set_title`
+  stand in the description of `ops`, and what a short view drops first in that of `budget`,
+  which that cut does not reach.
 - **Views.** A full view is up to 3,000 characters; reading it after every hand-back
   would cost what the results did. `since` keeps a routine re-read to the changed nodes.
 - **Workers.** A worker now makes at least one more tool call. Its correction rounds move
   from the parent's context, where every later request pays for them again, to its own.
+- **Titles and the footer's link.** Measured on 2027-01-02 as Python 3.11 serves the tools,
+  against the version before them: the description of `workmap_update` grows from 2,015 to
+  2,032 characters and its `ops` argument by 290, for `set_title`; the description of
+  `workmap_view` grows from 1,921 to 2,030, 193 of it for the longer footer rule, and its
+  `budget` argument by 54. That is 470 characters in all, for a session that loads both
+  tools. `workmap_update` is wrapped wide because each line of it costs its indent as well.
 
 ## Evaluation
 

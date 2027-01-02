@@ -263,12 +263,60 @@ async def test_answers_carry_no_link_to_the_page(under_daemon):
 
 @pytest.mark.asyncio
 async def test_the_view_tells_the_parent_to_link_the_map_in_its_footer():
+    from pathlib import Path
+
     tools = {tool.name: tool for tool in await server.mcp.list_tools()}
     description = " ".join(tools["workmap_view"].description.split())
     assert description.startswith("Read work maps without their stage results")
-    assert ("end each answer's footer with ` · [Work map](<url>#workmap)`, <url> being the footer's "
-            "Agents-Core link; add nothing if it has none.") in description
+    # The link names a map (#1132): a bare #workmap opened the one that any thread changed last.
+    assert ("end each answer's footer with ` · [Work map](<url>#workmap/<task id>)`, <url> being the footer's "
+            "Agents-Core link and <task id> the task id of the map this thread wrote for its own work (by convention "
+            "thread-<first 8 characters of the session id>), else of the map it changed last; add nothing if the footer "
+            "has no such link.") in description
     assert "map_url" not in description and "map_url" not in tools["workmap_update"].description
+    assert "one line each with its title" in description
+    plan = (Path(__file__).resolve().parents[1] / "docs" / "workmap-plan.md").read_text(encoding="utf-8")
+    assert "` · [Work map](<url>#workmap/<task id>)`" in plan and "[Work map](<url>#workmap)" not in plan
+
+
+@pytest.mark.asyncio
+async def test_the_view_description_fits_claude_codes_limit():
+    """Every interpreter serves this one alike: protocol_text.tool_description strips the docstring's indent."""
+    tool = {tool.name: tool for tool in await server.mcp.list_tools()}["workmap_view"]
+    assert "\n    " not in tool.description and len(tool.description) < 2_048
+    assert tool.description.endswith("it carries result_sha256 and result_chars instead.")
+    # What a short view drops stands in the argument that makes it short, which the cut does not reach.
+    assert "the summaries are dropped first" in tool.inputSchema["properties"]["budget"]["description"]
+
+
+def _stripped_indent(description):
+    """What an interpreter before 3.13 adds to a tool's description: the docstring's indent, which counts
+    toward the 2,048 characters at which Claude Code cuts it."""
+    import sys
+
+    return 4 * description.count("\n") if sys.version_info >= (3, 13) else 0
+
+
+@pytest.mark.asyncio
+async def test_set_title_names_the_map_where_maps_are_listed_and_its_description_fits(served):
+    ordinary = json.loads(await server.workmap_update(task_id=TASK, ops=[
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Ship it"}]))
+    assert json.loads(await server.workmap_view())["view"] == "task-1 · revision 2 · Ship it · planned 1"
+    named = json.loads(await server.workmap_update(task_id=TASK, ops=[{"op": "set_title", "title": "Release 26.12"}]))
+    assert set(named) == set(ordinary) and (named["status"], named["revision"], named["changed"]) == ("applied", 3, ["goal"])
+    assert json.loads(await server.workmap_view())["view"] == "task-1 · revision 3 · Release 26.12 · planned 1"
+    refused = json.loads(await server.workmap_update(task_id=TASK, ops=[{"op": "set_title", "title": "t" * 121}]))
+    assert refused == {"status": "error", "code": "invalid_request", "error": "ops[0].title is 121 characters; at most 120"}
+    tool = {tool.name: tool for tool in await server.mcp.list_tools()}["workmap_update"]
+    # The description only lists the operation; what a title is and when to set it stand in the ops argument.
+    assert "; set_title {title} (see ops); close {}" in " ".join(tool.description.split())
+    assert len(tool.description) + _stripped_indent(tool.description) < 2_048
+    argument = tool.inputSchema["properties"]["ops"]["description"]
+    for phrase in ("set_title names the map wherever maps are listed, in at most 120 characters",
+                   "until it has a title, the goal's stands in",
+                   "A chat gives its map the chat's own title, without a status sign, and again when the chat is renamed.",
+                   "The browser's tab and history show it, so no secret belongs in it."):  # no text of a map is searched for one
+        assert phrase in argument, phrase
 
 
 @pytest.mark.asyncio

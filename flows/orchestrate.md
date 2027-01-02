@@ -17,6 +17,8 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    exists: then choose another `task_id`. The call holds a `goal` node, one `stage` node
    per part that genuinely needs its own worker, a `risk` for each (`critical` where a
    wrong result would be costly or hard to notice), and `depends_on` edges between stages.
+   It also names the map with `set_title`: the chat's own title, without a status sign, or
+   the name the user knows the work by.
    Decide the fan-out as the description of `get_subagent_context` says. Work already
    finished before the map or outside it (a merged pull request, a step you did by hand)
    gets a node of its own, set to `done` in the same call with a `reason` and a `ref` that
