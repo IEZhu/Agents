@@ -2675,6 +2675,11 @@ def test_a_read_of_the_map_the_reader_left_changes_nothing_when_it_fails_late(wo
     assert shown.get("asked", 1) == 1  # the node's record was on its way
 
 
+@pytest.mark.parametrize("step", ["late_answer", "late_choice_from_workmap", "late_choice_from_flows"])
+def test_the_map_the_reader_opened_last_stays_when_something_older_answers(workmap_races, step):
+    assert (workmap_races[step]["state"], workmap_races[step]["title"]) == ("ready", "Other work")
+
+
 def test_of_two_polls_the_one_sent_last_decides_and_none_goes_out_behind_another_tab(workmap_races):
     assert workmap_races["two_polls"]["title"] == "Later"
     assert workmap_races["read_behind"] == 0
@@ -2690,6 +2695,7 @@ def test_a_link_to_a_repository_without_a_map_opens_none(workmap_races):
     shown = workmap_races["no_task"]  # #workmap/ws-1/
     assert shown["state"] == "error" and shown["error"].startswith("invalid_request") and shown["title"] == ""
     assert shown["reads"] == ["task_id=%2F&workspace=ws-1"]
+    assert workmap_races["no_task_again"] == shown["reads"] * 2  # the same link once more asks again
 
 
 def test_with_no_map_to_choose_the_page_says_so_and_names_a_repository_it_cannot_read(workmap_races):
@@ -2697,10 +2703,13 @@ def test_with_no_map_to_choose_the_page_says_so_and_names_a_repository_it_cannot
     assert (none["state"], none["list"], none["hint"], none["reads"]) == ("empty", False, False, [])
     assert (unreadable["state"], unreadable["list"], unreadable["hint"]) == ("empty", True, False)
     assert unreadable["groups"] == ["Choose a map", "broken (unreadable)"]
+    assert (workmap_races["no_list"], workmap_races["list_again"]) == ("error", "empty")
 
 
 def test_signing_out_leaves_no_name_of_a_map_on_the_hidden_page(workmap_races):
-    assert workmap_races["signed_out"] == []
+    before = workmap_races["before_sign_out"]
+    assert (before["state"], before["title"]) == ("ready", "Ship the demo") and before["note"]
+    assert workmap_races["signed_out"] == {"named": [], "note": ""}
 
 
 def test_the_missing_state_has_a_text_of_its_own_and_the_list_shows_in_present_too():

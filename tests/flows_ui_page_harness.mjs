@@ -209,7 +209,7 @@ const WORKMAP_EMOJI = "\u{1f680}".repeat(100);
 let workmapRetryFailures = WORKMAP_RETRIED.includes(scenario) ? 1 : 0, holdMapTask = null;
 const heldMaps = [];
 // workmap_races: the list's reads are held too, and a repository whose maps cannot be opened may be the only one.
-let holdList = false, workmapUnreadable = false, workmapNodeHeld = null;
+let holdList = false, workmapUnreadable = false, workmapListFails = false, workmapNodeHeld = null;
 const heldLists = [];
 const WORKMAP_SHA = "a".repeat(64), WORKMAP_FIX = "f".repeat(64);
 const workmapAgo = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
@@ -267,6 +267,7 @@ function workmapData(path) {
   const summary = { task_id: "task:1", title: "Ship the demo", closed: false, revision: workmapRevision + (workmapExtra ? 1 : 0),
     updated: "2026-11-27T10:00:00Z", counts: {}, nodes: 11, edges: 10, running: ["check-fix", "build"] };
   if (path === "/ui/api/workmap/maps") {
+    if (workmapListFails) return [503, { error: "draining" }];
     if (workmapNone) return [200, { workspaces: [] }];
     if (workmapUnreadable) {
       return [200, { workspaces: [{ workspace: "ws-3", name: "broken", unreadable: true, total: 0, skipped: 0, too_large: 0, maps: [] }] }];
@@ -4389,6 +4390,28 @@ if (scenario === "workmap_races") {
     out["late_failure_" + name] = shown();
     workmapRefused = holdMapTask = null;
   }
+  // Its answer comes late as well: the map that is open stays.
+  await follow("#workmap/ws-1/task%3A1");
+  holdMapTask = "task:1";
+  fireTimers(5000);
+  await sleep(20);
+  await follow("#workmap/task%3A2");
+  holdMapTask = null;
+  workmapChanged = { title: "The demo, left behind", revision: 20 };
+  await release(heldMaps);
+  out.late_answer = shown();
+  workmapChanged = null;
+  // A link to the map on screen is followed while the page still reads the list to choose one: on the page,
+  // and on the way to it from another tab.
+  for (const from of ["workmap", "flows"]) {
+    await openTab(from);
+    holdList = true;
+    await follow("#workmap", 20);
+    await follow("#workmap/task%3A2");
+    holdList = false;
+    await release(heldLists);
+    out["late_choice_from_" + from] = shown();
+  }
   // The same for the record of a node.
   await follow("#workmap/ws-1/task%3A1");
   workmapNodeHeld = [];
@@ -4438,6 +4461,8 @@ if (scenario === "workmap_races") {
   let before = mapReads().length;
   await follow("#workmap/ws-1/");
   out.no_task = { ...shown(), reads: mapReads().slice(before) };
+  await follow("#workmap/ws-1/");  // followed once more: a refused link is asked for again
+  out.no_task_again = mapReads().slice(before);
   // No map anywhere: the page says so, and no longer waits for the one that was missing.
   await follow("#workmap/" + WORKMAP_LATER);
   workmapNone = true;
@@ -4454,20 +4479,30 @@ if (scenario === "workmap_races") {
   await sleep(40);
   await follow("#workmap");
   out.unreadable = shown();
+  // The same after a list that could not be read: the next poll says it.
+  workmapListFails = true;
+  await follow("#workmap");
+  out.no_list = shown().state;
+  workmapListFails = false;
+  await fireTimers(5000);
+  await sleep(40);
+  out.list_again = shown().state;
   workmapUnreadable = false;
-  await follow("#workmap/task%3A1");
   await follow("#workmap/" + WORKMAP_LATER);
+  await follow("#workmap");
+  out.before_sign_out = shown();
   refuseSignIn = true;
   signedIn = false;
   await fireTimers(5000);
   await sleep(50);
   const named = [];  // what still names a map
-  for (const child of [...within(page), ...["wm-map", "wm-ids", "wm-goal", "wm-title", "wm-missing-task", "wm-result-title"].map(byId)]) {
+  const parts = ["wm-map", "wm-ids", "wm-goal", "wm-title", "wm-missing-task", "wm-result-title"].map(byId);
+  for (const child of [page, ...parts].flatMap((part) => [part, ...within(part)])) {
     for (const text of [child.textContent, child.title, child.value]) {
       if (/Ship the demo|Other work|task:|thread-0bad/.test(String(text || ""))) named.push(child.id || child.tag);
     }
   }
-  out.signed_out = named;
+  out.signed_out = { named, note: byId("wm-pick-note").textContent };
   await finish(out);
 }
 

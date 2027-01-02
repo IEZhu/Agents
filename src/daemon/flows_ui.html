@@ -6509,7 +6509,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const wm = { shown: false, gen: 0, listGen: 0, list: null, open: null, data: null, view: null, node: null,
   record: null, timer: null, ticks: 0, result: null, zoom: 100, autoFit: true, whole: false, refit: true,
   filter: null, hovered: null, frame: 0, structure: "", ages: [], changed: new Map(), cards: new Map(), slots: [],
-  present: false, pick: null, expanded: new Set(), nodeRead: 0, mapRead: 0, want: null, panelWidth: 0 };
+  present: false, pick: null, expanded: new Set(), nodeRead: 0, mapRead: 0, want: null, choosing: null, panelWidth: 0 };
 
 // #workmap, #workmap/<task id> or #workmap/<workspace>/<task id>; null for any other fragment.
 function workmapLink(hash) {
@@ -8445,14 +8445,17 @@ async function showWorkmapPage(link) {
     await openWorkmap(link.workspace, link.task, false, why).catch(workmapFailed);
     await listed;
   } else {
+    // With a link that names no map the page chooses, so nothing asked for before opens any more: no map on its
+    // way, none that was missing, and not the one the page showed last.
+    if (link) { wm.want = null; wm.choosing = ++wm.gen; }
     const navigation = wm.gen;  // a map opened while the list loads wins over the one this would open
-    await loadWorkmapList();
+    const read = await loadWorkmapList();  // a list loaded earlier may no longer name the map changed last
     if (wm.gen === navigation) {
       // Back on the page: the map it showed, then the one asked for that has not opened yet, then the latest.
       const kept = link ? null : wm.open || wm.want;
       const target = kept || workmapLatest(wm.list);
       if (target && target.task) await openWorkmap(target.workspace, target.task, Boolean(wm.open && !link), kept ? kept.why || null : "latest").catch(workmapFailed);
-      else if (wm.list && !wm.data) { wm.want = null; setWorkmapState("empty"); }
+      else if (read && !wm.data) setWorkmapState("empty");
     }
   }
   if (!wm.timer) scheduleWorkmapPoll();
@@ -8495,6 +8498,8 @@ function stopWorkmap() {
   setWorkmapState("loading");
 }
 
+// True once this read gave the page its list: one that failed, or that a newer read replaced, says nothing of
+// whether there are maps.
 async function loadWorkmapList() {
   const gen = ++wm.listGen;
   let data;
@@ -8502,11 +8507,12 @@ async function loadWorkmapList() {
     data = await api("/ui/api/workmap/maps");
   } catch (error) {
     if (gen === wm.listGen) workmapFailed(error);
-    return;
+    return false;
   }
-  if (gen !== wm.listGen) return;
+  if (gen !== wm.listGen) return false;
   wm.list = data.workspaces || [];
   renderWorkmapPicker();
+  return true;
 }
 
 // A map in the select: a long title is cut there and whole in the tooltip.
@@ -8641,24 +8647,26 @@ async function pollWorkmap() {
   const over = () => gen !== wm.gen || !wm.shown || state.signedOut;
   wm.ticks += 1;
   // While a wanted map is missing the list keeps its pace too: the reader may have the select open.
-  if (!wm.list || !(wm.open || wm.want) || wm.ticks % WORKMAP_LIST_EVERY === 0) await loadWorkmapList();
+  let read = false;
+  if (!wm.list || !(wm.open || wm.want) || wm.ticks % WORKMAP_LIST_EVERY === 0) read = await loadWorkmapList();
   if (over()) return;
   if (!wm.open) {
     if (wm.want && wm.want.refused) return;
     const target = wm.want || workmapLatest(wm.list);  // a wanted map before the latest one
     if (target) await openWorkmap(target.workspace, target.task, false, wm.want ? wm.want.why : "latest");
+    else if (read) setWorkmapState("empty");
     return;
   }
-  const { workspace, task } = wm.open, read = ++wm.mapRead;
+  const { workspace, task } = wm.open, turn = ++wm.mapRead;
   let data;
   try {
     data = await api("/ui/api/workmap/map?" + new URLSearchParams({ workspace, task_id: task }).toString());
   } catch (error) {
-    if (over() || read !== wm.mapRead) return;
+    if (over() || turn !== wm.mapRead) return;
     throw error;
   }
   // Only the newest read applies: an older one that answers last would put an earlier revision back.
-  if (over() || read !== wm.mapRead) return;
+  if (over() || turn !== wm.mapRead) return;
   workmapAlert("");
   if (wm.data && data.revision === wm.data.revision && data.closed === wm.data.closed) {
     refreshWorkmapAges();
@@ -10007,25 +10015,15 @@ async function openWorkmapLink(link) {
   hideAutodevPage();
   if (state.tab !== "workmap") await showTab("workmap", link);
   else if (link.task) await openWorkmap(link.workspace, link.task, false, link.workspace ? null : "task");
-  else {
-    // The page chooses, so nothing asked for before opens any more: no map on its way, none that was missing,
-    // and not the one this page showed last, which coming back from another page would open. A map opened while
-    // the list loads wins over the latest one.
-    const navigation = ++wm.gen;
-    wm.want = null;
-    await loadWorkmapList();  // a list loaded earlier may no longer name the map changed last
-    if (wm.gen !== navigation) return;
-    const latest = workmapLatest(wm.list);
-    if (latest) await openWorkmap(latest.workspace, latest.task, false, "latest");
-    else if (wm.list && !wm.data) setWorkmapState("empty");
-  }
+  else await showWorkmapPage(link);
 }
 window.addEventListener("hashchange", () => {
   const link = workmapLink(location.hash);
   // Nothing to do only for a link to the map on screen, or for the same link as the one whose map is on its way
   // there; the last map shown is not on screen while another tab or page is. A link that names no repository asks
-  // them all, so one that waits for the map of a single repository does not stand for it.
-  const now = wm.shown ? wm.want || wm.open : null;
+  // them all, so one that waits for the map of a single repository does not stand for it. Nor is the map on screen
+  // what the page will show while it chooses one.
+  const now = wm.shown && wm.choosing !== wm.gen ? wm.want || wm.open : null;
   const same = now && link && link.task === now.task && !now.refused
     && (link.workspace === now.workspace || (!link.workspace && !wm.want));
   if (link && !same) openWorkmapLink(link).catch(workmapFailed);
