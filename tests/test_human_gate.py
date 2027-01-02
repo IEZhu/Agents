@@ -927,8 +927,12 @@ def test_a_save_of_another_page_that_names_this_one_is_no_reason_to_ask(desk):
     for failed in (False, True):
         told(desk, EDIT, {**SAVED, "slug": OTHER}, ago=700, is_error=failed,
              value={"slug": OTHER, "base_version": "v1", "edits": [{"old": "a", "new": SLUG}]})
-        told(desk, FILES, {**SAVED, "slug": OTHER}, ago=600, value={"files": [{"as": "index.html", "path": f"/tmp/{SLUG}/i"}]})
+        told(desk, FILES, {**SAVED, "slug": OTHER}, ago=600, is_error=failed,
+             value={"files": [{"as": "index.html", "path": f"/tmp/{SLUG}/i"}]})
         assert edited(desk) is heard_about(desk) is None, failed
+    # A page was made, and its answer does not say which: it is another one, since this one was there before.
+    told(desk, FILES, "The answer is long. Full output saved to: /tmp/answer.txt", ago=500, value={"files": []})
+    assert edited(desk) is heard_about(desk) is None
 
 
 @pytest.mark.parametrize("name", [f"https://claude.ai/artifact/{SLUG}", SLUG.upper(), "https://claude.ai/artifact/T7Uzg"])
@@ -938,7 +942,7 @@ def test_a_no_holds_however_the_page_is_named(desk, name):
     told(desk, FILES, NO, ago=800, is_error=True)
     assert edited(desk, name) is not None
     told(desk, FILES, SAVED, ago=700)
-    assert edited(desk) is None
+    assert edited(desk) is edited(desk, name) is None
     told(desk, FILES, NO, ago=600, is_error=True, value={"slug": name, "base_version": "v2"})
     assert edited(desk) is not None and edited(desk, name) is not None and asked_about(desk)
     told(desk, EDIT, SAVED, ago=500)
@@ -969,6 +973,8 @@ def test_what_a_subagent_heard_counts_for_the_session_and_for_the_subagent(desk)
     assert edited(desk, agent_id="a1", transcript_path=str(agent.transcript)) is not None
     told(desk, FILES, SAVED, ago=500)
     assert edited(desk, agent_id="a1") is edited(desk) is heard_about(desk) is None
+    told(desk, EDIT, NO, ago=400, is_error=True)  # the session's No, asked from the subagent's own transcript
+    assert edited(desk, agent_id="a1", transcript_path=str(agent.transcript)) is not None
 
 
 @pytest.mark.parametrize("odd", ["The answer is long. Full output saved to: /tmp/answer.txt", {**SEEN, "slug": "T7Uzg", "read": "org"}, None])
@@ -1026,6 +1032,7 @@ def test_of_two_calls_in_one_message_the_later_one_is_the_newest(desk):
     told(desk, LOOK, SEEN, ago=60)
     rows = [json.loads(line) for line in desk.transcript.read_text().splitlines()]
     (first, said), (second, also) = (rows[0], rows[1]), (rows[3], rows[4])
+    also["timestamp"] = said["timestamp"]  # both answers in one millisecond, so their time does not order the calls
     for one, two, expected in ((first, second, None), (second, first, asks(UPDATES[0][1], FILES))):
         both = {**one, "message": {"role": "assistant", "content": [one["message"]["content"][1], two["message"]["content"][1]]}}
         desk.transcript.write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in (both, also, said)))
@@ -1046,8 +1053,10 @@ def test_an_answer_goes_with_its_own_call_where_one_message_makes_two(desk):
 def test_a_call_that_was_broken_off_counts_only_until_the_next_look(desk):
     told(desk, LOOK, SEEN, ago=600)
     told(desk, FILES, SAVED, ago=500)
-    desk.transcript.write_text("".join(f"{row}\n" for row in desk.transcript.read_text().splitlines()[:4]))  # no answer
-    assert asked_about(desk)
+    rows = desk.transcript.read_text().splitlines()
+    for left in ([*rows[:4], rows[5]], rows[:4]):  # no answer, and with a copy of it in a row of another kind
+        desk.transcript.write_text("".join(f"{row}\n" for row in left))
+        assert asked_about(desk)
     told(desk, LOOK, SEEN, ago=400)
     assert heard_about(desk) is None
 
@@ -1139,6 +1148,9 @@ def test_while_a_row_of_the_server_is_being_written_an_update_is_asked_about(des
     for cut in (call, call[:-5], f"{call}\n{answer}", f"{call}\n{answer[:-5]}"):
         desk.transcript.write_text(whole + cut)
         assert asked_about(desk), cut[-20:]
+    asking = json.loads(call)["message"]["content"][1]["id"]  # the row is the one of the call that is asked about
+    desk.transcript.write_text(whole + call)
+    assert desk.call(FILES, UPDATES[0][1], mcp_server=PAGES, tool_use_id=asking) is None
     desk.transcript.write_text(whole + '{"type":"user"')  # a row that does not name the server
     assert heard_about(desk) is None
 
@@ -1174,6 +1186,76 @@ def test_where_the_gate_cannot_look_back_to_a_save_it_asks_about_a_change(desk, 
     assert pages.refused(event, SLUG) is True and pages.users_alone(event, SLUG, "v2", time.time()) is False
     told(desk, EDIT, SAVED, ago=700)
     assert pages.refused(event, SLUG) is False and pages.users_alone(event, SLUG, "v2", time.time()) is True
+
+
+def told_by_a_subagent(desk, name: str, *call, ago: float, **more) -> Path:
+    """A call in the transcript of a subagent that wrote no more after it."""
+    folder = desk.transcript.with_suffix("") / "subagents"
+    folder.mkdir(parents=True, exist_ok=True)
+    told(SimpleNamespace(transcript=folder / f"agent-{name}.jsonl"), *call, ago=ago, **more)
+    os.utime(folder / f"agent-{name}.jsonl", (time.time() - ago, time.time() - ago))
+    return folder / f"agent-{name}.jsonl"
+
+
+def test_a_transcript_is_read_only_where_it_can_change_the_answer(desk, monkeypatch):
+    old = told_by_a_subagent(desk, "a1", FILES, "Refused.", ago=900, is_error=True)
+    read, plain = [], pages.open_plain
+    monkeypatch.setattr(pages, "open_plain", lambda path: read.append(Path(path)) or plain(path))
+    told(desk, LOOK, SEEN, ago=800)
+    assert pages.refused(desk.event(EDIT), SLUG) is True and old in read  # nothing passed since, so it may hold a No
+    told(desk, EDIT, SAVED, ago=700)
+    told(desk, LOOK, SEEN, ago=600)
+    read.clear()
+    assert pages.refused(desk.event(EDIT), SLUG) is False
+    assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is True
+    assert read == [desk.transcript] * 2
+
+
+def test_the_search_ends_with_the_newest_transcripts_and_says_so(desk, monkeypatch):
+    """What lies beyond it may be a No, or a look that named other readers."""
+    told_by_a_subagent(desk, "a1", LOOK, {**SEEN, "folder_audience": "org"}, ago=900)
+    told(desk, LOOK, SEEN, ago=1000)
+    for ago, refused in ((950, True), (850, False)):  # the subagent wrote after the first save, and before the second
+        told(desk, EDIT, SAVED, ago=ago)
+        monkeypatch.setattr(pages, "REACH", desk.transcript.stat().st_size)
+        assert pages.refused(desk.event(EDIT), SLUG) is refused
+        assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is False
+    told(desk, LOOK, SEEN, ago=800)
+    monkeypatch.setattr(pages, "REACH", desk.transcript.stat().st_size)
+    assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is True
+
+
+def test_a_subagents_older_look_does_not_stand_for_the_part_that_was_not_read(desk, monkeypatch):
+    agent = told_by_a_subagent(desk, "a1", LOOK, SEEN, ago=900)
+    told(desk, LOOK, {**SEEN, "read": "org"}, ago=500)
+    unread = desk.transcript.stat().st_size
+    told(desk, FILES, SAVED, ago=300)
+    os.utime(agent, (time.time() + 5,) * 2)  # it is still at work, so its transcript is read first
+    monkeypatch.setattr(pages, "REACH", agent.stat().st_size + desk.transcript.stat().st_size - unread + 1)
+    assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is False
+    desk.transcript.write_text(desk.transcript.read_text()[unread:])  # with nothing left out the same rows are enough
+    os.utime(agent, (time.time() + 5,) * 2)
+    assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is True
+
+
+def test_a_transcript_that_cannot_be_read_may_hold_a_no(desk, monkeypatch):
+    shut, plain = told_by_a_subagent(desk, "a1", LOOK, SEEN, ago=900), pages.open_plain
+
+    def opened(path):
+        if Path(path) == shut:
+            raise PermissionError(path)
+        return plain(path)
+
+    monkeypatch.setattr(pages, "open_plain", opened)
+    told(desk, LOOK, SEEN, ago=800)
+    assert pages.refused(desk.event(EDIT), SLUG) is True
+    told(desk, EDIT, SAVED, ago=700)
+    told(desk, LOOK, SEEN, ago=600)
+    assert pages.refused(desk.event(EDIT), SLUG) is False
+    assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is True
+    shut = desk.transcript  # the session's own
+    assert pages.refused(desk.event(EDIT), SLUG) is True
+    assert pages.refused(desk.event(EDIT, transcript_path=str(shut.with_name("none.jsonl"))), SLUG) is False
 
 
 @pytest.mark.parametrize("refused", [False, True], ids=["open", "refused"])

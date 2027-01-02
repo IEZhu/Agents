@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import tee
 import json
 import math
 import mmap
@@ -41,8 +42,10 @@ WAKE = frozenset({"reason", "state"})
 # How old the newest answer can be, and the one that speaks of everybody: the look at the page, or the making of it.
 ANSWER_SECONDS = 2 * 3600
 LOOK_SECONDS = 12 * 3600
-# How far back from its end a transcript is searched, since one session's can grow past a gigabyte.
-REACH = 256 * 1024 * 1024
+# How much of the transcripts is searched, the newest first, since those of one session can grow past a gigabyte; and what
+# stands in the list of calls where the search ended.
+REACH = 512 * 1024 * 1024
+UNREAD = "unread"
 
 
 @dataclass(frozen=True)
@@ -79,8 +82,8 @@ def users_alone(event: dict, slug: str, version: str, now: float) -> bool:
     if event.get("agent_id"):
         return False
     try:
-        calls, whole = _calls(event)
-        return not _refused(calls, whole, slug) and _alone(calls, slug, version, now)
+        changes, answers = tee(_calls(event))
+        return not _refused(changes, slug) and _alone(answers, slug, version, now)
     except Exception:  # noqa: BLE001 - whatever fails here only has the gate ask
         return False
 
@@ -89,16 +92,18 @@ def refused(event: dict, slug: object) -> bool:
     """Whether the user refused a change of the page and has let none pass since, whichever tool changes it. Any change that
     failed counts as refused, since the two cannot be told apart for certain."""
     try:
-        return _refused(*_calls(event), page_id(slug))
-    except Exception:  # noqa: BLE001 - where the transcript cannot be read, a change of a page stays what it is
+        return _refused(_calls(event), page_id(slug))
+    except Exception:  # noqa: BLE001 - where there is no transcript, a change of a page stays what it is
         return False
 
 
-def _refused(calls: list[Call], whole: bool, page: str | None) -> bool:
+def _refused(calls: Iterator[Call], page: str | None) -> bool:
     """For a page that is not named by its id, a refusal of any page counts, and for each page one of a page that is not.
-    Where the transcripts were not read from their start and show no change that passed, there may be one before."""
+    Where no change passed up to the point at which the search ended, there may be a refusal before."""
     passed = set()
     for call in calls:
+        if call.name == UNREAD:
+            return True
         if call.name not in CHANGES or call.made or not call.answered or page and call.page not in (None, page):
             continue
         if call.failed:
@@ -108,15 +113,17 @@ def _refused(calls: list[Call], whole: bool, page: str | None) -> bool:
             passed.add(call.page)
             if call.page == page:
                 return False
-    return not whole
+    return False
 
 
-def _alone(calls: list[Call], page: str, version: str, now: float) -> bool:
+def _alone(calls: Iterator[Call], page: str, version: str, now: float) -> bool:
     """The newest answer about the page gave this version, a short while ago. From there back no answer says that somebody
     else can open it, up to one that speaks of everybody and is not too old: a look at the page, or the making of it,
     since the server says that a new page is the user's alone."""
     newest = True
     for call in calls:
+        if call.name == UNREAD:
+            return False
         if call.name not in LOOKS.keys() | SAVES or call.failed or call.page not in (None, page):
             continue
         about = page_id((call.said or {}).get("slug"))
@@ -148,30 +155,40 @@ def _private(made: dict) -> bool:
     return made.keys() <= tools.NEW_PAGE_FIELDS | set(tools.NEW_PAGE.values()) and not tools.names_readers(made)
 
 
-def _calls(event: dict) -> tuple[list[Call], bool]:
+def _calls(event: dict) -> Iterator[Call]:
     """The calls of the server's tools in the session and in its subagents, the newest first, without the one that the gate
-    is asked about; and whether every transcript was read from its start. The client writes a subagent's calls into a file
-    of its own, in a folder beside the session's."""
+    is asked about. The client writes a subagent's calls into a file of its own, in a folder beside the session's. A file
+    is read only once no newer call can stand in the others, since most questions end at a recent call."""
     named = Path(event["transcript_path"])
     own = named.parent.parent if named.parent.name == "subagents" else named.with_suffix("")
-    found, whole = [], True
-    for path in {named, own.with_name(f"{own.name}.jsonl"), *(own / "subagents").rglob("agent-*.jsonl")}:
+    files, found, left = {named: named.stat()}, [], REACH
+    for path in (own.with_name(f"{own.name}.jsonl"), *(own / "subagents").rglob("agent-*.jsonl")):
         try:
-            with open_plain(str(path)) as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as rows:
-                whole = whole and len(rows) <= REACH
-                found += list(_rows(rows, event.get("tool_use_id")))[::-1]
-        except (OSError, ValueError):  # not there, or empty
-            if path == named:
-                raise
-            whole = whole and (not path.exists() or path.stat().st_size == 0)
-    return sorted(found, key=lambda call: -call.at), whole
+            files[path] = path.stat()
+        except OSError:  # not there
+            continue
+    for path, file in sorted(files.items(), key=lambda item: -item[1].st_mtime):
+        while found and found[0].at > file.st_mtime:
+            yield found.pop(0)
+        try:
+            with open_plain(str(path)) as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as rows:
+                # The part that is left of the search, from the first whole row in it; none of a file where nothing is left.
+                start = rows.find(b"\n", len(rows) - max(left, 0)) + 1 or len(rows) if len(rows) > left else 0
+                left -= len(rows)
+                read = list(_rows(rows, start, event.get("tool_use_id")))[::-1]
+        except (OSError, ValueError):
+            read = [Call(UNREAD, {})] if file.st_size else []
+        found = sorted((*read, *found), key=lambda call: -call.at)
+    yield from found
 
 
-def _rows(rows: mmap.mmap, asking: object) -> Iterator[Call]:
-    """The calls of one transcript in the order of its rows, each with its answer. A row that names the server and is no row
-    of the client's, or not yet a whole one, stands as a call of which nothing is known, in its place among the others."""
+def _rows(rows: mmap.mmap, start: int, asking: object) -> Iterator[Call]:
+    """The calls of one transcript in the order of its rows from ``start``, each with its answer. A row that names the
+    server and is no row of the client's, or not yet a whole one, stands as a call of which nothing is known, in its place
+    among the others."""
     needle, end = f'"mcp__{tools.PAGES}__'.encode(), rows.rfind(b"\n") + 1
-    start = rows.find(b"\n", len(rows) - REACH) + 1 if len(rows) > REACH else 0
+    if start:
+        yield Call(UNREAD, {}, _since(rows, start, end))
     last = 0.0
     while (at := rows.find(needle, start, end)) >= 0:
         begin, start = rows.rfind(b"\n", 0, at) + 1, rows.find(b"\n", at)
@@ -188,6 +205,18 @@ def _rows(rows: mmap.mmap, asking: object) -> Iterator[Call]:
             yield Call(block["name"], block["input"], **{"at": last, **_answer(rows, block["id"], start, end)})
     if rows.find(needle, end) >= 0 and (not isinstance(asking, str) or rows.find(asking.encode(), end) < 0):
         yield Call(min(SAVES), {})
+
+
+def _since(rows: mmap.mmap, start: int, end: int) -> float:
+    """When the first row after ``start`` that says it was written."""
+    while 0 < (stop := rows.find(b"\n", start, end)):
+        try:
+            if (at := moment(json.loads(rows[start:stop]).get("timestamp"))) is not None:
+                return at
+        except (ValueError, AttributeError):
+            pass
+        start = stop + 1
+    return math.inf
 
 
 def _answer(rows: mmap.mmap, call: str, start: int, end: int) -> dict:

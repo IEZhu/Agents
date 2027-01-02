@@ -379,8 +379,9 @@ about a page names its readers (`read`), whom its folder is open to (`folder_aud
 version, and the client writes the answer into its transcript of the session. The gate reads the
 calls of this server and their answers there (`users_alone` in
 [src/decisions/pages.py](../src/decisions/pages.py)), also in the files of the session's
-subagents, which the client keeps in a folder beside it, and orders them by time. It says nothing
-when all of this holds:
+subagents, which the client keeps in a folder beside it, and goes through them from the newest
+call back. It opens a file only once no newer call can stand in the others, by the time at which
+each file was last written. It says nothing when all of this holds:
 
 - The tool is `publish_files`, and the call has the form of [the one for a new
   page](#a-new-page-of-the-users-own), on the client's own server. It names besides only the
@@ -415,9 +416,11 @@ and the nine below, since the transcript does not tell a refusal from a technica
 certain. So after an edit whose old text was not found the gate asks once more than it has to, and
 in a run without a human, where every question is denied, no later change of the page gets through.
 A change that passed ends the No only for the page whose id its `slug` names, also inside a link.
-Where a call names its page in another way, a No to any page counts. The gate looks back 256 MiB in
-each transcript. In a longer one it asks until a change of the page passes there. A No that was
-given in another session, or to the client's own `Artifact` tool, is not seen.
+Where a call names its page in another way, a No to any page counts. The gate searches 512 MiB of
+the session's transcripts at most, the newest first. Where that ends before it finds a change of
+the page that passed, it asks until one passes. A file of a subagent that it cannot read counts
+as such an end. A No that was given in another session, or to the client's own `Artifact` tool, is
+not seen.
 
 Every other update is asked about as before, unless a rule of the human covers the tool. That is
 so when the session has no answer about the page, when the newest is too old or is about another
@@ -475,8 +478,8 @@ the page's readers:
   this page](#an-update-of-the-users-own-page) stands, it asks until the human lets one pass
   (`refused` in [src/decisions/pages.py](../src/decisions/pages.py)), so that what they refused
   does not go out through another tool. A rule of the human for one of the tools lets its calls
-  pass, and the first that does ends the No. Where the transcript cannot be read, and for a change
-  sent in the same message as the refused one, the change passes.
+  pass, and the first that does ends the No. Where there is no transcript, and for a change sent
+  in the same message as the refused one, the change passes.
 
 The name of the tool is enough here, whoever registered the server, since the rule only adds
 questions. These changes of a page that others read pass without a question:
@@ -519,11 +522,13 @@ for a marked action, or a call like one, in a queue of 184 events with 61 signed
 interpreter alone takes about 20 ms of that. The hook starts for every MCP tool and for the
 three file tools. The shell and `Read` never start it.
 
-For [an update of a page](#an-update-of-the-users-own-page) the hook also searches the transcript
-of the session, from its end back and no further than 256 MiB, and for [a change of a
-page](#a-change-of-a-page) it looks for a No there. Measured on 2027-01-02: at 220 updates in the
-transcripts of one computer the search took 0.7 s at most, and where a transcript of a gigabyte
-never names the page, up to 1.4 s the first time and about 0.1 s after that.
+For [an update of a page](#an-update-of-the-users-own-page) the hook also searches the transcripts
+of the session, the newest first and no more than 512 MiB of them, and for [a change of a
+page](#a-change-of-a-page) it looks for a No there. Measured on 2027-01-02 on a busy computer: at
+the 220 updates and 101 other changes in its transcripts the search took 2.3 s at most. In its
+three largest sessions, of 0.3, 0.7 and 1.1 GB and with up to 1.3 GB of subagents' files beside
+them, it took up to 1.5 s the first time, where nothing ends the search early, and 0.15 to 0.55 s
+after that.
 
 **When the gate itself is broken**, because its script or its interpreter is gone, or the hook
 fails or takes longer than 15 seconds, exactly this stops: every MCP tool that the gate takes
