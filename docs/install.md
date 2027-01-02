@@ -139,11 +139,11 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1 --dry-run   # Win
   `Agents-Readiness` entry are removed only
   when their generated settings still match and their interpreter belongs to this installation's
   `.venv`. Their copied runtimes are removed only when unchanged and no remaining handler
-  references them. A handler references a runtime when its command or its arguments name the full
-  path, also inside a line after `-c` or a command encoded for PowerShell. A line or an encoded
-  command that cannot be read counts as a reference too. Modified entries, files and adapters from
-  another installation are listed as kept so you can remove them manually. Thread-status turn
-  records are retained and reported.
+  references them. A handler references a runtime when its command or its arguments name its path,
+  in full or after a variable such as `~` or `$HOME`, also inside a line after `-c` or a command
+  encoded for PowerShell. A line or an encoded command that cannot be read counts as a reference
+  too. Modified entries, files and adapters from another installation are listed as kept so you can
+  remove them manually. Thread-status turn records are retained and reported.
   The [gate's](human-gate.md#install-and-remove) entries that run this installation's script, by
   whatever path, are removed whatever else was changed in them, since the client would refuse
   every send without it, and with them the copy of the settings the gate's installer kept.

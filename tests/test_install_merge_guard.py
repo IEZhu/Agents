@@ -162,12 +162,18 @@ def test_uninstall_beside_the_gate_removes_the_copy_and_leaves_the_gate(machine,
     {"command": "powershell.exe", "args": ["-EncodedCommand", "AAAA"]}, {"command": "powershell.exe", "args": ["-EncodedCommand", "\u00e9"]},
     {"command": "C:\\x\\pwsh.exe", "args": ["-e", "AAAA"]}, {"command": "powershell.exe", "args": ["-EncodedCommand"]},
     {"command": "cmd", "args": ["/c", "powershell -EncodedCommand AAAA"]},
+    # The path starts with a variable, whose value nobody looks up.
+    {"command": "python3 ~/{rest}"}, {"command": "python3 ~name/{rest}"}, {"command": 'python3 "$HOME/{rest}"'}, {"command": 'python3 "${HOME}"/{rest}'},
+    {"command": 'python3 "%USERPROFILE%\\{windows}"'}, {"command": "& python3 $env:USERPROFILE\\{windows}"}, {"command": "$CLAUDE_CONFIG_DIR/hooks/{name}"},
+    {"command": "python3", "args": ["~/{rest}"]}, {"command": "sh", "args": ["-c", "python3 $HOME/{rest}"]},
 ])
 def test_uninstall_keeps_a_script_that_another_hook_may_run(machine, handler):
     ctx, paths = machine
     target, script = paths["claude"]
     doubled = "'" + str(script).replace("'", "''") + "'"
     places = {"{script}": str(script), "{quoted}": shlex.quote(str(script)), "{doubled}": doubled, "{encoded}": encoded(f"& 'python3' {doubled}")}
+    rest = script.relative_to(ctx.home).as_posix()
+    places |= {"{rest}": rest, "{windows}": rest.replace("/", "\\"), "{name}": script.name}
 
     def fill(text):
         for place, value in places.items():
@@ -184,6 +190,7 @@ def test_uninstall_keeps_a_script_that_another_hook_may_run(machine, handler):
 @pytest.mark.parametrize("handler", [
     {"command": "python3", "args": ["/home/O'Neil/other.py", "it's"]}, {"command": "bash", "args": ["-e", "/home/O'Neil/other.sh"]},
     {"command": "git", "args": ["-C", "/home/O'Neil", "status"]},
+    {"command": "python3 ~/.claude/hooks/other.py && echo $HOME/.claude/hooks"}, {"command": "echo ~ $HOME %PATH% $1/"},
     {"command": "sh", "args": ["-c", "python3 '/home/other.py' --flag"]},
     {"command": "powershell.exe", "args": ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded("& 'python3' '/home/O''Neil/other.py'")]},
 ])

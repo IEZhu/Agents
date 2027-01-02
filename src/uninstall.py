@@ -1061,6 +1061,17 @@ def _carried_lines(value: dict | list) -> list[str]:
     return lines
 
 
+def _names(text: str, path: Path) -> bool:
+    """Whether a text names the script by its full path, or by a variable or ``~`` and the rest of it. Nobody looks up
+    what the variable stands for, so another file whose path ends in the same way counts too."""
+    if str(path) in text:
+        return True
+    parts = path.as_posix().split("/")
+    rests = ["/".join(parts[index:]) for index in range(1, len(parts))]
+    starts = re.finditer(r"""(?:~[\w.-]*|\$\{?(?:env:)?\w+\}?|%\w+%)["']?/""", slashed := text.replace("\\", "/"))
+    return any(slashed.startswith(rest, start.end()) for start in starts for rest in rests)
+
+
 def _readiness_referenced(content: bytes | None, path: Path) -> bool:
     """Decode quoted commands without running them; uncertain references keep the runtime."""
     if content is None:
@@ -1081,18 +1092,18 @@ def _readiness_referenced(content: bytes | None, path: Path) -> bool:
         if isinstance(value, list):
             return any(refers(child, command=command) for child in value)
         if isinstance(value, str):
-            if str(path) in value:
+            if _names(value, path):
                 return True
             if command:
                 # PowerShell single-quoted literals escape apostrophes by doubling them.
-                if any(str(path) in literal.replace("''", "'")
+                if any(_names(literal.replace("''", "'"), path)
                        for literal in re.findall(r"'((?:[^']|'')*)'", value)):
                     return True
                 encoded = re.search(r"-EncodedCommand\b", value, re.IGNORECASE) is not None
                 if encoded and not value.startswith("powershell.exe -NoProfile -NonInteractive -EncodedCommand "):
                     return True  # an unfamiliar wrapper cannot establish that the runtime is unused
                 arguments = _readiness_arguments(value, windows=encoded)
-                return (arguments is None or any(str(path) in argument for argument in arguments)
+                return (arguments is None or any(_names(argument, path) for argument in arguments)
                         or any(refers(line, command=True) for line in _carried_lines(arguments)))
         return False
     return refers(document)
