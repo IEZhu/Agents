@@ -36,7 +36,7 @@ from starlette.responses import JSONResponse
 
 from src.safe_store import StoreError
 from src.workmap import web
-from src.workmap.store import WorkmapError, WorkmapStore, _task_id
+from src.workmap.store import WorkmapError, WorkmapStore, _task_id, map_key
 from .state import read_json
 from .workspaces import WorkspaceError
 
@@ -49,6 +49,14 @@ _STATUS = {"unknown_map": 404, "unknown_node": 404, "no_result": 404, "invalid_r
 _PLAIN = {"unknown_map", "unknown_node", "no_result", "invalid_request", "key_collision", "map_too_large"}
 _executor: ThreadPoolExecutor | None = None
 _executor_lock = threading.Lock()
+
+
+def _written(store: WorkmapStore, task_id: str) -> bool:
+    """Whether ``store`` holds a file for the map of ``task_id``, readable or not."""
+    try:
+        return store.stamp(f"{map_key(task_id)}.jsonl") is not None
+    except (StoreError, OSError):  # the directory of its maps cannot be opened
+        return False
 
 
 def _reads() -> ThreadPoolExecutor:
@@ -151,20 +159,19 @@ class WorkmapUI:
         """The workspace whose map of ``task_id`` was written last, for a link that names none, and
         how many workspaces hold a map of that task id. A time more than five minutes ahead
         (``web.FUTURE_SKEW``) counts as none. When no map can be shown, one that is too large to draw
-        or that cannot be read is refused as such, never called unknown."""
+        or that cannot be read is refused as such, never called unknown. A repository whose maps
+        cannot be opened at all says nothing of this one: the list marks it unreadable."""
         task_id = _task_id(task_id)  # checked before the search: an error never repeats an unchecked value
         newest, found, candidates, too_large, unreadable, now = "", None, 0, None, None, time.time()
         for identity, root in self._workspaces():
+            store = WorkmapStore(root)
             try:
-                history = self.cache.history(WorkmapStore(root), task_id)
-            except StoreError as error:
-                if error.code == "map_too_large":
+                history = self.cache.history(store, task_id)
+            except (StoreError, OSError) as error:
+                if isinstance(error, StoreError) and error.code == "map_too_large":
                     too_large = error
-                else:
+                elif _written(store, task_id):
                     unreadable = unreadable or error
-                continue
-            except OSError as error:
-                unreadable = unreadable or error
                 continue
             if history.workmap is None:
                 continue

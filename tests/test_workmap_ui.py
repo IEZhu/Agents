@@ -15,7 +15,7 @@ import pytest_asyncio
 from src.daemon.app import create_app
 from src.daemon.workspaces import WorkspaceRegistry
 from src.workmap import web
-from src.workmap.store import WorkmapStore, _iso, map_key
+from src.workmap.store import WorkmapError, WorkmapStore, _iso, map_key
 from tests.service_ready import service_ready
 
 TOKEN = "s" * 48
@@ -221,21 +221,56 @@ async def test_a_link_to_a_map_too_large_to_draw_never_calls_it_unknown(daemon, 
 
 
 @pytest.mark.asyncio
-async def test_a_link_to_a_map_that_cannot_be_read_never_calls_it_unknown(daemon, monkeypatch):
+@pytest.mark.parametrize("refusal", [WorkmapError("map_too_large", "too large to draw"), PermissionError(13, "Permission denied")])
+async def test_a_map_one_repository_cannot_show_never_hides_the_same_tasks_map_in_another(daemon, monkeypatch, refusal):
+    http, ids, project, _ = daemon
+    await login(http)
+    build_map(project, task="older-task")  # written later than the other repository's, so a link opens this one
+    link = "/ui/api/workmap/map?task_id=older-task"
+    assert (await http.get(link, headers=UI)).json()["workspace"] == ids["project"]
+    real = web.FoldCache.history
+
+    def history(self, store, task_id):
+        if store.root.name == project.name:
+            raise refusal
+        return real(self, store, task_id)
+
+    monkeypatch.setattr(web.FoldCache, "history", history)
+    response = await http.get(link, headers=UI)
+    assert response.status_code == 200 and response.json()["workspace"] == ids["other"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal, said", [
+    (PermissionError(13, "Permission denied"), "storage_error: Permission denied"),
+    (WorkmapError("unsafe_store", "the map's file is a link"), "unsafe_store: the repository's work map files cannot be read")])
+async def test_a_link_to_a_map_that_cannot_be_read_never_calls_it_unknown(daemon, monkeypatch, refusal, said):
     http, _, project, _ = daemon
     await login(http)
     real = web.FoldCache.history
 
     def history(self, store, task_id):
         if task_id == TASK:
-            raise PermissionError(13, "Permission denied")
+            raise refusal
         return real(self, store, task_id)
 
     monkeypatch.setattr(web.FoldCache, "history", history)
     response = await http.get(f"/ui/api/workmap/map?task_id={TASK}", headers=UI)
-    assert response.status_code == 500 and "unknown_map" not in response.text and str(project) not in response.text
+    assert response.status_code == 500 and response.json()["error"] == said and str(project) not in response.text
     response = await http.get("/ui/api/workmap/map?task_id=thread-0badc0de", headers=UI)
     assert response.status_code == 404 and "unknown_map" in response.text
+
+
+@pytest.mark.asyncio
+async def test_a_repository_whose_maps_cannot_be_opened_does_not_change_what_an_unknown_id_is_called(daemon):
+    http, ids, _, _ = daemon
+    await login(http)
+    (http.roots["empty"] / "data").write_text("a file where the store's directory goes", encoding="utf-8")
+    listed = (await http.get("/ui/api/workmap/maps", headers=UI)).json()["workspaces"]
+    assert [item["workspace"] for item in listed if item.get("unreadable")] == [ids["empty"]]
+    response = await http.get("/ui/api/workmap/map?task_id=thread-0badc0de", headers=UI)
+    assert response.status_code == 404 and "unknown_map" in response.text
+    assert (await http.get(f"/ui/api/workmap/map?task_id={TASK}", headers=UI)).json()["workspace"] == ids["project"]
 
 
 @pytest.mark.asyncio
