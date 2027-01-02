@@ -727,12 +727,12 @@ SEEN = {"slug": SLUG, "url": f"https://claude.ai/artifact/{SLUG}", "version": "v
         "folder_audience": "owner", "link_fails_for": "everyone but the user"}
 
 
-def told(desk, tool: str, answer: object, *, ago=60.0, value=None, **odd) -> None:
+def told(desk, tool: str, answer: object, *, ago=60.0, took=1.0, value=None, **odd) -> None:
     """The rows the client writes about one call of the server for pages: the agent's call, and the server's answer as text,
     with a word to the agent beside it where a page was saved; and its other copy of the answer, which has no time. The
-    answer is written ``ago`` seconds ago, and the call a second before it."""
-    asked, at = (datetime.fromtimestamp(time.time() - ago - took, timezone.utc).isoformat(timespec="milliseconds").replace(
-        "+00:00", "Z") for took in (1, 0))
+    answer is written ``ago`` seconds ago, and the call ``took`` seconds before it."""
+    asked, at = (datetime.fromtimestamp(time.time() - ago - before, timezone.utc).isoformat(timespec="milliseconds").replace(
+        "+00:00", "Z") for before in (took, 0))
     text = answer if isinstance(answer, str) else json.dumps(answer)
     blocks = [{"type": "text", "text": part} for part in (text, *([] if tool in (LOOK, READ) else ["Say you saved it."]))]
     call = f"toolu_{os.urandom(12).hex()}"
@@ -1266,6 +1266,29 @@ def test_a_save_without_its_time_ends_no_refusal(desk):
         assert pages.refused(desk.event(EDIT), SLUG) is True
     told(desk, EDIT, SAVED, ago=500)
     assert pages.refused(desk.event(EDIT), SLUG) is False
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["in the session", "in a subagent"])
+def test_a_change_sent_before_the_no_does_not_end_it_however_long_it_took(desk, beside):
+    """It was let through before the user said No, or beside the change that was refused."""
+    told(desk, EDIT, NO, ago=600, is_error=True)
+    say = (lambda *call, **more: told_by_a_subagent(desk, "a1", *call, **more)) if beside else (lambda *call, **more: told(desk, *call, **more))
+    say(EDIT, SAVED, ago=500, took=200)
+    assert pages.refused(desk.event(EDIT), SLUG) is True
+    say(EDIT, SAVED, ago=450, took=100)
+    assert pages.refused(desk.event(EDIT), SLUG) is False
+
+
+@pytest.mark.parametrize("ago, took", [(600, 1), (590, 10)], ids=["ended", "sent"])
+def test_a_change_of_the_same_moment_as_the_no_does_not_end_it(desk, monkeypatch, ago, took):
+    now = float(int(time.time()))
+    monkeypatch.setattr(time, "time", lambda: now)
+    told(desk, EDIT, NO, ago=600, is_error=True)
+    agent = told_by_a_subagent(desk, "a1", EDIT, SAVED, ago=ago, took=took)
+    for first, second in ((agent, desk.transcript), (desk.transcript, agent)):
+        os.utime(first, (now - 580,) * 2)
+        os.utime(second, (now - 585,) * 2)
+        assert pages.refused(desk.event(EDIT), SLUG) is True
 
 
 def test_a_file_whose_time_is_coarse_is_read_as_well(desk):
@@ -2665,7 +2688,9 @@ def test_a_queue_that_is_gone_approves_nothing(signing):
 
 
 @pytest.mark.parametrize("raw", ["", "not JSON", "[]", "[" * 200_000, '{"a": ' * 200_000 + "1" + "}" * 200_000,
-                                 '{"hook_event_name": "PreToolUse", "x": ' + "9" * 5_000 + "}"])
+                                 '{"hook_event_name": "PreToolUse", "x": ' + "9" * 5_000 + "}"],
+                         # pytest hands the name of a test to the hook's process, in its environment, which has a limit
+                         ids=["nothing", "no JSON", "a list", "deep lists", "deep objects", "a long number"])
 def test_an_event_the_hook_cannot_read_is_a_refusal(desk, raw):
     """Exit 2 refuses the call on every entry, also on those where the client goes on after a failure."""
     done = desk.run({}, raw=raw)

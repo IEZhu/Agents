@@ -46,6 +46,8 @@ LOOK_SECONDS = 12 * 3600
 # stands in the list of calls where the search ended.
 REACH = 512 * 1024 * 1024
 UNREAD = "unread"
+# What stands there before a file is opened: no call that follows is newer than its time.
+EARLIER = "earlier"
 # How much later than its file says a row can have been written: some file systems keep whole seconds.
 COARSE_SECONDS = 2
 
@@ -56,6 +58,7 @@ class Call:
     name: str
     input: dict
     at: float = math.inf  # when its answer was written, and for a call without one when the call was
+    sent: float = -math.inf  # when the call was written
     answered: bool = False
     failed: bool = False
     said: dict | None = None  # the server's answer, where it is in its usual form
@@ -91,8 +94,9 @@ def users_alone(event: dict, slug: str, version: str, now: float) -> bool:
 
 
 def refused(event: dict, slug: object) -> bool:
-    """Whether the user refused a change of the page and has let none pass since, whichever tool changes it. Any change that
-    failed counts as refused, since the two cannot be told apart for certain."""
+    """Whether the user refused a change of the page and has let no change pass that was sent after the refusal, whichever
+    tool changes it. One sent before it may have been let through before it, or beside it, and speaks of no change of mind.
+    Any change that failed counts as refused, since the two cannot be told apart for certain."""
     try:
         return _refused(_calls(event), page_id(slug))
     except Exception:  # noqa: BLE001 - where there is no transcript, a change of a page stays what it is
@@ -102,19 +106,19 @@ def refused(event: dict, slug: object) -> bool:
 def _refused(calls: Iterator[Call], page: str | None) -> bool:
     """For a page that is not named by its id, a refusal of any page counts, and for each page one of a page that is not.
     Where no change passed up to the point at which the search ended, there may be a refusal before."""
-    passed = set()
+    passed = {}  # for each page when the last change was sent that the user let pass
     for call in calls:
+        if page is not None and call.at < passed.get(page, -math.inf):
+            return False  # so is everything that follows
         if call.name == UNREAD:
             return True
         if call.name not in CHANGES or call.made or not call.answered or page and call.page not in (None, page):
             continue
         if call.failed:
-            if call.page not in passed:
+            if not call.at < passed.get(call.page, -math.inf):
                 return True
-        elif call.page is not None and call.at < math.inf:  # without its time it may be older than a refusal
-            passed.add(call.page)
-            if call.page == page:
-                return False
+        elif call.page is not None:
+            passed[call.page] = max(call.sent, passed.get(call.page, -math.inf))
     return False
 
 
@@ -173,6 +177,7 @@ def _calls(event: dict) -> Iterator[Call]:
     for path, file in sorted(files.items(), key=lambda item: -item[1].st_mtime):
         while found and found[0].at > file.st_mtime + COARSE_SECONDS:
             yield found.pop(0)
+        yield Call(EARLIER, {}, file.st_mtime + COARSE_SECONDS)
         try:
             with open_plain(str(path)) as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as rows:
                 # The part that is left of the search, from the first whole row in it; none of a file where nothing is left.
@@ -204,8 +209,10 @@ def _rows(rows: mmap.mmap, start: int, asking: object) -> Iterator[Call]:
             yield Call(min(SAVES), {}, _since(rows, start + 1, end))
             continue
         for name, value, call in made:
-            yield Call(name, value, **{"at": moment(row.get("timestamp")) or math.inf, **_answer(rows, call, start, end)})
-    if rows.find(needle, end) >= 0 and rows.find(f'"{asking}"'.encode(), end) < 0:
+            sent = moment(row.get("timestamp"))
+            yield Call(name, value, **{"at": math.inf if sent is None else sent, **_answer(rows, call, start, end)},
+                       sent=-math.inf if sent is None else sent)
+    if rows.find(needle, end) >= 0 and not (asking and rows.find(f'"{asking}"'.encode(), end) >= 0):
         yield Call(min(SAVES), {})
 
 

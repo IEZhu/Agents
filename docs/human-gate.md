@@ -404,9 +404,11 @@ each file was last written. It says nothing when all of this holds:
   file of the page. A call through a link that the gate cannot tell from one about this page counts
   as one about it. A new plain look ends the doubt. A look that failed says nothing and is passed
   over.
-- The user has refused no change of the page, or has let one pass since. So a No is not taken back
-  by another look: the gate asks again, as it does about [every other change of the
-  page](#a-change-of-a-page), until the human lets one of them pass.
+- The user has refused no change of the page, or has let one pass that was sent after the No. So a
+  No is not taken back by another look: the gate asks again, as it does about [every other change
+  of the page](#a-change-of-a-page), until the human lets one of them pass. A change that was
+  already on its way when the human said No, or went beside the refused one, does not end it,
+  however late it finishes.
 - The call comes from the session itself. An update by a subagent is asked about.
 - No decision about a person is held, as [for a new page](#a-new-page-of-the-users-own). What is
   marked, and what is like it, is looked at first here too, and the same two things pass.
@@ -478,8 +480,8 @@ the page's readers:
   this page](#an-update-of-the-users-own-page) stands, it asks until the human lets one pass
   (`refused` in [src/decisions/pages.py](../src/decisions/pages.py)), so that what they refused
   does not go out through another tool. A rule of the human for one of the tools lets its calls
-  pass, and the first that does ends the No. Where there is no transcript, and for a change sent
-  in the same message as the refused one, the change passes.
+  pass, and the first one sent after the No ends it. Where there is no transcript, and for a
+  change sent in the same message as the refused one, the change passes.
 
 The name of the tool is enough here, whoever registered the server, since the rule only adds
 questions. These changes of a page that others read pass without a question:
