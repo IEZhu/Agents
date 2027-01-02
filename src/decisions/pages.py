@@ -7,13 +7,13 @@ can hand it an answer. Where they do not say it, in the words they were seen to 
 from __future__ import annotations
 
 from collections.abc import Iterator
-import contextlib
 from datetime import datetime
 import json
 import mmap
 
 from src.decisions import tools
 from src.decisions.allowed import open_plain
+from src.decisions.tools import PAGE_ID
 
 # The server's tools that only look at a page, with the fields of such a call; one that names a file of the page is answered
 # with what stands in the file, which others may have written.
@@ -52,11 +52,29 @@ def users_alone(event: dict, slug: str, version: str, now: float) -> bool:
         return False
 
 
+def refused(event: dict, slug: object) -> bool:
+    """Whether the newest save of the page that has an answer failed, by the same transcript: one that the human refused is
+    such a save. So their No to one of the tools that save a page holds for the others, until they let a save pass."""
+    if not isinstance(slug, str) or PAGE_ID.fullmatch(slug) is None:
+        return False
+    try:
+        with open_plain(event.get("transcript_path")) as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as rows:
+            for _, stop, call in _blocks(rows, slug, max(0, len(rows) - REACH), len(rows)):
+                if call["type"] == "tool_use" and call["id"] != event.get("tool_use_id") and call["name"] in SAVES and _names(
+                        call, slug):
+                    _, result = _result(rows, call, stop)
+                    if result is not None:
+                        return bool(result.get("is_error"))
+    except Exception:  # noqa: BLE001 - where no such save is seen, a change of a page stays what it is
+        return False
+    return False
+
+
 def _alone(rows: mmap.mmap, slug: str, version: str, asking: object, now: float) -> bool:
     """The newest answer about the page gave this version, a short while ago. From there back no answer says that somebody
     else can open it, up to one that speaks of everybody and is not too old: a look at the page, or the making of it,
-    since the server says that a new page is the user's alone. And since the page was last saved by a tool that the gate
-    asks about, no save of it failed: one that the human refused is such a save, and a look does not take their No back."""
+    since the server says that a new page is the user's alone. And no save of the page failed since the last one that did
+    not: one that the human refused is such a save, and a look does not take their No back."""
     newest, shown, saved = True, False, False
     for call, at, said in _calls(rows, slug, asking):
         look = call["name"] in LOOKS
@@ -64,7 +82,7 @@ def _alone(rows: mmap.mmap, slug: str, version: str, asking: object, now: float)
             if not (shown if look else saved):
                 return False
             continue
-        saved = saved or call["name"] in tools.NEW_PAGE
+        saved = saved or not look
         if not shown:
             if newest and (said["version"] != version or now - at > ANSWER_SECONDS):
                 return False
@@ -125,20 +143,28 @@ def _names(call: dict, slug: str) -> bool:
 
 def _answer(rows: mmap.mmap, call: dict, slug: str, start: int) -> tuple[float | None, dict | None]:
     """When the server answered a call, and what it said of the page."""
+    at, result = _result(rows, call, start)
+    if result is None or result.get("is_error"):
+        return None, None
+    # The server's own answer stands first; a page's content or a word to the agent can follow it.
+    text = result["content"] if isinstance(result["content"], str) else result["content"][0]["text"]
+    try:
+        said = json.loads(text)
+    except ValueError:
+        return None, None
+    return (at, said) if isinstance(said, dict) and said.get("slug") == slug else (None, None)
+
+
+def _result(rows: mmap.mmap, call: dict, start: int) -> tuple[float | None, dict | None]:
+    """The result of a call and when it was written, from the rows after ``start``; None for one that is not there."""
     needle = f'"{call["id"]}"'.encode()
     while (at := rows.find(needle, start)) >= 0:
         begin, start = rows.rfind(b"\n", 0, at) + 1, rows.find(b"\n", at)
         row = json.loads(rows[begin:start])
         content = row["message"]["content"] if row.get("type") == "user" else ()
-        for result in content if isinstance(content, list) else ():
-            if result.get("tool_use_id") == call["id"] and not result.get("is_error"):
-                # The server's own answer stands first; a page's content or a word to the agent can follow it.
-                text = result["content"] if isinstance(result["content"], str) else result["content"][0]["text"]
-                with contextlib.suppress(ValueError):
-                    said = json.loads(text)
-                    if isinstance(said, dict) and said.get("slug") == slug:
-                        return moment(row["timestamp"]), said
-                return None, None
+        for block in content if isinstance(content, list) else ():
+            if block.get("tool_use_id") == call["id"]:
+                return moment(row.get("timestamp")), block
     return None, None
 
 

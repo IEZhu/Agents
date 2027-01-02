@@ -524,7 +524,8 @@ def _reaches(tool: str, value: dict, event: dict, directory: Path, now: float) -
     alone = tools.new_page(tool, value, event) or tools.page_update(tool, value, event) and pages.users_alone(
         event, value["slug"], value["base_version"], now)
     if alone or does != "sends" and tool in tools.CHANGES_PAGE:
-        asks = _anything_held(names, directory, now)  # neither the call nor the server names another reader
+        # Neither the call nor the server names another reader. What the human refused stays refused, whichever tool saves it.
+        asks = _anything_held(names, directory, now) or tool in tools.CHANGES_PAGE and pages.refused(event, value.get("slug"))
     else:
         asks = does == "sends"
     if not asks:

@@ -882,12 +882,42 @@ def test_a_no_to_an_update_is_not_taken_back_by_a_look_at_the_page(desk):
     assert asked_about(desk)
     told(desk, LOOK, SEEN, ago=700)
     assert asked_about(desk)
-    told(desk, EDIT, SAVED, ago=600)
-    assert asked_about(desk)
     told(desk, FILES, SAVED, ago=500)
     assert heard_about(desk) is None
     told(desk, LOOK, SEEN, ago=400)
     assert heard_about(desk) is None
+
+
+@pytest.mark.parametrize("tool", sorted(tools.CHANGES_PAGE))
+def test_a_no_to_an_update_holds_for_every_tool_that_changes_the_page(desk, tool):
+    change = {"slug": SLUG, "base_version": "v2", "edits": [{"old": "a", "new": "b"}]}
+    other = {**change, "slug": "99999999-2222-4333-8444-555555555555"}
+    told(desk, LOOK, SEEN, ago=900)
+    assert desk.call(tool, change, mcp_server=PAGES) is None
+    told(desk, FILES, "The user doesn't want to proceed with this tool use.", ago=800, is_error=True)
+    told(desk, LOOK, SEEN, ago=700)
+    assert desk.call(tool, change, mcp_server=PAGES) == asks(change, tool)
+    assert desk.call(tool, change, mcp_server=PAGES, agent_id="a1") == asks(change, tool)
+    assert desk.call(tool, other, mcp_server=PAGES) is None
+    told(desk, EDIT, "The user doesn't want to proceed with this tool use.", ago=600, is_error=True)
+    assert desk.call(tool, change, mcp_server=PAGES) == asks(change, tool) and asked_about(desk)
+    told(desk, EDIT, SAVED, ago=500)  # the human let this one pass
+    assert desk.call(tool, change, mcp_server=PAGES) is heard_about(desk) is None
+
+
+def test_a_change_of_a_page_waits_for_no_answer_that_is_not_there(desk):
+    """Only a No that stands in the transcript holds one: not a save whose answer is not written yet, nor the call itself."""
+    change = {"slug": SLUG, "base_version": "v2", "edits": []}
+    told(desk, FILES, "Refused.", ago=60, is_error=True)
+    call, answer = desk.transcript.read_text().splitlines()[:2]
+    desk.transcript.write_text(call + "\n")
+    assert desk.call(EDIT, change, mcp_server=PAGES) is None
+    desk.transcript.write_text(call + "\n" + answer + "\n")
+    assert desk.call(EDIT, change, mcp_server=PAGES) == asks(change, EDIT)
+    asking = re.search(r"toolu_[0-9a-f]+", call)[0]
+    assert desk.call(EDIT, change, mcp_server=PAGES, tool_use_id=asking) is None
+    for path in (None, str(desk.project / "gone.jsonl")):
+        assert desk.call(EDIT, change, mcp_server=PAGES, transcript_path=path) is None
 
 
 def test_a_look_that_failed_leaves_the_question_to_the_next_one(desk):
@@ -920,6 +950,25 @@ def test_of_two_calls_in_one_message_the_later_one_is_the_newest(desk):
         both = {**one, "message": {"role": "assistant", "content": [one["message"]["content"][1], two["message"]["content"][1]]}}
         desk.transcript.write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in (both, also, said)))
         assert heard_about(desk) == expected
+
+
+def test_an_answer_goes_with_its_own_call_where_one_message_makes_two(desk):
+    told(desk, FILES, SAVED, value=NEW_FILES)
+    told(desk, "Bash", f"Wrote {SLUG}.")
+    rows = [json.loads(line) for line in desk.transcript.read_text().splitlines()]
+    made, run = rows[0]["message"]["content"][1], rows[3]["message"]["content"][1]
+    for calls in ([made, run], [run, made]):
+        both = {**rows[0], "message": {"role": "assistant", "content": calls}}
+        desk.transcript.write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in (both, rows[1], rows[4])))
+        assert heard_about(desk) is None
+
+
+def test_an_answer_whose_call_is_not_there_is_asked_about(desk):
+    told(desk, LOOK, SEEN, ago=600)
+    whole = desk.transcript.read_text()
+    told(desk, LOOK, {**SEEN, "folder_audience": "org"})
+    desk.transcript.write_text(whole + desk.transcript.read_text()[len(whole):].split("\n", 1)[1])
+    assert asked_about(desk)
 
 
 def test_an_update_by_a_subagent_is_asked_about(desk):
@@ -1009,6 +1058,8 @@ def test_while_a_row_about_the_page_is_being_written_an_update_is_asked_about(de
     for cut in (whole + whole.splitlines()[1], answered[:-5], answered, whole + "{" + whole.splitlines()[1] + "\n"):
         desk.transcript.write_text(cut)
         assert asked_about(desk)
+    desk.transcript.write_text(whole + '{"type":"user","toolUseResult":"' + SLUG)  # before it says what kind of row it is
+    assert asked_about(desk)
     desk.transcript.write_text(whole + '{"type":"user"')  # a row that does not name it
     assert heard_about(desk) is None
 

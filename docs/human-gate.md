@@ -397,9 +397,10 @@ all of this holds:
 - No look at the page and no save of it since then went without an answer that the gate
   understands: one that failed, that is not there yet, that the client put into a file, or that
   names the page in another way than by its id.
-- No save of the page failed since it was last saved with one of the two publishing tools. A save
-  that the human refused is such a one. So a No is not taken back by another look at the page: the
-  gate asks again until the human lets an update pass.
+- No save of the page failed since the last one that did not. A save that the human refused is such
+  a one. So a No is not taken back by another look at the page: the gate asks again until the human
+  lets a save of the page pass. Until then it asks about [every other change of the
+  page](#a-change-of-a-page) too.
 - The call comes from the session itself. The client writes the calls of a subagent into another
   file, so an update by one is asked about.
 - No decision about a person is held, as [for a new page](#a-new-page-of-the-users-own). What is
@@ -453,11 +454,15 @@ the page's readers:
 - **The call names other readers**: `shared_live` is there and is not `owner`. That is `users`,
   `org`, `public` and any value the gate does not know. The change is a send like any other: it is
   asked about, unless a rule of the human covers the tool, and the prompt shows the value.
-- **It names none**: `shared_live` is absent or `owner`. The gate says nothing. Only while a
+- **It names none**: `shared_live` is absent or `owner`. The gate says nothing, with two
+  exceptions, in which it asks about every such change that no rule of the human covers. While a
   decision about a person was asked about or refused within the last day, with whatever tool, it
-  asks about every such change that no rule of the human covers, as it does about a new page and
-  for the same reason: the call can name a file, a picture or another page's file, and the gate
-  does not read what is in it.
+  asks as it does about a new page and for the same reason: the call can name a file, a picture or
+  another page's file, and the gate does not read what is in it. And when the newest save of this
+  page in the session failed, as one does that the human refused, it asks until they let a save
+  pass (`refused` in [src/decisions/pages.py](../src/decisions/pages.py)), so that what they
+  refused does not go out through another tool. It goes by the transcript, and where that cannot
+  be read, or the No was given in another session, the change passes.
 
 The name of the tool is enough here, whoever registered the server, since the rule only adds
 questions. These changes of a page that others read pass without a question:
@@ -486,9 +491,9 @@ about a new page and about an update as before.
 The form of the server's answers was seen: 384 of them, from December 2026 to 2027-01-01, in the
 transcripts of one computer. All were about pages with the reader `owner` in a folder of the
 `owner`, and so were the eleven that answered the making of a page. How an answer looks for a page
-that others can open was never seen. The names of the two fields for guests and for another
-organization come from the server's guide, and that a look names access which `read` does not show
-is read out of its words.
+that others can open was never seen. The server's guide names a field for guests and one for
+another organization, and the gate asks about an answer with any field beyond those that were seen.
+That a look names access which `read` does not show is read out of the server's words.
 
 ## Speed and failure
 
@@ -500,9 +505,10 @@ interpreter alone takes about 20 ms of that. The hook starts for every MCP tool 
 three file tools. The shell and `Read` never start it.
 
 For [an update of a page](#an-update-of-the-users-own-page) the hook also searches the transcript
-of the session, from its end back and no further than 256 MiB. At 218 updates in transcripts of up
-to a gigabyte that took 4 ms in the middle and 58 ms at most, measured on 2027-01-01. Where the
-transcript never names the page, a first search took about 230 ms.
+of the session, from its end back and no further than 256 MiB, and for [a change of a
+page](#a-change-of-a-page) it looks for a No there. Measured on 2027-01-02: at 220 updates in the
+transcripts of one computer the search took 0.7 s at most, and where a transcript of a gigabyte
+never names the page, up to 1.4 s the first time and about 0.1 s after that.
 
 **When the gate itself is broken**, because its script or its interpreter is gone, or the hook
 fails or takes longer than 15 seconds, exactly this stops: every MCP tool that the gate takes
