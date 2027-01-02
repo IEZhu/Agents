@@ -1050,7 +1050,10 @@ seconds while the browser tab is visible (see
   `/ui#workmap/<workspace id>/<task id>` open the map they name and no other, also in a page
   that is open already; when there is none the page says so beside the list.
   `/ui#workmap` opens the open map that changed last among each repository's 20
-  most recently written maps, and says so when another is open. The reads
+  most recently written open maps, and says so when another is open. The select lists those.
+  Closed maps are the archive: **Archive** beside the select puts each repository's 50 newest
+  ones there instead, and pressed again it brings the open ones back. The list reads the 200
+  newest map files of a repository at most. The reads
   (`GET /ui/api/workmap/maps`, `/map`, `/node`, `/result`, `workmap_ui.py`) need the
   page's `X-Agents-UI` header, as History's do, and none of them writes; they fold each
   map file once per change, on two threads of their own, draw no log over 2 MiB, and

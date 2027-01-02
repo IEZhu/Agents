@@ -1124,8 +1124,9 @@ when no other repository has a map, and says nothing of the map a link names. A 
 screen, whichever repository holds it.
 A link followed while the page is open changes the page to its map, also from another of its
 tabs. `/ui#workmap` opens the open map that changed last among each repository's 20 most
-recently written maps, the ones the list reads, so an open map with 20 more recently written
-maps in its repository is not chosen. It ends the wait for a map asked for before, and with no
+recently written open maps, the ones the list holds, so an open map with 20 more recently written
+open ones in its repository is not chosen. Closed maps stand in the select only while **Archive**
+is pressed, and the map on screen always has an option of its own. It ends the wait for a map asked for before, and with no
 map to choose the page says that there are none. When the list cannot be read, the page keeps
 the map it shows and says why. What was asked for the map the reader left
 changes nothing when it answers or fails late. When the page chose among several (more than one open

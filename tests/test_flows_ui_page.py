@@ -2413,7 +2413,7 @@ def test_a_bare_work_map_link_opens_the_open_map_changed_last_and_says_so(workma
     assert opened["requests"] == ["/ui/api/workmap/maps", "/ui/api/workmap/map?task_id=task%3A1&workspace=ws-1"]
     assert opened["url"] == "/ui#workmap/ws-1/task%3A1"  # the address bar keeps the map's own link
     assert opened["picker"] == [
-        ["agents (1 older not listed)", [["Older work · task:old (closed)", False], ["Ship the demo · task:1", True]]],
+        ["agents (1 older not listed)", [["Ship the demo · task:1", True]]],
         ["other", [["Other work · task:2", False]]]]
     # Two maps are open: the line beside the select says which one the link chose, and the select is rung.
     assert opened["pick"] == ["Opened the map changed last, 1 of 2 open", False, True]
@@ -2554,9 +2554,17 @@ def test_the_map_select_names_the_open_map_even_when_the_list_leaves_it_out():
     # the first option reads selected right after it was set to false, so the page decides from the
     # comparison and adds the open map's own option.
     result = run_sync("workmap_picker")
-    assert result["options"] == [["agents (2 older not listed)", "Older work · task:old (closed)", False],
-                                 ["other", "Other work · task:2", False], [None, "Ship the demo · task:1", True]]
+    assert result["options"] == [["other", "Other work · task:2", False], [None, "Ship the demo · task:1", True]]
     assert json.loads(result["value"]) == ["ws-1", "task:1"] and result["url"] == "/ui#workmap/ws-1/task%3A1"
+
+
+def test_closed_maps_stand_in_the_archive_and_not_among_the_open_ones():
+    result = run_sync("workmap_picker")
+    shown, older = [None, "Ship the demo · task:1", True], ["agents (2 older not listed)", "Older work · task:old (closed)"]
+    assert result["open"] == {"options": [["other", "Other work · task:2", False], shown], "button": ["Archive 1", "false", False]}
+    assert result["closed"] == {"options": [[*older, False], shown], "button": ["Archive 1", "true", False]}
+    assert "task_id=task%3Aold" in result["chosen"]["asked"] and result["chosen"]["button"][1] == "true"
+    assert result["back"]["button"][1] == "false" and older[1] not in [text for _, text, _ in result["back"]["options"][:1]]
 
 
 def test_a_linked_map_whose_read_failed_for_a_while_is_asked_for_again_not_the_latest():
@@ -2613,8 +2621,7 @@ def test_an_id_no_repository_holds_is_said_to_be_unknown_and_no_other_map_opens(
     # The map that was on screen is gone, with its name and its note; the list is there to choose from.
     assert unknown["title"] == "" and unknown["note"] == "" and unknown["tab"] == "Agents-Core Settings"
     assert unknown["list"] and unknown["hint"] and unknown["select"] == ""
-    assert unknown["options"] == [["Choose a map", True], ["Older work · task:old (closed)", False],
-                                  ["Ship the demo · task:1", False], ["Other work · task:2", False]]
+    assert unknown["options"] == [["Choose a map", True], ["Ship the demo · task:1", False], ["Other work · task:2", False]]
     # Seven polls later it still says so: they asked for that map alone, and left the select as it was.
     later = workmap_link["unknown_later"]
     assert later["state"] == "missing" and later["reads"] == ["task_id=thread-0badc0de"] and workmap_link["select_kept"]
@@ -2753,7 +2760,7 @@ def workmap_names():
 def test_the_select_names_a_map_by_its_title_then_its_id_and_cuts_a_long_title(workmap_names):
     options, (markup, emoji) = workmap_names["options"], workmap_names["titles"]
     assert options["task:1"] == {"text": "Ship the demo · task:1", "tooltip": "Ship the demo · task:1", "children": 0}
-    assert options["task:old"]["text"] == "Older work · task:old (closed)"
+    assert "task:old" not in options  # a closed map stands in the archive
     assert options["task:bare"]["text"] == options["task:bare"]["tooltip"] == "task:bare"  # neither a title nor a goal
     # 60 characters of a long title, whole in the tooltip; an emoji counts as one and is never cut in half.
     assert len(markup) == 120 and options["task:markup"]["text"] == markup[:59] + "… · task:markup"

@@ -21,7 +21,7 @@ import threading
 import time
 
 from src.safe_store import StoreError
-from src.workmap.store import (NODE_ID, EdgeIndex, History, WorkMap, WorkmapError, WorkmapStore, _task_id,
+from src.workmap.store import (LIST_LIMIT, NODE_ID, EdgeIndex, History, WorkMap, WorkmapError, WorkmapStore, _task_id,
                                is_ready, is_stale, map_key, required_level, settled)
 from src.workmap.view import map_title, needs_attention, ordered
 
@@ -43,6 +43,8 @@ _CITATION = re.compile(r"\[\^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\]")
 # A map log the page folds: the writers' maps stay far below it (a day of work on a release map is
 # tens of kilobytes), and a planted log above it costs one stat instead of seconds per poll.
 WEB_MAX_BYTES = 2 * 1024 * 1024
+ARCHIVE_LIMIT = 50  # closed maps the page's list holds beside the open ones
+READ_LIMIT = 200  # map files the list reads at most to find them
 # A time later than now by more than this many seconds is no time: a log stamped in the future would
 # otherwise stay the map that changed last for good. The allowance is for a write that lands while a
 # read has already taken its clock, and for a clock a little ahead; a planted time within it can stay
@@ -243,7 +245,7 @@ class FoldCache:
     node request, which the page repeats after every change of the map while a panel is open.
     """
 
-    def __init__(self, limit: int = 64, results: int = 128):
+    def __init__(self, limit: int = 256, results: int = 128):
         self.limit, self.results = limit, results
         self._entries: OrderedDict[tuple[str, str], tuple[tuple, History]] = OrderedDict()
         self._facts: OrderedDict[tuple[str, str, str, str], tuple[list[dict], int]] = OrderedDict()
@@ -303,12 +305,16 @@ class FoldCache:
 
 
 def list_maps(store: WorkmapStore, cache: FoldCache, now: float | None = None) -> dict:
-    """A workspace's most recently written maps as list lines, newest first; a map file the store
-    refuses, cannot open (a file without read permission raises a plain OSError) or that is too
-    large is counted, not listed, and the others still are."""
-    names, total = store.newest()
+    """A workspace's most recently written maps as list lines, newest first: ``LIST_LIMIT`` open ones and
+    ``ARCHIVE_LIMIT`` closed ones, so that closed maps take no place from the open. Only the ``READ_LIMIT``
+    newest files are read. A map file the store refuses, cannot open (a file without read permission raises
+    a plain OSError) or that is too large is counted, not listed, and the others still are."""
+    names, total = store.newest(READ_LIMIT)
     maps, unreadable, too_large = [], 0, 0
+    room = {False: LIST_LIMIT, True: ARCHIVE_LIMIT}  # by whether the map is closed
     for name in names:
+        if not any(room.values()):
+            break
         try:
             history = cache.fold(store, name)
         except StoreError as error:
@@ -320,7 +326,8 @@ def list_maps(store: WorkmapStore, cache: FoldCache, now: float | None = None) -
             continue
         workmap = history.workmap
         # A file holds the map of the task id it is named after; a foreign log is not listed under it.
-        if workmap is not None and f"{map_key(workmap.task_id)}.jsonl" == name:
+        if workmap is not None and f"{map_key(workmap.task_id)}.jsonl" == name and room[bool(workmap.closed)]:
+            room[bool(workmap.closed)] -= 1
             maps.append(summary(workmap, now))
     maps.sort(key=lambda item: (item["updated"] or "", item["task_id"]), reverse=True)
     return {"total": total, "maps": maps, "skipped": unreadable, "too_large": too_large}

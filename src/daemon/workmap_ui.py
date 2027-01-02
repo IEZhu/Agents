@@ -4,8 +4,9 @@ Every route only reads. A map lives in ``<workspace>/data/workmap/`` (``src/work
 these routes serve the maps of workspaces in the daemon's registry, addressed by the registry's
 workspace id and never by a path from the request, behind the UI session and the page header.
 
-- ``GET /ui/api/workmap/maps``: per workspace, its most recently written maps (the store's
-  ``LIST_LIMIT``), newest first: task id, title, open or closed, revision, counts by status and
+- ``GET /ui/api/workmap/maps``: per workspace, its most recently written maps, newest first, the open
+  ones and the closed ones each up to a limit (``web.list_maps``): task id, title, open or closed,
+  revision, counts by status and
   the prepared (running) nodes; map files the store refuses or that are too large to draw are
   counted, not listed.
 - ``GET /ui/api/workmap/map?workspace=&task_id=``: one map as a graph, nodes in dependency order

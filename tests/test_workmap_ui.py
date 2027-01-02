@@ -129,6 +129,29 @@ async def test_the_list_shows_each_workspaces_maps_newest_first(daemon):
 
 
 @pytest.mark.asyncio
+async def test_closed_maps_take_no_place_from_the_open_ones_in_the_list(daemon, monkeypatch):
+    http, _, project, _ = daemon
+    monkeypatch.setattr(web, "LIST_LIMIT", 2)
+    monkeypatch.setattr(web, "ARCHIVE_LIMIT", 3)
+    directory = project / "data" / "workmap"
+    for index in range(8):  # written one after another, the closed ones last
+        store = WorkmapStore(project, clock=lambda: 1_764_000_200.0 + index)
+        store.apply(f"task-{index}", [{"op": "add_node", "id": "a", "title": f"Work {index}"}, *([{"op": "close"}] if index > 3 else [])])
+        os.utime(max(directory.glob("*.jsonl"), key=lambda path: path.stat().st_mtime_ns), (1_764_000_200 + index,) * 2)
+    await login(http)
+
+    async def listed():
+        repo = next(item for item in (await http.get("/ui/api/workmap/maps", headers=UI)).json()["workspaces"] if item["name"] == "project")
+        return [item["task_id"] for item in repo["maps"]], repo["total"]
+
+    # Four maps are closed and written after the older open ones, and the two newest open ones are still there.
+    names, total = await listed()
+    assert set(names) == {TASK, "task-3", "task-5", "task-6", "task-7"} and len(names) == 5 and total == 9
+    monkeypatch.setattr(web, "READ_LIMIT", 3)  # no more files than this are opened to find them
+    assert len((await listed())[0]) == 3
+
+
+@pytest.mark.asyncio
 async def test_a_map_goes_by_its_title_then_its_goals_and_without_either_by_its_task_id(daemon):
     """The list and the map say the same, as data: markup in a title is the title's own characters."""
     http, ids, project, _ = daemon
