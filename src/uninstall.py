@@ -1035,19 +1035,24 @@ def _runs_a_gate(handler: dict) -> bool:
 
 
 def _carried_lines(value: dict | list) -> list[str]:
-    """The command lines inside the arguments of an entry or of a command: what follows a shell's ``-c``, and
-    PowerShell's encoded command, decoded. One that cannot be decoded keeps its option, which the callers take for an
-    uncertain reference. The gate's own arguments are known and hold none."""
+    """The command lines inside the arguments of an entry or of a command: what follows a shell's ``-c`` or cmd's
+    ``/c``, and PowerShell's encoded command, decoded. One that cannot be decoded keeps its option, which the callers
+    take for an uncertain reference. The gate's own arguments are known and hold none."""
     if isinstance(value, dict):
         arguments = value.get("args")
         value = [value.get("command"), *arguments] if isinstance(arguments, list) and not _runs_a_gate(value) else []
     words = [word for word in value if isinstance(word, str)]
-    lines, powershell = [], False
+    lines, shell, powershell, cmd = [], False, False, False
     for index, word in enumerate(words):
         option = word[1:].casefold() if word[:1] in ("-", "/") else ""
         # Also -lc. Options may stand before the line, and PowerShell takes a shorter name and a line in parts.
         if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", word) or powershell and option and "command".startswith(option):
-            lines += [text for text in words[index + 1:] if not text.startswith("-")]
+            # Other programs have a -c too: what follows git's is a setting, which need not be a line anybody can split.
+            lines += [text for text in words[index + 1:] if not text.startswith("-")
+                      and (shell or _readiness_arguments(text, windows=False) is not None)]
+        if cmd and word[:1] == "/" and option[:1] in ("c", "k"):
+            lines.append(" ".join([word[2:], *words[index + 1:]]))
+            break  # cmd runs all that follows as one line
         if option and ("encodedcommand".startswith(option) or option == "ec"):
             encoded = "".join(words[index + 1:index + 2])
             try:
@@ -1057,22 +1062,32 @@ def _carried_lines(value: dict | list) -> list[str]:
                     lines.append(f"-EncodedCommand {encoded}")
         elif re.search(r"-EncodedCommand\b", word, re.IGNORECASE):
             lines.append(word)
-        powershell |= re.search(r"(?:powershell|pwsh)(?:\.exe)?$", word, re.IGNORECASE) is not None
+        program = re.search(r"(?:^|[\\/])([\w.-]+?)(?:\.exe)?$", word.casefold())
+        name = program[1] if program else ""
+        powershell |= name in ("powershell", "pwsh", "pwsh-preview")
+        cmd |= name == "cmd"
+        shell |= powershell or re.fullmatch(r"\w*sh|su|python[\d.]*", name) is not None
     return lines
 
 
-def _names(text: str, path: Path) -> bool:
+def _names(text: str, path: Path, *, windows: bool) -> bool:
     """Whether a text names the script by its full path, or by a variable or ``~`` and the rest of it. Nobody looks up
-    what the variable stands for, so another file whose path ends in the same way counts too."""
+    what the variable stands for, so another file whose path ends in the same way counts too. On Windows either slash
+    and either case name the same file."""
     if str(path) in text:
         return True
-    parts = path.as_posix().split("/")
+    slashed, full = text.replace("\\", "/"), str(path).replace("\\", "/")
+    if windows:
+        slashed, full = slashed.casefold(), full.casefold()
+        if full in slashed:
+            return True
+    parts = full.split("/")
     rests = ["/".join(parts[index:]) for index in range(1, len(parts))]
-    starts = re.finditer(r"""(?:~[\w.-]*|\$\{?(?:env:)?\w+\}?|%\w+%)["']?/""", slashed := text.replace("\\", "/"))
+    starts = re.finditer(r"""(?:~[\w.-]*|\$\{?(?i:env:)?\w+\}?|%\w+%)["']?/""", slashed)
     return any(slashed.startswith(rest, start.end()) for start in starts for rest in rests)
 
 
-def _readiness_referenced(content: bytes | None, path: Path) -> bool:
+def _readiness_referenced(content: bytes | None, path: Path, *, windows: bool) -> bool:
     """Decode quoted commands without running them; uncertain references keep the runtime."""
     if content is None:
         return False
@@ -1092,19 +1107,22 @@ def _readiness_referenced(content: bytes | None, path: Path) -> bool:
         if isinstance(value, list):
             return any(refers(child, command=command) for child in value)
         if isinstance(value, str):
-            if _names(value, path):
+            if _names(value, path, windows=windows):
                 return True
             if command:
                 # PowerShell single-quoted literals escape apostrophes by doubling them.
-                if any(_names(literal.replace("''", "'"), path)
+                if any(_names(literal.replace("''", "'"), path, windows=windows)
                        for literal in re.findall(r"'((?:[^']|'')*)'", value)):
                     return True
                 encoded = re.search(r"-EncodedCommand\b", value, re.IGNORECASE) is not None
                 if encoded and not value.startswith("powershell.exe -NoProfile -NonInteractive -EncodedCommand "):
                     return True  # an unfamiliar wrapper cannot establish that the runtime is unused
-                arguments = _readiness_arguments(value, windows=encoded)
-                return (arguments is None or any(_names(argument, path) for argument in arguments)
-                        or any(refers(line, command=True) for line in _carried_lines(arguments)))
+                # A shell of Windows reads a backslash as a letter, and Git Bash there does not.
+                for native in {encoded, windows or encoded}:
+                    arguments = _readiness_arguments(value, windows=native)
+                    if (arguments is None or any(_names(argument, path, windows=windows) for argument in arguments)
+                            or any(refers(line, command=True) for line in _carried_lines(arguments))):
+                        return True
         return False
     return refers(document)
 
@@ -1146,7 +1164,8 @@ def readiness_items(ctx: Context, backups: Backups, installation: Path) -> list[
             items.append(Item("registration", str(target), "edit", source,
                               "unchanged readiness adapters using this installation; a backup first",
                               lambda target=target, transform=transform: edit_file(ctx, backups, target, transform)))
-        elif _readiness_referenced(original, script if client != "desktop" else script.with_name("session_readiness_mcp.py")):
+        elif _readiness_referenced(original, script if client != "desktop" else script.with_name("session_readiness_mcp.py"),
+                                   windows=ctx.windows):
             items.append(Item("registration", str(target), "keep", source,
                               "readiness adapter is modified or belongs to another installation; remove it yourself"))
         files = [(script, "session_readiness.py")] if client != "desktop" else [
@@ -1164,7 +1183,7 @@ def readiness_items(ctx: Context, backups: Backups, installation: Path) -> list[
             try:
                 expected = (installation / "scripts" / name).read_bytes()
                 owned = (changed and not _is_link(target) and not _is_link(runtime) and runtime.read_bytes() == expected
-                         and not uncertain and not any(_readiness_referenced(content, path)
+                         and not uncertain and not any(_readiness_referenced(content, path, windows=ctx.windows)
                                                        for content in remaining for path in references))
             except (OSError, ValueError):
                 owned = False
@@ -1189,7 +1208,7 @@ def readiness_items(ctx: Context, backups: Backups, installation: Path) -> list[
                         raise Refused("readiness configuration cannot be read; remove the runtime yourself")
                     except OSError as error:
                         raise Refused("readiness configuration cannot be read; remove the runtime yourself") from error
-                    if any(_readiness_referenced(current, path) for path in references):
+                    if any(_readiness_referenced(current, path, windows=ctx.windows) for path in references):
                         raise Refused("readiness runtime is still referenced or its use is uncertain; remove it yourself")
                 return remove_path(ctx, runtime)
             items.append(Item("data", str(runtime), "remove", source, "unchanged copied readiness runtime", remove_runtime))
@@ -1329,7 +1348,7 @@ def _thread_status_linked(path: Path, home: Path) -> bool:
 
 def _thread_status_referenced(content: bytes | None, configuration: Path,
                               references: Sequence[Path], *, windows: bool) -> bool:
-    """Check JSON/TOML registrations, including encoded commands and Windows path spelling."""
+    """Check JSON/TOML registrations the way the readiness ones are checked."""
     if content is None:
         return False
     try:
@@ -1340,32 +1359,7 @@ def _thread_status_referenced(content: bytes | None, configuration: Path,
         serialized = json.dumps(document).encode("utf-8")
     except (ValueError, UnicodeError, TypeError):
         return True
-    if any(_readiness_referenced(serialized, path) for path in references):
-        return True
-
-    def normalized(value: str) -> str:
-        return value.replace("\\", "/").casefold() if windows else value
-
-    names = [normalized(str(path)) for path in references]
-
-    def refers(value, *, command=False) -> bool:
-        if isinstance(value, dict):
-            shell = not _runs_a_gate(value)
-            return (any(refers(child, command=shell and key == "command") for key, child in value.items())
-                    or any(refers(line, command=True) for line in _carried_lines(value)))
-        if isinstance(value, list):
-            return any(refers(child, command=command) for child in value)
-        if isinstance(value, str):
-            values = [value]
-            if command:
-                encoded = re.search(r"-EncodedCommand\b", value, re.IGNORECASE) is not None
-                arguments = _readiness_arguments(value, windows=windows or encoded)
-                if arguments is None:
-                    return True
-                values += [value.replace("''", "'"), *arguments]  # PowerShell doubles an apostrophe
-            return any(name in normalized(text) for name in names for text in values)
-        return False
-    return refers(document)
+    return any(_readiness_referenced(serialized, path, windows=windows) for path in references)
 
 
 def thread_status_items(ctx: Context, backups: Backups, installation: Path) -> list[Item]:

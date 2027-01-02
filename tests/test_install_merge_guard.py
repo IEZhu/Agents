@@ -162,10 +162,16 @@ def test_uninstall_beside_the_gate_removes_the_copy_and_leaves_the_gate(machine,
     {"command": "powershell.exe", "args": ["-EncodedCommand", "AAAA"]}, {"command": "powershell.exe", "args": ["-EncodedCommand", "\u00e9"]},
     {"command": "C:\\x\\pwsh.exe", "args": ["-e", "AAAA"]}, {"command": "powershell.exe", "args": ["-EncodedCommand"]},
     {"command": "cmd", "args": ["/c", "powershell -EncodedCommand AAAA"]},
+    # cmd runs all that follows its /c as one line, whether the client or the line itself splits it.
+    {"command": "cmd", "args": ["/c", "pwsh -enc {encoded}"]}, {"command": "cmd.exe", "args": ["/C", "powershell", "-e", "{encoded}"]},
+    {"command": "C:\\Windows\\System32\\cmd.exe", "args": ["/d", "/s", "/k", "pwsh -ec {encoded}"]}, {"command": "cmd /c pwsh -enc {encoded}"},
+    {"command": "cmd", "args": ["/c", "pwsh -Command \"& 'python3' {doubled}\""]}, {"command": "cmd", "args": ["/cpwsh", "-enc", "{encoded}"]},
+    {"command": "pwsh -enc {encoded}"}, {"command": "powershell.exe -e {encoded}"}, {"command": "sh -c 'pwsh -enc {encoded}'"},
     # The path starts with a variable, whose value nobody looks up.
     {"command": "python3 ~/{rest}"}, {"command": "python3 ~name/{rest}"}, {"command": 'python3 "$HOME/{rest}"'}, {"command": 'python3 "${HOME}"/{rest}'},
     {"command": 'python3 "%USERPROFILE%\\{windows}"'}, {"command": "& python3 $env:USERPROFILE\\{windows}"}, {"command": "$CLAUDE_CONFIG_DIR/hooks/{name}"},
     {"command": "python3", "args": ["~/{rest}"]}, {"command": "sh", "args": ["-c", "python3 $HOME/{rest}"]},
+    {"command": "& python3 $Env:USERPROFILE\\{windows}"}, {"command": "pwsh", "args": ["-c", "python3 ${ENV:USERPROFILE}/{rest}"]},
 ])
 def test_uninstall_keeps_a_script_that_another_hook_may_run(machine, handler):
     ctx, paths = machine
@@ -190,6 +196,9 @@ def test_uninstall_keeps_a_script_that_another_hook_may_run(machine, handler):
 @pytest.mark.parametrize("handler", [
     {"command": "python3", "args": ["/home/O'Neil/other.py", "it's"]}, {"command": "bash", "args": ["-e", "/home/O'Neil/other.sh"]},
     {"command": "git", "args": ["-C", "/home/O'Neil", "status"]},
+    # A -c of a program that is no shell. Its text need not be a line that anybody can split.
+    {"command": "git", "args": ["-c", "user.name=O'Neil", "status"]}, {"command": "tar", "args": ["-czf", "/home/O'Neil/out.tgz", "."]},
+    {"command": "grep", "args": ["-c", "don't", "/tmp/log"]}, {"command": "cmd", "args": ["/c", "pwsh -enc " + encoded("& 'python3' 'other.py'")]},
     {"command": "python3 ~/.claude/hooks/other.py && echo $HOME/.claude/hooks"}, {"command": "echo ~ $HOME %PATH% $1/"},
     {"command": "sh", "args": ["-c", "python3 '/home/other.py' --flag"]},
     {"command": "powershell.exe", "args": ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded("& 'python3' '/home/O''Neil/other.py'")]},
@@ -204,12 +213,26 @@ def test_uninstall_removes_a_script_that_the_arguments_of_another_hook_do_not_na
     assert json.loads(target.read_text(encoding="utf-8")) == document
 
 
+@pytest.mark.parametrize("handler", [
+    {"command": "powershell.exe", "args": ["-EncodedCommand", "{encoded}"]}, {"command": "pwsh -enc {encoded}"},
+    {"command": "cmd", "args": ["/c", "pwsh -e {encoded}"]}, {"command": "cmd /C pwsh -ec {encoded}"},
+    {"command": "python3 %USERPROFILE%\\{rest}"}, {"command": "python3 $Env:USERPROFILE\\{rest}"}, {"command": "python3", "args": ["$HOME/{rest}"]},
+])
 @pytest.mark.parametrize("machine", ["win32"], indirect=True)
-def test_an_encoded_argument_may_spell_a_windows_path_in_another_way(machine):
+def test_another_hook_may_spell_a_windows_path_in_another_way(machine, handler):
+    """Windows takes either case and either slash, wherever the path stands."""
     ctx, paths = machine
     target, script = paths["claude"]
-    spelled = str(script).replace("\\", "/").upper().replace("'", "''")
-    register(target, {"command": "powershell.exe", "args": ["-EncodedCommand", encoded(f"& 'python3' '{spelled}'")]})
+    spelled = str(script).replace("\\", "/").upper()
+    places = {"{encoded}": encoded("& 'python3' '" + spelled.replace("'", "''") + "'"),
+              "{rest}": script.relative_to(ctx.home).as_posix().upper()}
+
+    def fill(text):
+        for place, value in places.items():
+            text = text.replace(place, value)
+        return text
+
+    register(target, {key: fill(value) if key == "command" else list(map(fill, value)) for key, value in handler.items()})
     installer.install("claude")
     remove(ctx)
     assert script.exists()
