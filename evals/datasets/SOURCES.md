@@ -7,6 +7,10 @@ expected/forbidden actions for future authorized trace/rubric evaluation; it is
 not input for the persona-dialogue runner and no model result is implied. See
 [cooperation evaluation](../../docs/agent-cooperation/evaluation.md).
 
+[`search/`](search/README.md) is authored and invented as well: a journal, memory notes
+and claims in Russian and English with 212 labelled questions, for the evaluation of
+`read_history`, `read_shared_memory` and `claim_lookup`.
+
 Public datasets configured in `evals/scripts/fetch.py:DATASETS`. WildBench, MASSIVE and
 CLINC150 seed the routing/retrieval golden set; `run_mcp_vs_vanilla` samples its queries
 from the same list (`--dataset`, default `wildbench`). **Source query texts are
