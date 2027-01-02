@@ -53,9 +53,10 @@ whisper_models/
 # Generated benchmark reports
 evals/reports/*
 
-# Evals: keep baseline.md and SOURCES.md, ignore per-PR/per-run reports
+# Evals: keep baseline.md, search_baseline.md and SOURCES.md, ignore per-PR/per-run reports
 evals/.cache/
 evals/reports/2*.md
+!evals/reports/search_baseline.md
 # Unlabeled samples (contain raw source query texts — never commit)
 evals/datasets/_*.jsonl
 evals/datasets/_batches/

@@ -188,6 +188,16 @@ Protocol 2 is the only protocol; protocol 1 was removed on 2026-09-29. See
   routing sets and scores resolving the top agent directly per margin, the basis of
   `ROUTER_COLD_RESOLVE_MARGIN` ([routing](routing_flow.md#a-cache-miss),
   [`measure_cold_ranker.py`](../evals/scripts/measure_cold_ranker.py)).
+- Search over stored notes: `./scripts/eval.sh search` asks 212 labelled questions in
+  Russian and English to `read_history`, `read_shared_memory` and `claim_lookup` over an
+  [invented corpus](../evals/datasets/search/README.md), prints recall, ranks and
+  misleading answers, and fails when a number is worse than the recorded one. It uses
+  recorded embeddings, so it needs no model and no network, and
+  [`tests/test_eval_search.py`](../tests/test_eval_search.py) runs it on every pull
+  request. The [baseline](../evals/reports/search_baseline.md) holds today's numbers and is
+  written by `--baseline <version>`; a change that makes a search better writes it again.
+  `--live` asks your own questions from `evals/datasets/_search_private.jsonl`, which Git
+  ignores, to your own notes and prints only ids and ranks.
 - Context size: `python evals/scripts/context_size_audit.py` (`--json`,
   `--profile`, `--embedder`) reports, without a model, how many characters
   Agents-Core puts into a client's context for each `AGENTS_CLIENT_PROFILE`: the
