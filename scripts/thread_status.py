@@ -28,7 +28,8 @@ else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from src.thread_status import STATUSES, STATUS_GUIDANCE, managed_status, status_title
 
-MAX_EVENT_BYTES = 65536
+# The same as in scripts/human_gate.py: far above what a client sends, a long pasted log included.
+MAX_EVENT_BYTES = 16 * 1024 * 1024
 _IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 # The desktop app launches its Code-tab sessions with this entrypoint. Its sidebar
 # title lives in the app's session store. Prefer its native title tools rather
@@ -50,6 +51,10 @@ def _known_identity(value: object) -> str | None:
 
 def _claude_desktop() -> bool:
     return os.environ.get("CLAUDE_CODE_ENTRYPOINT") == DESKTOP_ENTRYPOINT
+
+
+def _report(reason: object) -> None:
+    print("Thread status: " + str(reason), file=sys.stderr)
 
 
 def _main_event(event: object) -> bool:
@@ -79,7 +84,21 @@ def hook_output(event: dict, client: str, *, script: str | None = None) -> dict:
     identity = _known_identity(event.get("conversation_id" if client == "cursor" else "session_id"))
     if identity is None:
         return {}
-    context = STATUS_GUIDANCE + "\nCurrent chat identity (data): " + json.dumps(identity)
+    return _policy_output(name, client, event, identity, script)
+
+
+def oversized_event_output(client: str) -> dict:
+    """The policy that needs no field of the event, for one that is too large to read.
+
+    Only a prompt's event holds text of any length, so the answer is a prompt's.
+    """
+    return _policy_output("sessionStart" if client == "cursor" else "UserPromptSubmit", client, {}, None)
+
+
+def _policy_output(name: str, client: str, event: dict, identity: str | None, script: str | None = None) -> dict:
+    context = STATUS_GUIDANCE
+    if identity is not None:
+        context += "\nCurrent chat identity (data): " + json.dumps(identity)
     desktop = client == "claude" and _claude_desktop()
     if desktop and name == "UserPromptSubmit":
         return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": DESKTOP_PROMPT_LINE}}
@@ -313,12 +332,16 @@ def main(argv: list[str] | None = None) -> int:
         else:
             raw = sys.stdin.buffer.read(MAX_EVENT_BYTES + 1)
             if len(raw) > MAX_EVENT_BYTES:
-                raise ValueError("Hook input exceeds its byte limit")
-            event = json.loads(raw.decode("utf-8"))
-            result = handle_hook_event(event, args.client, started_at=_HOOK_STARTED_AT)
+                while sys.stdin.buffer.read(1 << 20):
+                    pass  # a client whose write fails may drop the answer
+                _report("Hook input exceeds its byte limit")
+                result = oversized_event_output(args.client)
+            else:
+                event = json.loads(raw.decode("utf-8"))
+                result = handle_hook_event(event, args.client, started_at=_HOOK_STARTED_AT)
     except (OSError, ValueError, RuntimeError, UnicodeError, TypeError) as error:
         # A hook must never block the user's work. An explicit write must fail visibly.
-        print("Thread status: " + str(error), file=sys.stderr)
+        _report(error)
         print("{}")
         return 1 if args.set_status else 0
     print(json.dumps(result, ensure_ascii=True))

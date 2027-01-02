@@ -65,7 +65,7 @@ _MINIMUM = (*MIN_CLAUDE_CODE, 1)
 _IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 INTERRUPT_MARKER = "[Request interrupted by user"
 STATE_NAME = "agents-core-thread-status-interrupt-state"
-MAX_EVENT_BYTES = 65536
+MAX_EVENT_BYTES = 16 * 1024 * 1024  # the same as in scripts/thread_status.py
 # The installed handler's timeout is six hours; finish before Claude Code cancels it.
 WATCH_SECONDS = 6 * 3600 - 60
 POLL_SECONDS = 0.5

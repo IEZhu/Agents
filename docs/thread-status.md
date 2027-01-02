@@ -130,6 +130,13 @@ set 🔄 before the first command, set the attention statuses last, and mark a c
 when the work changes phase. The Claude Code CLI and Codex still get the full policy on
 every prompt.
 
+The client puts the whole text of a prompt into the hook's event, so a long pasted log
+makes a long event. Both hook scripts read an event of up to 16 MiB. A larger one
+still gets the policy that needs no field of the event, with the reason on stderr: the
+same text without the chat identity, the helper's argument array and the working
+prefix in the title. On Codex the turn of such a prompt is not recorded, and the
+desktop app's interrupt watcher does not follow it.
+
 Claude Code passes its environment to hook processes, and the desktop app sets the
 entrypoint on the Claude Code process it starts, so the hook needs no other signal.
 The app's own session ID (`local_…`) is in `CLAUDE_CODE_HOST_SESSION_ID`; the

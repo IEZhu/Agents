@@ -869,18 +869,34 @@ def test_linked_state_directory_is_refused(transcript, tmp_path):
     assert not list(real.iterdir())
 
 
-@pytest.mark.parametrize("arguments,stdin", [
-    (["--watch", "extra"], b"{}"), (["--unknown"], b"{}"), ([], b"{}"),
-    (["--watch"], b"not json"), (["--done"], b"\xff"), (["--watch"], b"x" * 65537),
-# Short IDs: Windows rejects PYTEST_CURRENT_TEST longer than 32767 characters.
-], ids=["extra-argument", "unknown-mode", "no-mode", "invalid-json", "invalid-utf8", "oversized-event"])
-def test_cli_failures_exit_zero_never_the_wake_code(tmp_path, arguments, stdin):
+def run_installed(tmp_path, arguments, stdin):
     script = tmp_path / "hooks" / "agents-core-thread-status-interrupt.py"
     script.parent.mkdir()
     script.write_bytes((ROOT / "scripts/thread_status_interrupt.py").read_bytes())
-    completed = subprocess.run([sys.executable, str(script), *arguments], input=stdin, capture_output=True,
-                               env={**os.environ, **DESKTOP})
+    return subprocess.run([sys.executable, str(script), *arguments], input=stdin, capture_output=True,
+                          env={**os.environ, **DESKTOP})
+
+
+@pytest.mark.parametrize("arguments,stdin", [
+    (["--watch", "extra"], b"{}"), (["--unknown"], b"{}"), ([], b"{}"),
+    (["--watch"], b"not json"), (["--done"], b"\xff"), (["--watch"], b"x" * (watcher.MAX_EVENT_BYTES + 1)),
+# Short IDs: Windows rejects PYTEST_CURRENT_TEST longer than 32767 characters.
+], ids=["extra-argument", "unknown-mode", "no-mode", "invalid-json", "invalid-utf8", "oversized-event"])
+def test_cli_failures_exit_zero_never_the_wake_code(tmp_path, arguments, stdin):
+    completed = run_installed(tmp_path, arguments, stdin)
     assert completed.returncode == 0 and completed.stderr == b""
+
+
+@pytest.mark.parametrize("size,code", [(70_000, watcher.WAKE), (watcher.MAX_EVENT_BYTES, watcher.WAKE),
+                                       (watcher.MAX_EVENT_BYTES + 1, 0)],
+                         ids=["70-kb", "at-the-limit", "over-the-limit"])
+def test_the_stop_of_a_long_prompt_wakes_claude_up_to_the_limit_of_its_event(transcript, tmp_path, size, code):
+    append(transcript, interrupt())
+    hook = {**event(transcript), "prompt": ""}
+    hook["prompt"] = "x" * (size - len(json.dumps(hook)))
+    completed = run_installed(tmp_path, ["--watch"], json.dumps(hook).encode())
+    assert completed.returncode == code
+    assert ("🛑" in completed.stderr.decode("utf-8")) is (code == watcher.WAKE)
 
 
 def test_a_rewritten_shorter_transcript_is_rescanned(transcript, tmp_path):

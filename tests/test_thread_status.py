@@ -1,5 +1,6 @@
 """Title preservation, real hook contracts and explicit SDK-write failure paths."""
 import importlib.util
+import io
 import json
 from pathlib import Path
 import shutil
@@ -77,6 +78,77 @@ def test_invalid_or_missing_title_never_becomes_invented_title(title):
 
 def event(name="UserPromptSubmit", **values):
     return {"hook_event_name": name, "session_id": SESSION, **values}
+
+
+HOOK_CLIENTS = ["claude", "claude-desktop", "codex", "cursor"]
+
+
+@pytest.fixture
+def ask(monkeypatch, capsys, tmp_path):
+    """Run the hook in this process on the bytes of an event, with a state folder of its own; what it
+    answers and what it says on stderr."""
+    monkeypatch.setattr(runtime, "__file__", str(tmp_path / "hook.py"))
+
+    def run(client, raw):
+        if client == "claude-desktop":
+            monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", runtime.DESKTOP_ENTRYPOINT)
+        monkeypatch.setattr(runtime.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw)))
+        assert runtime.main(["--client", client.removesuffix("-desktop")]) == 0
+        output, reason = capsys.readouterr()
+        return json.loads(output), reason
+    return run
+
+
+def prompt_event(client, size, turn_id="turn-1"):
+    """An event of exactly ``size`` bytes that gives the client its policy; the prompt's text fills it up."""
+    fields = event("sessionStart" if client == "cursor" else "UserPromptSubmit", conversation_id=SESSION,
+                   turn_id=turn_id, session_title="Task", cwd=str(ROOT))
+    fields["prompt"] = "x" * (size - len(json.dumps({**fields, "prompt": ""})))
+    return json.dumps(fields).encode()
+
+
+def policy_of(output):
+    return output["additional_context"] if "additional_context" in output else (
+        output["hookSpecificOutput"]["additionalContext"])
+
+
+@pytest.mark.parametrize("size", [70_000, runtime.MAX_EVENT_BYTES], ids=["70-kb", "at-the-limit"])
+@pytest.mark.parametrize("client", HOOK_CLIENTS)
+def test_a_long_prompt_gets_the_answer_of_a_short_one(ask, client, size):
+    # The client sends the whole text of a prompt, so a long pasted log makes the event long.
+    short = ask(client, prompt_event(client, 1000))
+    assert policy_of(short[0]) and short[1] == ""
+    assert ask(client, prompt_event(client, size)) == short
+
+
+def test_both_hooks_read_an_event_as_long_as_the_gate_for_decisions_does():
+    from scripts import human_gate, thread_status_interrupt
+    assert runtime.MAX_EVENT_BYTES == thread_status_interrupt.MAX_EVENT_BYTES == human_gate.MAX_INPUT_BYTES
+
+
+@pytest.mark.parametrize("client", HOOK_CLIENTS)
+def test_an_event_over_the_limit_gets_the_policy_that_needs_no_field_of_it(ask, client):
+    output, reason = ask(client, prompt_event(client, runtime.MAX_EVENT_BYTES + 1))
+    assert "exceeds its byte limit" in reason
+    context = policy_of(output)
+    if client == "claude-desktop":
+        assert context == runtime.DESKTOP_PROMPT_LINE
+    else:
+        assert context.startswith(STATUS_GUIDANCE)
+    if client != "cursor":
+        assert set(output["hookSpecificOutput"]) == {"hookEventName", "additionalContext"}
+        assert output["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    assert SESSION not in context and "--set-status" not in context
+
+
+def test_an_event_over_the_limit_is_taken_to_its_end():
+    # A hook that stopped reading would break the client's pipe, and the client may then drop the answer.
+    with subprocess.Popen([sys.executable, str(ROOT / "scripts/thread_status.py"), "--client", "claude"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        process.stdin.write(prompt_event("claude", runtime.MAX_EVENT_BYTES + (2 << 20)))
+        process.stdin.close()
+        output = json.loads(process.stdout.read())
+    assert process.returncode == 0 and policy_of(output).startswith(STATUS_GUIDANCE)
 
 
 def test_claude_prompt_adds_native_title_without_reading_transcript(tmp_path):
@@ -283,6 +355,26 @@ def test_stale_interrupt_and_normal_completion_do_not_overwrite_new_work(monkeyp
                                      "codex", state_directory=tmp_path) == {}
     assert calls == [{"timeout": 2.4, "expected_turn_id": "old-turn", "recorded_turn_id": "new-turn"}]
     saved = json.loads((tmp_path / (SESSION + ".json")).read_text())
+    assert saved["turn_id"] == "new-turn" and saved["last_interrupt"]["outcome"] == "skipped"
+
+
+def test_a_long_prompt_between_an_interrupt_and_its_write_keeps_the_title(monkeypatch, still_clock, ask, tmp_path):
+    monkeypatch.setattr(runtime, "_HOOK_STARTED_AT", 0.0)
+    # How the metadata adapter answers while the App Server's turn list still lacks the new prompt.
+    monkeypatch.setattr(runtime, "rename_codex_session", lambda *a, expected_turn_id, recorded_turn_id, **kw: (
+        {"persisted": True} if recorded_turn_id == expected_turn_id
+        else {"persisted": False, "reason": "unconfirmed_prompt_order"}))
+    ask("codex", json.dumps(event(turn_id="old-turn")).encode())
+    take_record = runtime._turn_record
+
+    def overtaken(*args):
+        monkeypatch.setattr(runtime, "_turn_record", take_record)
+        assert policy_of(ask("codex", prompt_event("codex", 70_000, turn_id="new-turn"))[0])
+        return take_record(*args)
+
+    monkeypatch.setattr(runtime, "_turn_record", overtaken)
+    assert ask("codex", json.dumps(event("Interrupt", turn_id="old-turn")).encode()) == ({}, "")
+    saved = json.loads((tmp_path / "agents-core-thread-status-state" / (SESSION + ".json")).read_text())
     assert saved["turn_id"] == "new-turn" and saved["last_interrupt"]["outcome"] == "skipped"
 
 
@@ -501,8 +593,7 @@ def test_cli_format_is_explicitly_not_an_applied_write(client, status, prefix):
     assert json.loads(result.stdout) == {"title": prefix + " Task", "applied": False}
 
 
-@pytest.mark.parametrize("raw", [b"not json", b"\xff", b"x" * 65537],
-                         ids=["invalid-json", "invalid-utf8", "oversized-event"])
+@pytest.mark.parametrize("raw", [b"not json", b"\xff"], ids=["invalid-json", "invalid-utf8"])
 def test_bad_hook_input_fails_open_without_leaking_input(raw):
     result = subprocess.run([sys.executable, str(ROOT / "scripts/thread_status.py"), "--client", "codex"],
                             input=raw, capture_output=True, check=True)
