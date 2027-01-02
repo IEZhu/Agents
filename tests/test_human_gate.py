@@ -30,7 +30,7 @@ import src.server as server
 from src.daemon.decisions_ui import DecisionsUI, shown_directory
 from src.daemon.mcp_proxy import exposure
 from src.daemon.workspaces import WorkspaceRegistry, directory_mark
-from src.decisions import action, allowed, fold, gate, guarded, tools
+from src.decisions import action, allowed, fold, gate, guarded, pages, tools
 from src.decisions import statement as statements
 from src.decisions.store import DecisionStore
 from src.engine import config as engine_config
@@ -712,6 +712,655 @@ def test_a_new_page_is_free_again_when_nothing_is_held(signing):
     assert signing.call(FILES, NEW_FILES, mcp_server=PAGES) == verdict("permitted")
     signing.update(op="withdraw", key="person.other", reason="Not needed.")
     assert signing.call(FILES, NEW_FILES, mcp_server=PAGES) is None
+
+
+# An update of a page that is there. Whether anybody but the user can open it is not in the call but in what the server
+# said of the page before, and that stands in the client's transcript of the session.
+UPDATE = {"slug": SLUG, "base_version": "v2"}
+UPDATES = [(FILES, {"files": NEW_FILES["files"], **UPDATE}), (HTML, {"content": NEW_HTML["content"], **UPDATE})]
+LOOK, READ, EDIT = (f"mcp__claude-artifacts__{name}" for name in ("get_artifact", "read_artifact", "edit_version"))
+# What the server says of a page that is the user's alone, in the fields its answers were seen to have: of a page that was
+# just saved, and of one that was looked at.
+SAVED = {"slug": SLUG, "url": f"https://claude.ai/artifact/{SLUG}", "version": "v2", "title": "Lunch", "read": "owner",
+         "folder_audience": "owner", "history": ["v1"], "own_file_count": 1, "updated_at": "2027-01-01T10:00:00Z"}
+SEEN = {"slug": SLUG, "url": f"https://claude.ai/artifact/{SLUG}", "version": "v2", "title": "Lunch", "read": "owner",
+        "folder_audience": "owner", "link_fails_for": "everyone but the user"}
+
+
+def told(desk, tool: str, answer: object, *, ago=60.0, took=1.0, value=None, **odd) -> None:
+    """The rows the client writes about one call of the server for pages: the agent's call, and the server's answer as text,
+    with a word to the agent beside it where a page was saved; and its other copy of the answer, which has no time. The
+    answer is written ``ago`` seconds ago, and the call ``took`` seconds before it."""
+    asked, at = (datetime.fromtimestamp(time.time() - ago - before, timezone.utc).isoformat(timespec="milliseconds").replace(
+        "+00:00", "Z") for before in (took, 0))
+    text = answer if isinstance(answer, str) else json.dumps(answer)
+    blocks = [{"type": "text", "text": part} for part in (text, *([] if tool in (LOOK, READ) else ["Say you saved it."]))]
+    call = f"toolu_{os.urandom(12).hex()}"
+    rows = [{"type": "assistant", "timestamp": asked, "message": {"role": "assistant", "content": [
+                {"type": "text", "text": f"I look after page {SLUG}."},
+                {"type": "tool_use", "id": call, "name": tool, "input": {"slug": SLUG} if value is None else value}]}},
+            {"type": "user", "timestamp": at, "toolUseResult": blocks, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": call, "content": blocks, **odd}]}}]
+    rows.append({"type": "api-request-blob", "hash": "0", "message": rows[1]["message"]})
+    with desk.transcript.open("a", encoding="utf-8") as handle:
+        handle.write("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows))
+
+
+def heard_about(desk, tool=FILES, **change) -> dict | None:
+    """What the client is told about an update of the page, with one thing of the call changed."""
+    return desk.call(tool, {**dict(UPDATES)[tool], **change}, mcp_server=PAGES)
+
+
+def asked_about(desk, **change) -> bool:
+    """Whether both tools' update of the page is asked about as an ordinary send."""
+    return all(heard_about(desk, tool, **change) == asks({**value, **change}, tool) for tool, value in UPDATES)
+
+
+@pytest.mark.parametrize("server", [PAGES, {**PAGES, "source": "dynamic", "built_in": True}], ids=["sdk", "built in"])
+def test_an_update_of_a_page_that_only_the_user_can_open_is_not_asked_about(desk, server):
+    (tool, value), (other, whole) = UPDATES
+    told(desk, LOOK, SEEN)
+    for more in ({}, {"shared_live": "owner"}, {"label": "second", "title": "Lunch", "icon": "food", "contract": "1"}):
+        assert desk.call(tool, {**value, **more}, mcp_server=server) is None, more
+    # Nobody has read whether the server refuses this tool's update of a page that was shared in the meantime.
+    assert desk.call(other, whole, mcp_server=server) == asks(whole, other)
+
+
+@pytest.mark.parametrize("tool", [FILES, HTML])
+def test_a_page_made_in_this_session_is_updated_without_a_question(desk, tool):
+    told(desk, tool, {**SAVED, "version": "v1"}, value=NEW_FILES if tool == FILES else NEW_HTML, ago=11 * 3600)
+    told(desk, EDIT, {**SAVED, "version": "v1b"}, ago=5 * 3600)
+    told(desk, tool, SAVED, ago=3600)
+    assert heard_about(desk) is None
+
+
+@pytest.mark.parametrize("made", [{"shared_live": "users"}, {"share_with": ["team@example.org"]}])
+def test_a_page_made_for_others_is_asked_about_though_the_answer_says_owner(desk, made):
+    told(desk, FILES, SAVED, value={**NEW_FILES, **made})
+    assert asked_about(desk)
+
+
+def test_what_a_look_said_holds_over_the_saves_after_it(desk):
+    for look in (LOOK, READ):
+        desk.transcript.write_text("")
+        told(desk, look, {**SEEN, "version": "v0"}, ago=11 * 3600)
+        told(desk, FILES, {**SAVED, "version": "v1"}, ago=3 * 3600)
+        told(desk, "Bash", f"The page {SLUG} is saved.")  # other words about the page say nothing of who can open it
+        told(desk, "mcp__claude-artifacts__list_files", {"slug": SLUG, "version": "v1", "files": []})
+        for save in (EDIT, FILES, HTML):
+            told(desk, save, SAVED)
+            assert heard_about(desk) is None, (look, save)
+        told(desk, save, {**SAVED, "version": "v3"})  # whichever tool saved it, its answer is the newest one
+        assert asked_about(desk), (look, save)
+    # A page that was only saved here, and not looked at: a save does not say whether a single person was given access.
+    desk.transcript.write_text("")
+    told(desk, FILES, SAVED)
+    assert asked_about(desk)
+
+
+@pytest.mark.parametrize("said", [
+    *({"read": readers} for readers in ("users", "org", "public", "everybody", "Owner", "", None, ["owner"])),
+    *({"folder_audience": readers} for readers in ("users", "org", "public", "someone", None)),
+    {"link_fails_for": "everyone outside the organization"}, {"link_fails_for": None}, {"link_fails_for": ""},
+    {"already_open_to_outside_guests": True}, {"public_artifact_of_another_organization": True}])
+def test_an_update_of_a_page_that_others_can_open_is_asked_about(desk, said):
+    """In the newest answer, and in an older one that no look at the page took back."""
+    told(desk, LOOK, SEEN, ago=600)
+    told(desk, LOOK, {**SEEN, **said})
+    assert asked_about(desk) and asked_about(desk, shared_live="owner")
+    told(desk, FILES, SAVED, ago=30)
+    assert asked_about(desk)
+    told(desk, LOOK, SEEN, ago=10)
+    assert heard_about(desk) is None
+
+
+@pytest.mark.parametrize("gone", ["read", "folder_audience", "version", "slug", "link_fails_for"])
+def test_an_answer_that_leaves_out_who_can_open_the_page_is_none(desk, gone):
+    told(desk, LOOK, {field: word for field, word in SEEN.items() if field != gone})
+    assert asked_about(desk)
+
+
+@pytest.mark.parametrize("odd", ["It is saved.", f"Saved {SLUG}.", f'["{SLUG}"]', f'"{SLUG}"', f'{{"slug": "{SLUG}"', "",
+                                 "Output too large. Full output saved to: /tmp/answer.txt"])
+def test_an_answer_the_gate_does_not_understand_is_none(desk, odd):
+    """And what an older one said does not count behind it, whether or not anything in it names the page."""
+    told(desk, LOOK, odd)
+    assert asked_about(desk)
+    desk.transcript.write_text("")
+    told(desk, LOOK, SEEN, ago=600)
+    told(desk, LOOK, odd)
+    assert asked_about(desk)
+
+
+@pytest.mark.parametrize("said", [
+    {"slug": f"https://claude.ai/artifact/{SLUG}"}, {"slug": "somebody-elses"}, {"slug": None}])
+def test_an_answer_that_names_the_page_otherwise_does_not_leave_the_word_to_an_older_one(desk, said):
+    told(desk, LOOK, SEEN, ago=600)
+    told(desk, LOOK, {**SEEN, **said, "folder_audience": "org"})
+    assert asked_about(desk)
+
+
+def test_a_look_through_the_link_of_the_page_counts_as_one(desk):
+    """Its call does not name the page by its id, and its answer does."""
+    told(desk, LOOK, SEEN, ago=600)
+    told(desk, LOOK, {**SEEN, "folder_audience": "org"}, value={"slug": "https://claude.ai/artifact/T7Uzg"})
+    assert asked_about(desk)
+
+
+@pytest.mark.parametrize("more", [{"shared_with": ["ann@example.org"]}, {"editors": 0}, {"authorship_notice": "Others wrote."}, {"owned_by_user": False},
+                                  {"wake": {"state": "on", "reason": "", "open_to": "guests"}}, {"wake": "on"}])
+def test_a_field_the_gate_does_not_know_may_say_who_else_can_open_the_page(desk, more):
+    told(desk, LOOK, SEEN, ago=600)
+    told(desk, FILES, {**SAVED, **more}, ago=300)
+    assert asked_about(desk)
+    told(desk, LOOK, {**SEEN, **more}, ago=200)
+    assert asked_about(desk)
+    told(desk, LOOK, SEEN, ago=100)
+    assert heard_about(desk) is None
+
+
+def test_every_field_the_server_was_seen_to_send_is_known(desk):
+    told(desk, LOOK, {**SEEN, "contract": "1", "favicon": "", "icon": "food", "version_note": "", "made_from_type": False, "type_note": ""}, ago=600)
+    told(desk, READ, {**SEEN, "owned_by_user": True, "notice": "", "part": "index.html", "offset": 1, "next_offset": 9,
+                      "total_lines": 9, "files": [{"path": "index.html"}]}, value={"slug": SLUG, "offset": 1, "limit": 9})
+    told(desk, FILES, {**SAVED, "seq": 2, "minContract": "1", "preferredContract": "1", "appliedOver": "v1",
+                       "wake": {"state": "off", "reason": ""}}, ago=30)
+    told(desk, EDIT, {**SAVED, "local_copy": "/tmp/page.html"}, ago=20)
+    assert heard_about(desk) is None
+
+
+def test_the_text_of_a_file_of_the_page_says_nothing_of_who_can_open_it(desk):
+    """Whoever can write the file could write such words into it."""
+    told(desk, READ, SEEN, value={"slug": SLUG, "path": "words.json"})
+    assert asked_about(desk)
+
+
+def test_a_no_to_an_update_is_not_taken_back_by_a_look_at_the_page(desk):
+    """It holds until the human lets an update of the page pass, and an edit, which nobody is asked about, is none."""
+    told(desk, LOOK, SEEN, ago=900)
+    assert heard_about(desk) is None
+    told(desk, FILES, "The user doesn't want to proceed with this tool use.", ago=800, is_error=True)
+    assert asked_about(desk)
+    told(desk, LOOK, SEEN, ago=700)
+    assert asked_about(desk)
+    told(desk, FILES, SAVED, ago=500)
+    assert heard_about(desk) is None
+    told(desk, LOOK, SEEN, ago=400)
+    assert heard_about(desk) is None
+
+
+@pytest.mark.parametrize("tool", sorted(tools.CHANGES_PAGE))
+def test_a_no_to_an_update_holds_for_every_tool_that_changes_the_page(desk, tool):
+    change = {"slug": SLUG, "base_version": "v2", "edits": [{"old": "a", "new": "b"}]}
+    other = {**change, "slug": OTHER}
+    told(desk, LOOK, SEEN, ago=900)
+    assert desk.call(tool, change, mcp_server=PAGES) is None
+    told(desk, FILES, "The user doesn't want to proceed with this tool use.", ago=800, is_error=True)
+    told(desk, LOOK, SEEN, ago=700)
+    assert desk.call(tool, change, mcp_server=PAGES) == asks(change, tool)
+    assert desk.call(tool, change, mcp_server=PAGES, agent_id="a1") == asks(change, tool)
+    assert desk.call(tool, other, mcp_server=PAGES) is None
+    told(desk, EDIT, "The user doesn't want to proceed with this tool use.", ago=600, is_error=True)
+    assert desk.call(tool, change, mcp_server=PAGES) == asks(change, tool) and asked_about(desk)
+    told(desk, EDIT, SAVED, ago=500)  # the human let this one pass
+    assert desk.call(tool, change, mcp_server=PAGES) is heard_about(desk) is None
+
+
+OTHER = "99999999-2222-4333-8444-555555555555"
+NO = "The user doesn't want to proceed with this tool use."
+
+
+def edited(desk, slug=SLUG, **fields) -> dict | None:
+    """What the client is told about an edit of a page, which nobody is asked about in itself."""
+    return desk.call(EDIT, {"slug": slug, "base_version": "v2", "edits": []}, mcp_server=PAGES, **fields)
+
+
+def test_a_save_of_another_page_that_names_this_one_does_not_take_a_no_back(desk):
+    told(desk, LOOK, SEEN, ago=900)
+    told(desk, FILES, NO, ago=800, is_error=True)
+    link = {"slug": OTHER, "base_version": "v1", "edits": [{"old": "a", "new": f"https://claude.ai/artifact/{SLUG}"}]}
+    told(desk, EDIT, {**SAVED, "slug": OTHER}, ago=700, value=link)
+    told(desk, FILES, {**SAVED, "slug": OTHER}, ago=600, value={**NEW_FILES, "title": SLUG})
+    assert edited(desk) is not None and asked_about(desk)
+
+
+def test_a_save_of_another_page_that_names_this_one_is_no_reason_to_ask(desk):
+    told(desk, LOOK, SEEN, ago=900)
+    for failed in (False, True):
+        told(desk, EDIT, {**SAVED, "slug": OTHER}, ago=700, is_error=failed,
+             value={"slug": OTHER, "base_version": "v1", "edits": [{"old": "a", "new": SLUG}]})
+        told(desk, FILES, {**SAVED, "slug": OTHER}, ago=600, is_error=failed,
+             value={"files": [{"as": "index.html", "path": f"/tmp/{SLUG}/i"}]})
+        assert edited(desk) is heard_about(desk) is None, failed
+    # A page was made, and its answer does not say which: it is another one, since this one was there before.
+    told(desk, FILES, "The answer is long. Full output saved to: /tmp/answer.txt", ago=500, value={"files": []})
+    assert edited(desk) is heard_about(desk) is None
+
+
+@pytest.mark.parametrize("name", [f"https://claude.ai/artifact/{SLUG}", SLUG.upper(), "https://claude.ai/artifact/T7Uzg"])
+def test_a_no_holds_however_the_page_is_named(desk, name):
+    told(desk, LOOK, SEEN, ago=900)
+    assert edited(desk, name) is None
+    told(desk, FILES, NO, ago=800, is_error=True)
+    assert edited(desk, name) is not None
+    told(desk, FILES, SAVED, ago=700)
+    assert edited(desk) is edited(desk, name) is None
+    told(desk, FILES, NO, ago=600, is_error=True, value={"slug": name, "base_version": "v2"})
+    assert edited(desk) is not None and edited(desk, name) is not None and asked_about(desk)
+    told(desk, EDIT, SAVED, ago=500)
+    assert edited(desk) is heard_about(desk) is None
+
+
+def test_a_change_that_the_human_let_pass_ends_a_no_whichever_tool_made_it(desk):
+    told(desk, LOOK, SEEN, ago=900)
+    told(desk, EDIT, NO, ago=800, is_error=True)
+    write = {"slug": SLUG, "table": "votes", "rows": []}
+    assert desk.call("mcp__claude-artifacts__db_write", write, mcp_server=PAGES) is not None
+    told(desk, "mcp__claude-artifacts__db_write", {"written": 1}, ago=700, value=write)
+    assert desk.call("mcp__claude-artifacts__db_write", write, mcp_server=PAGES) is edited(desk) is heard_about(desk) is None
+
+
+def test_what_a_subagent_heard_counts_for_the_session_and_for_the_subagent(desk):
+    folder = desk.transcript.with_suffix("") / "subagents"
+    folder.mkdir(parents=True)
+    (folder / "agent-b2.jsonl").write_text("")
+    agent = SimpleNamespace(transcript=folder / "agent-a1.jsonl")
+    told(desk, LOOK, SEEN, ago=900)
+    told(agent, LOOK, {**SEEN, "folder_audience": "org"}, ago=800)
+    assert asked_about(desk)
+    told(desk, LOOK, SEEN, ago=700)
+    assert heard_about(desk) is None
+    told(agent, FILES, NO, ago=600, is_error=True)
+    assert asked_about(desk) and edited(desk) is not None and edited(desk, agent_id="a1") is not None
+    assert edited(desk, agent_id="a1", transcript_path=str(agent.transcript)) is not None
+    told(desk, FILES, SAVED, ago=500)
+    assert edited(desk, agent_id="a1") is edited(desk) is heard_about(desk) is None
+    told(agent, EDIT, SAVED, ago=450)
+    told(desk, EDIT, NO, ago=400, is_error=True)  # the session's No, asked from the subagent's own transcript
+    assert edited(desk, agent_id="a1", transcript_path=str(agent.transcript)) is not None
+    desk.transcript.unlink()
+    told(agent, EDIT, NO, ago=350, is_error=True)  # and its own, where the session's file is gone
+    assert edited(desk, agent_id="a1", transcript_path=str(agent.transcript)) is not None
+
+
+@pytest.mark.parametrize("odd", ["The answer is long. Full output saved to: /tmp/answer.txt", {**SEEN, "slug": "T7Uzg", "read": "org"}, None])
+def test_a_look_through_a_link_whose_answer_says_no_id_may_be_about_this_page(desk, odd):
+    told(desk, LOOK, SEEN, ago=900)
+    told(desk, LOOK, odd or SEEN, ago=800, value={"slug": "https://claude.ai/artifact/T7Uzg"})
+    if odd is None:  # the answer is not there yet
+        desk.transcript.write_text("".join(f"{row}\n" for row in desk.transcript.read_text().splitlines()[:-2]))
+    assert asked_about(desk)
+    told(desk, LOOK, SEEN, ago=700)
+    told(desk, LOOK, {**SEEN, "slug": OTHER, "read": "org"}, ago=600, value={"slug": "https://claude.ai/artifact/Qwert"})
+    assert heard_about(desk) is None
+
+
+def test_a_change_of_a_page_waits_for_no_answer_that_is_not_there(desk):
+    """Only a No that stands in the transcript holds one: not a save whose answer is not written yet, nor the call itself."""
+    change = {"slug": SLUG, "base_version": "v2", "edits": []}
+    told(desk, FILES, "Refused.", ago=60, is_error=True)
+    call, answer = desk.transcript.read_text().splitlines()[:2]
+    desk.transcript.write_text(call + "\n")
+    assert desk.call(EDIT, change, mcp_server=PAGES) is None
+    desk.transcript.write_text(call + "\n" + answer + "\n")
+    assert desk.call(EDIT, change, mcp_server=PAGES) == asks(change, EDIT)
+    told(desk, EDIT, SAVED, ago=30)  # a later save has not passed while its answer is not there
+    desk.transcript.write_text("".join(f"{row}\n" for row in desk.transcript.read_text().splitlines()[:3]))
+    assert desk.call(EDIT, change, mcp_server=PAGES) == asks(change, EDIT)
+    desk.transcript.write_text(call + "\n" + answer + "\n")
+    asking = re.search(r"toolu_[0-9a-f]+", call)[0]
+    assert desk.call(EDIT, change, mcp_server=PAGES, tool_use_id=asking) is None
+    for path in (None, str(desk.project / "gone.jsonl")):
+        assert desk.call(EDIT, change, mcp_server=PAGES, transcript_path=path) is None
+
+
+def test_a_look_that_failed_says_nothing(desk):
+    told(desk, LOOK, SEEN, ago=600)
+    told(desk, LOOK, "No such page.", ago=500, is_error=True)
+    told(desk, READ, "There is no line 900.", ago=400, value={"slug": SLUG, "offset": 900}, is_error=True)
+    assert heard_about(desk) is None
+    desk.transcript.write_text("")
+    told(desk, LOOK, SEEN, is_error=True)
+    assert asked_about(desk)
+
+
+def test_a_call_without_its_answer_is_asked_about_and_the_one_in_question_is_none(desk):
+    told(desk, LOOK, SEEN, ago=600)
+    whole = desk.transcript.read_text()
+    told(desk, LOOK, {**SEEN, "folder_audience": "org"})
+    call = desk.transcript.read_text()[len(whole):].splitlines()[0] + "\n"
+    desk.transcript.write_text(whole + call)  # the client writes the answer with a delay
+    assert asked_about(desk)
+    desk.transcript.write_text(whole + call)
+    assert heard_about(desk) == asks(UPDATES[0][1], FILES)
+    asking = re.search(r"toolu_[0-9a-f]+", call)[0]
+    assert desk.call(FILES, UPDATES[0][1], mcp_server=PAGES, tool_use_id=asking) is None
+
+
+def test_of_two_calls_in_one_message_the_later_one_is_the_newest(desk):
+    told(desk, LOOK, {**SEEN, "folder_audience": "org"}, ago=60)
+    told(desk, LOOK, SEEN, ago=60)
+    rows = [json.loads(line) for line in desk.transcript.read_text().splitlines()]
+    (first, said), (second, also) = (rows[0], rows[1]), (rows[3], rows[4])
+    also["timestamp"] = said["timestamp"]  # both answers in one millisecond, so their time does not order the calls
+    for one, two, expected in ((first, second, None), (second, first, asks(UPDATES[0][1], FILES))):
+        both = {**one, "message": {"role": "assistant", "content": [one["message"]["content"][1], two["message"]["content"][1]]}}
+        desk.transcript.write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in (both, also, said)))
+        assert heard_about(desk) == expected
+
+
+def test_an_answer_goes_with_its_own_call_where_one_message_makes_two(desk):
+    told(desk, FILES, SAVED, value=NEW_FILES)
+    told(desk, "Bash", f"Wrote {SLUG}.")
+    rows = [json.loads(line) for line in desk.transcript.read_text().splitlines()]
+    made, run = rows[0]["message"]["content"][1], rows[3]["message"]["content"][1]
+    for calls in ([made, run], [run, made]):
+        both = {**rows[0], "message": {"role": "assistant", "content": calls}}
+        desk.transcript.write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in (both, rows[1], rows[4])))
+        assert heard_about(desk) is None
+
+
+def test_a_call_that_was_broken_off_counts_only_until_the_next_look(desk):
+    told(desk, LOOK, SEEN, ago=600)
+    told(desk, FILES, SAVED, ago=500)
+    rows = desk.transcript.read_text().splitlines()
+    desk.transcript.write_text("".join(f"{row}\n" for row in (*rows[:4], rows[5], rows[4])))
+    assert heard_about(desk) is None  # the other copy of an answer, which has no time, may stand first
+    for left in ([*rows[:4], rows[5]], rows[:4]):  # no answer, and with a copy of it in a row of another kind
+        desk.transcript.write_text("".join(f"{row}\n" for row in left))
+        assert asked_about(desk)
+    told(desk, LOOK, SEEN, ago=400)
+    assert heard_about(desk) is None
+
+
+def test_an_update_by_a_subagent_is_asked_about(desk):
+    """The client writes its calls into a file of its own, so the session's file may lack the newest answer."""
+    told(desk, LOOK, SEEN)
+    assert desk.call(FILES, UPDATES[0][1], mcp_server=PAGES, agent_id="a1") == asks(UPDATES[0][1], FILES)
+
+
+def test_an_old_answer_is_none(desk):
+    told(desk, LOOK, SEEN, ago=pages.ANSWER_SECONDS + 60)
+    assert asked_about(desk)
+    told(desk, FILES, SAVED)  # the page was saved since, and the look still counts
+    assert heard_about(desk) is None
+    desk.transcript.write_text("")
+    told(desk, LOOK, SEEN, ago=pages.LOOK_SECONDS + 60)
+    told(desk, FILES, SAVED)
+    assert asked_about(desk)
+    desk.transcript.write_text("")
+    told(desk, LOOK, SEEN, ago=-3600)  # the clock was set back since
+    assert asked_about(desk)
+
+
+def test_without_an_answer_of_the_server_an_update_is_asked_about(desk):
+    other = "99999999-2222-4333-8444-555555555555"
+    assert not desk.transcript.exists() and asked_about(desk)
+    desk.transcript.write_text("")
+    assert asked_about(desk)
+    told(desk, LOOK, {**SEEN, "slug": other, "title": SLUG})  # another page that names this one
+    told(desk, "Bash", SEEN)  # the same words from elsewhere
+    told(desk, "mcp__other__get_artifact", SEEN)
+    told(desk, LOOK, SEEN, is_error=True)  # a call that failed
+    assert asked_about(desk)
+    told(desk, LOOK, SEEN)
+    assert heard_about(desk) is None
+    for path in (None, 5, str(desk.project), str(desk.project / "gone.jsonl")):
+        assert desk.call(FILES, UPDATES[0][1], mcp_server=PAGES, transcript_path=path) == asks(UPDATES[0][1], FILES), path
+
+
+def test_the_answer_has_to_be_about_the_version_that_the_update_replaces(desk):
+    """Somebody else may have saved the page since, or the agent took the version from where nobody says who reads it."""
+    told(desk, LOOK, SEEN)
+    assert asked_about(desk, base_version="v3")
+    told(desk, LOOK, {**SEEN, "version": "v3"}, ago=30)
+    assert asked_about(desk) and heard_about(desk, base_version="v3") is None
+
+
+@pytest.mark.parametrize("change", [
+    *({"shared_live": readers} for readers in ("users", "org", "public", "everybody", "Owner", "", None, ["owner"], True)),
+    # What the gate does not know of such a call, and a page that the call does not name by its own id.
+    {"mode": "replace"}, {"remove": ["a.txt"]}, {"artifact_title": "Lunch"}, {"share_with": ["team@example.org"]},
+    {"slug": ""}, {"slug": None}, {"slug": SLUG.upper().replace("1", "A")}, {"slug": f"https://claude.ai/artifact/{SLUG}"},
+    {"slug": [SLUG]}, {"base_version": None}, {"base_version": ["v2"]}, {"label": 1}])
+def test_an_update_in_another_form_is_asked_about_whatever_the_server_said(desk, change):
+    told(desk, LOOK, SEEN)
+    assert asked_about(desk, **change)
+
+
+def test_an_update_of_a_page_named_by_a_link_is_asked_about_though_the_server_names_it_so(desk):
+    link = f"https://claude.ai/artifact/{SLUG}"
+    told(desk, LOOK, {**SEEN, "slug": link})
+    assert asked_about(desk, slug=link)
+
+
+def test_an_update_with_other_files_or_without_its_version_is_asked_about(desk):
+    told(desk, LOOK, SEEN)
+    file = NEW_FILES["files"][0]
+    for files in ([file, {"as": "notes.txt", "path": "/tmp/n"}], [{"as": "notes.txt", "path": "/tmp/n"}], [], [{**file, "to": 1}]):
+        assert heard_about(desk, files=files) == asks({**UPDATES[0][1], "files": files}, FILES), files
+    for tool, value in UPDATES:
+        value = {field: item for field, item in value.items() if field != "base_version"}
+        assert desk.call(tool, value, mcp_server=PAGES) == asks(value, tool), tool
+
+
+@pytest.mark.parametrize("server", [None, {**PAGES, "source": "project"}, {**PAGES, "source": "user"},
+                                    {**PAGES, "source": "dynamic"}, {**PAGES, "name": "claude-artifacts-2"}])
+def test_an_update_on_a_server_that_only_bears_the_name_is_asked_about(desk, server):
+    told(desk, LOOK, SEEN)
+    for tool, value in UPDATES:
+        assert desk.call(tool, value, **({"mcp_server": server} if server else {})) == asks(value, tool), tool
+
+
+def test_while_a_row_of_the_server_is_being_written_an_update_is_asked_about(desk):
+    told(desk, LOOK, SEEN, ago=600)
+    whole = desk.transcript.read_text()
+    told(desk, LOOK, {**SEEN, "read": "users"}, ago=500)
+    call, answer = desk.transcript.read_text()[len(whole):].splitlines()[:2]
+    for cut in (call, call[:-5], f"{call}\n{answer}", f"{call}\n{answer[:-5]}"):
+        desk.transcript.write_text(whole + cut)
+        assert asked_about(desk), cut[-20:]
+        assert pages.users_alone(desk.event(FILES, tool_use_id=""), SLUG, "v2", time.time()) is False, cut[-20:]
+    asking = json.loads(call)["message"]["content"][1]["id"]  # the row is the one of the call that is asked about
+    desk.transcript.write_text(whole + call)
+    assert desk.call(FILES, UPDATES[0][1], mcp_server=PAGES, tool_use_id=asking) is None
+    desk.transcript.write_text(whole + '{"type":"user"')  # a row that does not name the server
+    assert heard_about(desk) is None
+
+
+def test_a_broken_row_counts_only_until_the_next_look(desk):
+    """The client was stopped while it wrote, and went on later."""
+    told(desk, LOOK, SEEN, ago=600)
+    whole = desk.transcript.read_bytes()
+    row = {"type": "tool_use", "id": "toolu_01Odd", "name": LOOK}
+    odd = [json.dumps({"type": "assistant", "message": {"content": [{**row, **more}]}}).replace('": "', '":"').encode() + b"\n"
+           for more in ({}, {"input": None}, {"input": "a page"})]
+    for broken in (b'{"type":"assistant","message":{"content":[{"type":"tool_use","name":"' + LOOK.encode() + b'\xff\n', *odd):
+        desk.transcript.write_bytes(whole + broken)
+        assert asked_about(desk), broken
+        told(desk, LOOK, SEEN, ago=500)
+        assert heard_about(desk) is None, broken
+
+
+def test_the_gate_looks_back_only_so_far_in_a_long_transcript(desk, monkeypatch):
+    told(desk, LOOK, SEEN)
+    with desk.transcript.open("a") as handle:
+        handle.write(json.dumps({"type": "user", "message": {"role": "user", "content": "x" * 5000}}) + "\n")
+    assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is True
+    monkeypatch.setattr(pages, "REACH", 4000)
+    assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is False
+
+
+def test_where_the_gate_cannot_look_back_to_a_save_it_asks_about_a_change(desk, monkeypatch):
+    """A No may stand in the part that it does not read."""
+    event = desk.event(EDIT, {"slug": SLUG})
+    told(desk, FILES, "Refused.", ago=900, is_error=True)
+    with desk.transcript.open("a") as handle:
+        handle.write(json.dumps({"type": "user", "message": {"role": "user", "content": "x" * 5000}}) + "\n")
+    monkeypatch.setattr(pages, "REACH", 4000)
+    assert pages.refused(event, SLUG) is True
+    told(desk, LOOK, SEEN, ago=800)
+    assert pages.refused(event, SLUG) is True and pages.users_alone(event, SLUG, "v2", time.time()) is False
+    told(desk, EDIT, SAVED, ago=700)
+    assert pages.refused(event, SLUG) is False and pages.users_alone(event, SLUG, "v2", time.time()) is True
+
+
+def told_by_a_subagent(desk, name: str, *call, ago: float, **more) -> Path:
+    """A call in the transcript of a subagent that wrote no more after it."""
+    folder = desk.transcript.with_suffix("") / "subagents"
+    folder.mkdir(parents=True, exist_ok=True)
+    told(SimpleNamespace(transcript=folder / f"agent-{name}.jsonl"), *call, ago=ago, **more)
+    os.utime(folder / f"agent-{name}.jsonl", (time.time() - ago, time.time() - ago))
+    return folder / f"agent-{name}.jsonl"
+
+
+def test_a_transcript_is_read_only_where_it_can_change_the_answer(desk, monkeypatch):
+    old = told_by_a_subagent(desk, "a1", FILES, "Refused.", ago=900, is_error=True)
+    read, plain = [], pages.open_plain
+    monkeypatch.setattr(pages, "open_plain", lambda path: read.append(Path(path)) or plain(path))
+    told(desk, LOOK, SEEN, ago=800)
+    assert pages.refused(desk.event(EDIT), SLUG) is True and old in read  # nothing passed since, so it may hold a No
+    told(desk, EDIT, SAVED, ago=700)
+    told(desk, LOOK, SEEN, ago=600)
+    read.clear()
+    assert pages.refused(desk.event(EDIT), SLUG) is False
+    assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is True
+    assert read == [desk.transcript] * 2
+
+
+def test_the_search_ends_with_the_newest_transcripts_and_says_so(desk, monkeypatch):
+    """What lies beyond it may be a No, or a look that named other readers."""
+    told_by_a_subagent(desk, "a1", LOOK, {**SEEN, "folder_audience": "org"}, ago=900)
+    told(desk, LOOK, SEEN, ago=1000)
+    for ago, refused in ((950, True), (850, False)):  # the subagent wrote after the first save, and before the second
+        told(desk, EDIT, SAVED, ago=ago)
+        monkeypatch.setattr(pages, "REACH", desk.transcript.stat().st_size)
+        assert pages.refused(desk.event(EDIT), SLUG) is refused
+        assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is False
+    told(desk, LOOK, SEEN, ago=800)
+    monkeypatch.setattr(pages, "REACH", desk.transcript.stat().st_size)
+    assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is True
+
+
+def test_a_subagents_older_look_does_not_stand_for_the_part_that_was_not_read(desk, monkeypatch):
+    agent = told_by_a_subagent(desk, "a1", LOOK, SEEN, ago=900)
+    told(desk, LOOK, {**SEEN, "read": "org"}, ago=500)
+    unread = desk.transcript.stat().st_size
+    told(desk, FILES, SAVED, ago=300)
+    os.utime(agent, (time.time() + 5,) * 2)  # it is still at work, so its transcript is read first
+    monkeypatch.setattr(pages, "REACH", agent.stat().st_size + desk.transcript.stat().st_size - unread + 1)
+    assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is False
+    desk.transcript.write_bytes(desk.transcript.read_bytes()[unread:])  # with nothing left out the same rows are enough
+    os.utime(agent, (time.time() + 5,) * 2)
+    assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is True
+
+
+def test_a_save_without_its_time_ends_no_refusal(desk):
+    told(desk, EDIT, SAVED, ago=700)
+    call, answer, _ = (json.loads(row) for row in desk.transcript.read_text().splitlines())
+    told(desk, EDIT, NO, ago=600, is_error=True)
+    later = desk.transcript.read_text().splitlines()[3:]
+    for time_of_it in ({}, {"timestamp": "soon"}):
+        undated = {**{key: value for key, value in answer.items() if key != "timestamp"}, **time_of_it}
+        desk.transcript.write_text("".join(f"{row}\n" for row in (json.dumps(call, separators=(",", ":")), json.dumps(undated), *later)))
+        assert pages.refused(desk.event(EDIT), SLUG) is True
+    told(desk, EDIT, SAVED, ago=500)
+    assert pages.refused(desk.event(EDIT), SLUG) is False
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["in the session", "in a subagent"])
+def test_a_change_sent_before_the_no_does_not_end_it_however_long_it_took(desk, beside):
+    """It was let through before the user said No, or beside the change that was refused."""
+    told(desk, EDIT, NO, ago=600, is_error=True)
+    say = (lambda *call, **more: told_by_a_subagent(desk, "a1", *call, **more)) if beside else (lambda *call, **more: told(desk, *call, **more))
+    say(EDIT, SAVED, ago=500, took=200)
+    assert pages.refused(desk.event(EDIT), SLUG) is True
+    say(EDIT, SAVED, ago=450, took=100)
+    assert pages.refused(desk.event(EDIT), SLUG) is False
+
+
+@pytest.mark.parametrize("ago, took", [(600, 1), (590, 10)], ids=["ended", "sent"])
+def test_a_change_of_the_same_moment_as_the_no_does_not_end_it(desk, monkeypatch, ago, took):
+    now = float(int(time.time()))
+    monkeypatch.setattr(time, "time", lambda: now)
+    told(desk, EDIT, NO, ago=600, is_error=True)
+    agent = told_by_a_subagent(desk, "a1", EDIT, SAVED, ago=ago, took=took)
+    for first, second in ((agent, desk.transcript), (desk.transcript, agent)):
+        os.utime(first, (now - 580,) * 2)
+        os.utime(second, (now - 585,) * 2)
+        assert pages.refused(desk.event(EDIT), SLUG) is True
+
+
+def test_a_file_whose_time_is_coarse_is_read_as_well(desk):
+    agent = told_by_a_subagent(desk, "a1", EDIT, NO, ago=600, is_error=True)
+    told(desk, EDIT, SAVED, ago=600.5)
+    os.utime(agent, (time.time() - 601.5,) * 2)
+    assert pages.refused(desk.event(EDIT), SLUG) is True
+
+
+def test_a_subagent_of_a_workflow_hears_the_sessions_no(desk):
+    folder = desk.transcript.with_suffix("") / "subagents" / "workflows" / "wf_1"
+    folder.mkdir(parents=True)
+    agent = SimpleNamespace(transcript=folder / "agent-b2.jsonl")
+    told(agent, EDIT, SAVED, ago=700)
+    event = desk.event(EDIT, transcript_path=str(agent.transcript), agent_id="b2")
+    assert pages.refused(event, SLUG) is False
+    told(desk, EDIT, NO, ago=600, is_error=True)
+    assert pages.refused(event, SLUG) is True
+    desk.transcript.write_text("")
+    told_by_a_subagent(desk, "a1", EDIT, NO, ago=600, is_error=True)
+    assert pages.refused(event, SLUG) is True
+
+
+def test_a_transcript_that_cannot_be_read_may_hold_a_no(desk, monkeypatch):
+    shut, plain = told_by_a_subagent(desk, "a1", LOOK, SEEN, ago=900), pages.open_plain
+
+    def opened(path):
+        if Path(path) == shut:
+            raise PermissionError(path)
+        return plain(path)
+
+    monkeypatch.setattr(pages, "open_plain", opened)
+    told(desk, LOOK, SEEN, ago=800)
+    assert pages.refused(desk.event(EDIT), SLUG) is True
+    told(desk, EDIT, SAVED, ago=700)
+    told(desk, LOOK, SEEN, ago=600)
+    assert pages.refused(desk.event(EDIT), SLUG) is False
+    assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is True
+    shut = desk.transcript  # the session's own
+    assert pages.refused(desk.event(EDIT), SLUG) is True
+    assert pages.refused(desk.event(EDIT, transcript_path=str(shut.with_name("none.jsonl"))), SLUG) is False
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["open", "refused"])
+@pytest.mark.parametrize("tool, marked", [
+    (FILES, {**NEW_FILES, "title": "Review"}), (HTML, {**NEW_HTML, "content": LETTER["body"]}), (MAIL, LETTER)],
+    ids=["files", "html", "letter"])
+def test_what_is_held_does_not_come_back_as_an_update_of_a_page(signing, tool, marked, refused):
+    told(signing, LOOK, SEEN)
+    signing.ask(tool, marked)
+    if refused:
+        signing.act(option="reject")
+    reworded = {"content": "<p>Somebody has to leave by the weekend.</p>"}
+    assert heard_about(signing) == asks(UPDATES[0][1], FILES)
+    assert heard_about(signing, HTML, **reworded) == asks({**UPDATES[1][1], **reworded}, HTML)
+    age(signing, gate.HOLD_SECONDS + 60)
+    if not refused:
+        assert heard_about(signing) is None  # nobody answered for a day
+
+
+def test_a_marked_update_of_a_page_waits_for_the_signature_whoever_can_open_it(signing):
+    told(signing, LOOK, SEEN)
+    marked = {**UPDATES[1][1], "content": "N. has to go by Friday, says the board."}
+    signing.ask(HTML, marked)
+    assert signing.call(HTML, marked, mcp_server=PAGES) == verdict("waiting", why=gate.WAITING_PASSKEY)
+    assert heard_about(signing, HTML) == verdict("other", why="it differs in 'content'")
+    signing.approve()
+    assert decided(signing.call(HTML, marked, mcp_server=PAGES)) == "allow"
+    [mark] = marks(signing, marked, HTML)
+    mark.write_text("{")
+    assert heard_about(signing) == verdict("broken", mark.stem[:12],
+                                           "the gate's own state cannot be read (StateFileError)")
 
 
 # A change of a page that is there, as its server's tools take it: whom the page is open to stands in ``shared_live``.
@@ -2039,7 +2688,9 @@ def test_a_queue_that_is_gone_approves_nothing(signing):
 
 
 @pytest.mark.parametrize("raw", ["", "not JSON", "[]", "[" * 200_000, '{"a": ' * 200_000 + "1" + "}" * 200_000,
-                                 '{"hook_event_name": "PreToolUse", "x": ' + "9" * 5_000 + "}"])
+                                 '{"hook_event_name": "PreToolUse", "x": ' + "9" * 5_000 + "}"],
+                         # pytest hands the name of a test to the hook's process, in its environment, which has a limit
+                         ids=["nothing", "no JSON", "a list", "deep lists", "deep objects", "a long number"])
 def test_an_event_the_hook_cannot_read_is_a_refusal(desk, raw):
     """Exit 2 refuses the call on every entry, also on those where the client goes on after a failure."""
     done = desk.run({}, raw=raw)

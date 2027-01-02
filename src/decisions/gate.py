@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import dataclass, replace
-from datetime import datetime
 import hashlib
 import io
 import json
@@ -37,7 +36,7 @@ import threading
 import time
 
 from src.daemon.state import StateFileError, atomic_private, private_dir, read_state_json, state_dir
-from src.decisions import action, allowed, guarded, tools
+from src.decisions import action, allowed, guarded, pages, tools
 from src.file_lock import file_lock
 from src.runtime_paths import installation_root
 
@@ -522,8 +521,11 @@ def _reaches(tool: str, value: dict, event: dict, directory: Path, now: float) -
     beside = _beside(names, directory, tool, fields, does, now)
     if beside is not None:
         return beside
-    if tools.new_page(tool, value, event) or does != "sends" and tool in tools.CHANGES_PAGE:
-        asks = _anything_held(names, directory, now)  # the call names nobody but the user who can open the page
+    alone = tools.new_page(tool, value, event) or tools.page_update(tool, value, event) and pages.users_alone(
+        event, value["slug"], value["base_version"], now)
+    if alone or does != "sends" and tool in tools.CHANGES_PAGE:
+        # Neither the call nor the server names another reader. What the human refused stays refused, whichever tool saves it.
+        asks = _anything_held(names, directory, now) or tool in tools.CHANGES_PAGE and pages.refused(event, value.get("slug"))
     else:
         asks = does == "sends"
     if not asks:
@@ -916,7 +918,7 @@ def _on_record(transcript: object, press: dict, text: str) -> float | None:
             # The report stands on the row and not on the block, so a row with a second result says nothing about this one.
             if [block.get("tool_use_id") for block in blocks if block.get("type") == "tool_result"] == [press["call"]]:
                 same = action.pressed(row.get("toolUseResult"), text) == press["answer"]
-                answers.append(_moment(row.get("timestamp")) if same else None)
+                answers.append(pages.moment(row.get("timestamp")) if same else None)
         if asked and all(asked) and answers and None not in answers:
             return min(answers)
         if time.monotonic() >= deadline:
@@ -938,13 +940,6 @@ def _rows(transcript: str, call: str) -> list[dict]:
     except (OSError, ValueError, RecursionError):
         return []
     return found
-
-
-def _moment(stamp: object) -> float | None:
-    try:
-        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
-    except (AttributeError, ValueError):
-        return None
 
 
 def answer(event: dict, now: float | None = None, directory: str | None = None) -> dict | None:
