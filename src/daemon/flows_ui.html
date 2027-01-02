@@ -8451,9 +8451,11 @@ async function showWorkmapPage(link) {
     const navigation = wm.gen;  // a map opened while the list loads wins over the one this would open
     const read = await loadWorkmapList();  // a list loaded earlier may no longer name the map changed last
     if (wm.gen === navigation) {
-      // Back on the page: the map it showed, then the one asked for that has not opened yet, then the latest.
+      wm.choosing = null;
+      // Back on the page: the map it showed, then the one asked for that has not opened yet, then the latest. An older list chooses
+      // nothing: after a failed read the page keeps the map it shows, and says why.
       const kept = link ? null : wm.open || wm.want;
-      const target = kept || workmapLatest(wm.list);
+      const target = kept || (read ? workmapLatest(wm.list) : null);
       if (target && target.task) await openWorkmap(target.workspace, target.task, Boolean(wm.open && !link), kept ? kept.why || null : "latest").catch(workmapFailed);
       else if (read) { dropWorkmap(); setWorkmapState("empty"); }
     }
@@ -8586,12 +8588,13 @@ function renderWorkmapPick() {
   if (wm.pick) select.dataset.ring = ""; else delete select.dataset.ring;
 }
 
-// The map on screen, if there is one, goes: its name, its note, its place in the select and the word that it could
-// not be refreshed go with it.
+// The map on screen, if there is one, goes: its name, its note, its place in the select, a result of it that is open
+// and the word that it could not be refreshed go with it.
 function dropWorkmap() {
   const left = wm.open;
   wm.open = null; wm.data = null; wm.view = null;
   if (!left) return;
+  closeWorkmapNode(false);
   workmapAlert("");
   wm.pick = null;
   renderWorkmapPick();
@@ -8647,6 +8650,7 @@ function scheduleWorkmapPoll() {
 }
 
 async function pollWorkmap() {
+  if (wm.choosing === wm.gen) return;  // the page reads the list to choose a map: a second read would take its place
   const gen = wm.gen;
   // The reader went on, to another map, another tab or signed out: what this poll began is no longer wanted,
   // its failure as little as its answer.
@@ -8658,7 +8662,7 @@ async function pollWorkmap() {
   if (over()) return;
   if (!wm.open) {
     if (wm.want && wm.want.refused) return;
-    const target = wm.want || workmapLatest(wm.list);  // a wanted map before the latest one
+    const target = wm.want || (read ? workmapLatest(wm.list) : null);  // a wanted map before the latest one
     if (target) await openWorkmap(target.workspace, target.task, false, wm.want ? wm.want.why : "latest");
     else if (read) setWorkmapState("empty");
     return;

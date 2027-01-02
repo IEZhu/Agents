@@ -1126,7 +1126,8 @@ A link followed while the page is open changes the page to its map, also from an
 tabs. `/ui#workmap` opens the open map that changed last among each repository's 20 most
 recently written maps, the ones the list reads, so an open map with 20 more recently written
 maps in its repository is not chosen. It ends the wait for a map asked for before, and with no
-map to choose the page says that there are none. What was asked for the map the reader left
+map to choose the page says that there are none. When the list cannot be read, the page keeps
+the map it shows and says why. What was asked for the map the reader left
 changes nothing when it answers or fails late. When the page chose among several (more than one open
 map, or one task id in several repositories), a line beside the select says so and the select
 stays ringed until the viewer picks. The select always names the open map, also one older than

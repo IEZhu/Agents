@@ -4412,6 +4412,34 @@ if (scenario === "workmap_races") {
     await release(heldLists);
     out["late_choice_from_" + from] = shown();
   }
+  // The list cannot be read when the page is to choose: it keeps the map it shows, and says so.
+  await follow("#workmap/task%3A2");
+  workmapListFails = true;
+  await follow("#workmap");
+  out.kept_without_list = shown();
+  workmapListFails = false;
+  // Nor does a poll choose from an older list, when the page shows no map and waits for none.
+  workmapRefused = 404;
+  await follow("#workmap");
+  workmapRefused = null;
+  workmapListFails = true;
+  await fireTimers(5000);
+  await sleep(40);
+  out.poll_without_list = shown();
+  workmapListFails = false;
+  await follow("#workmap/task%3A2");
+  // A poll that would read the list comes while the page reads it to choose.
+  holdList = true;
+  await follow("#workmap", 20);
+  vm.runInContext("wm.ticks = 5", context);
+  await fireTimers(5000);
+  holdList = false;
+  await release(heldLists);
+  out.chosen_beside_a_poll = shown();
+  // A result of the map is open over the page when a link takes the map away.
+  byId("wm-result-dialog").showModal();
+  await follow("#workmap/" + WORKMAP_LATER);
+  out.dialog = byId("wm-result-dialog").open;
   // The same for the record of a node.
   await follow("#workmap/ws-1/task%3A1");
   workmapNodeHeld = [];

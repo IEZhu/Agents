@@ -2706,6 +2706,19 @@ def test_with_no_map_to_choose_the_page_says_so_and_names_a_repository_it_cannot
     assert (workmap_races["no_list"], workmap_races["list_again"]) == ("error", "empty")
 
 
+def test_a_choice_needs_a_list_of_its_own(workmap_races):
+    kept = workmap_races["kept_without_list"]  # the list could not be read: no map of an older list comes in its place
+    assert (kept["state"], kept["title"], kept["alert"]) == ("ready", "Other work", True)
+    polled = workmap_races["poll_without_list"]
+    assert (polled["state"], polled["title"]) == ("error", "")
+    chosen = workmap_races["chosen_beside_a_poll"]
+    assert (chosen["state"], chosen["title"], chosen["alert"]) == ("ready", "Ship the demo", False)
+
+
+def test_a_map_that_goes_closes_the_result_that_was_open_over_it(workmap_races):
+    assert workmap_races["dialog"] is False
+
+
 def test_a_choice_among_no_maps_takes_the_one_on_screen_off_the_page(workmap_races):
     before, gone = workmap_races["before_gone"], workmap_races["gone"]
     assert (before["title"], before["alert"]) == ("Ship the demo", True)
