@@ -729,12 +729,14 @@ SEEN = {"slug": SLUG, "url": f"https://claude.ai/artifact/{SLUG}", "version": "v
 
 def told(desk, tool: str, answer: object, *, ago=60.0, value=None, **odd) -> None:
     """The rows the client writes about one call of the server for pages: the agent's call, and the server's answer as text,
-    with a word to the agent beside it where a page was saved; and its other copy of the answer, which has no time."""
-    at = datetime.fromtimestamp(time.time() - ago, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    with a word to the agent beside it where a page was saved; and its other copy of the answer, which has no time. The
+    answer is written ``ago`` seconds ago, and the call a second before it."""
+    asked, at = (datetime.fromtimestamp(time.time() - ago - took, timezone.utc).isoformat(timespec="milliseconds").replace(
+        "+00:00", "Z") for took in (1, 0))
     text = answer if isinstance(answer, str) else json.dumps(answer)
     blocks = [{"type": "text", "text": part} for part in (text, *([] if tool in (LOOK, READ) else ["Say you saved it."]))]
     call = f"toolu_{os.urandom(12).hex()}"
-    rows = [{"type": "assistant", "timestamp": at, "message": {"role": "assistant", "content": [
+    rows = [{"type": "assistant", "timestamp": asked, "message": {"role": "assistant", "content": [
                 {"type": "text", "text": f"I look after page {SLUG}."},
                 {"type": "tool_use", "id": call, "name": tool, "input": {"slug": SLUG} if value is None else value}]}},
             {"type": "user", "timestamp": at, "toolUseResult": blocks, "message": {"role": "user", "content": [
@@ -1158,6 +1160,7 @@ def test_while_a_row_of_the_server_is_being_written_an_update_is_asked_about(des
     for cut in (call, call[:-5], f"{call}\n{answer}", f"{call}\n{answer[:-5]}"):
         desk.transcript.write_text(whole + cut)
         assert asked_about(desk), cut[-20:]
+        assert pages.users_alone(desk.event(FILES, tool_use_id=""), SLUG, "v2", time.time()) is False, cut[-20:]
     asking = json.loads(call)["message"]["content"][1]["id"]  # the row is the one of the call that is asked about
     desk.transcript.write_text(whole + call)
     assert desk.call(FILES, UPDATES[0][1], mcp_server=PAGES, tool_use_id=asking) is None
@@ -1168,11 +1171,15 @@ def test_while_a_row_of_the_server_is_being_written_an_update_is_asked_about(des
 def test_a_broken_row_counts_only_until_the_next_look(desk):
     """The client was stopped while it wrote, and went on later."""
     told(desk, LOOK, SEEN, ago=600)
-    with desk.transcript.open("ab") as handle:
-        handle.write(b'{"type":"assistant","message":{"content":[{"type":"tool_use","name":"' + LOOK.encode() + b'\xff\n')
-    assert asked_about(desk)
-    told(desk, LOOK, SEEN, ago=500)
-    assert heard_about(desk) is None
+    whole = desk.transcript.read_bytes()
+    row = {"type": "tool_use", "id": "toolu_01Odd", "name": LOOK}
+    odd = [json.dumps({"type": "assistant", "message": {"content": [{**row, **more}]}}).replace('": "', '":"').encode() + b"\n"
+           for more in ({}, {"input": None}, {"input": "a page"})]
+    for broken in (b'{"type":"assistant","message":{"content":[{"type":"tool_use","name":"' + LOOK.encode() + b'\xff\n', *odd):
+        desk.transcript.write_bytes(whole + broken)
+        assert asked_about(desk), broken
+        told(desk, LOOK, SEEN, ago=500)
+        assert heard_about(desk) is None, broken
 
 
 def test_the_gate_looks_back_only_so_far_in_a_long_transcript(desk, monkeypatch):
@@ -1246,6 +1253,40 @@ def test_a_subagents_older_look_does_not_stand_for_the_part_that_was_not_read(de
     desk.transcript.write_text(desk.transcript.read_text()[unread:])  # with nothing left out the same rows are enough
     os.utime(agent, (time.time() + 5,) * 2)
     assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is True
+
+
+def test_a_save_without_its_time_ends_no_refusal(desk):
+    told(desk, EDIT, SAVED, ago=700)
+    call, answer, _ = (json.loads(row) for row in desk.transcript.read_text().splitlines())
+    told(desk, EDIT, NO, ago=600, is_error=True)
+    later = desk.transcript.read_text().splitlines()[3:]
+    for time_of_it in ({}, {"timestamp": "soon"}):
+        undated = {**{key: value for key, value in answer.items() if key != "timestamp"}, **time_of_it}
+        desk.transcript.write_text("".join(f"{row}\n" for row in (json.dumps(call, separators=(",", ":")), json.dumps(undated), *later)))
+        assert pages.refused(desk.event(EDIT), SLUG) is True
+    told(desk, EDIT, SAVED, ago=500)
+    assert pages.refused(desk.event(EDIT), SLUG) is False
+
+
+def test_a_file_whose_time_is_coarse_is_read_as_well(desk):
+    agent = told_by_a_subagent(desk, "a1", EDIT, NO, ago=600, is_error=True)
+    told(desk, EDIT, SAVED, ago=600.5)
+    os.utime(agent, (time.time() - 601.5,) * 2)
+    assert pages.refused(desk.event(EDIT), SLUG) is True
+
+
+def test_a_subagent_of_a_workflow_hears_the_sessions_no(desk):
+    folder = desk.transcript.with_suffix("") / "subagents" / "workflows" / "wf_1"
+    folder.mkdir(parents=True)
+    agent = SimpleNamespace(transcript=folder / "agent-b2.jsonl")
+    told(agent, EDIT, SAVED, ago=700)
+    event = desk.event(EDIT, transcript_path=str(agent.transcript), agent_id="b2")
+    assert pages.refused(event, SLUG) is False
+    told(desk, EDIT, NO, ago=600, is_error=True)
+    assert pages.refused(event, SLUG) is True
+    desk.transcript.write_text("")
+    told_by_a_subagent(desk, "a1", EDIT, NO, ago=600, is_error=True)
+    assert pages.refused(event, SLUG) is True
 
 
 def test_a_transcript_that_cannot_be_read_may_hold_a_no(desk, monkeypatch):

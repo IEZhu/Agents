@@ -46,6 +46,8 @@ LOOK_SECONDS = 12 * 3600
 # stands in the list of calls where the search ended.
 REACH = 512 * 1024 * 1024
 UNREAD = "unread"
+# How much later than its file says a row can have been written: some file systems keep whole seconds.
+COARSE_SECONDS = 2
 
 
 @dataclass(frozen=True)
@@ -109,7 +111,7 @@ def _refused(calls: Iterator[Call], page: str | None) -> bool:
         if call.failed:
             if call.page not in passed:
                 return True
-        elif call.page is not None:
+        elif call.page is not None and call.at < math.inf:  # without its time it may be older than a refusal
             passed.add(call.page)
             if call.page == page:
                 return False
@@ -160,7 +162,8 @@ def _calls(event: dict) -> Iterator[Call]:
     is asked about. The client writes a subagent's calls into a file of its own, in a folder beside the session's. A file
     is read only once no newer call can stand in the others, since most questions end at a recent call."""
     named = Path(event["transcript_path"])
-    own = named.parent.parent if named.parent.name == "subagents" else named.with_suffix("")
+    above = (folder.parent for folder in named.parents if folder.name == "subagents")
+    own = next(above, named.parent) if named.name.startswith("agent-") else named.with_suffix("")
     files, found, left = {named: named.stat()}, [], REACH
     for path in (own.with_name(f"{own.name}.jsonl"), *(own / "subagents").rglob("agent-*.jsonl")):
         try:
@@ -168,7 +171,7 @@ def _calls(event: dict) -> Iterator[Call]:
         except OSError:  # not there
             continue
     for path, file in sorted(files.items(), key=lambda item: -item[1].st_mtime):
-        while found and found[0].at > file.st_mtime:
+        while found and found[0].at > file.st_mtime + COARSE_SECONDS:
             yield found.pop(0)
         try:
             with open_plain(str(path)) as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as rows:
@@ -189,21 +192,20 @@ def _rows(rows: mmap.mmap, start: int, asking: object) -> Iterator[Call]:
     needle, end = f'"mcp__{tools.PAGES}__'.encode(), rows.rfind(b"\n") + 1
     if start:
         yield Call(UNREAD, {}, _since(rows, start, end))
-    last = 0.0
     while (at := rows.find(needle, start, end)) >= 0:
         begin, start = rows.rfind(b"\n", 0, at) + 1, rows.find(b"\n", at)
         try:
             row = json.loads(rows[begin:start])
             content = row["message"]["content"] if row.get("type") == "assistant" else ()
-            made = [block for block in content if isinstance(block, dict) and block.get("type") == "tool_use"
+            made = [(block["name"], dict(block["input"]), str(block["id"])) for block in content
+                    if isinstance(block, dict) and block.get("type") == "tool_use"
                     and block["name"].startswith(needle[1:].decode()) and block["id"] != asking]
         except (ValueError, KeyError, TypeError, AttributeError):
-            yield Call(min(SAVES), {}, last)
+            yield Call(min(SAVES), {}, _since(rows, start + 1, end))
             continue
-        for block in made:
-            last = moment(row.get("timestamp")) or math.inf
-            yield Call(block["name"], block["input"], **{"at": last, **_answer(rows, block["id"], start, end)})
-    if rows.find(needle, end) >= 0 and (not isinstance(asking, str) or rows.find(asking.encode(), end) < 0):
+        for name, value, call in made:
+            yield Call(name, value, **{"at": moment(row.get("timestamp")) or math.inf, **_answer(rows, call, start, end)})
+    if rows.find(needle, end) >= 0 and rows.find(f'"{asking}"'.encode(), end) < 0:
         yield Call(min(SAVES), {})
 
 
