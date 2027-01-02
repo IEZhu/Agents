@@ -173,7 +173,7 @@ def _calls(event: dict) -> Iterator[Call]:
         try:
             with open_plain(str(path)) as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as rows:
                 # The part that is left of the search, from the first whole row in it; none of a file where nothing is left.
-                start = rows.find(b"\n", len(rows) - max(left, 0)) + 1 or len(rows) if len(rows) > left else 0
+                start = rows.find(b"\n", len(rows) - left) + 1 or len(rows) if len(rows) > left else 0
                 left -= len(rows)
                 read = list(_rows(rows, start, event.get("tool_use_id")))[::-1]
         except (OSError, ValueError):

@@ -973,7 +973,11 @@ def test_what_a_subagent_heard_counts_for_the_session_and_for_the_subagent(desk)
     assert edited(desk, agent_id="a1", transcript_path=str(agent.transcript)) is not None
     told(desk, FILES, SAVED, ago=500)
     assert edited(desk, agent_id="a1") is edited(desk) is heard_about(desk) is None
+    told(agent, EDIT, SAVED, ago=450)
     told(desk, EDIT, NO, ago=400, is_error=True)  # the session's No, asked from the subagent's own transcript
+    assert edited(desk, agent_id="a1", transcript_path=str(agent.transcript)) is not None
+    desk.transcript.unlink()
+    told(agent, EDIT, NO, ago=350, is_error=True)  # and its own, where the session's file is gone
     assert edited(desk, agent_id="a1", transcript_path=str(agent.transcript)) is not None
 
 
@@ -998,6 +1002,10 @@ def test_a_change_of_a_page_waits_for_no_answer_that_is_not_there(desk):
     assert desk.call(EDIT, change, mcp_server=PAGES) is None
     desk.transcript.write_text(call + "\n" + answer + "\n")
     assert desk.call(EDIT, change, mcp_server=PAGES) == asks(change, EDIT)
+    told(desk, EDIT, SAVED, ago=30)  # a later save has not passed while its answer is not there
+    desk.transcript.write_text("".join(f"{row}\n" for row in desk.transcript.read_text().splitlines()[:3]))
+    assert desk.call(EDIT, change, mcp_server=PAGES) == asks(change, EDIT)
+    desk.transcript.write_text(call + "\n" + answer + "\n")
     asking = re.search(r"toolu_[0-9a-f]+", call)[0]
     assert desk.call(EDIT, change, mcp_server=PAGES, tool_use_id=asking) is None
     for path in (None, str(desk.project / "gone.jsonl")):
@@ -1054,6 +1062,8 @@ def test_a_call_that_was_broken_off_counts_only_until_the_next_look(desk):
     told(desk, LOOK, SEEN, ago=600)
     told(desk, FILES, SAVED, ago=500)
     rows = desk.transcript.read_text().splitlines()
+    desk.transcript.write_text("".join(f"{row}\n" for row in (*rows[:4], rows[5], rows[4])))
+    assert heard_about(desk) is None  # the other copy of an answer, which has no time, may stand first
     for left in ([*rows[:4], rows[5]], rows[:4]):  # no answer, and with a copy of it in a row of another kind
         desk.transcript.write_text("".join(f"{row}\n" for row in left))
         assert asked_about(desk)
