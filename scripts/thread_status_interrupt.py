@@ -88,11 +88,13 @@ LOOKBACK_BYTES = 65536
 MAX_READ_BYTES = 1 << 20
 # Longer unterminated text cannot be the short interrupt record (a large tool result).
 MAX_PARTIAL_BYTES = 4 << 20
-# What the parts of a longer record show: a tool's result in it, and a subagent's. A quotation mark inside a text is
-# escaped, so words in a prompt never match.
+# What the parts of a longer record show: whose it is, a tool's result in it, a subagent's, and its prompt. A quotation
+# mark inside a text is escaped, so words in a prompt never match.
+_USER = re.compile(rb'"type":\s*"user"')
 _RESULT = re.compile(rb'"type":\s*"tool_result"')
 _SIDECHAIN = re.compile(rb'"isSidechain":\s*true')
-MARK_BYTES = 256  # longer than any of them, and than a prompt's ID with its name
+_PROMPT = re.compile(rb'"promptId":\s*"([A-Za-z0-9_.:-]{1,128})"')
+MARK_BYTES = 256  # longer than any of them
 WAKE = 2
 REMINDER = (
     "Agents-Core thread status: the user stopped the previous turn (a confirmed interrupt). "
@@ -187,14 +189,13 @@ class _Follower:
 
     def __init__(self, path: Path, prompt: str, offset: int = 0, older=()):
         self.path, self.prompt, self.older = path, prompt, frozenset(older)
-        self._mine = re.compile(rb'"promptId":\s*"' + re.escape(prompt.encode()) + rb'"')
         self._reset(offset)
 
     def _reset(self, offset: int) -> None:
         # From the byte before the offset: a newline there ends an empty rest, and dropping that
         # keeps a record that starts on the offset itself.
         self.offset, self.partial, self.skip = max(0, offset - 1), b"", offset > 0
-        self.seen = None      # the marks of a huge record whose beginning was read, and its last bytes
+        self.seen = None      # a huge record whose beginning was read: its start, its marks and its last bytes
         self.first_end = None  # end of the first of this prompt's user records from the offset on
         self.opened = False   # whether that record can be the prompt's very first
         self.own_end = None   # end of this prompt's latest user record
@@ -232,8 +233,8 @@ class _Follower:
             if self.skip:
                 # The lookback began inside a record, or this is the end of a dropped one.
                 self._mark(line)
-                if self.seen and self.first_end is None and self._mine in self.seen[0] and _SIDECHAIN not in self.seen[0]:
-                    self.first_end, self.opened = position, _RESULT not in self.seen[0]
+                if self.seen:
+                    self._judge(*self.seen[:2], position)
                 self.skip, self.seen = False, None
             else:
                 self._consume(line, start, position)
@@ -241,7 +242,7 @@ class _Follower:
             # Drop a huge record up to its newline instead of buffering it whole. A prompt with
             # several pictures opens with such a record, so what its parts show still counts.
             if not self.skip:
-                self.seen = set(), b""
+                self.seen = self.offset - len(self.partial), frozenset(), b""
             self._mark(self.partial)
             self.partial, self.skip = b"", True
         return True
@@ -249,9 +250,21 @@ class _Follower:
     def _mark(self, part: bytes) -> None:
         """Note what the next part of a huge record shows, also across the edge to the part before."""
         if self.seen:
-            marks, before = self.seen
+            start, marks, before = self.seen
             part = before + part
-            self.seen = marks | {mark for mark in (self._mine, _RESULT, _SIDECHAIN) if mark.search(part)}, part[-MARK_BYTES:]
+            marks |= {mark for mark in (_USER, _RESULT, _SIDECHAIN) if mark.search(part)}
+            self.seen = start, marks | {found.decode() for found in _PROMPT.findall(part)}, part[-MARK_BYTES:]
+
+    def _judge(self, start: int, marks: frozenset, end: int) -> None:
+        """Count a huge record by its marks as ``_consume`` counts a whole one. It is never an interrupt: that is short."""
+        if _USER not in marks or _SIDECHAIN in marks:
+            return
+        if self.prompt in marks:
+            if self.first_end is None:
+                self.first_end, self.opened = end, _RESULT not in marks
+            self.own_end, self.activity = end, start
+        elif self.own_end is not None:
+            self.after |= {mark for mark in marks if isinstance(mark, str)}
 
     def _consume(self, line: bytes, start: int, end: int) -> None:
         if b"promptId" not in line:

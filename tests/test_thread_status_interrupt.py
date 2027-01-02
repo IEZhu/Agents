@@ -641,16 +641,34 @@ def test_a_huge_record_is_judged_by_all_its_parts_and_not_by_words_in_a_text(mon
 
 
 def test_a_mark_on_the_edge_between_two_parts_is_seen(monkeypatch, tmp_path):
-    for shift in range(0, 60, 3):
-        line = entry(type="user", promptId=PROMPT, text="y" * (2_950 + shift), message={"content": [
+    def line(padding):
+        return entry(type="user", promptId=PROMPT, text="y" * padding, message={"content": [
             {"type": "tool_result", "content": "y" * 9_000}]})
-        assert follow_in_parts(monkeypatch, tmp_path, line).opened is False, shift
+
+    mark = '"type": "tool_result"'
+    for before in range(1, len(mark)):  # so many of its letters end the first part
+        divided = line(3_001 - before - line(0).index(mark))
+        assert divided[3_001 - before:].startswith(mark)
+        assert follow_in_parts(monkeypatch, tmp_path, divided).opened is False, before
+
+
+def test_a_huge_record_counts_as_a_short_one_does(monkeypatch, tmp_path):
+    huge = {"content": [{"type": "image", "data": "y" * 50_000}]}
+    own, newer = entry(type="user", promptId=PROMPT, message=huge), entry(type="user", promptId=NEWER, message=huge)
+    result = entry(type="user", promptId=PROMPT, message={"content": [{"type": "tool_result", "content": "y" * 50_000}]})
+    follower = follow_in_parts(monkeypatch, tmp_path, own, typed(NEWER))
+    assert follower.newer and follower.own_end == len(own) and follower.activity == 0
+    follower = follow_in_parts(monkeypatch, tmp_path, typed(), interrupt(), result)
+    assert follower.activity == len(typed() + interrupt()) and follower.own_end == follower.offset and not follower.newer
+    assert follow_in_parts(monkeypatch, tmp_path, typed(), newer).after == {NEWER}
+    assert not follow_in_parts(monkeypatch, tmp_path, newer, typed()).newer  # it came before, so it is no newer one
 
 
 @pytest.mark.parametrize("line", [
     entry(type="user", isSidechain=True, promptId=PROMPT, message={"content": "y" * 50_000}),
     entry(type="user", isSidechain=False, promptId="another", message={"content": f'"promptId": "{PROMPT}"' + "y" * 50_000}),
-], ids=["a-subagents", "the-id-in-a-text"])
+    entry(type="assistant", promptId=PROMPT, message={"content": "y" * 50_000}),
+], ids=["a-subagents", "the-id-in-a-text", "an-answer"])
 def test_a_huge_record_of_somebody_else_is_not_the_prompts_first(monkeypatch, tmp_path, line):
     assert follow_in_parts(monkeypatch, tmp_path, line).first_end is None
 
