@@ -2,6 +2,7 @@
 import contextlib
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import http.client
 import json
 import subprocess
 import threading
@@ -10,7 +11,8 @@ from types import SimpleNamespace
 import pytest
 
 from src.schedules import github
-from src.schedules.github import GitHubClient, GitHubError, TokenUnavailable, fetch_snapshot, keychain_token
+from src.schedules.github import (GitHubClient, GitHubError, Limits, TokenUnavailable, Validators, fetch_snapshot,
+                                  keychain_token)
 
 SECRET = "github_pat_" + "Z" * 40
 NOW = datetime(2026, 10, 12, 10, 0, tzinfo=timezone.utc)
@@ -204,6 +206,110 @@ def test_the_transport_returns_a_redirect_without_following_it():
         status, headers, _ = github.urllib_transport(f"http://127.0.0.1:{origin.server_port}/repos/IEZhu/Agents/x",
                                                      {"Authorization": f"Bearer {SECRET}", "Accept": "x"})
     assert status == 307 and target.seen == []
+
+
+# --- asking again: conditional requests ---------------------------------------------------------------
+
+PULL = "/repos/IEZhu/Agents/pulls/7"
+ETAG, SEEN = 'W/"abc"', "Thu, 03 Dec 2026 16:18:49 GMT"
+
+
+def answering(*answers):
+    """A client whose transport gives ``answers`` in turn, and the headers of each request."""
+    queue, sent = list(answers), []
+
+    def transport(url, headers):
+        sent.append(dict(headers))
+        return queue.pop(0)
+    return GitHubClient("IEZhu/Agents", lambda: SECRET, transport=transport), sent
+
+
+def test_the_second_read_sends_the_etag_and_a_304_means_not_modified():
+    api, sent = answering((200, {"ETag": ETAG, "Last-Modified": SEEN}, b'{"state": "open"}'), (304, {}, b""),
+                          (200, {"etag": 'W/"new"'}, b'{"state": "closed"}'))
+    first = api.read(PULL)
+    assert (first.modified, first.data, first.validators) == (True, {"state": "open"}, Validators(ETAG, SEEN))
+    assert not {"If-None-Match", "If-Modified-Since"} & set(sent[0])
+    second = api.read(PULL, validators=first.validators)
+    assert (second.modified, second.data) == (False, None)
+    assert sent[1]["If-None-Match"] == ETAG and "If-Modified-Since" not in sent[1]
+    assert second.validators == first.validators  # the 304 named none, so the old ones are still good
+    third = api.read(PULL, validators=second.validators)
+    assert (third.modified, third.data, third.validators) == (True, {"state": "closed"}, Validators('W/"new"'))
+
+
+def test_without_an_etag_the_date_is_sent_and_a_304_may_renew_the_validators():
+    api, sent = answering((304, {"ETag": ETAG}, b""), (200, {}, b"{}"))
+    reading = api.read(PULL, validators=Validators(last_modified=SEEN))
+    assert sent[0]["If-Modified-Since"] == SEEN and "If-None-Match" not in sent[0]
+    assert reading.validators == Validators(ETAG)
+    assert not api.read(PULL, validators=reading.validators).validators  # old validators do not fit new data
+
+
+@pytest.mark.parametrize("call", [lambda api: api.get(PULL), lambda api: api.get_all(PULL), lambda api: api.read(PULL)])
+def test_a_304_nobody_asked_for_is_an_error(call):
+    api, _ = answering((304, {}, b""))
+    with pytest.raises(GitHubError, match="304") as raised:
+        call(api)
+    assert raised.value.status == 304
+
+
+def test_a_redirect_is_refused_also_for_a_conditional_read():
+    api, _ = answering((301, {"Location": "https://api.github.com/repositories/1/pulls/7"}, b""))
+    with pytest.raises(GitHubError, match="redirect"):
+        api.read(PULL, validators=Validators(ETAG))
+
+
+def test_an_answer_and_a_refusal_say_what_the_limits_are():
+    said = {"X-RateLimit-Remaining": "4990", "x-ratelimit-reset": "1798900914", "Retry-After": "60", "X-Poll-Interval": "0"}
+    api, _ = answering((200, said, b"{}"), (304, said, b""), (429, said, b"{}"), (403, {}, b"{}"))
+    expected = Limits(4990, 1798900914, 60, 0)
+    assert api.read(PULL).limits == expected
+    assert api.read(PULL, validators=Validators(ETAG)).limits == expected
+    with pytest.raises(GitHubError) as raised:
+        api.read(PULL, validators=Validators(ETAG))
+    assert raised.value.limits == expected
+    with pytest.raises(GitHubError) as raised:
+        api.get(PULL)
+    assert raised.value.limits == Limits()
+
+
+@pytest.mark.parametrize("value", ["", "soon", "-5", "1.5", "\u0661", "Sat, 02 Jan 2027 15:00:00 GMT"])
+def test_a_limit_that_is_no_whole_number_says_nothing(value):
+    assert Limits.of({"Retry-After": value}) == Limits()
+
+
+def test_a_304_passes_through_the_real_transport():
+    with http_server(lambda path: (304, {"X-RateLimit-Remaining": "12"})) as origin:
+        def transport(url, headers):
+            return github.urllib_transport(url.replace(github.API, f"http://127.0.0.1:{origin.server_port}"), headers)
+        api = GitHubClient("IEZhu/Agents", lambda: SECRET, transport=transport)
+        reading = api.read(PULL, {"a": 1}, validators=Validators(ETAG))
+    assert (reading.modified, reading.limits.remaining) == (False, 12)
+    path, headers = origin.seen[0]
+    assert path == f"{PULL}?a=1" and headers["If-None-Match"] == ETAG
+
+
+def test_the_gate_waits_longer_than_a_poller(monkeypatch):
+    waits = []
+
+    def unreachable(request, *, timeout):
+        waits.append(timeout)
+        raise github.URLError("down")
+    monkeypatch.setattr(github, "urlopen", unreachable)
+    for api in (GitHubClient("IEZhu/Agents", lambda: SECRET),
+                GitHubClient("IEZhu/Agents", lambda: SECRET, timeout=github.POLL_TIMEOUT)):
+        with pytest.raises(github.NetworkError):
+            api.read(PULL)
+    assert waits == [github.TIMEOUT, github.POLL_TIMEOUT] == [30, 10]
+
+
+def test_an_answer_that_breaks_off_is_a_network_error(monkeypatch):
+    def broken(*args, **kwargs):
+        raise http.client.IncompleteRead(b"{")
+    monkeypatch.setattr(github, "urlopen", broken)
+    with pytest.raises(github.NetworkError, match="IncompleteRead"):
+        github.urllib_transport("https://api.github.com" + PULL, {})
 
 
 def test_snapshot_reads_the_issue_a_merged_pr_closed():
