@@ -64,6 +64,7 @@ Agents/
 │   ├── decisions/        # The decision queue: a tamper-evident log of questions and signed answers, and the gate that holds an action about a person until it is signed
 │   ├── workmap/          # Per-task work maps of delegated stages, folded from events (workmap_update, workmap_view, workmap_submit; web.py backs the read-only Work map tab)
 │   ├── safe_store.py     # Private append-only JSON-lines files under data/ that claims/, workmap/ and decisions/ share
+│   ├── watch/            # Durable timers the shared service keeps and fires (watch_create, watch_list, watch_read, watch_cancel), and the command that waits for one
 │   ├── actuality.py      # The server clock and each row's as_of, as_of_source and age_days in read_history, read_shared_memory and claim_lookup
 │   ├── daymap/           # The day map: reader of the local Claude Code transcripts, saved days and command line
 │   ├── estimation/       # Scalar Kalman filter and the drifting-rate estimator

@@ -39,7 +39,7 @@ def test_links_resolve_encoded_paths_root_links_and_fragments(tmp_path):
 
 
 def test_public_tool_inventory_detects_new_and_removed_tools(tmp_path):
-    for directory in ["src/local_inference", "src/artifacts", "docs"]:
+    for directory in ["src/local_inference", "src/artifacts", "src/watch", "docs"]:
         (tmp_path / directory).mkdir(parents=True)
     (tmp_path / "src/server.py").write_text('''raise RuntimeError("never import")
 @mcp.tool()
@@ -51,11 +51,12 @@ def internal_name(): pass
 ''', encoding="utf-8")
     (tmp_path / "src/local_inference/tools.py").write_text('TOOL_NAMES = ("local_tool",)\n')
     (tmp_path / "src/artifacts/service.py").write_text('REQUEST_MODELS = {"artifact_tool": Request}\n')
-    assert declared_tools(tmp_path) == {"registered", "public_alias", "local_tool", "artifact_tool"}
+    (tmp_path / "src/watch/tools.py").write_text('TOOL_NAMES = ("timer_tool",)\n')
+    assert declared_tools(tmp_path) == {"registered", "public_alias", "local_tool", "artifact_tool", "timer_tool"}
     (tmp_path / "docs/mcp-tools.md").write_text(
         "| `registered` | Covered |\n| `removed` | Obsolete |\n", encoding="utf-8")
     errors = check_tool_index(tmp_path)
-    assert len(errors) == 4
+    assert len(errors) == 5
     assert "Unknown MCP tool in docs/mcp-tools.md: removed" in errors
     assert "MCP tool missing from docs/mcp-tools.md: public_alias" in errors
 

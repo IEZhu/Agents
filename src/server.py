@@ -113,6 +113,7 @@ from src.engine.persona import (
 from src.schemas import tool_args as ta
 from src.local_inference import tools as local_inference_tools
 from src.artifacts import tools as artifact_tools
+from src.watch import tools as watch_tools
 from src.artifacts.store import ArtifactError
 from src.engine import protocol_text, readiness
 from src.engine import model_tiers, subagent_exchange, subagent_ledger, subagent_preflight
@@ -734,6 +735,11 @@ TOOL_HINTS = {
     "decision_update": tool_hints("Update the decision queue", read_only=False, destructive=False,
                                   idempotent=False),
     "decision_view": tool_hints("View the decision queue", read_only=True),
+    # A listing and a read fire what is due and note who was told first; nothing else changes.
+    "watch_create": tool_hints("Set a durable timer", read_only=False, destructive=False, idempotent=False),
+    "watch_list": tool_hints("List timers", read_only=True),
+    "watch_read": tool_hints("Read timers", read_only=True),
+    "watch_cancel": tool_hints("Close timers", read_only=False, destructive=True, idempotent=True),
     "local_inference_status": tool_hints("Read local inference status", read_only=True, idempotent=True),
     "local_context_create": tool_hints("Capture local inference context", read_only=False, destructive=False, idempotent=False),
     "local_context_grant": tool_hints("Grant local context access", read_only=False, destructive=False, idempotent=False),
@@ -766,6 +772,7 @@ def protocol_tool(name: str, **options):
 
 local_inference_tools.register_tools(mcp, TOOL_HINTS, describe=protocol_text.tool_description)
 artifact_tools.register_tools(mcp, TOOL_HINTS)
+watch_tools.register_tools(mcp, TOOL_HINTS)
 
 
 def _cooperation_error(code: str, message: str) -> dict:

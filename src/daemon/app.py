@@ -104,6 +104,7 @@ class Service:
         self.transport = None
         self.server = None
         self.cooperation = None
+        self.watches = None
         self.boot_id = str(uuid.uuid4())
         self.loop_lag_max = 0.0
         self.startup_loop_lag_max = 0.0
@@ -143,6 +144,7 @@ class Service:
                 "model_ready": self.transport is not None,
                 "cooperation": ("ready" if self.cooperation is not None else
                                 "unavailable" if os.environ.get("AGENTS_COOPERATION_ENABLED") == "1" else "disabled"),
+                "watches": self.watches.health() if self.watches is not None else {"state": "unavailable"},
                 "inflight": self.inflight, "streams": self.streams,
                 "idle_seconds": 0.0 if self.inflight else round(time.monotonic() - self.last_activity, 1),
                 # User sync's engine calls run in their own threads (sync_loop.py) and count here too.
@@ -154,7 +156,7 @@ class Service:
                 "user_sync": self.user_sync.summary(), "mcp": self.mcp_proxy.health(), **self.local_inference.health()}
 
     async def start_runtime(self):
-        maintenance = None
+        maintenance = timers = None
         maintenance_stop = asyncio.Event()
         try:
             mcp, self.server = await asyncio.to_thread(self.loader, self.port)
@@ -179,6 +181,7 @@ class Service:
                             await asyncio.to_thread(coordinator.close)
                         except Exception:
                             logger.warning("Cooperation startup cleanup failed")
+            timers = await self.start_watches(maintenance_stop)
             transport = mcp.streamable_http_app()
             async with mcp.session_manager.run():
                 self.transport = transport
@@ -196,12 +199,27 @@ class Service:
                 # A cancelled to_thread waiter leaves its SQLite work running.
                 # Join the maintenance task before releasing coordinator ownership.
                 await maintenance
+            if timers is not None:
+                await timers
             if self.cooperation is not None:
                 coordinator, self.cooperation = self.cooperation, None
                 try:
                     await asyncio.to_thread(coordinator.close)
                 except Exception:
                     logger.warning("Cooperation shutdown failed")
+
+    async def start_watches(self, stopped):
+        """The task that fires this service's timers (docs/watches.md), or None when their store cannot be opened: the
+        other tools go on without timers."""
+        from src.watch.service import WatchService
+        watches = WatchService(self.directory / "watch")
+        try:
+            await asyncio.to_thread(watches.start)
+        except Exception:
+            logger.warning("Timers are unavailable")
+            return None
+        self.watches = watches
+        return asyncio.create_task(watches.run(stopped))
 
     async def retain_cooperation(self, coordinator, stopped):
         """One bounded-rate pass at a time, owned by the coordinator lifecycle."""
@@ -270,6 +288,7 @@ class Service:
         finally:
             self.state = "draining"
             self.close_streams()
+            self.close_waits()
             self.user_sync.drain()
             self.mcp_proxy.begin_drain()
             self.local_inference.begin_drain()
@@ -330,6 +349,7 @@ class Service:
             # Clients reconnect their streams to the next process; stateless
             # requests carry no session, so nothing else is lost.
             self.close_streams()
+            self.close_waits()
             # Sync pushes what is left; io_pending covers it until it ends or is abandoned.
             self.user_sync.drain()
             self.mcp_proxy.begin_drain()
@@ -344,6 +364,8 @@ class Service:
         if path == "/admin/resume" and request.method == "POST":
             if self.transport is not None:
                 self.state = "ready"
+                if self.watches is not None:
+                    self.watches.resume()
                 self.user_sync.resume()
                 self.mcp_proxy.resume()
                 self.local_inference.resume()
@@ -362,6 +384,8 @@ class Service:
             return await (await self.register_workspace(request))(scope, receive, send)
         if path == "/cooperation/lease" and request.method == "POST":
             return await (await self.renew_lease(request))(scope, receive, send)
+        if path == "/watches/wait" and request.method == "GET":
+            return await (await self.wait_watches(request, receive))(scope, receive, send)
         if path != "/mcp":
             return await JSONResponse({"error": "not_found"}, 404)(scope, receive, send)
         if self.state != "ready":
@@ -519,6 +543,42 @@ class Service:
         refused = result["error"] in ("unauthorized_actor", "invalid_request")
         return JSONResponse({"error": result["error"]}, 409 if refused else 503)
 
+    async def wait_watches(self, request, receive):
+        """`GET /watches/wait?id=…&id=…&seconds=25`: answers when one of the timers no longer waits, or after the seconds.
+
+        `python -m src.watch wait` asks here in a loop. Like a stream, a wait is idle: it takes no `MAX_INFLIGHT` slot,
+        leaves `last_activity` alone and ends at once on a drain, and it has a limit of its own. 200 answers `{status,
+        watches}` with `ended` or `waiting`, 404 names an unknown timer, and a 503 is asked again.
+        """
+        from src.cooperation.store import CooperationError
+        if self.state != "ready" or self.watches is None:
+            return JSONResponse({"error": self.state if self.state != "ready" else "store_unavailable"}, 503)
+        try:
+            seconds = float(request.query_params.get("seconds", "25"))
+        except ValueError:
+            return JSONResponse({"error": "invalid_request", "message": "seconds must be a number"}, 400)
+
+        async def gone():
+            while (await receive())["type"] != "http.disconnect":
+                pass
+        waiting = asyncio.ensure_future(self.watches.wait(request.query_params.getlist("id"), seconds))
+        left = asyncio.ensure_future(gone())
+        try:
+            await asyncio.wait({waiting, left}, return_when=asyncio.FIRST_COMPLETED)
+            if not waiting.done():
+                return JSONResponse({"error": "disconnected"}, 499)  # nobody reads it
+            answer = waiting.result()
+        except CooperationError as error:
+            status = {"invalid_request": 400, "unknown_watch": 404}.get(error.code, 503)
+            return JSONResponse({"error": error.code, "message": error.message}, status)
+        except RuntimeError:  # the I/O queue is full
+            return JSONResponse({"error": "busy"}, 503)
+        finally:
+            for task in (waiting, left):
+                task.cancel()
+        return JSONResponse(answer if answer["status"] != "draining" else {"error": "draining"},
+                            200 if answer["status"] != "draining" else 503)
+
     async def dispatch(self, request, scope, receive, send, app=None):
         identity = request.headers.get("x-agents-workspace")
         root, error = None, None
@@ -544,6 +604,7 @@ class Service:
         scope["state"]["artifact_service"] = self.artifacts
         scope["state"]["mcp_proxy"] = self.mcp_proxy
         scope["state"]["cooperation_service"] = self.cooperation
+        scope["state"]["watch_service"] = self.watches
         scope["state"]["cooperation_authority"] = self.directory / "cooperation"
         if request.method == "POST":
             # Only an initialize names the client (clientInfo); the transport still reads every byte.
@@ -602,6 +663,10 @@ class Service:
             self.stream_closers.discard(closing)
             self.streams -= 1
             self.usage.apps.stream_closed(app)
+
+    def close_waits(self):
+        if self.watches is not None:
+            self.watches.begin_drain()
 
     def close_streams(self):
         for closing in list(self.stream_closers):

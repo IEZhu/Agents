@@ -112,9 +112,10 @@ def declared_tools(root: Path) -> set[str]:
                         and decorator.func.id == "protocol_tool" and decorator.args
                         and isinstance(decorator.args[0], ast.Constant)):
                     names.add(decorator.args[0].value)
-    # These two registrars use add_tool in a loop, not decorators in server.py.
+    # These registrars use add_tool in a loop, not decorators in server.py.
     for filename, variable in [("src/local_inference/tools.py", "TOOL_NAMES"),
-                               ("src/artifacts/service.py", "REQUEST_MODELS")]:
+                               ("src/artifacts/service.py", "REQUEST_MODELS"),
+                               ("src/watch/tools.py", "TOOL_NAMES")]:
         tree = ast.parse((root / filename).read_text(encoding="utf-8"))
         for node in tree.body:
             if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == variable

@@ -1,0 +1,634 @@
+"""Durable timers (#878): requests, the store, firing by the wall clock, waits, the command that waits and the tools."""
+import asyncio
+from contextlib import closing, contextmanager
+import json
+import os
+from pathlib import Path
+import shlex
+import socket
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+import httpx
+import pytest
+import uvicorn
+
+import src.server as server
+from src.daemon.app import create_app
+from src.daemon.workspaces import WorkspaceRegistry
+from src.watch import __main__ as command
+from src.watch import models, service as service_module, store
+from src.watch.models import WatchError
+from src.watch.service import WatchService
+from tests.service_ready import service_ready
+from tests.test_artifact_mcp import rpc, value
+
+TOKEN = "t" * 43
+START = 1_800_000_000.0  # 2027-01-15T08:00:00Z
+HERE, THERE = "/work/here", "/work/there"
+
+
+class Clock:
+    def __init__(self, now=START):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def timers(tmp_path, clock):
+    return started(tmp_path, clock)
+
+
+def started(tmp_path, clock, **options):
+    service = WatchService(tmp_path / "watch", clock=clock, **options)
+    service.start()
+    return service
+
+
+async def made(timers, purpose="look at the build", seconds=60, workspace=HERE, **fields):
+    return (await timers.create(workspace, purpose=purpose, due_in_seconds=seconds, **fields))[0]
+
+
+async def states(timers, workspace=HERE):
+    return [(watch["purpose"], watch["state"]) for watch in (await timers.listing(workspace, state="all"))["watches"]]
+
+
+# Requests
+
+@pytest.mark.parametrize("fields, moment", [
+    ({"due_in_seconds": 1}, START + 1),
+    ({"due_in_seconds": 90.5}, START + 90.5),
+    ({"due_in_seconds": models.MAX_SECONDS}, START + models.MAX_SECONDS),
+    ({"due_at": "2027-01-15T09:30:00+01:00"}, START + 1800),
+    ({"due_at": " 2027-01-15T08:30:00Z "}, START + 1800),
+])
+def test_a_time_is_read_from_an_offset_time_or_from_seconds(fields, moment):
+    assert models.due(START, **fields) == moment
+
+
+@pytest.mark.parametrize("fields, said", [
+    ({}, "exactly one"), ({"due_at": "2027-01-15T09:30:00Z", "due_in_seconds": 5}, "exactly one"),
+    ({"due_in_seconds": 0}, "has passed"), ({"due_in_seconds": -5}, "has passed"),
+    ({"due_in_seconds": float("nan")}, "has passed"), ({"due_in_seconds": float("inf")}, "at most 366 days"),
+    ({"due_in_seconds": models.MAX_SECONDS + 1}, "at most 366 days"), ({"due_in_seconds": True}, "must be a number"),
+    ({"due_in_seconds": "60"}, "must be a number"), ({"due_at": "2027-01-15T08:30:00"}, "UTC offset"),
+    ({"due_at": "2027-01-15T08:00:00Z"}, "2027-01-15T08:00:00Z"), ({"due_at": "tomorrow"}, "ISO 8601"),
+    ({"due_at": 5}, "ISO 8601"), ({"due_at": "2029-01-15T08:00:00Z"}, "at most 366 days"),
+])
+def test_a_time_that_names_no_moment_ahead_is_refused(fields, said):
+    with pytest.raises(WatchError, match=said) as refusal:
+        models.due(START, **fields)
+    assert refusal.value.code == "invalid_request"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields, said", [
+    ({"purpose": None}, "purpose is required"), ({"purpose": " \n "}, "purpose is required"),
+    ({"purpose": "p" * 501}, "at most 500"), ({"purpose": "ring\x1b[2J"}, "cannot be printed"),
+    ({"purpose": 5}, "must be text"), ({"task_id": "t" * 201}, "at most 200"),
+    ({"node": "step"}, "give task_id too"), ({"operation_id": ["x"]}, "must be text"),
+    ({"due_in_seconds": float("nan")}, "has passed"), ({"due_in_seconds": {"minutes": 1}}, "must be a number"),
+])
+async def test_a_field_that_cannot_be_kept_is_refused_and_nothing_is_stored(timers, fields, said):
+    with pytest.raises(WatchError, match=said):
+        await timers.create(HERE, **{"purpose": "look", "due_in_seconds": 60, **fields})
+    assert await states(timers) == []
+
+
+@pytest.mark.parametrize("ids", [[], "", ["x"], [5], None, {"a": 1}, [str(uuid.uuid4()) for _ in range(21)]])
+def test_only_the_ids_that_the_service_gave_out_are_read(ids):
+    with pytest.raises(WatchError):
+        models.identifiers(ids)
+
+
+def test_an_id_is_read_once_in_any_spelling():
+    one = str(uuid.uuid4())
+    assert models.identifiers([one.upper(), one, "{" + one + "}"]) == models.identifiers(one) == [one]
+
+
+def test_an_answer_names_no_moment_that_is_still_to_come():
+    assert models.iso(START + .999) == "2027-01-15T08:00:00Z"
+
+
+# A timer's life
+
+@pytest.mark.asyncio
+async def test_a_timer_keeps_its_purpose_its_step_and_its_chat(timers):
+    watch = await made(timers, purpose="  look at\n the build ", task_id="release", node="timers", session_id="chat-1")
+    assert watch == {"watch_id": watch["watch_id"], "kind": "timer", "state": "waiting", "purpose": "look at the build",
+                     "due_at": "2027-01-15T08:01:00Z", "due_in_seconds": 60, "task_id": "release", "node": "timers",
+                     "session_id": "chat-1", "created_at": "2027-01-15T08:00:00Z"}
+
+
+@pytest.mark.asyncio
+async def test_it_waits_until_its_time_and_not_a_moment_longer(timers, clock):
+    watch = await made(timers)
+    clock.now += 59.999
+    assert await states(timers) == [("look at the build", "waiting")]
+    clock.now = START + 60
+    answer = (await timers.read(HERE, watch["watch_id"]))["watches"][0]
+    assert (answer["state"], answer["fired_at"], answer["late_seconds"]) == ("fired", "2027-01-15T08:01:00Z", 0)
+
+
+@pytest.mark.asyncio
+async def test_a_time_that_passed_while_no_service_ran_fires_once_at_the_start(tmp_path, clock):
+    watch = await made(started(tmp_path, clock))
+    clock.now += 7200
+    later = started(tmp_path, clock)
+    assert later.health() == {"state": "ready", "waiting": 0, "fired": 1, "waits": 0}
+    first = (await later.read(HERE, watch["watch_id"]))["watches"][0]
+    assert first["late_seconds"] == 7140
+    clock.now += 7200
+    again = (await started(tmp_path, clock).read(HERE, watch["watch_id"]))["watches"][0]
+    assert again["fired_at"] == first["fired_at"] == "2027-01-15T10:00:00Z"
+
+
+@pytest.mark.asyncio
+async def test_a_clock_set_back_unfires_nothing(timers, clock):
+    await made(timers)
+    clock.now += 60
+    assert await states(timers) == [("look at the build", "fired")]
+    clock.now = START - 86400
+    assert await states(timers) == [("look at the build", "fired")]
+
+
+@pytest.mark.asyncio
+async def test_closing_cancels_what_waits_and_marks_handled_what_fired(timers, clock):
+    early, late = await made(timers, "early", 10), await made(timers, "late", 100)
+    clock.now += 50
+    ended = (await timers.cancel(HERE, [late["watch_id"], early["watch_id"]], "the build is green"))["watches"]
+    assert [(watch["purpose"], watch["state"], watch["note"]) for watch in ended] == [
+        ("late", "cancelled", "the build is green"), ("early", "handled", "the build is green")]
+    clock.now += 1000
+    repeated = (await timers.cancel(HERE, [late["watch_id"], early["watch_id"]], "another word"))["watches"]
+    assert repeated == ended and "fired_at" not in ended[0]
+
+
+@pytest.mark.asyncio
+async def test_the_first_reader_of_a_fired_timer_is_noted_and_a_listing_is_no_reader(timers, clock):
+    watch = await made(timers)
+    await timers.read(HERE, watch["watch_id"])
+    clock.now += 100
+    assert "told_at" not in (await timers.listing(HERE))["watches"][0]
+    assert (await timers.read(HERE, watch["watch_id"]))["watches"][0]["told_at"] == "2027-01-15T08:01:40Z"
+    clock.now += 100
+    assert (await timers.read(HERE, watch["watch_id"]))["watches"][0]["told_at"] == "2027-01-15T08:01:40Z"
+
+
+# Repeats, limits and other projects
+
+@pytest.mark.asyncio
+async def test_a_repeated_request_returns_the_timer_it_made_even_after_its_time(timers, clock):
+    first, new = await timers.create(HERE, purpose="look", due_at="2027-01-15T08:01:00Z", operation_id="op-1")
+    clock.now += 600
+    again, second = await timers.create(HERE, purpose="look", due_at="2027-01-15T08:01:00Z", operation_id="op-1")
+    assert new and not second and again["watch_id"] == first["watch_id"] and again["state"] == "fired"
+    with pytest.raises(WatchError) as refusal:
+        await timers.create(HERE, purpose="look again", due_in_seconds=60, operation_id="op-1")
+    assert refusal.value.code == "operation_conflict"
+    other, new = await timers.create(THERE, purpose="look", due_in_seconds=60, operation_id="op-1")
+    assert new and other["watch_id"] != first["watch_id"]
+    assert len(await states(timers)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_project_sees_and_closes_only_its_own_timers(timers):
+    watch = await made(timers)
+    for call in (timers.read, timers.cancel):
+        with pytest.raises(WatchError) as refusal:
+            await call(THERE, watch["watch_id"])
+        assert refusal.value.code == "unknown_watch"
+    assert await states(timers, THERE) == [] and await states(timers) == [("look at the build", "waiting")]
+
+
+@pytest.mark.asyncio
+async def test_open_timers_are_limited_and_a_closed_one_makes_room(timers, clock, monkeypatch):
+    monkeypatch.setattr(store, "MAX_OPEN_PER_WORKSPACE", 2)
+    monkeypatch.setattr(store, "MAX_OPEN", 3)
+    first = await made(timers, "one", 10)
+    await made(timers, "two")
+    clock.now += 20  # a fired timer that nobody handled is still open
+    with pytest.raises(WatchError, match="2 of 2 in this project") as refusal:
+        await made(timers, "three")
+    assert refusal.value.code == "limit_reached"
+    await timers.cancel(HERE, first["watch_id"])
+    await made(timers, "three")
+    await made(timers, "four", workspace=THERE)
+    with pytest.raises(WatchError, match="3 of 3 in all"):
+        await made(timers, "five", workspace=THERE)
+
+
+@pytest.mark.asyncio
+async def test_a_listing_comes_in_pages_oldest_first_and_keeps_what_was_asked_for(timers, clock):
+    for number in range(5):
+        await made(timers, str(number), 10 + number, task_id="even" if number % 2 == 0 else "odd")
+    page = await timers.listing(HERE, limit=2)
+    seen = [watch["purpose"] for watch in page["watches"]]
+    while page["next_cursor"] is not None:
+        page = await timers.listing(HERE, limit=2, cursor=page["next_cursor"])
+        seen += [watch["purpose"] for watch in page["watches"]]
+    assert seen == list("01234")
+    assert [watch["purpose"] for watch in (await timers.listing(HERE, task_id="odd"))["watches"]] == ["1", "3"]
+    clock.now += 11
+    await timers.cancel(HERE, (await timers.listing(HERE, state="fired", limit=1))["watches"][0]["watch_id"])
+    counted = {state: len((await timers.listing(HERE, state=state))["watches"]) for state in models.VIEWS}
+    assert counted == {"waiting": 3, "fired": 1, "handled": 1, "cancelled": 0, "open": 4, "all": 5}
+    for wrong in ({"state": "late"}, {"limit": 0}, {"limit": 101}, {"limit": True}, {"cursor": -1}, {"cursor": "2"}):
+        with pytest.raises(WatchError):
+            await timers.listing(HERE, **wrong)
+
+
+@pytest.mark.asyncio
+async def test_a_timer_that_ended_long_ago_goes_with_its_receipt_and_an_open_one_never(tmp_path, clock):
+    timers = started(tmp_path, clock)
+    forgotten = await made(timers, "forgotten", 10)
+    closed, _ = await timers.create(HERE, purpose="closed", due_in_seconds=10, operation_id="op")
+    await timers.cancel(HERE, closed["watch_id"])
+    clock.now += store.KEEP_ENDED_SECONDS + 1
+    later = started(tmp_path, clock)
+    assert await states(later) == [("forgotten", "fired")]
+    assert (await later.read(HERE, forgotten["watch_id"]))["watches"][0]["late_seconds"] > 0
+    assert (await later.create(HERE, purpose="closed", due_in_seconds=10, operation_id="op"))[1] is True
+
+
+# The store
+
+def test_the_file_is_private_and_a_newer_one_is_left_alone(tmp_path, clock):
+    timers = started(tmp_path, clock)
+    if os.name != "nt":
+        assert timers.store.path.stat().st_mode & 0o777 == 0o600
+        assert timers.store.directory.stat().st_mode & 0o777 == 0o700
+    with closing(timers.store.connect()) as db:
+        db.execute("PRAGMA user_version=2")
+    before = timers.store.path.read_bytes()
+    with pytest.raises(WatchError, match="newer version"):
+        started(tmp_path, clock)
+    assert timers.store.path.read_bytes() == before
+
+
+def test_two_processes_that_see_one_time_fire_it_once(tmp_path, clock):
+    first = started(tmp_path, clock)
+    for number in range(20):
+        asyncio.run(made(first, str(number)))
+    second = started(tmp_path, clock)
+    clock.now += 60
+    fired, gate = [], threading.Barrier(2)
+
+    def evaluate(timers):
+        gate.wait()
+        fired.extend(timers._transact(None)[1])
+    threads = [threading.Thread(target=evaluate, args=(timers,)) for timers in (first, second)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(fired) == len(set(fired)) == 20
+
+
+# Firing and waiting
+
+async def running(timers):
+    stopped = asyncio.Event()
+    return stopped, asyncio.create_task(timers.run(stopped))
+
+
+async def until(condition):
+    async with asyncio.timeout(10):
+        while not condition():
+            await asyncio.sleep(.005)
+
+
+@pytest.mark.asyncio
+async def test_a_wait_ends_when_the_service_fires_the_timer(tmp_path):
+    timers = started(tmp_path, time.time)
+    stopped, task = await running(timers)
+    await asyncio.sleep(.2)  # the service has looked once and sleeps until its next tick, which is far away
+    watch = await made(timers, seconds=1)
+    async with asyncio.timeout(10):
+        answer = await timers.wait([watch["watch_id"]], 50)
+    assert answer["status"] == "ended" and answer["watches"][0]["state"] == "fired"
+    assert answer["watches"][0]["told_at"] and timers.waits == 0
+    stopped.set()
+    await task
+
+
+@pytest.mark.asyncio
+async def test_a_jump_of_the_wall_clock_fires_at_the_next_tick(tmp_path, clock):
+    """A Mac that slept: the wall clock moved and the event loop's clock did not."""
+    timers = started(tmp_path, clock, tick=.02)
+    stopped, task = await running(timers)
+    watch = await made(timers, seconds=8 * 3600)
+    waiting = asyncio.create_task(timers.wait([watch["watch_id"]], 50))
+    await until(lambda: timers.waits)
+    assert (await timers.listing(HERE))["watches"][0]["waited_on"] is True
+    clock.now += 9 * 3600
+    async with asyncio.timeout(10):
+        answer = await waiting
+    assert answer["watches"][0]["late_seconds"] == 3600
+    stopped.set()
+    await task
+
+
+@pytest.mark.asyncio
+async def test_a_wait_over_several_timers_names_only_those_that_ended(timers, clock):
+    first, second = await made(timers, "first", 10), await made(timers, "second", 20)
+    ids = [second["watch_id"], first["watch_id"]]
+    still = await timers.wait(ids, 0)
+    assert still["status"] == "waiting" and [watch["purpose"] for watch in still["watches"]] == ["second", "first"]
+    clock.now += 10
+    assert [watch["purpose"] for watch in (await timers.wait(ids, 0))["watches"]] == ["first"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_ends_the_wait_and_a_drain_ends_every_wait(timers):
+    one, two = await made(timers, "one"), await made(timers, "two")
+    waits = [asyncio.create_task(timers.wait([watch["watch_id"]], 50)) for watch in (one, two)]
+    await until(lambda: timers.waits == 2)
+    await timers.cancel(HERE, one["watch_id"])
+    async with asyncio.timeout(10):
+        assert (await waits[0])["watches"][0]["state"] == "cancelled"
+        timers.begin_drain()
+        assert await waits[1] == {"status": "draining"}
+    timers.resume()
+    assert (await timers.wait([two["watch_id"]], 0))["status"] == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_waits_have_a_limit_and_an_unknown_timer_is_named(timers, monkeypatch):
+    monkeypatch.setattr(service_module, "MAX_WAITS", 0)
+    watch = await made(timers)
+    with pytest.raises(WatchError) as refusal:
+        await timers.wait([watch["watch_id"]], 0)
+    assert refusal.value.code == "busy"
+    monkeypatch.undo()
+    lost = str(uuid.uuid4())
+    with pytest.raises(WatchError, match=lost):
+        await timers.wait([watch["watch_id"], lost], 0)
+    assert timers.waits == 0 and not timers._listeners
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_fails_shows_in_health_and_is_tried_again(tmp_path, clock, monkeypatch):
+    timers = started(tmp_path, clock, tick=.01)
+    fire, broken = store.fire, [True]
+
+    def failing(db, now):
+        if broken:
+            raise LookupError("anything")
+        return fire(db, now)
+    monkeypatch.setattr(store, "fire", failing)
+    stopped, task = await running(timers)
+    await until(lambda: timers.health()["state"] == "failing")
+    broken.clear()
+    await until(lambda: timers.health()["state"] == "ready")
+    stopped.set()
+    await task
+
+
+# The command that waits
+
+ID = str(uuid.uuid4())
+WAITING = {"status": "waiting", "watches": [{"watch_id": ID, "state": "waiting", "purpose": "look",
+                                             "due_at": models.iso(START + 100)}]}
+FIRED = {"status": "ended", "watches": [{"watch_id": ID, "state": "fired", "purpose": 'say "hi"',
+                                         "due_at": models.iso(START + 100), "fired_at": models.iso(START + 101)}]}
+
+
+def waited(answers, clock, **options):
+    answers, slept = iter(answers), []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        clock.now += seconds
+
+    def ask(directory, ids):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    return *command.wait(Path("service"), [ID], ask=ask, clock=clock, sleep=sleep,
+                         **{"parent": lambda: 1, **options}), slept
+
+
+def test_the_command_ends_with_one_line_when_the_timer_fires(clock):
+    code, said, slept = waited([(200, WAITING), (200, WAITING), (200, FIRED)], clock)
+    assert code == 0 and slept == []
+    assert said == (f'Timer {ID} fired at 2027-01-15T08:01:41Z (due 2027-01-15T08:01:40Z): "say \\"hi\\"". '
+                    "When this is done, close it with watch_cancel.")
+
+
+def test_the_command_outlives_a_restart_of_the_service(clock):
+    down = [ConnectionRefusedError(), (503, {"error": "draining"}), (503, {"error": "starting"}), (401, {"error": "unauthorized"})]
+    code, _, slept = waited([(200, WAITING), *down, (200, WAITING), ConnectionRefusedError(), (200, FIRED)], clock)
+    assert code == 0 and slept == [1, 2, 4, 8, 1]
+
+
+def test_the_command_waits_out_a_long_stop_of_the_service_while_the_timer_is_not_due(clock):
+    far = {**WAITING, "watches": [{**WAITING["watches"][0], "due_at": models.iso(START + 86400)}]}
+    code, _, slept = waited([(200, far)] + [ConnectionRefusedError()] * 100 + [(200, FIRED)], clock)
+    assert code == 0 and sum(slept) > 2 * command.PATIENCE_SECONDS and max(slept) == 30
+
+
+def test_the_command_names_an_unknown_timer(clock):
+    code, said, _ = waited([(404, {"error": "unknown_watch", "message": "No such timer: " + ID})], clock)
+    assert code == 3 and ID in said
+
+
+def test_a_due_time_wakes_the_chat_even_when_the_service_does_not_answer(clock):
+    code, said, _ = waited([(200, WAITING)] + [ConnectionRefusedError()] * 50, clock)
+    assert code == 4 and ID in said and "does not answer" in said
+    assert START + 100 + command.GRACE_SECONDS <= clock.now < START + 100 + command.GRACE_SECONDS + 31
+
+
+@pytest.mark.parametrize("answer", [ConnectionRefusedError(), (404, {"error": "not_found"}), ValueError(), KeyError("port")])
+def test_the_command_gives_up_on_a_service_that_never_answered(clock, answer):
+    code, said, _ = waited([answer] * 50, clock)
+    assert code == 4 and "nobody waits" in said and clock.now >= START + command.PATIENCE_SECONDS
+
+
+def test_the_command_ends_with_the_session_that_started_it(clock):
+    parents = iter([100, 100, 1])
+    code, _, _ = waited([(200, WAITING)] * 3, clock, parent=lambda: next(parents))
+    assert code == 5
+
+
+# The service and its tools
+
+def runtime(port):
+    mcp = server._WorkerInputMCP("timers", host="127.0.0.1", port=port, stateless_http=True, json_response=True)
+    server.watch_tools.register_tools(mcp, server.TOOL_HINTS)
+    return mcp, None
+
+
+@pytest.fixture
+def daemon(tmp_path):
+    project = tmp_path / "project"
+    (project / ".git").mkdir(parents=True)
+    app = create_app(tmp_path / "service", TOKEN, runtime_loader=runtime)
+    workspace = WorkspaceRegistry(tmp_path / "service").register(project)
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765", headers={
+        "Authorization": "Bearer " + TOKEN, "X-Agents-Workspace": workspace,
+        "Accept": "application/json, text/event-stream"})
+    return app, client, project
+
+
+@pytest.mark.asyncio
+async def test_the_tools_set_read_and_close_a_timer_through_the_service(daemon):
+    app, client, project = daemon
+    async with app.router.lifespan_context(app), client as http:
+        await service_ready(app.state.service)
+        made = value(await rpc(http, "watch_create", {"purpose": "look", "due_in_seconds": 3600, "task_id": "release"}))
+        watch_id = made["watch"]["watch_id"]
+        assert made["status"] == "ok" and made["created"] is True and made["workspace"] == str(project.resolve())
+        words = shlex.split(made["wait_command"])
+        assert words[0] == sys.executable and words[-2:] == [str(app.state.service.directory), watch_id]
+        listed = value(await rpc(http, "watch_list"))
+        assert [watch["watch_id"] for watch in listed["watches"]] == [watch_id] and listed["next_cursor"] is None
+        read = value(await rpc(http, "watch_read", {"watch_id": watch_id}))
+        assert read["watches"][0]["wait_command"] == made["wait_command"]
+        assert (await http.get("/health")).json()["watches"] == {"state": "ready", "waiting": 1, "fired": 0, "waits": 0}
+        closed = value(await rpc(http, "watch_cancel", {"watch_id": [watch_id], "note": "not needed"}))
+        assert closed["watches"][0]["state"] == "cancelled"
+        refused = value(await rpc(http, "watch_create", {"purpose": "look", "due_in_seconds": -1}))
+        assert refused["status"] == "error" and refused["code"] == "invalid_request"
+        elsewhere = value(await rpc(http, "watch_list", {"workspace": str(project.parent)}))
+        assert elsewhere["code"] == "workspace_mismatch" and elsewhere["registered_workspace"] == made["workspace"]
+
+
+@pytest.mark.asyncio
+async def test_a_wait_over_http_is_idle_and_ends_on_a_drain(daemon):
+    app, client, _ = daemon
+    service = app.state.service
+    async with app.router.lifespan_context(app), client as http:
+        await service_ready(service)
+        watch_id = value(await rpc(http, "watch_create", {"purpose": "look", "due_in_seconds": 3600}))["watch"]["watch_id"]
+        quiet = service.last_activity
+        assert (await http.get("/watches/wait", params={"id": watch_id, "seconds": 0})).json()["status"] == "waiting"
+        waiting = asyncio.create_task(http.get("/watches/wait", params={"id": watch_id, "seconds": 50}))
+        await until(lambda: service.watches.waits == 1)
+        assert service.inflight == 0 and service.last_activity == quiet
+        await http.post("/admin/drain")
+        async with asyncio.timeout(10):
+            answer = await waiting
+        assert answer.status_code == 503 and answer.json() == {"error": "draining"}
+        await http.post("/admin/resume")
+        for query, status, error in (({"id": str(uuid.uuid4())}, 404, "unknown_watch"), ({"id": "x"}, 400, "invalid_request"),
+                                     ({}, 400, "invalid_request"), ({"id": watch_id, "seconds": "soon"}, 400, "invalid_request"),
+                                     ({"id": watch_id, "seconds": 51}, 400, "invalid_request")):
+            refused = await http.get("/watches/wait", params=query)
+            assert (refused.status_code, refused.json()["error"]) == (status, error)
+        bare = await http.get("/watches/wait", params={"id": watch_id}, headers={"Authorization": "Bearer wrong"})
+        assert bare.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_went_away_leaves_no_wait_behind(daemon):
+    app, client, _ = daemon
+    service = app.state.service
+    async with app.router.lifespan_context(app), client as http:
+        await service_ready(service)
+        watch_id = value(await rpc(http, "watch_create", {"purpose": "look", "due_in_seconds": 3600}))["watch"]["watch_id"]
+        messages, sent = asyncio.Queue(), []
+
+        async def send(message):
+            sent.append(message)
+        scope = {"type": "http", "method": "GET", "path": "/watches/wait", "query_string": f"id={watch_id}&seconds=50".encode(),
+                 "headers": [(b"authorization", b"Bearer " + TOKEN.encode())]}
+        call = asyncio.create_task(service(scope, messages.get, send))
+        await until(lambda: service.watches.waits == 1)
+        messages.put_nowait({"type": "http.disconnect"})
+        async with asyncio.timeout(10):
+            await call
+        await until(lambda: service.watches.waits == 0)
+
+
+@pytest.mark.asyncio
+async def test_a_service_whose_timers_cannot_open_keeps_its_other_tools(daemon, monkeypatch):
+    app, client, _ = daemon
+
+    def broken(self):
+        raise OSError("disk")
+    monkeypatch.setattr(store.WatchStore, "initialize", broken)
+    async with app.router.lifespan_context(app), client as http:
+        await service_ready(app.state.service)
+        assert app.state.service.state == "ready"
+        assert (await http.get("/health")).json()["watches"] == {"state": "unavailable"}
+        assert value(await rpc(http, "watch_list"))["code"] == "service_unavailable"
+        assert (await http.get("/watches/wait", params={"id": ID})).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_a_server_without_the_service_refuses():
+    answer = await server.watch_tools.watch_create(purpose="look", due_in_seconds=60)
+    assert answer["status"] == "error" and answer["code"] == "service_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_a_call_without_a_project_sets_no_timer(daemon):
+    app, client, _ = daemon
+    async with app.router.lifespan_context(app), client as http:
+        await service_ready(app.state.service)
+        refused = value(await rpc(http, "watch_create", {"purpose": "look", "due_in_seconds": 60},
+                                  headers={"X-Agents-Workspace": ""}))
+        assert refused["status"] == "error" and refused["code"] == "workspace_required"
+        assert app.state.service.watches.health()["waiting"] == 0
+
+
+def test_the_real_command_waits_through_a_restart_of_a_real_service(tmp_path):
+    """Over a real socket and in a process of its own: the service stops, a new one takes its port and file, and the
+    command that waited all the while ends with the timer's purpose."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    directory = tmp_path / "service"
+    directory.mkdir()
+    (directory / "service.json").write_text(json.dumps({"port": port}))
+    (directory / "token").write_text(TOKEN)
+
+    @contextmanager
+    def serving():
+        app = create_app(directory, TOKEN, port, runtime_loader=runtime)
+        web = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", lifespan="on"))
+        thread = threading.Thread(target=web.run)
+        thread.start()
+        try:
+            until_true(lambda: app.state.service.state == "ready")
+            yield app.state.service
+        finally:
+            httpx.post(f"http://127.0.0.1:{port}/admin/drain", headers={"Authorization": "Bearer " + TOKEN}, trust_env=False)
+            web.should_exit = True
+            thread.join(30)
+            assert not thread.is_alive()
+    with serving() as service:
+        row, _ = service.watches._transact(lambda db, now: store.create(
+            db, now, str(tmp_path), {"purpose": "look at the build", "due_at": now + 4}, None, ""))
+        ended = subprocess.Popen(shlex.split(server.watch_tools.wait_command(directory, row["id"])), cwd=tmp_path,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        until_true(lambda: service.watches.waits == 1)
+    with serving():
+        said, problems = ended.communicate(timeout=60)
+    assert ended.returncode == 0, problems
+    assert said.startswith(f"Timer {row['id']} fired at ") and '"look at the build"' in said and said.count("\n") == 1
+
+
+def until_true(condition):
+    deadline = time.monotonic() + 60
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(.01)
+
+
+def test_the_command_runs_by_its_path_from_any_folder(tmp_path):
+    words = shlex.split(server.watch_tools.wait_command(tmp_path, "not an id"))
+    ended = subprocess.run(words, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert ended.returncode == 2 and "watch_id that watch_create returned" in ended.stderr
