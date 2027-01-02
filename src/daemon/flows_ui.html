@@ -8455,7 +8455,7 @@ async function showWorkmapPage(link) {
       const kept = link ? null : wm.open || wm.want;
       const target = kept || workmapLatest(wm.list);
       if (target && target.task) await openWorkmap(target.workspace, target.task, Boolean(wm.open && !link), kept ? kept.why || null : "latest").catch(workmapFailed);
-      else if (read && !wm.data) setWorkmapState("empty");
+      else if (read) { dropWorkmap(); setWorkmapState("empty"); }
     }
   }
   if (!wm.timer) scheduleWorkmapPoll();
@@ -8586,6 +8586,19 @@ function renderWorkmapPick() {
   if (wm.pick) select.dataset.ring = ""; else delete select.dataset.ring;
 }
 
+// The map on screen, if there is one, goes: its name, its note, its place in the select and the word that it could
+// not be refreshed go with it.
+function dropWorkmap() {
+  const left = wm.open;
+  wm.open = null; wm.data = null; wm.view = null;
+  if (!left) return;
+  workmapAlert("");
+  wm.pick = null;
+  renderWorkmapPick();
+  renderWorkmapPicker();
+  renderWorkmapName();
+}
+
 async function openWorkmap(workspace, task, keepNode = false, why = null) {
   const gen = ++wm.gen;
   // The map asked for last is the wanted one until it opens: a poll while its read is on its way asks
@@ -8598,19 +8611,12 @@ async function openWorkmap(workspace, task, keepNode = false, why = null) {
     data = await api("/ui/api/workmap/map?" + query.toString());
   } catch (error) {
     if (gen !== wm.gen) return;
-    const left = wm.open;
-    wm.open = null; wm.data = null; wm.view = null;
     // A map that a link or the reader named stays wanted whatever the refusal: Try again and the polls ask
     // for it again, and no other map opens in its place. One the page chose itself (the latest) stays wanted
     // while its read may succeed later (no answer, or a 5xx); refused (4xx), it makes room for another choice.
     if (error.signedOut || (why === "latest" && error.status >= 400 && error.status < 500)) wm.want = null;
     else if (error.status === 400) wm.want.refused = true;  // an id no map can have: only Try again asks again
-    if (left) {  // the map on screen went: its name, its note and its place in the select go with it
-      wm.pick = null;
-      renderWorkmapPick();
-      renderWorkmapPicker();
-      renderWorkmapName();
-    }
+    dropWorkmap();
     throw error;
   }
   if (gen !== wm.gen || !wm.shown) return;

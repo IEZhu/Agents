@@ -2706,6 +2706,13 @@ def test_with_no_map_to_choose_the_page_says_so_and_names_a_repository_it_cannot
     assert (workmap_races["no_list"], workmap_races["list_again"]) == ("error", "empty")
 
 
+def test_a_choice_among_no_maps_takes_the_one_on_screen_off_the_page(workmap_races):
+    before, gone = workmap_races["before_gone"], workmap_races["gone"]
+    assert (before["title"], before["alert"]) == ("Ship the demo", True)
+    assert (gone["state"], gone["title"], gone["note"], gone["list"], gone["alert"]) == ("empty", "", "", False, False)
+    assert gone["groups"] == ["Choose a map"] and gone["tab"] == "Agents-Core Settings"
+
+
 def test_signing_out_leaves_no_name_of_a_map_on_the_hidden_page(workmap_races):
     before = workmap_races["before_sign_out"]
     assert (before["state"], before["title"]) == ("ready", "Ship the demo") and before["note"]

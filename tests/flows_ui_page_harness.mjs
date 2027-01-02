@@ -4457,6 +4457,18 @@ if (scenario === "workmap_races") {
   holdMapTask = null;
   await release(heldMaps);
   out.latest_over_pending = shown();
+  // The repository of the map on screen is gone when the page chooses again: that map goes too, with the word
+  // that it could not be refreshed.
+  workmapRefused = 404;
+  await fireTimers(5000);
+  await sleep(20);
+  out.before_gone = shown();
+  workmapRefused = null;
+  workmapNone = true;
+  await openTab("flows");
+  await follow("#workmap");
+  out.gone = { ...shown(), tab: documentStub.title };
+  workmapNone = false;
   // A link that names a repository and no map opens none.
   let before = mapReads().length;
   await follow("#workmap/ws-1/");
