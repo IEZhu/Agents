@@ -3,13 +3,14 @@ from dataclasses import asdict
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import sqlite3
 import time
 import uuid
 
 from .identity import CooperationIdentity, IdentityError, normalize_resource
-from .models import MAX_ITEMS, PROTOCOL, EventEnvelope, ApplyResponse
+from .models import MAX_CHECKPOINT_INTERVAL_SECONDS, MAX_ITEMS, PROTOCOL, EventEnvelope, ApplyResponse
 from .policy import resources_conflict, find_cycle, cyclic_components, ordered_ready, effective_priorities
 from .quota import ACCESS as EXTERNAL_QUOTA_ACCESS, RESOURCE_TYPE as EXTERNAL_QUOTA
 from .store import AdministrationLock, CooperationError, Store, bodies, canonical
@@ -18,6 +19,34 @@ from src.daemon.state import private_dir
 #: Soft-stale liveness threshold after a participant's last successful call;
 #: the work unit it acquired can extend it, see ``_live_until``.
 HEARTBEAT_DEADLINE_SECONDS = 120
+#: How long a session process can keep a participant live with no call from
+#: the participant itself (#900): each renewal extends liveness by the
+#: heartbeat deadline, never past this long after the participant's last
+#: refreshing call. A live process says nothing about its model, so without
+#: the bound a session left open and idle would hold its claims as live for
+#: good. The bound has to cover a session waiting inside one tool call, where
+#: no call is possible: a wait of 28 minutes for an approval was recorded on
+#: 2026-12-12, and gaps of up to 44 minutes between one live session's own
+#: journal actions on 2026-11-26. A shorter value suspects such a session in
+#: the middle of its write; a longer one keeps a hung session's file claims
+#: and agreements live for longer. An external allowance and a ready-queue
+#: place are never carried by a renewal at all (``_vouched``). The bridges go
+#: on asking an absent coordinator for as long, so ``LEASE_UNANSWERED_FOR`` in
+#: bridge/stdio.py and ``LEASE_UNANSWERED_MS`` in bridge/stdio.mjs follow it.
+LEASE_TTL_SECONDS = 3600
+#: What a renewal names as the time to the next one: a quarter of the deadline.
+#: A bridge waits at most that long after each answer, counting from when it
+#: sent the renewal, and up to 10 seconds for one, so two renewals in a row can
+#: be lost and the third still arrives in time.
+LEASE_RENEW_SECONDS = HEARTBEAT_DEADLINE_SECONDS // 4
+#: The shortest time to the next renewal an answer names. When a live
+#: participant that the answer did not extend has less than two intervals left,
+#: the answer names half of that instead, so the process asks again before its
+#: time is over, also when what kept it from being vouched for ends late in it.
+LEASE_RENEW_MIN_SECONDS = 1
+#: A lease key as a session process sends it: URL-safe text of at least 32
+#: characters, which 24 random bytes encode to; the bridges send 43.
+LEASE_KEY = re.compile(r"[A-Za-z0-9_-]{32,128}")
 #: A client reads an allowance response's own time, whose clock is not this
 #: coordinator's. Skew is tolerated; a date beyond it is refused, because a
 #: future observation would hold the reviewer until that date for everyone.
@@ -31,6 +60,10 @@ OBSERVATION_SKEW_SECONDS = 300
 RECONNECT_WINDOW_SECONDS = 120
 #: Agreement states that bind nobody any more.
 TERMINAL_AGREEMENT_STATES = frozenset({"completed", "cancelled", "expired", "rejected", "superseded"})
+#: Agreement states in which an agreement keeps the resources it assigns for
+#: the owners it names. A proposal keeps nothing yet: it can name participants
+#: that never agreed to it.
+ASSIGNING_AGREEMENT_STATES = frozenset({"committed", "active", "checkpointed", "suspended"})
 #: Actions on the caller's own work unit. Their ``expected_revision`` is
 #: checked against the journal events that concern the caller, not against
 #: every write to the journal (#797); every other action keeps the exact check.
@@ -58,6 +91,7 @@ STALE_REVISION_RETRY = (
 #: (docs/agent-cooperation/runtime.md, "Shared external allowances").
 REGISTER_GUIDANCE = (
     "Keep capability private. Read agents-core://cooperation/schema before constructing actions. "
+    "Read cooperation_read before acquire to inspect active claims and current revision. "
     "Claims reserve metadata only; check ownership before each bounded work unit. Never infer consent from expiry. "
     "For a claim on files or an integration target, hold it only for the write: compose, test and wait for "
     "workers, reviews or builds outside it. "
@@ -132,6 +166,41 @@ UNREGISTERED_REPOSITORY = (
     "here: register, then read. A child does not register itself: it reports this refusal to its parent, which "
     "registers again first when its own identifiers are void and then registers the child.")
 
+#: The refusal of a handoff to a new owner that a coordinator start left
+#: unconfirmed (#901). The participant it names is live, so the remedy differs
+#: from that of every other ``stale_generation`` that names one: the new owner
+#: has to act, and a recover would void its acceptance of the checkpoint. One
+#: that waits for the claim by reading and polling refreshes nothing, so the
+#: message says which calls count. ``renewal`` is one of the two clauses below:
+#: an old owner that waits for a renewal waits until the window closes when
+#: none can confirm that new owner, so the message names one only where one can.
+NEW_OWNER_UNCONFIRMED = (
+    "The new owner has not been confirmed since the coordinator restarted, or only by a renewal that no longer "
+    "counts, and nothing was handed off. Only a new accepted call that refreshes its liveness confirms it{renewal}. "
+    "Such a call is a cooperation_apply action of its own or relayed for it, for example a heartbeat with a new "
+    "operation_id, or a cooperation_send, a cooperation_ack or a cooperation_request_update. A read, an inbox poll, a "
+    "request-status read, a wait and a retry answered from its stored receipt do not count, and its recover would "
+    "void its acceptance. Repeat the handoff once it is confirmed.")
+RENEWAL_CONFIRMS = ", or a renewal of its lease by its session process"
+NO_RENEWAL_CONFIRMS = (
+    ": no renewal of its lease does, because it holds or is assigned an external allowance, only waits with a declared "
+    f"next unit, made no such call for {LEASE_TTL_SECONDS} seconds or has no session process that holds its lease")
+
+
+def _acquire_guidance(claims: list[dict], revision: int) -> str:
+    """Short post-acquire next-step guidance naming the exact claim revision for release/handoff."""
+    if any(claim.get("resource", {}).get("resource_type") == EXTERNAL_QUOTA for claim in claims):
+        return (
+            f"Acquired at revision {revision}. Keep this external_quota claim held until the "
+            "reviewer round settles or its pause is published, then release with "
+            f"claims=[{{claim_id, expected_revision: {revision}}}] (object form, not bare IDs)."
+        )
+    return (
+        f"Acquired at revision {revision}. Hold only for the bounded write; record a "
+        "release_ready checkpoint before checkpoint_due, then release with "
+        f"claims=[{{claim_id, expected_revision: {revision}}}] (object form, not bare IDs)."
+    )
+
 
 def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
@@ -143,6 +212,18 @@ def _dict(value):
 
 def _task(participant):
     return participant["task_id"] + "/" + participant["attempt_id"]
+
+
+def lease_holder(lease):
+    """How the journal names the session process that sent ``lease``: the key's digest.
+
+    ``None`` for a call that carried no usable key, as from a client that
+    connects without a session process of its own, which binds and renews
+    nothing.
+    """
+    if not isinstance(lease, str) or not LEASE_KEY.fullmatch(lease):
+        return None
+    return hashlib.sha256(lease.encode()).hexdigest()
 
 
 def _lapsed_allowance(holder, claim, now, windows):
@@ -186,9 +267,16 @@ def _live_until(participant, windows):
     after its last successful call and never sooner than 120. A relayed call is
     the relaying parent's own call too: it refreshes the parent's
     ``last_seen``, and a relayed acquire's window covers the parent (#782).
-    A coordinator start is the one exception to those bounds: it extends the
-    window of every participant it finds active to its reconnection deadline
-    (``CooperationService.start``), however long ago that participant called.
+    Three things move that window later for a participant that makes no new
+    call. A renewal by its session process does, up to ``LEASE_TTL_SECONDS``
+    after its last successful call (``CooperationService.renew_lease``, #900).
+    A coordinator start does for every participant it finds active, to its
+    reconnection deadline (``CooperationService.start``, #901), however long
+    ago that participant called. And a mailbox operation retried and answered
+    from its receipt does, for as long as a call would have kept it live
+    (``CooperationService._refresh_retried``). All of them write the same row
+    (``CooperationService._extend_window``), so this is the one place that
+    decides how long silence is tolerated.
     """
     deadline = participant["last_seen"] + HEARTBEAT_DEADLINE_SECONDS
     due = windows.get(participant["participant_id"])
@@ -198,6 +286,11 @@ def _live_until(participant, windows):
 def _lapsed_holder(holder, now, windows):
     """Whether this holder has gone quiet past its liveness deadline."""
     return now > _live_until(holder, windows)
+
+
+def _renewable_until(participant):
+    """The time from which a renewal says nothing more for a participant that has not called again (``LEASE_TTL_SECONDS``)."""
+    return participant["last_seen"] + LEASE_TTL_SECONDS
 
 
 def _stale_assignment(holder, resource, agreement, now, windows):
@@ -219,9 +312,14 @@ def _stale_assignment(holder, resource, agreement, now, windows):
         return False
     if _lapsed_holder(holder, now, windows):
         return True
+    return _left_by_recovery(holder, agreement)
+
+
+def _left_by_recovery(party, agreement):
+    """Whether ``agreement`` binds an earlier generation of ``party``, which has recovered since."""
     bound = next((binding["generation"] for binding in agreement["task_bindings"]
-                  if binding["participant_id"] == resource["owner"]), None)
-    return bound is not None and bound != holder["generation"]
+                  if binding["participant_id"] == party["participant_id"]), None)
+    return bound is not None and bound != party["generation"]
 
 
 def _names_allowance(resource, keys):
@@ -353,9 +451,11 @@ class CooperationService:
                 # it and never cutting a window it already has. Its next new
                 # refreshing call confirms it in this epoch (``_refresh``; a
                 # mailbox retry answered from its receipt refreshes liveness
-                # but confirms nobody); if it is still unconfirmed when its
-                # liveness ends, ``_reconcile`` suspects it as a start used to
-                # suspect everyone. A participant that was
+                # but confirms nobody), and so does a renewal of its lease by
+                # its session process (``renew_lease``): a start leaves the
+                # generation alone, so the grant still counts. If it is still
+                # unconfirmed when its liveness ends, ``_reconcile`` suspects
+                # it as a start used to suspect everyone. A participant that was
                 # already suspect stays so, with its own reason. Every start
                 # gives the deadline anew, also to a participant that left an
                 # earlier start unanswered: the journal cannot tell one that
@@ -364,13 +464,19 @@ class CooperationService:
                 # suspect the second kind as a start used to. The price is
                 # that a silent participant stays live until the window of
                 # the last start closes, however many starts came before it.
-                reconnect_by = self.clock() + RECONNECT_WINDOW_SECONDS
+                # The deadline also goes to a participant whose time, a lease
+                # its session process renewed included, ran out before the
+                # stop while no call recorded it: the journal holds neither the
+                # stop nor the absence, so it looks like one whose time ran out
+                # while nobody could call or renew.
+                now = self.clock()
+                self._cut_future_times(db, now)
+                reconnect_by = now + RECONNECT_WINDOW_SECONDS
                 for repo in db.execute("SELECT id FROM repositories").fetchall():
                     windows = self._windows(db, repo[0])
                     for participant in bodies(db, "participants", repo[0]):
                         if participant["status"] == "active":
-                            held = windows.get(participant["participant_id"], reconnect_by)
-                            self._set_window(db, participant, max(held, reconnect_by))
+                            self._extend_window(db, participant, windows, reconnect_by)
             self.started = True
         except BaseException:
             self.lock.close()
@@ -429,7 +535,8 @@ class CooperationService:
         """Each participant's liveness window in ``repo``, kept out of its body (see store.WINDOWS_TABLE).
 
         It is the ``checkpoint_due`` of its work unit or, when later, the
-        reconnection deadline a coordinator start gave it (``start``).
+        reconnection deadline a coordinator start gave it (``start``) or the
+        time its session process has renewed it to (``renew_lease``).
         A row written for another generation is ignored: an older coordinator
         recovers or cleans up a participant without deleting it.
         """
@@ -437,6 +544,68 @@ class CooperationService:
                           "JOIN participants p ON p.id = w.participant_id WHERE p.repository_id=?", (repo,)).fetchall()
         return {participant_id: due for participant_id, generation, due, body in rows
                 if json.loads(body)["generation"] == generation}
+
+    def _extend_window(self, db, participant, windows, until):
+        """Keep a participant live until ``until`` with no call of its own, never cutting the window it has.
+
+        Whatever moves a window, apart from the participant's own ``acquire``,
+        goes through here: a unit its parent acquired by relay for a child or
+        that was handed to it, a coordinator start (#901), a renewal by its
+        session process (#900) and a retried mailbox operation
+        (``_refresh_retried``). ``windows`` is what ``_windows`` read in this
+        transaction, and follows the change.
+        """
+        held = windows.get(participant["participant_id"])
+        if held is None or until > held:
+            self._set_window(db, participant, until)
+            windows[participant["participant_id"]] = until
+
+    def _cut_future_times(self, db, now):
+        """Cut the times that a clock which ran ahead left in the journal to what this start allows (#900).
+
+        Liveness compares stored times with the current one, so once the clock
+        is right again, a call or a window dated an hour ahead would keep a
+        silent participant live, and its allowance excluded, for that hour. No
+        call came after this start, and no window reaches further than that of
+        the longest unit acquired just before it. While the clock was right
+        nothing in the journal is later than that, so nothing is cut.
+        """
+        latest = now + MAX_CHECKPOINT_INTERVAL_SECONDS
+        db.execute("UPDATE participant_windows SET checkpoint_due=? WHERE checkpoint_due>?", (latest, latest))
+        for (body,) in db.execute("SELECT body FROM participants").fetchall():
+            participant = json.loads(body)
+            if participant["last_seen"] > now:
+                participant["last_seen"] = now
+                self._save_participant(db, participant)
+
+    @staticmethod
+    def _bind_lease(db, holder, participant_id, *, relayed=False):
+        """Record the session process that carried an accepted call as a holder of its participant's lease (#900).
+
+        The process of the participant's own latest accepted call holds the
+        lease, so a session resumed in a new process moves it with its next
+        ``cooperation_apply`` and the process it left can no longer renew it.
+        A call that names no process leaves the lease where it was, but only
+        for the generation it was granted for: the grant records the
+        participant's generation as the call left it, and counts for nothing
+        once a recovery or a revival has moved past it (store.LEASES_TABLE).
+
+        ``relayed`` is for a call that the parent made for a child: its
+        registration, or an action relayed for it. It shows that the parent's
+        process runs and says nothing about the child's, so it binds the
+        parent's process beside that one and takes the lease from nobody but
+        an earlier process of the parent: a child whose own process still runs
+        would otherwise lapse with its parent's. A child that has none, or
+        whose process has ended, is carried by its parent's. The child's own
+        next call leaves the process it came through as the only holder.
+        """
+        if holder is None:
+            return
+        generation = json.loads(db.execute("SELECT body FROM participants WHERE id=?",
+                                           (participant_id,)).fetchone()[0])["generation"]
+        if not relayed:
+            db.execute("DELETE FROM participant_leases WHERE participant_id=?", (participant_id,))
+        db.execute("INSERT OR REPLACE INTO participant_leases VALUES (?,?,?,?)", (participant_id, relayed, holder, generation))
 
     @staticmethod
     def _set_window(db, participant, due):
@@ -490,7 +659,10 @@ class CooperationService:
           a resource that conflicts with the requested ones: the checks at the
           call see a peer's claim only while it is held, so a peer's whole
           unit on the same file can fall between the caller's read and its
-          call.
+          call;
+        - is, for an acquire of an external allowance, a checkpoint that
+          published an observation of it: a pause or a review spent is what
+          the caller reads for before it asks, and no claim shows either.
 
         A registration moves the revision without an event and concerns only
         the new participant. The exact check stays when the revision is ahead
@@ -518,7 +690,7 @@ class CooperationService:
         return db.execute("SELECT minimum_cursor FROM repositories WHERE id=?", (repo,)).fetchone()[0] == 0
 
     def _touches(self, db, repo, event, consumed, resources):
-        """Whether ``event`` carries a consumed artifact or claimed a conflicting resource.
+        """Whether ``event`` carries a consumed artifact, reported on a requested allowance or claimed a conflicting resource.
 
         What an acquire or a handoff claimed is read from its stored result,
         where the coordinator recorded each claim's resource as it normalized
@@ -529,8 +701,11 @@ class CooperationService:
         operation ID and store its own result under it.
         """
         payload = event["payload"]
-        if event["kind"] == "checkpoint" and any(artifact["artifact_id"] in consumed for artifact in payload.get("artifacts") or ()):
-            return True
+        if event["kind"] == "checkpoint":
+            observed = {observation["resource_key"] for observation in payload.get("external_quota") or ()}
+            return (any(artifact["artifact_id"] in consumed for artifact in payload.get("artifacts") or ())
+                    or any(resource["resource_type"] == EXTERNAL_QUOTA and resource["resource_key"] in observed
+                           for resource in resources))
         if not resources or event["kind"] not in ("acquire", "handoff"):
             return False
         receipt = db.execute("SELECT body FROM receipts WHERE repository_id=? AND participant_id=? AND operation_id=?",
@@ -580,22 +755,41 @@ class CooperationService:
         """
         return participant["status"] == "active"
 
-    def _refresh(self, participant, now, *, confirm=True):
+    def _refresh(self, participant, now):
         """Record an accepted call that a participant, or its relaying parent for it, made at ``now``.
 
         It refreshes liveness and, for an active participant that a coordinator
         start left waiting to reconnect, confirms it in this epoch (#901): from
-        then on its silence is an ordinary lapse again. ``confirm=False`` is for
-        the replay of a mailbox operation answered from its stored receipt: it
-        refreshes liveness as the original did, but it is no new act, so it
-        confirms nobody and cannot make a participant the new owner of a
-        handoff. A suspect participant keeps the epoch it has: ``_revive_idle``
-        reads it to tell a lapse of this epoch, which the participant's own
-        next action can end, from an earlier one, which only ``recover`` ends.
-        The caller saves the participant.
+        then on its silence is an ordinary lapse again. A suspect participant
+        keeps the epoch it has: ``_revive_idle`` reads it to tell a lapse of
+        this epoch, which the participant's own next action can end, from an
+        earlier one, which only ``recover`` ends. The caller saves the
+        participant.
         """
         participant["last_seen"] = now
-        if confirm and participant["status"] == "active":
+        self._confirm(participant)
+
+    def _refresh_retried(self, db, participant, now):
+        """Keep a participant live for a mailbox operation retried at ``now`` and answered from its stored receipt.
+
+        It does so for as long as the original would, but it is no new act. So
+        it moves only the window and leaves ``last_seen`` and the epoch alone:
+        ``last_seen`` is what the bound of the renewals counts from
+        (``_renewable_until``), and no retry makes a participant that has been
+        silent for that long the new owner of a handoff.
+        """
+        self._extend_window(db, participant, self._windows(db, participant["repository_id"]),
+                            now + HEARTBEAT_DEADLINE_SECONDS)
+
+    def _confirm(self, participant):
+        """Take an active participant that a coordinator start left waiting to reconnect into this epoch (#901).
+
+        Two things show that its session outlived the restart: a new refreshing
+        call (``_refresh``), and a renewal of its lease by its session process
+        (``renew_lease``, #900), which must leave ``last_seen`` alone and so
+        does only this half. The caller saves the participant.
+        """
+        if participant["status"] == "active":
             participant["service_epoch"] = self.epoch
 
     def _live(self, participant):
@@ -700,8 +894,9 @@ class CooperationService:
         windows = self._windows(db, repo)
         for participant in bodies(db, "participants", repo):
             if participant["status"] == "active" and now > _live_until(participant, windows):
-                # No call has confirmed a participant from an earlier epoch
-                # since the coordinator started: it did not reconnect (#901).
+                # No call and no renewal has confirmed a participant from an
+                # earlier epoch since the coordinator started: it did not
+                # reconnect (#901).
                 reason = "heartbeat_overdue" if participant["service_epoch"] == self.epoch else "coordinator_restart"
                 self._suspect(db, participant, reason)
                 self._reconciliation_event(db, participant, reason, now)
@@ -718,7 +913,7 @@ class CooperationService:
                 if self._suspect(db, participant, "dependency_cycle"):
                     self._reconciliation_event(db, participant, "dependency_cycle", now)
 
-    def register(self, request, identity):
+    def register(self, request, identity, *, lease=None):
         try:
             self._available()
             if not self.enabled:
@@ -755,6 +950,7 @@ class CooperationService:
                     db.execute("INSERT INTO attempts VALUES (?,?,?,?,?)", (repo, data["task_id"], data["attempt_id"], identifier, data.get("contract_revision")))
                 except sqlite3.IntegrityError as error:
                     raise CooperationError("scope_denied", "Task attempt already bound; register a fresh attempt") from error
+                self._bind_lease(db, lease_holder(lease), identifier, relayed=bool(parent_id))
                 db.execute("UPDATE repositories SET revision=revision+1 WHERE id=?", (repo,))
                 return {"protocol": PROTOCOL, "status": "ok", "participant_id": identifier,
                         "repository_id": repo, "workspace_id": identity.workspace_id, "checkout_id": identity.checkout_id,
@@ -939,7 +1135,7 @@ class CooperationService:
         except CooperationError as error:
             return _error(error)
 
-    def apply(self, request, identity):
+    def apply(self, request, identity, *, lease=None):
         try:
             self._available()
             data = _dict(request)
@@ -958,7 +1154,11 @@ class CooperationService:
                 if receipt:
                     if receipt[0] != request_digest:
                         raise CooperationError("idempotency_conflict")
-                    return json.loads(receipt[1])
+                    stored = json.loads(receipt[1])
+                    if (data["action"]["kind"] == "acquire" and stored.get("status") == "ok"
+                            and "guidance" not in stored):
+                        return {**stored, "guidance": _acquire_guidance(stored["claims"], stored["revision"])}
+                    return stored
                 action = data["action"]
                 kind = action["kind"]
                 # Terminal owners may close abandoned metadata, never resume execution or relay.
@@ -1009,6 +1209,7 @@ class CooperationService:
                 result = getattr(self, "_" + kind)(db, subject, actor, action, now, revision)
                 self._refresh(subject, now)
                 self._save_participant(db, subject)
+                holder = lease_holder(lease)
                 if actor["participant_id"] != subject["participant_id"]:
                     # The relaying parent's model composed this call, so it is
                     # the parent's own act as well, as a relayed send is in the
@@ -1016,6 +1217,8 @@ class CooperationService:
                     relaying = self._participant(db, repo, actor["participant_id"])
                     self._refresh(relaying, now)
                     self._save_participant(db, relaying)
+                    self._bind_lease(db, holder, subject["participant_id"], relayed=True)
+                self._bind_lease(db, holder, actor["participant_id"])
                 self._wait_clocks(db, repo, now, revision)
                 if kind in ("checkpoint", "release", "accept_artifact"):
                     self._complete_agreements(db, repo, now, revision)
@@ -1041,6 +1244,9 @@ class CooperationService:
                 except ValueError as error:
                     raise CooperationError("store_unavailable", "Response projection failed; no mutation was committed") from error
                 db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?)", (repo, actor["participant_id"], data["operation_id"], request_digest, canonical(response), action.get("agreement_id"), now))
+                if kind == "acquire":
+                    response = {**response, "guidance": _acquire_guidance(response["claims"], response["revision"])}
+                    ApplyResponse.model_validate(response)
                 return response
         except CooperationError as error:
             return _error(error)
@@ -1058,14 +1264,24 @@ class CooperationService:
                 continue
             details = {"claim_ids": [claim["claim_id"]], "owner": claim["participant_id"]}
             if claim["resource"]["resource_type"] != EXTERNAL_QUOTA:
-                raise CooperationError("claim_conflict", "Resource held, including quarantined claims", **details)
+                raise CooperationError(
+                    "claim_conflict",
+                    f"Resource held by {claim['participant_id']} (including quarantined claims); "
+                    "wait for release or coordinate with the owner via cooperation_send/propose.",
+                    **details,
+                )
             details["resource_key"] = claim["resource"]["resource_key"]
             published = _published_next_free(holder, claim["resource"]["resource_key"])
             if published is not None:
                 details["next_free_at"] = published
-            raise CooperationError("claim_conflict",
-                                   "External allowance held by another session; wait for its published next free time",
-                                   **details)
+                wait_hint = f"wait until next_free_at ({published}) or release"
+            else:
+                wait_hint = "wait for its published next_free_at or release"
+            raise CooperationError(
+                "claim_conflict",
+                f"External allowance held by {claim['participant_id']}; {wait_hint} before retrying.",
+                **details,
+            )
 
     def _declare_intent(self, db, subject, actor, action, now, revision):
         repo = subject["repository_id"]
@@ -1288,7 +1504,7 @@ class CooperationService:
                 else:
                     self._claim_conflicts(db, repo, owner, [resource], now)
             for other in bodies(db, "agreements", repo):
-                if other["agreement_id"] == agreement["agreement_id"] or other["state"] not in ("committed", "active", "checkpointed", "suspended"):
+                if other["agreement_id"] == agreement["agreement_id"] or other["state"] not in ASSIGNING_AGREEMENT_STATES:
                     continue
                 for resource in agreement["terms"]["resources"]:
                     competing = [prior for prior in other["terms"]["resources"]
@@ -1350,7 +1566,7 @@ class CooperationService:
         holders = {held["participant_id"]: held for held in bodies(db, "participants", repo)}
         windows = self._windows(db, repo)
         for other in bodies(db, "agreements", repo):
-            if other["state"] in ("committed", "active", "checkpointed", "suspended"):
+            if other["state"] in ASSIGNING_AGREEMENT_STATES:
                 for owned in other["terms"]["resources"]:
                     if owned["owner"] == subject["participant_id"]:
                         continue
@@ -1363,7 +1579,11 @@ class CooperationService:
                     # would freeze that reviewer for every other session.
                     if _stale_assignment(holders.get(owned["owner"]), owned, other, now, windows):
                         continue
-                    raise CooperationError("claim_conflict", "Resource assigned by a committed agreement")
+                    raise CooperationError(
+                        "claim_conflict",
+                        "Resource assigned by a committed agreement",
+                        owner=owned["owner"],
+                    )
         self._claim_conflicts(db, repo, subject, resources, now)
         due = now + action["checkpoint"]["max_interval_seconds"]
         claims = []
@@ -1378,9 +1598,10 @@ class CooperationService:
         self._set_window(db, subject, due)
         if actor["participant_id"] != subject["participant_id"]:
             # The relaying parent makes the unit's calls, so the unit's window
-            # keeps it live too (#782). Both count from the parent's own calls,
-            # and a shorter relayed window never cuts one the parent already has.
-            self._set_window(db, actor, max(due, windows.get(actor["participant_id"], due)))
+            # keeps it live too (#782). It counts from the parent's own call, and
+            # a shorter one never cuts the time the parent already has from a
+            # unit of its own, a coordinator start or a renewal.
+            self._extend_window(db, actor, windows, due)
         if agreement:
             agreement.update(state="active", revision=revision)
             self._save_agreement(db, repo, agreement)
@@ -1533,17 +1754,20 @@ class CooperationService:
             raise CooperationError("unauthorized_actor")
         new = self._participant(db, repo, action["new_owner"])
         self._live(new)
-        if new["service_epoch"] != self.epoch:
+        if new["service_epoch"] != self.epoch or now >= _renewable_until(new):
             # Inside its reconnection window a participant is live on the
-            # strength of calls it made before the coordinator stopped, or of
+            # strength of what happened before the coordinator stopped, or of
             # mailbox retries answered from their receipts (#901).
             # That keeps what it holds; it is not enough to be handed a claim,
             # since a session that ended while the coordinator was away would
             # take the claim into quarantine with it, out of the old owner's
-            # reach.
-            raise CooperationError("stale_generation",
-                                   "New owner has made no new call since the coordinator restarted (a mailbox retry answered "
-                                   "from its stored receipt does not count); hand off after its next new call",
+            # reach. The same holds for one that a renewal confirmed in the
+            # window and whose bound has run out since: only the window still
+            # keeps it live, and no renewal can carry it past that.
+            leased = db.execute("SELECT 1 FROM participant_leases WHERE participant_id=? AND generation=?",
+                                (new["participant_id"], new["generation"])).fetchone()
+            renewal = RENEWAL_CONFIRMS if leased and self._vouched(db, new, now) else NO_RENEWAL_CONFIRMS
+            raise CooperationError("stale_generation", NEW_OWNER_UNCONFIRMED.format(renewal=renewal),
                                    generation=new["generation"], service_epoch=self.epoch,
                                    participant_id=new["participant_id"])
         if new["running"] or any(c["participant_id"] == new["participant_id"] for c in bodies(db, "claims", repo)):
@@ -1583,9 +1807,10 @@ class CooperationService:
         subject.update(running=False, ready_since=None, intent=[])
         new.update(running=True, ready_since=None, eligible_wait_seconds=0, checkpoint=None)
         # A shorter handed interval must not cut a window the new owner already
-        # has: that window may be what keeps it live at this very moment. Both
-        # count from its own calls, so the longer one keeps the bound.
-        self._set_window(db, new, max(due, self._windows(db, repo).get(new["participant_id"], due)))
+        # has: that window may be what keeps it live at this very moment.
+        # Whatever gave it, a unit, a coordinator start or a renewal, has a
+        # bound of its own, and the longer one stays inside it.
+        self._extend_window(db, new, self._windows(db, repo), due)
         self._save_participant(db, new)
         agreement.update(state="active", revision=revision)
         self._save_agreement(db, repo, agreement)
@@ -1651,10 +1876,10 @@ class CooperationService:
                             "has stopped and its state is inspected, report execution_evidence kind stopped")
             raise CooperationError("scope_denied", message)
         if subject["status"] == "active" and subject["service_epoch"] != self.epoch:
-            # No call has confirmed this participant since the coordinator
-            # started (#901). A start used to suspect it before any recovery,
-            # so the recovery leaves its agreements as that suspicion did:
-            # suspended, to be revised with fresh bindings, never completed
+            # No call and no renewal has confirmed this participant since the
+            # coordinator started (#901). A start used to suspect it before any
+            # recovery, so the recovery leaves its agreements as that suspicion
+            # did: suspended, to be revised with fresh bindings, never completed
             # by the new generation on the consent the stopped execution gave.
             self._suspect(db, subject, "coordinator_restart")
         # Reconciliation releases enumerated claims. Fresh generation must acquire anew.
@@ -1665,6 +1890,141 @@ class CooperationService:
         self._set_window(db, subject, None)
         return {"released": [c["claim_id"] for c in claims], "reconciled": True,
                 "guidance": "Recovery leaves earlier consent behind: acknowledge a still-proposed agreement again; a committed one needs a fresh agreement before conflicting work"}
+
+    @staticmethod
+    def _vouched(db, participant, now):
+        """Whether a session process's renewal may keep this silent participant live at ``now`` (#900).
+
+        A process proves that its client runs, not that the model behind a
+        participant still works: a conversation that ended or lost its context
+        leaves its participant behind in a process that goes on renewing. So a
+        process vouches only where a wrong guess costs nobody else. That is a
+        participant inside a work unit that holds no external allowance, since
+        its claims exclude other sessions while quarantined anyway, and one
+        that holds nothing and waits for nothing. It never vouches for an
+        external allowance, held or assigned by an agreement: an allowance
+        excludes every other session only while its holder is live, so an
+        abandoned one has to lapse as it did before. Only an agreement in a
+        state that assigns counts (``ASSIGNING_AGREEMENT_STATES``). A proposal
+        excludes nobody, so if it counted, one call of any peer that names a
+        file holder as an allowance's owner would end that holder's renewals.
+        Nor does an assignment count that binds an earlier generation of the
+        participant, since it excludes nobody any more (``_stale_assignment``).
+        Nor does a process vouch for a declared next unit, whose place in the
+        ready queue refuses the acquires behind it.
+
+        And it vouches for nobody whose own last call is ``LEASE_TTL_SECONDS``
+        old (``_renewable_until``). The window of a coordinator start can keep
+        such a participant live a little longer. A renewal in that time gives
+        it nothing and says nothing about its model, so it does not confirm it
+        either: a handoff would otherwise move a claim to an owner that lapses
+        when the window closes.
+        """
+        if now >= _renewable_until(participant):
+            return False
+        repo, identifier = participant["repository_id"], participant["participant_id"]
+        held = [claim["resource"]["resource_type"] for claim in bodies(db, "claims", repo)
+                if claim["participant_id"] == identifier]
+        if EXTERNAL_QUOTA in held or (not held and participant.get("intent")):
+            return False
+        return not any(agreement["state"] in ASSIGNING_AGREEMENT_STATES
+                       and any(owned["owner"] == identifier and owned["resource_type"] == EXTERNAL_QUOTA
+                               for owned in agreement["terms"]["resources"])
+                       and not _left_by_recovery(participant, agreement)
+                       for agreement in bodies(db, "agreements", repo))
+
+    def renew_lease(self, lease):
+        """Extend the liveness of the participants that the session process sending ``lease`` holds (#900).
+
+        A session process, the bridge between a client and this daemon, calls
+        this on a timer while its client is alive, so a participant stays live
+        while its model can make no call: inside one long tool call, or waiting
+        for an approval. It is no model's act: it moves no revision, writes no
+        event, changes no status and leaves ``last_seen`` alone, which is what
+        ``LEASE_TTL_SECONDS`` is counted from. Only a participant that is still
+        live, on the generation its grant names, and that a process may vouch
+        for (``_vouched``), is extended. One that has lapsed, is suspected or is
+        cancelled comes back as before, by its own next action or ``recover``.
+        A reconciliation writes events, so a renewal does not reconcile first, as
+        every caller of ``_is_live`` must: it asks what ``_reconcile`` asks,
+        whether the participant is active and its deadline has not passed.
+
+        A coordinator start ends no lease (#901): the participant keeps its
+        generation, and the first renewal inside its reconnection window also
+        confirms it in the new epoch (``_confirm``), so that its silence once
+        renewals stop is an ordinary lapse and not a missed reconnection. A
+        participant this process may not vouch for is not confirmed either, one
+        past the bound included: it has the window for a call of its own.
+
+        A process whose grants leave no live participant is refused, so a key
+        that is not a holder's renews nothing and the process can stop. One
+        that holds live participants none of which it may vouch for at the
+        moment is answered with ``renewed`` 0 instead: that is a decision about
+        now, such as an agreement that assigns one of them an allowance, which
+        another party can cancel while the participant is still live, so the
+        process keeps asking until a refusal says nothing it holds is live any
+        more. ``live_for`` says for how many more seconds the longest-lived of
+        them stays live with no further renewal reaching this coordinator. That
+        is no time to stop asking after: this coordinator may be away then, and
+        its next start gives them a window of its own. So a process whose
+        renewals go unanswered goes on for ``LEASE_TTL_SECONDS`` after the last
+        answer (``LEASE_UNANSWERED_FOR`` in the bridges), past which it may
+        vouch for none of them that has not called since. ``renew_after``
+        shrinks to half the time left of the soonest to lapse of the
+        participants it did not extend, once that is under two intervals
+        (``LEASE_RENEW_MIN_SECONDS``), and ``renew_for`` names how long that
+        wait holds: that participant's time left, or ``live_for`` when every
+        live participant was extended.
+        """
+        try:
+            self._available()
+            holder = lease_holder(lease)
+            if holder is None:
+                raise CooperationError("invalid_request", "A lease key is required")
+            with self.store.transaction() as db:
+                self._epoch_check(db)
+                # Read once the journal is held: a deadline that passes while this renewal waits
+                # for the lock has passed, and the answer's times count from when it was decided.
+                now = self.clock()
+                # Distinct, since a child that calls through its parent's process has that holder in both its rows.
+                rows = db.execute("SELECT l.generation, p.body FROM (SELECT DISTINCT participant_id, generation "
+                                  "FROM participant_leases WHERE holder=?) l "
+                                  "JOIN participants p ON p.id = l.participant_id", (holder,)).fetchall()
+                windows, live, held_out, renewed = {}, [], [], 0
+                for generation, body in rows:
+                    participant = json.loads(body)
+                    repo = participant["repository_id"]
+                    if repo not in windows:
+                        windows[repo] = self._windows(db, repo)
+                    if (participant["generation"] != generation or participant["status"] != "active"
+                            or _lapsed_holder(participant, now, windows[repo])):
+                        continue
+                    live.append(participant)
+                    if self._vouched(db, participant, now):
+                        self._extend_window(db, participant, windows[repo], min(
+                            now + HEARTBEAT_DEADLINE_SECONDS, _renewable_until(participant)))
+                        if participant["service_epoch"] != self.epoch:
+                            self._confirm(participant)
+                            self._save_participant(db, participant)
+                        renewed += 1
+                    else:
+                        held_out.append(participant)
+                if not live:
+                    raise CooperationError("unauthorized_actor", "This session process holds no live participant to renew")
+                left = {participant["participant_id"]: _live_until(participant, windows[participant["repository_id"]]) - now
+                        for participant in live}
+                live_for = max(left.values())
+                # A participant the answer extended gains nothing from an earlier renewal; one it held
+                # out may become one to extend before its time is over, so ask again before then.
+                soonest = min((left[participant["participant_id"]] for participant in held_out), default=None)
+                renew_after = (LEASE_RENEW_SECONDS if soonest is None
+                               else min(LEASE_RENEW_SECONDS, max(soonest / 2, LEASE_RENEW_MIN_SECONDS)))
+                # How long that wait holds: past the time it was named for, it has no reason to be short.
+                renew_for = live_for if soonest is None else soonest
+                return {"protocol": PROTOCOL, "status": "ok", "renewed": renewed, "renew_after": round(renew_after, 3),
+                        "renew_for": round(renew_for, 3), "live_for": round(live_for, 3)}
+        except CooperationError as error:
+            return _error(error)
 
     def collect_terminal(self):
         """Owner-configured retention; active receipts/events never expire.

@@ -70,6 +70,7 @@ _HEADING = re.compile(r"##\s+([A-Za-z_]+)\s*")
 _HEADER = re.compile(r"([a-z_]+):[ \t]*(.*)")
 _EVIDENCE = re.compile(r"\[\^([^\]]*)\]:[ \t]*(.*)")
 _BACKTICK_RUN = re.compile(r"`+")
+_NONE_ITEM = re.compile(r"none\.?", re.IGNORECASE)
 EXCERPT_CHARS = 120  # enough of a line to find it, short enough for a 240-character diagnostic
 
 
@@ -319,7 +320,8 @@ def render_result_format(contract: dict) -> str:
 
 # Parsing: what the worker returned, back into the validated JSON shape.
 
-def _unfence(text: str) -> str:
+def unfence(text: str) -> str:
+    """The text inside the one code fence that may surround a result, else the text, stripped."""
     stripped = text.strip()
     if stripped.startswith("```") and stripped.endswith("```") and "\n" in stripped:
         stripped = stripped[stripped.index("\n") + 1:-3]
@@ -427,6 +429,15 @@ def _items(lines: list[str], path: str, errors: list[TextFormatError]) -> list[s
                                           f"{path}[{len(items)}]", line))
             stray = True
     return items
+
+
+def _without_none(items: list[str]) -> list[str]:
+    """``items``, or no items when the only one says 'none'.
+
+    The package tells a worker to omit an empty section, and workers still write '- none'
+    there, which read as unfinished work and rejected a completed result.
+    """
+    return [] if len(items) == 1 and _NONE_ITEM.fullmatch(items[0]) else items
 
 
 def dropped_positions(errors: list[TextFormatError]) -> dict[str, list[int]]:
@@ -562,7 +573,7 @@ def parse_result(text: str, expected: TaskContract
     header: dict[str, str] = {}
     sections: dict[str, list[str]] = {}
     current = None
-    for line in _unfence(text).splitlines():
+    for line in unfence(text).splitlines():
         line = line.rstrip()
         heading = _HEADING.fullmatch(line)
         if heading:
@@ -588,9 +599,7 @@ def parse_result(text: str, expected: TaskContract
     for key in ("task", "attempt", "contract", "status"):
         if not header.get(key):
             raise TextFormatError("header_required", f"The result needs a '{key}:' line.", f"$.result.{key}")
-    prefix = header["contract"].lower()
-    if not (len(prefix) >= CONTRACT_PREFIX_CHARS and re.fullmatch(r"[a-f0-9]{1,64}", prefix)
-            and expected.contract_revision.startswith(prefix)):
+    if not stands_for(header["contract"], expected.contract_revision):
         raise TextFormatError("identity_mismatch", "Does not match the retained contract.",
                               "$.result.contract_revision")
     if "question" in header and "question" in sections:
@@ -599,6 +608,8 @@ def parse_result(text: str, expected: TaskContract
     errors: list[TextFormatError] = []
     lists = {name: _items(sections.get(name, []), _list_path(name, payload_key), errors)
              for name in (*LIST_SECTIONS, payload_key)}
+    # Not the payload: 'none' can be the answer a generic result was asked for.
+    lists.update({name: _without_none(lists[name]) for name in LIST_SECTIONS})
     sources = {_list_path(name, payload_key): items for name, items in lists.items()}
     evidence_lines: list[str] = []
     sources["$.result.evidence"] = evidence_lines
@@ -615,7 +626,31 @@ def parse_result(text: str, expected: TaskContract
     }, errors, sources
 
 
+def stands_for(value: str, revision: str) -> bool:
+    """Whether a result's ``contract:`` value stands for ``revision``: a prefix of it of at least
+    CONTRACT_PREFIX_CHARS hexadecimal characters, in either case."""
+    prefix = value.lower()
+    return (len(prefix) >= CONTRACT_PREFIX_CHARS and re.fullmatch(r"[a-f0-9]{1,64}", prefix) is not None
+            and revision.startswith(prefix))
+
+
+def header_values(text: str) -> dict[str, list[str]]:
+    """Every value the header of a text result gives each key, read as ``parse_result`` reads
+    it but past anything that stops that parse: the ``key: value`` lines before the first
+    section heading, a repeated key with each of its values and an empty value left out. It
+    lets the identity a result names be read even when the result does not parse (#1048)."""
+    values: dict[str, list[str]] = {}
+    for line in unfence(text).splitlines():
+        line = line.rstrip()
+        if _HEADING.fullmatch(line):
+            break
+        field = _HEADER.fullmatch(line.strip())
+        if field and field.group(2).strip():
+            values.setdefault(field.group(1), []).append(field.group(2).strip())
+    return values
+
+
 def is_text_result(value) -> bool:
     """A string that is not a JSON object is read as a text result. A fenced JSON object stays
     JSON, so the strict JSON parser reports the fence."""
-    return isinstance(value, str) and not _unfence(value).lstrip().startswith("{")
+    return isinstance(value, str) and not unfence(value).lstrip().startswith("{")

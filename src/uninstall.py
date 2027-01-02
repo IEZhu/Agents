@@ -13,8 +13,10 @@ create, prints it grouped by kind, asks once, and then:
   byte for byte;
 * removes unchanged session readiness adapters using this installation's interpreter and their
   unchanged copied runtimes; modified adapters and runtimes are reported and kept;
-* removes unchanged thread-status hooks and their unused copied runtimes; modified or shared
-  copies and the per-chat turn records are reported and kept;
+* removes unchanged thread-status hooks, the merge-protection guard and their unused copied
+  runtimes; modified or shared copies and the per-chat turn records are reported and kept;
+* removes this installation's gate for sends and for decisions about people from Claude Code's
+  settings; a gate of another installation is reported and kept;
 * removes the state, data, cache and log directories, the one-command installation directory
   (``~/.agents-core``), the autodev trusted clone and the autodev sandbox decoys (fake secrets in
   the home directory and the opt-in decoy keychain item);
@@ -59,6 +61,7 @@ from typing import Callable, Iterable, Mapping, Sequence
 
 import tomllib
 
+from src.json_edit import remove_handlers, remove_json_members
 from src.update_channel import STANDARD_BRANCHES
 
 SERVER = "Agents-Core"
@@ -80,6 +83,11 @@ THREAD_STATUS_RUNTIMES = (
     # Copied for Claude only; an absent copy in another profile is simply skipped.
     (THREAD_STATUS_INTERRUPT, "scripts/thread_status_interrupt.py"),
 )
+HUMAN_GATE_SCRIPT = "scripts/human_gate.py"  # scripts/install_human_gate.py: run from the installation, never copied
+HUMAN_GATE_BACKUP = ".backup.human-gate"  # and its one copy of the settings
+MERGE_GUARD_SCRIPT = "agents-core-merge-guard.py"  # scripts/install_merge_guard.py
+MERGE_GUARD_MATCHER = "^(Bash|Monitor|PowerShell|mcp__terminal__run_in_terminal|mcp__.+__merge_pull_request)$"
+MERGE_GUARD_RUNTIMES = ((MERGE_GUARD_SCRIPT, "scripts/merge_protection_guard.py"),)
 # scripts/_helpers/inject_claude_md.py
 MARKERS = (
     (b"# >>> Agents-Core Routing Protocol (managed by init_repo) >>>",
@@ -129,6 +137,11 @@ LIBRARY_MARKER = ".agents-library.json"  # src/user_library.py MARKER
 # them (_ID, _LEGACY and a removal's TRASH name); tests/test_uninstall.py checks them against it.
 UPDATER_ENVIRONMENT_FILE = re.compile(
     rb"\A\.venvs/(?:py[0-9]+-[0-9a-f]{12}|legacy-[0-9]{8}T[0-9]{6}Z(?:-[0-9]+)?|\.trash-[^/]+)/")
+# A file of the private Python that setup downloads, or of a download that was killed
+# (scripts/_helpers/python_bootstrap.sh), by the names uv, its archive and mktemp give them.
+PRIVATE_PYTHON_FILE = re.compile(
+    rb"\A\.tools/(?:python/(?:cpython-[0-9.]+-[^/]+(?:/|\Z)|\.temp/|\.(?:lock|gitignore)\Z)|"
+    rb"\.download\.[A-Za-z0-9]{6}/(?:uv\.tar\.gz|uv-[a-z0-9_-]+/uvx?)\Z)")
 
 KINDS = (
     ("service", "Services and scheduled jobs"),
@@ -410,16 +423,23 @@ class Backups:
         return target
 
 
-def write_atomic(path: Path, content: bytes) -> None:
+def write_atomic(path: Path, content: bytes, original: bytes) -> None:
+    """Replace the file, unless it is no longer ``original``: its client writes it too, so the last look is right before."""
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "wb") as output:
             output.write(content)
         shutil.copymode(path, temporary)
+        _unchanged(path, original)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def _unchanged(path: Path, original: bytes) -> None:
+    if _is_link(path) or path.read_bytes() != original:
+        raise Refused(f"{path} changed while it was edited; run the uninstaller again")
 
 
 def edit_file(ctx: Context, backups: Backups, path: Path, transform: Callable[[bytes], bytes | None]) -> str:
@@ -432,196 +452,14 @@ def edit_file(ctx: Context, backups: Backups, path: Path, transform: Callable[[b
         return "unchanged"
     backup = backups.save(path, original)
     if updated is None:
+        _unchanged(path, original)
         path.unlink()
         return f"removed (only Agents-Core content was left); backup {backup}"
-    write_atomic(path, updated)
+    write_atomic(path, updated, original)
     return f"edited; backup {backup}"
 
 
-# --- JSON: remove members without re-serializing the rest ---------------------------------------
-
-@dataclass
-class _Node:
-    kind: str  # object, array, scalar
-    start: int
-    end: int
-    members: list = field(default_factory=list)  # object: (key, key_start, value_node); array: value_node
-
-
-class _Parser:
-    def __init__(self, text: str):
-        self.text = text
-
-    def skip(self, i: int) -> int:
-        while i < len(self.text) and self.text[i] in " \t\r\n":
-            i += 1
-        return i
-
-    def string(self, i: int) -> int:
-        i += 1
-        while self.text[i] != '"':
-            i += 2 if self.text[i] == "\\" else 1
-        return i + 1
-
-    def value(self, i: int) -> _Node:
-        i = self.skip(i)
-        char = self.text[i]
-        if char == "{":
-            node, i = _Node("object", i, -1), self.skip(i + 1)
-            if self.text[i] == "}":
-                node.end = i + 1
-                return node
-            while True:
-                key_start = self.skip(i)
-                key_end = self.string(key_start)
-                key = json.loads(self.text[key_start:key_end])
-                i = self.skip(key_end)
-                if self.text[i] != ":":
-                    raise ValueError("expected ':'")
-                child = self.value(i + 1)
-                node.members.append((key, key_start, child))
-                i = self.skip(child.end)
-                if self.text[i] == ",":
-                    i += 1
-                    continue
-                if self.text[i] != "}":
-                    raise ValueError("expected '}'")
-                node.end = i + 1
-                return node
-        if char == "[":
-            node, i = _Node("array", i, -1), self.skip(i + 1)
-            if self.text[i] == "]":
-                node.end = i + 1
-                return node
-            while True:
-                child = self.value(i)
-                node.members.append(child)
-                i = self.skip(child.end)
-                if self.text[i] == ",":
-                    i += 1
-                    continue
-                if self.text[i] != "]":
-                    raise ValueError("expected ']'")
-                node.end = i + 1
-                return node
-        if char == '"':
-            return _Node("scalar", i, self.string(i))
-        match = re.compile(r"-?[0-9.eE+-]+|true|false|null").match(self.text, i)
-        if not match:
-            raise ValueError(f"unexpected character at {i}")
-        return _Node("scalar", i, match.end())
-
-
-def _starts(node: _Node) -> list[int]:
-    return [key_start for _, key_start, _ in node.members] if node.kind == "object" else [m.start for m in node.members]
-
-
-def _ends(node: _Node) -> list[int]:
-    return [child.end for _, _, child in node.members] if node.kind == "object" else [m.end for m in node.members]
-
-
-def _spans(node: _Node, removed: set[int]) -> list[tuple[int, int]]:
-    """The text ranges that remove the members ``removed`` of one object or array with their commas."""
-    starts, ends = _starts(node), _ends(node)
-    kept = [index for index in range(len(starts)) if index not in removed]
-    if not kept:
-        return [(node.start + 1, node.end - 1)]
-    spans = []
-    for index in sorted(removed):
-        after = next((other for other in kept if other > index), None)
-        if after is not None:  # up to the next kept member: this member and the comma after it
-            spans.append((starts[index], starts[after]))
-        else:  # the last ones: from the end of the last kept member, with the comma before
-            spans.append((ends[max(other for other in kept if other < index)], ends[index]))
-    return spans
-
-
-def _find_all(node: _Node, path: Sequence, value_test=None) -> list[tuple[_Node, int]]:
-    """Every member at ``path`` (``*``: any key, ``[]``: matching elements, integers: array indices)."""
-    if not path:
-        return []
-    head, rest = path[0], path[1:]
-    found: list[tuple[_Node, int]] = []
-    if node.kind == "object":
-        for index, (key, _, child) in enumerate(node.members):
-            if head != "*" and key != head:
-                continue
-            found += [(node, index)] if not rest else _find_all(child, rest, value_test)
-    elif node.kind == "array" and head == "[]" and value_test is not None:
-        found += [(node, index) for index, child in enumerate(node.members) if value_test(child)]
-    elif node.kind == "array" and isinstance(head, int) and 0 <= head < len(node.members):
-        found += [(node, head)] if not rest else _find_all(node.members[head], rest, value_test)
-    return found
-
-
-def _drop(document, path: Sequence, value_test=None) -> None:
-    """The same removal on the parsed document, to check the text edit against."""
-    head, rest = path[0], path[1:]
-    if isinstance(document, dict):
-        for key in list(document):
-            if head in ("*", key):
-                if rest:
-                    _drop(document[key], rest, value_test)
-                else:
-                    del document[key]
-    elif isinstance(document, list) and head == "[]":
-        document[:] = [value for value in document if not value_test(value)]
-    elif isinstance(document, list) and isinstance(head, int) and 0 <= head < len(document):
-        if rest:
-            _drop(document[head], rest, value_test)
-        else:
-            del document[head]
-
-
-def remove_json_members(content: bytes, removals: Sequence[tuple[Sequence, Callable | None]],
-                        *, drop_if_empty: Sequence[Sequence[str]] = (), delete_when=None) -> bytes | None:
-    """Remove the members at each path, checking the result parses to the same edit of the document.
-
-    ``removals`` holds ``(path, value_test)``: a path of keys (``*`` for any key), ending in ``[]``
-    with a ``value_test`` on the raw element text for array elements. ``drop_if_empty`` names
-    containers removed once an edit left them empty. Returns None when the result would equal
-    ``delete_when`` (a file that only held Agents-Core).
-    """
-    bom = content.startswith(b"\xef\xbb\xbf")
-    text = content[3:].decode("utf-8") if bom else content.decode("utf-8")
-    expected = json.loads(text)
-    if not isinstance(expected, dict):
-        raise ValueError("the file's root is not a JSON object; edit it yourself")
-    # One parse: every match is cut from the original offsets, from the end of the text backwards.
-    root = _Parser(text).value(0)
-    removed: dict[int, tuple[_Node, set[int]]] = {}
-
-    def mark(found: list[tuple[_Node, int]]) -> None:
-        for node, index in found:
-            removed.setdefault(id(node), (node, set()))[1].add(index)
-
-    for path, test in removals:
-        _drop(expected, path, (lambda value, test=test: test(json.dumps(value))) if test else None)
-        mark(_find_all(root, path, (lambda node, test=test: test(text[node.start:node.end])) if test else None))
-    if not removed:
-        return content
-    for path in drop_if_empty:
-        current = expected
-        for key in path[:-1]:
-            current = current.get(key) if isinstance(current, dict) else None
-        if isinstance(current, dict) and current.get(path[-1]) in ({}, []):
-            del current[path[-1]]
-            mark(_find_all(root, path))
-    spans = sorted(span for node, indexes in removed.values() for span in _spans(node, indexes))
-    merged: list[list[int]] = []
-    for start, stop in spans:  # spans nest or are disjoint: a removed member may hold removed members
-        if merged and start <= merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], stop)
-        else:
-            merged.append([start, stop])
-    for start, stop in reversed(merged):
-        text = text[:start] + text[stop:]
-    if json.loads(text) != expected:
-        raise ValueError("the edit did not leave the rest of the file as it was; edit it yourself")
-    if delete_when is not None and expected in delete_when:
-        return None
-    return (b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8")
-
+# --- what the client configurations hold of Agents-Core ------------------------------------------
 
 def _named_server(text: str) -> bool:
     return text in SERVER_NAMES
@@ -760,8 +598,8 @@ def local_work(ctx: Context, checkout: Path) -> str | None:
 
     install.sh clones a published channel and never commits. Keep dirty/custom-branch
     checkouts, commits outside known remote-tracking history, and ignored material outside
-    the installer's .env and .venv assets (with the environments the auto-updater names in
-    .venvs and the .venv link to the active one). Registered submodules or retained .git/modules
+    the installer's .env, .venv and .tools assets (with the environments the auto-updater names
+    in .venvs and the .venv link to the active one). Registered submodules or retained .git/modules
     also keep the checkout: parent Git history does not cover their private state.
     Git failures keep the whole checkout.
     """
@@ -801,14 +639,15 @@ def local_work(ctx: Context, checkout: Path) -> str | None:
     ignored = git("ls-files", "--others", "--ignored", "--exclude-standard", "-z")
     if ignored.returncode != 0 or (ignored.stdout and not ignored.stdout.endswith(b"\0")):
         return "git could not check it for local work"
-    # init_repo creates .env and .venv; auto-update keeps versioned environments in .venvs
-    # and makes .venv a link to one (src/environments.py). Other ignore patterns (including
+    # init_repo creates .env and .venv and downloads a private Python into .tools; auto-update
+    # keeps versioned environments in .venvs and makes .venv a link to one
+    # (src/environments.py). Other ignore patterns (including
     # arbitrary dotfiles and archives, and other names under .venvs, which its pruning leaves
     # alone too) do not establish that their contents belong to the installer.
     if any(entry not in (b".env", b".venv") and not entry.startswith(b".venv/")
-           and not UPDATER_ENVIRONMENT_FILE.match(entry)
+           and not UPDATER_ENVIRONMENT_FILE.match(entry) and not PRIVATE_PYTHON_FILE.match(entry)
            for entry in ignored.stdout.split(b"\0") if entry):
-        return "it has ignored files outside the installer's .env, .venv and .venvs assets"
+        return "it has ignored files outside the installer's .env, .venv, .venvs and .tools assets"
     return None
 
 
@@ -1188,6 +1027,14 @@ def remove_readiness(content: bytes, client: str, script: Path, installation: Pa
     return remove_json_members(content, removals, drop_if_empty=empty, delete_when=[{}])
 
 
+def _runs_a_gate(handler: dict) -> bool:
+    """An entry as scripts/install_human_gate.py writes it, of any installation. The client starts its
+    interpreter without a shell, so an apostrophe in that path is a letter and no quote left open."""
+    arguments = handler.get("args")
+    return (isinstance(arguments, list) and arguments[:2] == ["-I", "-c"] and isinstance(arguments[-1], str)
+            and arguments[-1].replace("\\", "/").endswith("/" + HUMAN_GATE_SCRIPT))
+
+
 def _readiness_referenced(content: bytes | None, path: Path) -> bool:
     """Decode quoted commands without running them; uncertain references keep the runtime."""
     if content is None:
@@ -1202,7 +1049,8 @@ def _readiness_referenced(content: bytes | None, path: Path) -> bool:
     def refers(value, *, command=False) -> bool:
         """Scan nested values for the runtime path, treating uncertain commands as references."""
         if isinstance(value, dict):
-            return any(refers(child, command=key == "command") for key, child in value.items())
+            shell = not _runs_a_gate(value)
+            return any(refers(child, command=shell and key == "command") for key, child in value.items())
         if isinstance(value, list):
             return any(refers(child, command=command) for child in value)
         if isinstance(value, str):
@@ -1309,7 +1157,7 @@ def readiness_items(ctx: Context, backups: Backups, installation: Path) -> list[
     return items
 
 
-# --- thread-status lifecycle hooks -------------------------------------------------------------
+# --- thread-status and merge-guard lifecycle hooks ---------------------------------------------
 
 def _thread_status_handler(handler, client: str, event: str, script: Path,
                            installation: Path, *, windows: bool) -> bool:
@@ -1399,6 +1247,40 @@ def remove_thread_status(content: bytes, client: str, script: Path, installation
     return remove_json_members(content, removals, drop_if_empty=[*empty, ("hooks",)], delete_when=[{}])
 
 
+def remove_merge_guard(content: bytes, client: str, script: Path, installation: Path,
+                       *, windows: bool) -> bytes | None:
+    """Remove the exact generated guard entries, keeping every other hook and changed entry."""
+    document = json.loads(content.decode("utf-8-sig"))
+    if not isinstance(document, dict):
+        raise ValueError("the file's root is not a JSON object; edit it yourself")
+    if client == "cursor" and (type(document.get("version")) is not int or document["version"] != 1):
+        return content  # as in remove_thread_status: ownership of a different format is unverified
+    hooks = document.get("hooks")
+    if not isinstance(hooks, dict):
+        return content
+
+    def generated(entry) -> bool:
+        if client != "cursor":
+            if (not isinstance(entry, dict) or set(entry) != {"matcher", "hooks"}
+                    or entry["matcher"] != MERGE_GUARD_MATCHER
+                    or not isinstance(entry["hooks"], list) or len(entry["hooks"]) != 1):
+                return False
+            entry = entry["hooks"][0]
+        return _readiness_handler(entry, client, script, installation, windows=windows)
+
+    removals, empty = [], []
+    for event in ("beforeShellExecution", "beforeMCPExecution") if client == "cursor" else ("PreToolUse",):
+        entries = hooks.get(event)
+        if not isinstance(entries, list):
+            continue
+        # Descending indices keep the expected parsed edit aligned with original text offsets.
+        owned = [index for index in range(len(entries) - 1, -1, -1) if generated(entries[index])]
+        if owned:
+            removals += [(("hooks", event, index), None) for index in owned]
+            empty.append(("hooks", event))
+    return remove_json_members(content, removals, drop_if_empty=[*empty, ("hooks",)], delete_when=[{}])
+
+
 def _thread_status_linked(path: Path, home: Path) -> bool:
     """Refuse linked profiles, while trusting the selected home's filesystem layout."""
     trusted = {os.path.normcase(os.path.abspath(parent)) for parent in (home, *home.parents)}
@@ -1429,7 +1311,8 @@ def _thread_status_referenced(content: bytes | None, configuration: Path,
 
     def refers(value, *, command=False) -> bool:
         if isinstance(value, dict):
-            return any(refers(child, command=key == "command") for key, child in value.items())
+            shell = not _runs_a_gate(value)
+            return any(refers(child, command=shell and key == "command") for key, child in value.items())
         if isinstance(value, list):
             return any(refers(child, command=command) for child in value)
         if isinstance(value, str):
@@ -1446,12 +1329,27 @@ def _thread_status_referenced(content: bytes | None, configuration: Path,
 
 
 def thread_status_items(ctx: Context, backups: Backups, installation: Path) -> list[Item]:
-    """Unregister this installation's exact lifecycle handlers, then remove unused copied bundles."""
-    source = "scripts/install_thread_status.py"
+    return _copied_hook_items(ctx, backups, installation, "thread-status", "scripts/install_thread_status.py",
+                              THREAD_STATUS_RUNTIMES, remove_thread_status,
+                              states=("agents-core-thread-status-state", "agents-core-thread-status-interrupt-state"))
+
+
+def merge_guard_items(ctx: Context, backups: Backups, installation: Path) -> list[Item]:
+    return _copied_hook_items(ctx, backups, installation, "merge-guard", "scripts/install_merge_guard.py",
+                              MERGE_GUARD_RUNTIMES, remove_merge_guard)
+
+
+def _copied_hook_items(ctx: Context, backups: Backups, installation: Path, label: str, source: str,
+                       runtimes: Sequence[tuple[str, str]], remove: Callable, *,
+                       states: Sequence[str] = ()) -> list[Item]:
+    """Unregister this installation's exact lifecycle handlers, then remove unused copied bundles.
+
+    The first of ``runtimes`` (copied name, template in the installation) is the script the
+    handlers run; ``states`` are folders beside it that the user keeps."""
     profiles = [("claude", ctx.env_path("CLAUDE_CONFIG_DIR") or ctx.home / ".claude", "settings.json"),
                 ("codex", ctx.env_path("CODEX_HOME") or ctx.home / ".codex", "hooks.json"),
                 ("cursor", ctx.home / ".cursor", "hooks.json")]
-    targets = [(client, directory / name, directory / "hooks" / THREAD_STATUS_SCRIPT)
+    targets = [(client, directory / name, directory / "hooks" / runtimes[0][0])
                for client, directory, name in profiles]
     # Another supported client's custom hook or MCP registration may share one of these copies.
     configurations = list(dict.fromkeys([target for _, target, _ in targets]
@@ -1475,7 +1373,7 @@ def thread_status_items(ctx: Context, backups: Backups, installation: Path) -> l
         original = remaining[target]
         changed = False
         if original is not None:
-            transform = lambda content, client=client, script=script: remove_thread_status(
+            transform = lambda content, client=client, script=script: remove(
                 content, client, script, installation, windows=ctx.windows)
             try:
                 updated = transform(original)
@@ -1488,21 +1386,20 @@ def thread_status_items(ctx: Context, backups: Backups, installation: Path) -> l
                 if changed:
                     def unregister(target=target, transform=transform):
                         if _thread_status_linked(target, ctx.home):
-                            raise Refused("thread-status configuration became a symbolic link; edit it yourself")
+                            raise Refused(f"{label} configuration became a symbolic link; edit it yourself")
                         return edit_file(ctx, backups, target, transform)
                     items.append(Item("registration", str(target), "edit", source,
-                                      "unchanged thread-status hooks using this installation; a backup first", unregister))
+                                      f"unchanged {label} hooks using this installation; a backup first", unregister))
                 if _thread_status_referenced(remaining[target], target, [script], windows=ctx.windows):
                     items.append(Item("registration", str(target), "keep", source,
-                                      "thread-status hook is modified, shared, or belongs to another installation; "
+                                      f"{label} hook is modified, shared, or belongs to another installation; "
                                       "if it uses this installation interpreter, migrate or remove it before uninstall"))
-        files = [(script.with_name(name), installation / template) for name, template in THREAD_STATUS_RUNTIMES]
+        files = [(script.with_name(copy), installation / template) for copy, template in runtimes]
         candidates.append((target, changed, files))
-        for state in (script.parent / "agents-core-thread-status-state",
-                      script.parent / "agents-core-thread-status-interrupt-state"):
+        for state in (script.parent / folder for folder in states):
             if os.path.lexists(state):
                 items.append(Item("data", str(state), "keep", source,
-                                  "per-chat thread-status turn records; remove them yourself if no longer needed"))
+                                  f"per-chat {label} turn records; remove them yourself if no longer needed"))
 
     for target, changed, files in candidates:
         present = [runtime for runtime, _ in files if os.path.lexists(runtime)]
@@ -1514,11 +1411,11 @@ def thread_status_items(ctx: Context, backups: Backups, installation: Path) -> l
             # The launcher imports both siblings. Keep the whole bundle when any copy is changed.
             for runtime, template in files:
                 if _thread_status_linked(runtime, ctx.home) or _thread_status_linked(template, ctx.home):
-                    raise ValueError("a thread-status runtime or template is linked")
+                    raise ValueError(f"a {label} runtime or template is linked")
                 expected = template.read_bytes()
                 actual = runtime.read_bytes() if os.path.lexists(runtime) else None
                 if actual is not None and actual != expected:
-                    raise ValueError("a thread-status runtime is modified")
+                    raise ValueError(f"a {label} runtime is modified")
                 bundle[runtime] = actual
             owned = (changed and not uncertain and not any(
                 _thread_status_referenced(content, configuration, references, windows=ctx.windows)
@@ -1527,7 +1424,7 @@ def thread_status_items(ctx: Context, backups: Backups, installation: Path) -> l
             owned = False
         if not owned:
             items += [Item("data", str(runtime), "keep", source,
-                           "thread-status bundle is modified, still referenced, or its ownership is unverified")
+                           f"{label} bundle is modified, still referenced, or its ownership is unverified")
                       for runtime in present]
             continue
         for runtime in present:
@@ -1536,31 +1433,83 @@ def thread_status_items(ctx: Context, backups: Backups, installation: Path) -> l
                 check_removable(ctx, runtime)
                 for dependency, expected in bundle.items():
                     if _thread_status_linked(dependency, ctx.home):
-                        raise Refused("thread-status runtime became a symbolic link; remove the bundle yourself")
+                        raise Refused(f"{label} runtime became a symbolic link; remove the bundle yourself")
                     try:
                         actual = dependency.read_bytes() if os.path.lexists(dependency) else None
                     except OSError as error:
-                        raise Refused("thread-status bundle cannot be read; remove it yourself") from error
+                        raise Refused(f"{label} bundle cannot be read; remove it yourself") from error
                     if actual != expected:
-                        raise Refused("thread-status bundle changed; remove it yourself")
+                        raise Refused(f"{label} bundle changed; remove it yourself")
                 for configuration in configurations:
                     if _thread_status_linked(configuration, ctx.home):
-                        raise Refused("thread-status configuration became a symbolic link; remove the bundle yourself")
+                        raise Refused(f"{label} configuration became a symbolic link; remove the bundle yourself")
                     try:
                         current = configuration.read_bytes()
                     except FileNotFoundError:
                         if not os.path.lexists(configuration):
                             continue
-                        raise Refused("thread-status configuration cannot be read; remove the bundle yourself")
+                        raise Refused(f"{label} configuration cannot be read; remove the bundle yourself")
                     except OSError as error:
-                        raise Refused("thread-status configuration cannot be read; remove the bundle yourself") from error
+                        raise Refused(f"{label} configuration cannot be read; remove the bundle yourself") from error
                     if _thread_status_referenced(current, configuration, references, windows=ctx.windows):
-                        raise Refused("thread-status bundle is still referenced or its use is uncertain; remove it yourself")
+                        raise Refused(f"{label} bundle is still referenced or its use is uncertain; remove it yourself")
                 note = remove_path(ctx, runtime)
                 bundle[runtime] = None
                 return note
             items.append(Item("data", str(runtime), "remove", source,
-                              "unchanged unused copied thread-status runtime", remove_runtime))
+                              f"unchanged unused copied {label} runtime", remove_runtime))
+    return items
+
+
+# --- the gate for decisions about people --------------------------------------------------------
+
+def _human_gate_script(handler: dict, installation: Path) -> bool:
+    """A handler that runs this installation's gate, whatever its other options and arguments, and whichever way leads to
+    the installation: one left behind runs a script that is gone, and the client then refuses every send."""
+    arguments = handler.get("args")
+    return (isinstance(arguments, list) and bool(arguments) and isinstance(arguments[-1], str)
+            and _real(Path(arguments[-1])) == _real(installation / HUMAN_GATE_SCRIPT))
+
+
+def remove_human_gate(content: bytes, installation: Path) -> bytes | None:
+    """Take this installation's gate out of Claude Code's settings without touching anything else."""
+    return remove_handlers(content, lambda handler: _human_gate_script(handler, installation), delete_when=[{}])
+
+
+def human_gate_items(ctx: Context, backups: Backups, installation: Path) -> list[Item]:
+    source = "scripts/install_human_gate.py"
+    target = (ctx.env_path("CLAUDE_CONFIG_DIR") or ctx.home / ".claude") / "settings.json"
+    left = "take the gate's hook out of it yourself, or the client refuses every send once its installation is gone"
+
+    def transform(content: bytes) -> bytes | None:
+        return remove_human_gate(content, installation)
+    items = []
+    copy = target.with_name(target.name + HUMAN_GATE_BACKUP)
+    if os.path.lexists(copy):
+        items.append(Item("backups", str(copy), "remove", source, "the settings as they were before the gate's last change",
+                          lambda: remove_path(ctx, copy)))
+    try:
+        original = target.read_bytes()
+    except FileNotFoundError:
+        return items
+    except OSError as error:
+        return [*items, Item("registration", str(target), "keep", source, f"it cannot be read ({type(error).__name__}): if "
+                                                                          f"it holds the gate's hook, {left}")]
+    named = HUMAN_GATE_SCRIPT.rpartition("/")[2].encode() in original
+    try:
+        updated = transform(original)
+    except (ValueError, IndexError, RecursionError):
+        return [*items, *([Item("registration", str(target), "keep", source, f"it cannot be edited as JSON: {left}")]
+                          if named else [])]
+    if updated != original and _is_link(target):
+        items.append(Item("registration", str(target), "keep", source, f"it is a link to {_real(target)}, which is not "
+                                                                       f"edited here: {left}"))
+    elif updated != original:
+        items.append(Item("registration", str(target), "edit", source, "this installation's gate for sends and for "
+                          "decisions about people; a backup first", lambda: edit_file(ctx, backups, target, transform)))
+    elif named:
+        items.append(Item("registration", str(target), "keep", source, "the gate's hook belongs to another installation; "
+                          "remove it yourself when that one is gone, or the client refuses every send"))
     return items
 
 
@@ -1738,6 +1687,8 @@ def build_plan(ctx: Context, *, keep_data: bool = False) -> list[Item]:
                           lambda path=path, transform=transform: edit_file(ctx, backups, path, transform)))
     items += readiness_items(ctx, backups, installation)
     items += thread_status_items(ctx, backups, installation)
+    items += human_gate_items(ctx, backups, installation)
+    items += merge_guard_items(ctx, backups, installation)
     plugin = ctx.home / ".gemini/config/plugins/agents-core"
     if plugin.exists() or _is_link(plugin):
         items.append(Item("registration", str(plugin), "remove",
@@ -1897,7 +1848,7 @@ def build_plan(ctx: Context, *, keep_data: bool = False) -> list[Item]:
             return remove_except(ctx, installation, keep, owned=owned)
 
         items.append(Item("installation", str(installation), "remove", "install.sh (git clone into AGENTS_HOME, "
-                          "default ~/.agents-core), scripts/init_repo.sh (.venv, .env, data/), auto-update (.venvs)",
+                          "default ~/.agents-core), scripts/init_repo.sh (.venv, .env, .tools, data/), auto-update (.venvs)",
                           "the one-command installation" + ("; keeps " + ", ".join(
                               str(path.relative_to(installation)) for path in keep)
                               + (" (--keep-data and the project files of a workspace registered there)" if keep_data

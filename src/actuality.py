@@ -23,7 +23,7 @@ SECONDS_PER_DAY = 86_400.0
 # Where a row's ``as_of`` comes from.
 ENTRY_TIME = "entry_time"  # a journal entry's heading: when the turn was logged
 FRONTMATTER_MODIFIED = "frontmatter_modified"  # a memory file's own ``modified`` field
-FILE_MTIME = "file_mtime"  # the newest modification time among a memory file's copies
+FILE_MTIME = "file_mtime"  # the oldest modification time among a memory file's copies
 LAST_VERDICT = "last_verdict"  # a claim's newest verdict
 SOURCES = (ENTRY_TIME, FRONTMATTER_MODIFIED, FILE_MTIME, LAST_VERDICT)
 

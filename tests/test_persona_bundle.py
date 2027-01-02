@@ -21,6 +21,13 @@ def write_mdc(path, metadata, body):
     path.write_text(f"---\n{yaml.safe_dump(metadata)}---\n{body}", encoding="utf-8")
 
 
+def write_laws(tree):
+    """Small laws, each with the checksum of its text, without which the loader refuses it."""
+    for name, priority, body in (("human-decides", 0, "A human decides"), ("laiws", 0, "Five laws")):
+        write_mdc(tree / f"rules/rule-{name}.mdc",
+                  {"name": name, "priority": priority, "sha256": rules.text_checksum("", body)}, body)
+
+
 @pytest.fixture
 def bundle_tree(tmp_path, monkeypatch):
     # The expectations below are the interactive bundle's, whatever
@@ -50,6 +57,7 @@ def bundle_tree(tmp_path, monkeypatch):
     write_mdc(tmp_path / "skills/skill-extra.mdc", {"description": "Extra"}, "Extra body")
     write_mdc(tmp_path / "implants/implant-focus.mdc", {"description": "Focus", "short_name": "Focus"}, "Focus body")
     write_mdc(tmp_path / "rules/rule-truth.mdc", {"name": "truth", "priority": 1}, "Use evidence")
+    write_laws(tmp_path)  # no bundle is issued without them, so every tree has to hold them
     return tmp_path, agent
 
 
@@ -106,7 +114,7 @@ async def test_bundle_is_separate_fresh_and_deterministic(bundle_tree):
     assert first.scope == "Implement and debug software"
     assert first.skills_loaded == ["skill-core"]
     assert first.implants_loaded == ["Focus"]
-    assert first.rules_loaded == ["truth"]
+    assert first.rules_loaded == ["human-decides", "laiws", "truth"]
     assert "Imported guidance" in first.persona_block
     assert "Core body" in first.skills_block
     assert "Use evidence" in first.rules_block
@@ -247,7 +255,7 @@ async def test_order_changes_revision_but_not_role(bundle_tree):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("relative", [
     "agents/engineer/system_prompt.mdc", "common.mdc", "skills/skill-core.mdc",
-    "implants/implant-focus.mdc", "rules/rule-truth.mdc",
+    "implants/implant-focus.mdc", "rules/rule-human-decides.mdc", "rules/rule-laiws.mdc",
 ])
 async def test_missing_mandatory_source_fails_bundle(bundle_tree, relative):
     tree, _ = bundle_tree
@@ -259,7 +267,8 @@ async def test_missing_mandatory_source_fails_bundle(bundle_tree, relative):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("relative", [
     "agents/engineer/system_prompt.mdc", "skills/skill-core.mdc",
-    "implants/implant-focus.mdc", "rules/rule-truth.mdc",
+    "implants/implant-focus.mdc", "rules/rule-truth.mdc", "rules/rule-human-decides.mdc",
+    "rules/rule-laiws.mdc",
 ])
 async def test_malformed_component_fails_bundle(bundle_tree, relative):
     tree, _ = bundle_tree
@@ -441,7 +450,7 @@ async def test_selection_loads_exact_components_and_skips_retrieval(bundle_tree,
         skills=("skill-extra",), implants=(), rules=("truth",)))
     assert selected.skills_loaded == ["skill-extra"]
     assert selected.implants_loaded == [] and selected.implants_block == ""
-    assert selected.rules_loaded == ["truth"]
+    assert selected.rules_loaded == ["human-decides", "laiws", "truth"]
 
 
 @pytest.mark.asyncio
@@ -450,7 +459,7 @@ async def test_selection_keeps_default_for_omitted_kinds(bundle_tree):
                                           selection=ComponentSelection(rules=()))
     assert selected.skills_loaded == ["skill-core"]
     assert selected.implants_loaded == ["Focus"]
-    assert selected.rules_loaded == [] and selected.rules_block == ""
+    assert selected.rules_loaded == ["human-decides", "laiws"]
 
 
 @pytest.mark.asyncio
@@ -467,22 +476,22 @@ async def test_selection_with_unknown_component_fails_bundle(bundle_tree, select
 @pytest.mark.asyncio
 async def test_selected_rules_keep_priority_order(bundle_tree):
     tree, _ = bundle_tree
-    write_mdc(tree / "rules/rule-early.mdc", {"name": "early", "priority": 0}, "Early")
+    write_mdc(tree / "rules/rule-early.mdc", {"name": "early", "priority": 0}, "Early")  # after the mandatory one
     first = await build_persona_bundle("engineer", "R", tier="deep",
                                        selection=ComponentSelection(rules=("truth", "early")))
     second = await build_persona_bundle("engineer", "R", tier="deep",
                                         selection=ComponentSelection(rules=("early", "truth")))
-    assert first.rules_loaded == second.rules_loaded == ["early", "truth"]
+    assert first.rules_loaded == second.rules_loaded == ["human-decides", "laiws", "early", "truth"]
     assert first.bundle_revision == second.bundle_revision
 
 
 @pytest.mark.asyncio
-async def test_empty_rule_selection_reads_no_rule_files(bundle_tree):
+async def test_empty_rule_selection_ignores_a_broken_rule(bundle_tree):
     tree, _ = bundle_tree
     (tree / "rules/rule-broken.mdc").write_text("no frontmatter", encoding="utf-8")
     bundle = await build_persona_bundle("engineer", "R", tier="deep",
                                         selection=ComponentSelection(rules=()))
-    assert bundle.rules_loaded == [] and bundle.rules_block == ""
+    assert bundle.rules_loaded == ["human-decides", "laiws"]
 
 
 @pytest.mark.asyncio
@@ -493,7 +502,7 @@ async def test_selected_rules_ignore_a_broken_unselected_rule(bundle_tree):
     write_mdc(tree / "rules/rule-copy2.mdc", {"name": "dup", "priority": 2}, "B")
     bundle = await build_persona_bundle("engineer", "R", tier="deep",
                                         selection=ComponentSelection(rules=("truth",)))
-    assert bundle.rules_loaded == ["truth"]
+    assert bundle.rules_loaded == ["human-decides", "laiws", "truth"]
     with pytest.raises(ValueError, match="Duplicate"):
         await build_persona_bundle("engineer", "R", tier="deep",
                                    selection=ComponentSelection(rules=("dup",)))
@@ -511,7 +520,7 @@ async def test_exact_selection_ignores_the_agents_unused_declared_lists(bundle_t
 
 def test_disabled_rules_still_validate_a_selection(bundle_tree, monkeypatch):
     monkeypatch.setattr(rules, "RULES_ENABLED", False)
-    assert rules.load_selected_rules(["truth"]) == []
+    assert [rule.name for rule in rules.load_selected_rules(["truth"])] == ["human-decides", "laiws"]
     with pytest.raises(ValueError, match="missing"):
         rules.load_selected_rules(["missing"])
 
@@ -538,8 +547,8 @@ async def test_headless_bundle_omits_rules_a_one_shot_run_cannot_follow(bundle_t
     monkeypatch.setattr(config, "CLIENT_PROFILE", "headless")
     headless = await build_persona_bundle("engineer", "A", tier="standard")
 
-    assert interactive.rules_loaded == ["truth", "agent-cooperation", "thread-status"]
-    assert headless.rules_loaded == ["truth"]
+    assert interactive.rules_loaded == ["human-decides", "laiws", "truth", "agent-cooperation", "thread-status"]
+    assert headless.rules_loaded == ["human-decides", "laiws", "truth"]
     for name, _ in SESSION_RULES:
         assert f"### Rule: {name}" in interactive.rules_block
         assert f"### Rule: {name}" not in headless.rules_block
@@ -547,7 +556,7 @@ async def test_headless_bundle_omits_rules_a_one_shot_run_cannot_follow(bundle_t
     descriptor = PersonaDescriptor(activation_id="a", **{key: getattr(headless, key) for key in (
         "agent", "bundle_revision", "scope", "skills_loaded", "implants_loaded", "rules_loaded")})
     footer = persona_footer(descriptor)
-    assert "**Rules**: truth ·" in footer
+    assert "**Rules**: truth · Agents-Core " in footer  # the laws always work, so the footer does not repeat them
     assert "thread-status" not in footer and "agent-cooperation" not in footer
     # The revision covers what was sent; at the standard tier only the rules differ.
     assert headless.bundle_revision != interactive.bundle_revision
@@ -563,7 +572,7 @@ async def test_headless_keeps_a_flows_exact_rule_selection(bundle_tree, monkeypa
     monkeypatch.setattr(config, "CLIENT_PROFILE", "headless")
     bundle = await build_persona_bundle("engineer", "A", tier="standard",
                                         selection=ComponentSelection(rules=("thread-status",)))
-    assert bundle.rules_loaded == ["thread-status"]
+    assert bundle.rules_loaded == ["human-decides", "laiws", "thread-status"]
 
 
 @pytest.mark.asyncio

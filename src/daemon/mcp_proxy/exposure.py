@@ -8,8 +8,9 @@ from mcp.server.lowlevel.server import request_ctx
 
 
 def tool_name(alias, original):
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", original):
-        stem = re.sub(r"[^A-Za-z0-9_-]", "_", original)[:27]
+    # A name that begins with "_" would read as one behind an alias that ends with it: mail and _send, mail_ and send.
+    if not re.fullmatch(r"(?!_)[A-Za-z0-9_-]{1,32}", original):
+        stem = re.sub(r"[^A-Za-z0-9_-]", "_", original).lstrip("_")[:27] or "tool"
         original = stem + "_" + hashlib.sha256(original.encode()).hexdigest()[:4]
     return alias + "__" + original
 

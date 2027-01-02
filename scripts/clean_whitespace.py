@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+"""Rewrite the text files under the current directory without extra blank lines.
+
+It takes no arguments and starts at once: a run of blank lines becomes one and a
+file ends with one newline. The exit code is 1 when it changed a file, 0 when it
+changed none, and 2 when it refused its arguments.
+"""
+import argparse
 import os
 import re
 import sys
@@ -10,7 +17,7 @@ TARGET_EXTENSIONS = {
     '.sh', '.bash', '.zsh', '.env', '.example'
 }
 IGNORE_DIRS = {
-    '.git', '.venv', '.venvs', '__pycache__', 'node_modules',
+    '.git', '.venv', '.venvs', '.tools', '__pycache__', 'node_modules',
     'chroma_db', 'data', 'dist', 'build',
     '.pytest_cache', '.mypy_cache', 'logs'
 }
@@ -58,7 +65,12 @@ def clean_file(filepath):
         return True
     return False
 
-def main():
+def main(argv=()):
+    # Before this check the script ignored its arguments, so `--help` rewrote the tree.
+    argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+    ).parse_args(argv)
+
     root_dir = os.getcwd()
     changed_files = 0
 
@@ -82,4 +94,4 @@ def main():
         sys.exit(0)
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

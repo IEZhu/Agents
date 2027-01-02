@@ -9,7 +9,7 @@ One Python process holds the embedding model (`microsoft/harrier-oss-v1-270m` by
 default), the router, and shared
 indexes. Desktop Chat connects through a stdio bridge: `bridge/stdio.mjs`
 (Node 22+, no npm dependencies) when Node is available, otherwise
-`bridge/stdio.py` (Python standard library, no extra package). MCP SDK 1.28.1 is pinned in `pyproject.toml`, `requirements.txt`,
+`bridge/stdio.py` (Python standard library, no extra package). MCP SDK 1.30.0 is pinned in `pyproject.toml`, `requirements.txt`,
 and `uv.lock`. The port above is the default; `install --port` can change it.
 Installation requires the default model's plain-file copy under
 `FASTEMBED_CACHE_DIR` (default `~/.cache/fastembed`, then
@@ -20,6 +20,33 @@ intfloat/multilingual-e5-large` pins a cached e5-large snapshot instead. See
 [Embedding model](#embedding-model) for the switch on update. `install` reads `FASTEMBED_CACHE_DIR` from the shell
 environment, not from `.env`, so export a custom cache directory before running
 it; the service then always uses the path recorded at installation.
+
+A stdio bridge also names its own process to the daemon. It sends a random key in
+`X-Agents-Lease` with the `cooperation_register` and `cooperation_apply` calls it
+forwards and, once its session has made one, posts that key to
+`POST /cooperation/lease` (bearer token; not an MCP tool, so a model cannot call it)
+on a timer, so that the session's cooperation participants stay live while its model
+can make no call. The
+[cooperation runtime guide](agent-cooperation/runtime.md#priority-and-host-limitations)
+states the rules and their bound. A daemon that runs no coordinator answers 404 and
+the bridge stops asking until the next of those two calls, or asks again at once when
+one of them was forwarded while that renewal was on its way. A renewal writes to the
+cooperation journal, so the route admits it only while the daemon is ready (503 while
+it starts or drains) and counts it among the requests a drain waits for. A 503, or no
+answer at all, stops nothing: the bridge asks again every 30 seconds, for an hour after
+the last answer it read, so a daemon that is gone for good costs one local request in 30
+seconds for that hour. A renewal runs on threads of its own, apart from those the models'
+calls share, so slow calls in their queue do not hold it back, and one still writing
+after its request went away counts in `io_pending` until it ends. It is not refused when
+the requests in flight reach their limit, which would let the participants of a busy
+daemon lapse; renewals have a limit of their own instead, four at once, past which the
+route answers 503 at once, so that they cannot crowd out the models' calls either. It
+does not reset the service's idle time, so a session that only renews does not keep an
+[automatic update](#automatic-updates-opt-in) waiting. The restart of such an update
+ends no lease: the coordinator's next start leaves the participants a window of 120
+seconds to reconnect, and the bridge's next renewal inside it is enough. The bridge has
+gone on asking while the daemon was away, so that holds also when the restart takes
+several minutes, as a switch of the [embedding model](#embedding-model) can.
 
 The daemon supports persona protocol 2 only. Transport migration does not
 rewrite client instructions. Follow [the routing protocol](routing_flow.md) when
@@ -150,8 +177,9 @@ the local rollout and its exact checks separately from normal installation.
 Run commands from the installation root with its Python interpreter. For the
 first migration:
 
-1. While the current clients are still running, capture the process baseline,
-   back up client configurations and run `audit`.
+1. While the current clients are still running, capture the process baseline
+   (macOS alone: on Windows look at the Python processes in Task Manager), back
+   up client configurations and run `audit`.
 2. Stop this installation's stdio servers by disabling Agents-Core in open
    clients or ending those sessions; the client applications can stay open.
    `install` fails while any stdio server of this installation holds the
@@ -666,16 +694,19 @@ responds; otherwise it reports `not_installed`, `starting`, or `stopped` from lo
 configuration and launchd. A live response includes PID, boot ID, request
 counts (`inflight` for work, `streams` for open client notification streams),
 `idle_seconds` since the last request finished, and pending job counts
-(`io_pending` for running or queued I/O jobs, user sync and artifact work included,
+(`io_pending` for running or queued I/O jobs, user sync, artifact work and lease
+renewals included,
 `inference_pending` for embedding work, and `local_inference_pending` for detached
 local-generation work), and the `user_sync` summary
 (see [User library sync](#user-library-sync)).
 Automatic update admission checks `local_inference_pending` both before building
 and again before draining, so detached generation prevents an idle update.
-When the service does not respond, `status` also reports `supervised` (launchd
+When an installed service does not respond, `status` also reports `supervised` (launchd
 has the job loaded; on Windows, the task's repetition is on), `maintenance` and `transaction`, and reads the `user_sync`
 summary with the sync engine; a `transaction` that remains while no controller
-command is running requires `recover`. `/health` requires a
+command is running requires `recover`. Without an installed service it reports
+`not_installed` and none of these three, even when an interrupted update left its
+files behind. `/health` requires a
 bearer token and, besides the MCP SDK `version`, returns `agents_core_version`
 (the Agents-Core version shown in the footer, see
 [routing reference](routing_flow.md)) and `agents_core_commit`, the full Git commit
@@ -804,7 +835,8 @@ A request sent during the stop window fails and can be retried. After
 .venv/bin/python -m src.daemon flows-ui --auto off  # require the one-use code and end every session (on restores the default)
 ```
 
-The daemon serves a local settings page at `/ui` with six tabs.
+The daemon serves a local settings page at `/ui` with nine tabs: Flows, Agents, Rules,
+Skills, Implants, History, Memory, Work map and Decisions.
 
 `/ui` opens on an overview of the installation
 ([#188](https://github.com/IEZhu/Agents/issues/188)) in the place of the list and
@@ -1041,10 +1073,11 @@ seconds while the browser tab is visible (see
   registered workspace in the place of the list and the item: the questions sessions asked
   with `decision_update`, grouped and in priority order, each with its options, the
   recommended one marked, its links and what it blocks. The user answers, defers, comments,
-  reopens or accepts a group's recommendations there; those actions are the page's alone
-  and need its `Origin` and `X-Agents-UI` header, while the reads (`GET /ui/api/decisions/list`,
-  `/one`, `decisions_ui.py`) are polls and not activity. A read-only strip at the bottom
-  counts the work-map nodes that need attention, per repository.
+  reopens, records an outcome, opens a decision for sharing or accepts a group's
+  recommendations there; those actions are the page's alone and need its `Origin` and
+  `X-Agents-UI` header, while the reads (`GET /ui/api/decisions/list`, `/one`,
+  `decisions_ui.py`) are polls and not activity. A read-only strip at the bottom counts
+  the work-map nodes that need attention, per repository.
 
 The **Autodev** chip under the version, and `/ui#autodev`, open the autodev
 schedule's settings ([#348](https://github.com/IEZhu/Agents/issues/348)) in the place
@@ -1117,8 +1150,11 @@ The switches are one installation-wide state in `flows/.user/components.json`
 damaged file means everything is on). A switched-off component is left out of
 persona bundles: its block, `*_loaded` list, footer entry and therefore
 `bundle_revision`. Switching off a rule, a core skill or a preferred implant is
-never an error; with every rule off the `rules_block` is empty and the footer
-shows `—`, as with `RULES_ENABLED=0`. The `load_implants` tool also leaves out
+never an error, except for the
+[laws](../rules/README.md#laws-laiws) `human-decides` and `laiws`, which have no switch: their
+page says **Always on**, a request to switch one off is refused with `component_mandatory`
+(403), and their names in the file are ignored. With every other rule off, the `rules_block`
+holds them alone, as with `RULES_ENABLED=0`. The `load_implants` tool also leaves out
 switched-off implants. The per-query path (`_load_and_enrich` and the enrichment, which only the
 evaluation harnesses use) ignores the switches on purpose, so evaluation results do not depend on local
 settings. A change applies to the next bundle the server builds (a new
@@ -1597,8 +1633,8 @@ stdio servers use separate slots, and history indexes within each slot are keyed
 by workspace. A restart reuses an available slot and its compatible indexes.
 Without process locking, stdio uses temporary state and file locks serialize
 threads within that process only. The HistoryStore LRU holds
-at most eight stores and retains active entries. Cache resets and rollback
-retain source history.
+at most eight stores and retains active entries: those a search uses and those
+whose index is being refreshed. Cache resets and rollback retain source history.
 
 ## Updates and recovery
 
@@ -1610,7 +1646,9 @@ retain source history.
 Updates require a clean target branch and a fast-forward. A target that changes
 the Python dependencies gets an environment of its own inside the same
 transaction. Clients may stay connected (see [Drain and connected
-clients](#drain-and-connected-clients)).
+clients](#drain-and-connected-clients)). Hook scripts and instruction sections that setup
+copied into client profiles stay as they were; refresh them
+[after an update that changes them](install.md#after-an-update-hooks-and-instructions).
 
 `update` and `recover` act on the service whose state directory they find: the one
 `--state` or `AGENTS_SERVICE_DIR` names, else the one of the checkout whose code runs
@@ -1906,7 +1944,8 @@ generation ([src/model_migration.py](../src/model_migration.py)) moves to
    restores the previous `service.json`, indexes and code and starts the service
    again; `recover` does the same after an interrupted switch.
 
-Histories re-embed and the router cache resets on first use. With automatic
+Histories re-embed and the router cache resets on first use; a history search
+answers `warming_up` with its progress until its index is ready. With automatic
 updates enabled, the first scheduled run after the update that brought this code
 switches the model even without a new commit, once the service is idle. Without
 them, run `update` once more after the update that brought this code: the

@@ -7,8 +7,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from src.daemon.workspaces import WorkspaceError
-from src.schemas.artifacts import ArtifactManifest
+from src.daemon.workspaces import WorkspaceError, WorkspaceMismatch
+from src.schemas.artifacts import MAX_WORKSPACE_CHARS, ArtifactManifest
 from .store import ArtifactError, ArtifactStore
 
 SCHEMA = "agents-core/artifacts/1"
@@ -62,7 +62,14 @@ class ManifestReference(Request):
     manifest_sha256: SHA
 
 
-class Read(ManifestReference):
+class ManifestRead(ManifestReference):
+    # Only the tool resolves the session's client with it (tools.resolve_service); the service
+    # reads that client and never resolves it again (ArtifactService.call). A reader takes it
+    # because a package names it in its calls (#1092).
+    workspace: str | None = Field(default=None, max_length=MAX_WORKSPACE_CHARS)
+
+
+class Read(ManifestRead):
     artifact_id: ARTIFACT_ID
     offset: int = Field(default=0, ge=0, le=4194304)
     max_bytes: int = Field(default=16384, ge=4, le=65536)
@@ -70,7 +77,7 @@ class Read(ManifestReference):
 
 REQUEST_MODELS = {
     "artifact_publish": Publish, "artifact_manifest_create": ManifestCreate,
-    "artifact_manifest_get": ManifestReference, "artifact_manifest_verify": ManifestReference,
+    "artifact_manifest_get": ManifestRead, "artifact_manifest_verify": ManifestRead,
     "artifact_manifest_release": ManifestReference, "artifact_read": Read,
 }
 
@@ -135,7 +142,12 @@ class ArtifactService:
     @staticmethod
     def workspace(client):
         try:
+            # A named workspace the session's grant does not cover is refused before any store is
+            # read, as get_subagent_context and workmap_update refuse it (#576, #1092).
+            client.require_workspace_match()
             return str(client.workspace_root())
+        except WorkspaceMismatch as error:
+            raise ArtifactError("workspace_mismatch", str(error)) from None
         except WorkspaceError:
             code = (client.error or "workspace_required").split(":", 1)[0]
             if code not in ("workspace_required", "workspace_invalid", "workspace_unsafe"):
@@ -143,6 +155,14 @@ class ArtifactService:
             raise ArtifactError(code, "A valid workspace is required.") from None
 
     async def call(self, name, client, arguments):
+        """Run artifact tool ``name`` for ``client``, a context its caller has already resolved.
+
+        A reader's ``workspace`` is validated here with the other arguments and never resolved:
+        tools.resolve_service resolves ``client`` with it, which selects the root over stdio and
+        records a path outside an HTTP grant as ``mismatch``, refused by ``workspace`` above. A
+        client resolved without that argument carries neither, so a direct caller passing a
+        workspace resolves the client with it first (#1092).
+        """
         request = validate_arguments(name, arguments)
         try:
             workspace = self.workspace(client)

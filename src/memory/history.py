@@ -446,12 +446,17 @@ def set_sync(integration):
     return previous
 
 
-def _machine_history(history_path: str) -> Optional[MachineHistory]:
+def _machines(history_path: str) -> Optional[MachineHistory]:
+    """The other machines' history as the sync lists it; None without a sync, or when the repository
+    takes no part in it. A listing that fails raises: that is not the answer None is."""
     integration = _sync
-    if integration is None:
-        return None
+    return integration.machines(history_path) if integration is not None else None
+
+
+def _machine_history(history_path: str) -> Optional[MachineHistory]:
+    """``_machines`` for a reader of the journal, which shows this machine's when the listing fails."""
     try:
-        return integration.machines(history_path)
+        return _machines(history_path)
     except Exception:
         logger.warning("could not list other machines' history for %s", history_path, exc_info=True)
         return None
@@ -2194,6 +2199,33 @@ class HistoryReader:
 
 # --- Lazy semantic store -----------------------------------------------------
 
+UNFINISHED = "unfinished"  # stands for the content hash in the marker of an index still being refreshed
+CHECKPOINT_SECONDS = 60.0  # how much embedding an interrupted refresh loses at most, and one more part
+EMBED_AT_ONCE = 32  # entries
+
+
+class IndexRefreshing(RuntimeError):
+    """The index is still being refreshed when a search has waited as long as its caller allows.
+
+    ``embedded`` of ``total`` entries have a vector so far; ``total`` is 0 before they are counted.
+    """
+
+    def __init__(self, embedded: int, total: int):
+        super().__init__(f"the history index is being refreshed: {embedded} of {total} entries are embedded")
+        self.embedded, self.total = embedded, total
+
+
+class _Refresh:
+    """One refresh that runs beside the searches waiting for it."""
+
+    def __init__(self):
+        self.begun = time.monotonic()
+        self.done = threading.Event()
+        self.result = None  # what ``HistoryStore._indexed`` returns
+        # Holds until there is a result: a thread can also end by something that is no ``Exception``.
+        self.error: Optional[Exception] = RuntimeError("the history index refresh ended without a result")
+
+
 class HistoryStore:
     """Lazy semantic recall over history entries.
 
@@ -2215,9 +2247,19 @@ class HistoryStore:
         self.store_name = store_name
         self.archive_dir = archive_dir or os.path.join(os.path.dirname(self.history_path), "history")
         self._store = None  # lazy
+        self._stamp: Optional[Tuple[int, int, int]] = None  # of the files that ``_store`` was read from or saved to
+        self._save_lock = os.path.join(self.data_dir, f".{store_name}.save.lock")
         self._index_lock = threading.RLock()
+        self._refreshing: Optional[_Refresh] = None
+        self._refreshing_guard = threading.Lock()
+        self._embedded = (0, 0)  # entries with a vector, and all of them, in the refresh that runs
 
     # ------------------------------------------------------------------ public
+    @property
+    def refreshing(self) -> bool:
+        """Whether a refresh that a search with ``wait`` began still runs."""
+        return self._refreshing is not None
+
     def search(
         self,
         query: str,
@@ -2229,8 +2271,14 @@ class HistoryStore:
         since: Optional[str] = None,
         until: Optional[str] = None,
         counts: Optional[Dict[str, Any]] = None,
+        wait: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """Return top-``limit`` entries with semantic distance.
+
+        The index is refreshed first. With ``wait`` that runs on a thread of
+        its own, and a search that has waited ``wait`` seconds raises
+        ``IndexRefreshing`` while the refresh goes on (#582); without it the
+        caller embeds whatever is missing itself.
 
         ``embed_query`` / ``embed_texts`` are injectable so tests can swap in
         deterministic fakes; production callers leave them None and the
@@ -2242,26 +2290,34 @@ class HistoryStore:
         archives or a pending rotation this index does not hold: without a
         merged history the index is ``history.md`` alone, and the value is the
         clock reading of its oldest entry, or "" when it holds none.
+        ``counts`` receives ``not_refreshed``, the reason, when the other machines'
+        history could not be listed and the search ran on the index as it was
+        last stored (see ``_ensure``).
         """
         from src.engine.embedder import model_fingerprint
         first, last = range_bounds(since, until)
         within = _range_filter(first, last)
         if within is not None and counts is not None:
             counts["range_excluded"] = 0  # an empty index excludes nothing
-        with self._index_lock:
-            machines = _machine_history(self.history_path)
-            local = within is not None and counts is not None and machines is None
+        deadline = None if wait is None else time.monotonic() + wait
+
+        def index():
+            return self._indexed(embed_texts) if deadline is None else self._refreshed(embed_texts, deadline)
+
+        # A search beside the refreshes takes no part in their lock: each works on a store of its own.
+        with self._index_lock if deadline is None else contextlib.nullcontext():
+            checked = model_fingerprint()
+            store, machines = index()
 
             def unsearched(oldest: str) -> None:
                 # Called only after ``_ensure`` read history.md: a rotation that finished before that
                 # read has written its archive or pending file by then, so the check sees it. One that
                 # finishes after the read is seen too, although the index already holds its entries:
                 # the note then asks for a repeat that was not needed, which is the safe side.
+                local = within is not None and counts is not None and machines is None
                 if local and self._unindexed_may_reach(first):
                     counts["unsearched_before"] = oldest
 
-            checked = model_fingerprint()
-            store = self._ensure(machines, embed_texts)
             if store.count() == 0:
                 unsearched("")
                 return []
@@ -2272,11 +2328,13 @@ class HistoryStore:
             if model_fingerprint() != checked:
                 # Loading the model changed the fingerprint the index was
                 # checked against: check it again for the loaded snapshot.
-                store = self._ensure(machines, embed_texts)
+                store, machines = index()
                 if store.count() == 0:
                     unsearched("")
                     return []
-            keep = _machine_filter(machine, machines)
+            if isinstance(machines, Exception) and counts is not None:
+                counts["not_refreshed"] = str(machines) or type(machines).__name__
+            keep = _machine_filter(machine, machines if isinstance(machines, MachineHistory) else None)
             tags = _tag_filter(tag)
             result = store.query(vec, n_results=store.count() if keep or tags or within else limit)
             out: List[Dict[str, Any]] = []
@@ -2360,15 +2418,120 @@ class HistoryStore:
 
         Returns the underlying ``NumpyVectorStore``.
         """
-        with self._index_lock:
-            return self._ensure(_machine_history(self.history_path), embed_texts)
+        return self._indexed(embed_texts)[0]
 
     # ------------------------------------------------------------------ helpers
-    def _ensure(self, machines: Optional[MachineHistory], embed_texts=None):
+    def _indexed(self, embed_texts=None):
+        """The refreshed store and what ``_listed`` said of the machines whose history it covers."""
         with self._index_lock:
-            from src.engine.vector_store import NumpyVectorStore  # heavy import — defer
-            if self._store is None:
-                self._store = NumpyVectorStore(name=self.store_name, data_dir=self.data_dir)
+            machines = self._listed()
+            return self._ensure(machines, embed_texts), machines
+
+    def _refreshed(self, embed_texts, deadline: float):
+        """``_indexed`` from a refresh that began after this call, waited for until ``deadline``.
+
+        Searches share the one refresh that runs. A long one held the request that started it, every
+        other search of the repository and, through the inference queue, persona routing, until the
+        shared service had no thread left to answer with.
+        """
+        arrived = time.monotonic()
+        while True:
+            with self._refreshing_guard:
+                refresh = self._refreshing
+                if refresh is None:
+                    refresh, self._embedded = _Refresh(), (0, 0)
+                    # Assigned once the thread runs: one that cannot start leaves nothing to wait for.
+                    threading.Thread(target=self._run, args=(refresh, embed_texts), name="history-index",
+                                     daemon=True).start()
+                    self._refreshing = refresh
+            if not refresh.done.wait(max(0.0, deadline - time.monotonic())):
+                raise IndexRefreshing(*self._embedded)
+            if refresh.begun >= arrived:  # an earlier one may have read the journal before its last entry
+                if refresh.error is not None:
+                    raise refresh.error
+                return refresh.result
+
+    def _run(self, refresh: _Refresh, embed_texts) -> None:
+        try:
+            refresh.result = self._indexed(embed_texts)
+            refresh.error = None
+        except Exception as error:  # for the searches that wait; one that left finds it in the log
+            logger.warning("could not refresh the history index of %s: %s", self.history_path, error)
+            refresh.error = error
+        finally:
+            with self._refreshing_guard:
+                self._refreshing = None
+            refresh.done.set()
+
+    def _listed(self) -> "MachineHistory | Exception | None":
+        """The machines whose history the index covers, or the error that kept them from being listed
+        while a stored index can still be searched. Without one, the error leaves the local journal."""
+        try:
+            return _machines(self.history_path)
+        except Exception as error:
+            stored = self._searchable()
+            logger.warning("could not list other machines' history for %s; %s", self.history_path,
+                           "its index stays as it is" if stored else "its index covers this machine's journal",
+                           exc_info=True)
+            return error if stored else None
+
+    def _searchable(self) -> bool:
+        """Whether the stored index loads and holds vectors of the current embedding configuration."""
+        from src.engine.embedder import model_fingerprint
+        # The marker goes before vectors of another model are saved and comes back after, so one that is
+        # read while no save can run describes the files that are read with it.
+        with self._no_save():
+            try:
+                with open(os.path.join(self.data_dir, ".history_fingerprint")) as stream:
+                    saved = stream.read()
+            except FileNotFoundError:
+                return False
+            if saved.partition(":")[2] != model_fingerprint():
+                return False
+            self._load()
+        return self._store.count() > 0  # files that do not belong together load as an empty store
+
+    def _no_save(self):
+        """No save runs in this block: it shares the save lock, which a save holds alone.
+
+        A save replaces two files one after the other, and a load that meets half of one takes it for
+        damage and removes both. The lock of the index does not serve for this: a rebuild holds it for
+        as long as it embeds. Without the directory there is nothing to load and nothing is created.
+        """
+        return file_lock(self._save_lock, shared=True) if os.path.isdir(self.data_dir) else contextlib.nullcontext()
+
+    def _load(self, again: bool = False) -> None:
+        """Read the stored index, inside ``_no_save``, unless ``_store`` holds what was saved last."""
+        from src.engine.vector_store import NumpyVectorStore  # heavy import — defer
+        stamp = self._saved_stamp()
+        if again or self._store is None or stamp != self._stamp:
+            self._store, self._stamp = NumpyVectorStore(name=self.store_name, data_dir=self.data_dir), stamp
+
+    def _save(self) -> None:
+        with file_lock(self._save_lock):
+            self._store.save()
+            self._stamp = self._saved_stamp()
+
+    def _saved_stamp(self) -> Optional[Tuple[int, int, int]]:
+        """What tells one save from the next, or None when nothing is stored."""
+        try:
+            info = os.stat(os.path.join(self.data_dir, f"{self.store_name}.json"))
+        except FileNotFoundError:
+            return None
+        return info.st_mtime_ns, info.st_ino, info.st_size
+
+    def _ensure(self, machines: "MachineHistory | Exception | None", embed_texts=None):
+        """The index of the history that ``machines`` describes, see ``_listed``.
+
+        An error in place of the machines leaves the stored index alone. Taken for "no other
+        machine", one failed listing replaced the vectors of a merged history with those of the
+        local journal, and the next search embedded thousands of entries again.
+        """
+        with self._index_lock:
+            if isinstance(machines, Exception):
+                return self._store  # ``_searchable`` has loaded it
+            with self._no_save():
+                self._load()
             if machines is not None:
                 return self._ensure_merged(machines, embed_texts)
 
@@ -2382,7 +2545,7 @@ class HistoryStore:
                     # embedding model. Unsafe artifacts remain storage errors.
                     if self._store.count() > 0:
                         self._store.clear()
-                        self._store.save()
+                        self._save()
                     return self._store
             from src.engine.embedder import model_fingerprint
             digest = hashlib.sha256(data).hexdigest() + ":" + model_fingerprint()
@@ -2404,7 +2567,7 @@ class HistoryStore:
         if not files:
             if self._store.count() > 0:
                 self._store.clear()
-                self._store.save()
+                self._save()
             # Content that comes back must be indexed again, not matched with an empty store.
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(self.data_dir, ".history_fingerprint"))
@@ -2427,33 +2590,45 @@ class HistoryStore:
         ``load`` returns the entries to index (default: those of ``history.md``);
         it runs only when a rebuild is needed.
         """
-        from src.engine.vector_store import NumpyVectorStore
         from src.daemon.state import atomic_private
         marker = os.path.join(self.data_dir, ".history_fingerprint")
         try:
             with open(marker) as stream: saved = stream.read()
         except FileNotFoundError:
             saved = None
-        if saved != digest or not os.path.exists(os.path.join(self.data_dir, f"{self.store_name}.npz")):
+        vectors = os.path.join(self.data_dir, f"{self.store_name}.npz")
+        with self._no_save():
+            # Another process may have rebuilt the index while this one waited for its lock. A rebuild
+            # here takes a store of its own, since searches may still read the one before.
+            self._load(again=saved != digest or not os.path.exists(vectors))
+        if saved != digest or not os.path.exists(vectors):  # a load removes files that are damaged
             # Stored vectors stay valid only for the embedding
             # configuration that produced them.
             reuse = saved is not None and saved.partition(":")[2] == digest.partition(":")[2]
+
+            def unfinished():
+                # Vouches for the model of every stored vector and for no
+                # content: a refresh that ends here goes on from them.
+                atomic_private(marker, UNFINISHED + ":" + digest.partition(":")[2])
+
             if reuse:
-                # Reuse the vectors this marker describes: another
-                # process may have rewritten the store since it loaded.
-                self._store = NumpyVectorStore(name=self.store_name, data_dir=self.data_dir)
-            if saved is not None:
+                unfinished()
+            elif saved is not None:
                 # A rebuild that saves the store but dies before the
                 # new marker must not leave the old marker vouching
                 # for vectors from another configuration.
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(marker)
-            self._rebuild(embed_texts=embed_texts, reuse_vectors=reuse, entries=load() if load else None)
+            self._rebuild(embed_texts=embed_texts, reuse_vectors=reuse, entries=load() if load else None,
+                          saved=unfinished)
             atomic_private(marker, digest)
 
     def _rebuild(self, embed_texts=None, reuse_vectors: bool = False,
-                 entries: Optional[List[HistoryEntry]] = None) -> None:
+                 entries: Optional[List[HistoryEntry]] = None, saved: Callable[[], None] = lambda: None) -> None:
         """Replace the index with every current entry.
+
+        A long rebuild stores what it has embedded every ``CHECKPOINT_SECONDS``
+        and calls ``saved`` after it, so an interrupted one does not start over.
 
         ``entries`` defaults to those of ``history.md``; the callers pass the
         entries they hashed. With *reuse_vectors*, an entry
@@ -2465,7 +2640,7 @@ class HistoryStore:
             entries = HistoryReader(self.history_path).read_all()
         if not entries:
             self._store.clear()
-            self._store.save()
+            self._save()
             return
 
         if embed_texts is None:
@@ -2485,26 +2660,40 @@ class HistoryStore:
         ids = [e.id for e in entries]
         documents = [self._format_for_embedding(e) for e in entries]
         vectors = self._reusable_vectors(dict(zip(ids, documents))) if reuse_vectors else {}
-        missing = [i for i, id_ in enumerate(ids) if id_ not in vectors]
-        if missing:
-            fresh = list(embed_texts([documents[i] for i in missing]))
-            if len(fresh) != len(missing):
-                raise ValueError(f"Embedder returned {len(fresh)} vectors for {len(missing)} history entries")
-            vectors.update((ids[i], vector) for i, vector in zip(missing, fresh))
-        embeddings = np.stack([np.asarray(vectors[id_], dtype=np.float32) for id_ in ids])
 
-        metadatas = [
-            {
-                "timestamp": e.timestamp,
-                "intent": e.intent,
-                "tags": e.tags,
-                "files": e.files,
-                "machine": e.machine,
-            }
-            for e in entries
-        ]
-        self._store.replace(ids=ids, embeddings=embeddings, documents=documents, metadatas=metadatas)
-        self._store.save()
+        def store() -> None:
+            held = [i for i, id_ in enumerate(ids) if id_ in vectors]
+            self._store.replace(
+                ids=[ids[i] for i in held],
+                embeddings=np.stack([np.asarray(vectors[ids[i]], dtype=np.float32) for i in held]),
+                documents=[documents[i] for i in held],
+                metadatas=[
+                    {
+                        "timestamp": entries[i].timestamp,
+                        "intent": entries[i].intent,
+                        "tags": entries[i].tags,
+                        "files": entries[i].files,
+                        "machine": entries[i].machine,
+                    }
+                    for i in held
+                ])
+            self._save()
+
+        # Documents of similar length share a batch, which is padded to its longest one.
+        missing = sorted((i for i, id_ in enumerate(ids) if id_ not in vectors), key=lambda i: len(documents[i]))
+        stored = time.monotonic()
+        for start in range(0, len(missing), EMBED_AT_ONCE):
+            self._embedded = (len(vectors), len(ids))
+            if start and time.monotonic() - stored >= CHECKPOINT_SECONDS:
+                store()
+                saved()
+                stored = time.monotonic()
+            part = missing[start:start + EMBED_AT_ONCE]
+            fresh = list(embed_texts([documents[i] for i in part]))
+            if len(fresh) != len(part):
+                raise ValueError(f"Embedder returned {len(fresh)} vectors for {len(part)} history entries")
+            vectors.update((ids[i], vector) for i, vector in zip(part, fresh))
+        store()
 
     def _reusable_vectors(self, documents: dict[str, str]) -> dict:
         """Map each id whose stored document equals ``documents[id]`` to its stored vector."""

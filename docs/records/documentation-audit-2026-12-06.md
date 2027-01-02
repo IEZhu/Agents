@@ -1,7 +1,8 @@
 # Documentation audit — 2026-12-06
 
-**Status:** recorded audit, 2026-12-06, taken before each of that day's two `dev`
-to `main` promotions. The first review covered `origin/dev` at `926827de`, and a
+**Status:** recorded audit, 2026-12-06, and a historical record since 2026-12-30: the
+[audit of 2026-12-30](documentation-audit-2026-12-30.md) covers what came later. It was
+taken before each of that day's two `dev` to `main` promotions. The first review covered `origin/dev` at `926827de`, and a
 [delta](#delta-for-820-823-and-824) covers #820, merged at `ed1f1f5e`, and #823 and #824, the
 fixes that promotion's own review asked for; it was tagged `v26.12.06.0757`. The
 [second](#second-promotion) covers `origin/dev` at `b48a6a6c`, with #825, #827, #828,

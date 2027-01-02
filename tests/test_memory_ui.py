@@ -21,6 +21,7 @@ from src.daemon.client_dirs import claude_config_dirs, codex_homes
 from src.daemon.memory_ui import links
 from src.daemon.state import read_json
 from src.daemon.workspaces import WorkspaceRegistry
+from tests.service_ready import service_ready
 
 TOKEN = "s" * 48
 UI = {"X-Agents-UI": "1", "Origin": "http://127.0.0.1:8765"}
@@ -91,10 +92,7 @@ async def daemon(tmp_path, monkeypatch):
 
     app = create_app(registry.directory, TOKEN, runtime_loader=runtime)
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if app.state.service.state != "starting":
-                break
-            await asyncio.sleep(.01)
+        await service_ready(app.state.service)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
                                      base_url="http://127.0.0.1:8765") as http:
             yield http, {"home": home, "root": root, "name": name, "main": main, "other": other,

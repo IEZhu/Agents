@@ -16,7 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/_helpers"))
 
-from src import uninstall  # noqa: E402
+from src import json_edit, uninstall  # noqa: E402
 from src.uninstall import Context, main, remove_json_members, remove_routing_block, remove_toml_server  # noqa: E402
 from scripts import install_session_readiness as readiness_installer  # noqa: E402
 import inject_claude_md  # noqa: E402
@@ -673,8 +673,8 @@ def test_json_members_are_removed_in_one_parse(monkeypatch):
     text = ('{\n  "mcpServers": {"Agents-Core": 1, "Agents-Core-Desktop": 2},\n  "projects": {\n' + projects
             + '\n  }\n}\n').encode()
     parses = []
-    original = uninstall._Parser.__init__
-    monkeypatch.setattr(uninstall._Parser, "__init__", lambda self, text: (parses.append(1), original(self, text))[1])
+    original = json_edit._Parser.__init__
+    monkeypatch.setattr(json_edit._Parser, "__init__", lambda self, text: (parses.append(1), original(self, text))[1])
     updated = remove_json_members(text, uninstall.mcp_removals(projects=True), drop_if_empty=[("mcpServers",)])
     assert len(parses) == 1
     document = json.loads(updated)
@@ -758,7 +758,8 @@ def test_git_fixture_setup_ignores_foreign_repository_environment(home, monkeypa
 @pytest.mark.parametrize("case", ["published", "active-commit", "inactive-commit", "detached-commit",
                                  "tagged-commit", "reflog-commit", "stash", "no-remotes", "ignored-note",
                                  "ignored-worktree", "venv-lookalike", "installation-assets", "hidden-untracked",
-                                 "versioned-environments", "venvs-personal"])
+                                 "versioned-environments", "venvs-personal", "private-python", "tools-personal", "tools-python-personal",
+                                 "tools-download-personal"])
 def test_selected_checkout_git_state_is_preserved(home, case):
     """Real Git distinguishes published source and install assets from irreplaceable local state."""
     installation = home / "selected-checkout"
@@ -811,14 +812,80 @@ def test_selected_checkout_git_state_is_preserved(home, case):
     elif case == "venvs-personal":
         write(installation / ".venvs/py313-0123456789ab/bin/python", "auto-update environment\n")
         write(installation / ".venvs/personal/notes.txt", "not an environment auto-update made\n")
+    elif case == "private-python":
+        write(installation / ".tools/python/cpython-3.13.18-linux-x86_64-gnu/bin/python3.13", "setup's download\n")
+        try:
+            os.symlink("cpython-3.13.18-linux-x86_64-gnu", installation / ".tools/python/cpython-3.13-linux-x86_64-gnu")
+        except OSError:
+            if os.environ.get("AGENTS_TEST_REQUIRE_SYMLINKS") == "1":
+                raise
+            pytest.skip("symlinks unavailable")
+        for name in (".gitignore", ".lock", ".temp/partial"):
+            write(installation / ".tools/python" / name, "uv's own\n")
+        for name in ("uv.tar.gz", "uv-x86_64-unknown-linux-gnu/uv", "uv-x86_64-unknown-linux-gnu/uvx"):
+            write(installation / ".tools/.download.a1B2c3" / name, "a killed download\n")
+    elif case in {"tools-personal", "tools-python-personal"}:
+        write(installation / ".tools/python/cpython-3.13.18-linux-x86_64-gnu/bin/python3.13", "setup's download\n")
+        write(installation / (".tools" if case == "tools-personal" else ".tools/python") / "my-script.sh",
+              "not something setup downloads\n")
+    elif case == "tools-download-personal":
+        write(installation / ".tools/.download.a1B2c3/notes.txt", "a name like the download's is not enough\n")
     ctx = context(home, "darwin", uninstall.run_command, AGENTS_HOME=str(installation))
     ctx.source_root = installation
     reason = uninstall.local_work(ctx, installation)
-    if case in {"published", "installation-assets", "versioned-environments"}:
+    if case in {"published", "installation-assets", "versioned-environments", "private-python"}:
         assert reason is None
     else:
         assert reason is not None
     assert (installation / "source.txt").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="requires bash on Unix")
+def test_without_a_system_python_the_uninstaller_runs_on_a_copy_of_the_private_one(tmp_path):
+    """The private Python lies in the directory that the uninstaller removes, so a copy outside it
+    runs (#200); the copy goes away and the exit code stays."""
+    installation = tmp_path / "home/.agents-core"
+    write(installation / "scripts/uninstall.sh", (ROOT / "scripts/uninstall.sh").read_text(encoding="utf-8"))
+    python = installation / ".tools/python/cpython-3.13.18-linux-x86_64-gnu/bin/python3"
+    write(python, f'#!/bin/sh\necho "$0|$PYTHONPATH|$*" > "{tmp_path}/ran"\nexit 3\n').chmod(0o755)
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for command in ("bash", "cp", "dirname", "mktemp", "rm"):
+        (tools / command).symlink_to(shutil.which(command))
+    (tmp_path / "tmp").mkdir()
+    result = subprocess.run([shutil.which("bash"), str(installation / "scripts/uninstall.sh"), "--dry-run"],
+                            env={"PATH": str(tools), "HOME": str(tmp_path / "home"), "TMPDIR": str(tmp_path / "tmp")},
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 3, result.stderr
+    ran, code, arguments = (tmp_path / "ran").read_text().strip().split("|")
+    assert Path(ran).is_relative_to(tmp_path / "tmp") and code == str(installation)
+    assert arguments == "-P -m src.uninstall --dry-run"
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="requires bash on Unix")
+@pytest.mark.parametrize("environment", [".venvs/py312-0123456789ab", "../../elsewhere"])
+def test_the_uninstaller_finds_the_python_that_setup_took(tmp_path, environment):
+    """Setup takes python3.12 where python3 is too old, and so must the uninstaller, or it cannot run at all.
+    The installation's own environment, active here, is passed over: it goes away while the uninstaller runs,
+    or the link to it does."""
+    installation = tmp_path / "home/.agents-core"
+    write(installation / "scripts/uninstall.sh", (ROOT / "scripts/uninstall.sh").read_text(encoding="utf-8"))
+    tools, active = tmp_path / "bin", installation / environment / "bin"
+    ran = f'#!/bin/sh\n[ "$1" = -c ] && exit 0\necho "$0" > "{tmp_path}/ran"\nexit 3\n'
+    for path in (tools / "python3.12", active / "python3", active / "python3.12"):
+        write(path, ran).chmod(0o755)
+    write(tools / "python3", "#!/bin/sh\nexit 1\n").chmod(0o755)
+    (installation / ".venv").symlink_to(environment)
+    for command in ("bash", "dirname", "uname"):
+        (tools / command).symlink_to(shutil.which(command))
+    (tmp_path / "link").symlink_to(installation)
+    for named in (installation, tmp_path / "link"):
+        result = subprocess.run([shutil.which("bash"), str(named / "scripts/uninstall.sh"), "--dry-run"],
+                                env={"PATH": f"{named}/.venv/bin:{tools}", "HOME": str(tmp_path / "home")},
+                                capture_output=True, text=True, timeout=60)
+        assert result.returncode == 3, result.stderr
+        assert (tmp_path / "ran").read_text() == f"{tools}/python3.12\n"
 
 
 def test_updater_environment_names_are_the_ones_src_environments_makes(tmp_path):

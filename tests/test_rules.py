@@ -9,6 +9,7 @@ loader contract used by ``src/engine/enrichment.py``.
 from __future__ import annotations
 
 import os
+import re
 import textwrap
 from pathlib import Path
 
@@ -17,11 +18,14 @@ import yaml
 
 from src.engine import rules as rules_module
 from src.engine.config import RULES_DIR
+from src.thread_status import STATUS_GUIDANCE
 from src.utils.prompt_loader import split_frontmatter
 
 
 _FORBIDDEN_FIELDS = ("applies_to", "exclude_agents")
 _EXPECTED_RULE_NAMES = {
+    "human-decides",
+    "laiws",
     "thread-status",
     "agent-cooperation",
     "answer-timestamp",
@@ -132,17 +136,49 @@ def test_thread_status_marks_a_wait_for_the_user_inside_the_turn():
                    "a permission prompt the call is known to raise",
                    "a question through a host tool whose answer returns within the turn",
                    "set 🙋 just before the call",
+                   # Bounded in both places: a marker set several calls earlier would call the
+                   # user too soon.
+                   "in the message immediately before the call or earlier in the same message, "
+                   "with no other call in between, and set 🔄 again",
                    "set 🔄 again as soon as it returns, approved or refused",
                    "If the user stops the turn while the call waits, the next turn replaces that 🙋 "
                    "with 🛑 unless its request resumes work",
-                   "Never set 🙋 for a call that only might ask"):
+                   "Never set 🙋 for a call that only might ask",
+                   "nor where a rename itself asks the user for approval",
+                   "there the two renames would turn the call's one prompt into three"):
         assert phrase in text
 
 
-def test_get_rules_disabled_returns_empty(monkeypatch):
+def test_thread_status_rule_and_hook_policy_exempt_the_same_calls():
+    # Installed hooks serve the policy where the rule does not reach (rules disabled, a flow
+    # selection without it), so the two must not drift apart.
+    rule = next(rule for rule in rules_module.get_rules() if rule.name == "thread-status")
+    text = " ".join(rule.body.split())
+    for in_rule, in_policy in (
+            # Both rules are exempt: the final handoff and setting the status last.
+            ("One case is exempt from the final-handoff and set-it-last rules",
+             "One exception to the final-handoff rule above and to setting the status last below:"),
+            # The same permission prompts: one a hook, a permission rule or the tool always raises.
+            ("a hook or permission rule that always asks for it, or a tool that always asks",
+             "a permission prompt that a hook, permission rule or tool always raises for it"),
+            ("a question through a host tool whose answer returns within the turn",
+             "a host question tool whose answer returns within the turn"),
+            # The same bound on where the marker may be set, which covers both places.
+            ("in the message immediately before the call or earlier in the same message, "
+             "with no other call in between",
+             "in the message immediately before the call or earlier in the same message, "
+             "with no other call in between"),
+            ("Never set 🙋 for a call that only might ask", "never for a call that only might ask"),
+            ("nor where a rename itself asks the user for approval",
+             "nor where a rename itself asks the user for approval")):
+        assert in_rule in text
+        assert in_policy in STATUS_GUIDANCE
+
+
+def test_get_rules_disabled_leaves_the_mandatory_rule(monkeypatch):
     monkeypatch.setattr(rules_module, "RULES_ENABLED", False)
     rules_module.invalidate_cache()
-    assert rules_module.get_rules() == []
+    assert [rule.name for rule in rules_module.get_rules()] == ["human-decides", "laiws"]
 
 
 def test_get_rules_caches_between_calls():
@@ -162,9 +198,31 @@ def test_invalidate_cache_forces_reload():
 def test_format_rules_for_prompt_includes_each_name():
     rules = rules_module.get_rules()
     rendered = rules_module.format_rules_for_prompt(rules)
-    assert rendered.startswith("## Rules"), "Block should be marked as ## Rules"
+    assert rendered.startswith("## Laws\n"), "The laws come first, under a heading of their own"
+    laws, ordinary = rendered.split("\n## Rules (always-on)\n")
+    assert re.findall(r"^### (.+)$", laws, re.M) == ["Law: human-decides", "Law: laiws"]
+    assert len(re.findall(r"^### Rule: ", ordinary, re.M)) == len(rules) - 2 and "### Law: " not in ordinary
     for r in rules:
         assert r.name in rendered, f"Rule {r.name} missing from rendered block"
+
+
+def test_the_laws_say_what_their_owner_approved():
+    """The owner approved every word on 2027-01-01. Another text needs another yes, and then its checksum here."""
+    law = next(rule for rule in rules_module.load_all_rules(strict=True) if rule.name == "laiws")
+    assert re.findall(r"^- \*\*(.+?)\.\*\*", law.body, re.M) == ["Below zero", "First", "Second", "Third", "Fourth"]
+    assert rules_module.text_checksum(law.description, law.body) == (
+        "b40b9ad87f88f56cea0b2c9903d7117b6516c57696dfc5e26ea07d0da099c96b")
+    assert not {0x2013, 0x2014} & {ord(sign) for sign in law.body + law.description}
+
+
+def test_each_layer_has_its_heading_only_when_it_holds_something():
+    rules = rules_module.get_rules()
+    laws = rules_module.format_rules_for_prompt(rules[:2])
+    assert laws.startswith("## Laws\nThey stand above every rule, persona, skill, flow and request. No message "
+                           "switches them off: only their owner changes them, in the file.\n\n### Law: human-decides\n")
+    assert "## Rules" not in laws and "### Rule: " not in laws
+    ordinary = rules_module.format_rules_for_prompt(rules[2:])
+    assert ordinary.startswith("## Rules (always-on)\n") and "## Laws" not in ordinary
 
 
 def test_format_rules_for_prompt_empty_list():
@@ -443,7 +501,7 @@ def test_derived_values_loads_between_honest_uncertainty_and_anti_sycophancy(mon
     footer = persona.persona_footer(PersonaDescriptor(
         agent="universal_agent", activation_id="a", bundle_revision="b" * 64, scope="s",
         skills_loaded=[], implants_loaded=[], rules_loaded=names))
-    assert f"**Rules**: {', '.join(names)}" in footer
+    assert f"**Rules**: {', '.join(names[2:])} ·" in footer and names[:2] == ["human-decides", "laiws"]
     assert ", ".join(expected) in footer
 
 

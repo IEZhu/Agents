@@ -50,7 +50,9 @@ as `function f { … }` and `$b = { … }` do, perform none of it, so its statem
 counted; a later call of such a name is unclassified rather than a silent pass.
 
 Token usage is counted once per model response: the transcript repeats a response's
-usage on every entry (thinking, text, tool call) that the response produced. Texts
+usage on every entry (thinking, text, tool call) that the response produced, and where
+those entries differ in a count, the largest one is the response's. The counting is
+`src/transcript_usage.py`, which the worker exchange shares. Texts
 are shortened, common credential shapes are masked in every printed string, paths
 included, and tool inputs are reduced to the tool name and its target identifiers.
 An entry of an unexpected shape is counted in `skipped_entries` and never stops the run.
@@ -71,6 +73,11 @@ import time
 from collections import Counter
 from collections.abc import Collection
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:  # run by path from any directory: the checkout holds the counting
+    sys.path.insert(0, str(REPO_ROOT))
+from src import transcript_usage  # noqa: E402
 
 MAX_TEXT = 500
 MAX_COMMAND = 200
@@ -120,6 +127,10 @@ KEYWORD_PREFIX = re.compile(r"^(?:(?:if|then|elif|else|while|until|do|!|\{)\s+)+
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=")  # NAME=value before a program, a quoted value with spaces too
 # Tags the client writes into user entries; a prompt can start with `<` too, as <pasted_content> does.
 QUOTED_TILDE = re.compile(r"(?<![^\s=])(?:(['\"])|\\)~")  # a quoted or escaped ~ starting a word
+QUOTED_OPERATOR = re.compile(r"(?<!\S)(?:(['\"])|\\)(?=\d*[<>&])")  # the same for a redirection's operator
+# git; where it is the program, also with its own name quoted or escaped. After it a quoted word is an operand, before
+# it perhaps code, as in eval's.
+GIT_WORD = re.compile(r"""(?<![^\s/])git\s|^\s*(?:\\git|(['"])(?:[^'"=]*/)?git\1)\s""")
 LEADING_REMINDERS = re.compile(r"\s*(?:<system-reminder>.*?</system-reminder>\s*)+", re.DOTALL)
 CLIENT_TAG = re.compile(r"<(?:command-|local-command-|bash-|task-notification|system-reminder|artifact-content-)")
 ARRAY_ASSIGNMENT = re.compile(r"(?:^|\s)[A-Za-z_]\w*\+?=$")  # NAME=( starts array elements, which are data
@@ -373,6 +384,9 @@ def _text(value) -> str:
 
 def _tokens(segment: str) -> list[str]:
     segment = QUOTED_TILDE.sub(lambda match: (match.group(1) or "") + "./~", segment)  # '~/x' is ./~/x
+    git = GIT_WORD.search(segment)
+    if git:  # and '>x' is ./>x
+        segment = segment[:git.end()] + QUOTED_OPERATOR.sub(lambda match: (match.group(1) or "") + "./", segment[git.end():])
     try:
         return shlex.split(segment, posix=True)
     except ValueError:  # a quote opened on an earlier line: keep quoted words together anyway
@@ -612,7 +626,8 @@ def _parse(command: str, index: int, depth: int, context: str | None) -> tuple[l
         reads = bool(tokens) and tokens[0] in SHELLS and _shell_input(tokens)[0] == "stdin"
         for entry in piped:  # `cat <<'EOF' | bash`: the body reaches this shell, unless it has its own
             entry[2] = entry[2] or (reads and not undecided)
-        passes = tokens[:1] == ["tee"] or (tokens[:1] == ["cat"] and set(_positional(tokens[1:], set())) <= {"-"})
+        passes = tokens[:1] == ["tee"] or (tokens[:1] == ["cat"] and set(_positional(tokens[1:], set())) <= {"-"}
+                                           and not any(map(REDIRECTION.match, tokens[1:])))
         carried = piped[:] if passes else []  # `| cat |` and `| tee log |` pass their input on
         piped.clear()
         for entry in undecided:  # decided once per simple command, from its whole text
@@ -822,8 +837,16 @@ def _dry_run(sub: str, args: list[str]) -> bool:
     return sub in GIT_DRY_RUN_N and any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", arg) for arg in args)
 
 
+def _after_redirections(args: list[str]) -> list[str]:
+    """``args`` from the first word that is not part of a redirection: `2>/dev/null add ../wt` begins with add."""
+    index = 0
+    while index < len(args) and _redirection_words(args[index]):
+        index += _redirection_words(args[index])
+    return args[index:]
+
+
 def _git_subcommand_kind(sub: str, args: list[str]) -> str:
-    first = args[0] if args else ""
+    first = next(iter(_after_redirections(args)), "")  # `git notes 2>/dev/null` names no subcommand
     if sub in GIT_READ_ONLY:
         return "read"
     if sub in GIT_WRITES:
@@ -855,7 +878,7 @@ def _git_subcommand_kind(sub: str, args: list[str]) -> str:
     if sub == "hash-object":
         return "write" if "-w" in args else "read"
     if sub == "symbolic-ref":
-        return "write" if len([a for a in args if not a.startswith("-")]) >= 2 else "read"
+        return "write" if len(_positional(args, set())) >= 2 else "read"
     return "unknown"
 
 
@@ -902,13 +925,24 @@ def _list_or_create(args: list[str], writes: set, reads: set, values: set) -> st
     return "write" if _positional(args, values) else "read"
 
 
+def _redirection_words(word: str) -> int:
+    """How many words a redirection beginning at ``word`` takes: 2 for an operator before its
+    target (`>` or `2>`), 1 for a joined one (`2>&1`, `>file`), 0 when ``word`` is none."""
+    if word in ("<<", "<<-", "<<<") or REDIRECTION.fullmatch(word):
+        return 2
+    return 1 if REDIRECTION.match(word) else 0
+
+
 def _positional(args: list[str], values: set) -> list[str]:
     """Arguments that are not options, skipping the value of each option in ``values``; after
-    `--` every argument is an operand, as in `cd -- -repo`."""
+    `--` every argument is an operand, as in `cd -- -repo`. A redirection is the shell's, not an
+    operand: `git clone <url> 2>&1` names no destination and `git tag 2>/dev/null` only lists."""
     found, skip, options = [], False, True
     for arg in args:
         if skip:
             skip = False
+        elif _redirection_words(arg):
+            skip = _redirection_words(arg) == 2
         elif options and arg == "--":
             options = False
         elif options and arg in values:
@@ -1078,9 +1112,9 @@ def _git_paths(tokens: list[str], current: str | None, ts, sink: dict) -> None:
         if path:
             sink["directories"].setdefault(path, ts)
             current = path  # git resolves the remaining relative paths from -C
-    target = None
-    if sub == "worktree" and args[:1] == ["add"]:
-        names = _positional(args[1:], {"-b", "-B", "--reason"})
+    target, own = None, _after_redirections(args)
+    if sub == "worktree" and own[:1] == ["add"]:
+        names = _positional(own[1:], {"-b", "-B", "--reason"})
         target = names[0] if names else None
     elif sub == "clone":
         names = _positional(args, GIT_CLONE_VALUES)
@@ -1813,11 +1847,13 @@ def _in_time_order(items: list[dict]) -> list[dict]:
 def _new_sink() -> dict:
     return {"files": {}, "memory": {}, "git_mutations": [], "external": [], "scheduled": [], "unclassified": Counter(),
             "logging": 0, "client_local": Counter(), "scratch": {}, "scratch_tokens": {}, "directories": {}, "refs": {}, "started": [], "ended": {}, "tools": {},
-            "corrections": [], "prompts": [], "user_commands": [], "models": Counter(), "tokens": Counter(),
+            "corrections": [], "prompts": [], "user_commands": [],
             "activity": [],  # the times of the transcript's entries, which bound the memory scan
             "unclassified_commands": [], "skipped": 0, "shell_writes": [],
             "refused": set(),  # ids of the tool calls whose result is a refusal or an error
-            "responses": set(), "sessions": [], "bridges": [], "titles": [], "first": None, "last": None}
+            # the model responses, each counted once with its model and tokens
+            "responses": transcript_usage.Responses(),
+            "sessions": [], "bridges": [], "titles": [], "first": None, "last": None}
 
 
 def scan(entries: list[dict], sink: dict | None = None, actor: str = "main") -> dict:
@@ -1935,15 +1971,11 @@ def _queued(entry: dict, ts, sink: dict, actor: str) -> None:
 
 
 def _assistant(entry: dict, message: dict, ts, cwd, sink: dict, actor: str) -> None:
-    key = message.get("id") or entry.get("requestId") or entry.get("uuid")
+    key = transcript_usage.response_key(entry, message)
     if key is None:
         sink["skipped"] += 1  # its model and tokens cannot be counted once; its content is still read
-    elif key not in sink["responses"]:
-        sink["responses"].add(key)
-        sink["models"][message.get("model") or "unknown"] += 1
-        usage = message.get("usage") or {}
-        for field in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
-            sink["tokens"][field] += usage.get(field) or 0
+    else:
+        sink["responses"].add(key, message.get("model"), message.get("usage"))
     for block in _content(entry):
         if not isinstance(block, dict):
             continue
@@ -2103,9 +2135,9 @@ def summarize(sink: dict) -> dict:
         "title": sink["titles"][-1] if sink["titles"] else None,
         "first": sink["first"],
         "last": sink["last"],
-        "models": dict(sink["models"]),
+        "models": dict(sink["responses"].models()),
         "responses": len(sink["responses"]),
-        "tokens": dict(sink["tokens"]),
+        "tokens": sink["responses"].tokens(),
         "prompts": sink["prompts"],
         "user_commands": sink["user_commands"],
         "directories": sorted(sink["directories"]),

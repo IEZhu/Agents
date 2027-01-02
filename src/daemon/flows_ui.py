@@ -110,6 +110,7 @@ def _error_status(message: str) -> int:
     code = message.split(":", 1)[0]
     return {"flow_conflict": 409, "flow_not_found": 404, "flow_read_only": 403,
             "repo_scope_unavailable": 400, "workspace_invalid": 400,
+            "component_mandatory": 403,
             "rule_conflict": 409, "rule_not_found": 404}.get(code, 400)
 
 

@@ -12,7 +12,7 @@ from src.cooperation.models import PROTOCOL, SendResponse, ReceiveResponse, AckR
 from src.cooperation.models import parse_send, parse_receive, parse_ack
 from src.cooperation.service import HEARTBEAT_DEADLINE_SECONDS, RECONNECT_WINDOW_SECONDS
 from tests.test_cooperation_service import UNKNOWN_REVIEWER, WINDOW, Harness, _allowance, _pause
-from tests.test_cooperation_service import _pending_handoff, _restart
+from tests.test_cooperation_service import LEASE_TTL_SECONDS, PROCESS, _pending_handoff, _renewed_until, _restart, _through
 
 # Words that would steer a sender to pick a recipient by registration order (#633, PR 934).
 RECENCY = ("newest", "newly registered", "latest", "most recent", "registered last", "last registered")
@@ -361,10 +361,15 @@ def test_replayed_send_refreshes_liveness_and_returns_the_stored_receipt(h):
     h.now += 121
     assert h.service.send(request, a["identity"]) == first
     states = {p["task_id"]: p for p in h.read()["participants"]}
-    # A retry is the same model acting, so it renews liveness, while the
-    # response stays the byte-identical receipt of the original send.
-    assert states["a"]["last_seen"] == h.now and states["a"]["status"] == "active"
-    assert states["b"]["last_seen"] < h.now
+    # A retry keeps its sender live as the original did, while the response stays
+    # the byte-identical receipt of that send. It is no new act, so the time of
+    # the last one stays as it is.
+    assert states["a"]["last_seen"] == h.now - 121 and states["a"]["status"] == "active"
+    assert states["b"]["status"] == "suspect"
+    h.now += HEARTBEAT_DEADLINE_SECONDS
+    assert {p["task_id"]: p for p in h.read()["participants"]}["a"]["status"] == "active"
+    h.now += 1
+    assert {p["task_id"]: p for p in h.read()["participants"]}["a"]["status"] == "suspect"
 
 
 def test_a_refused_mail_action_refreshes_no_liveness(h):
@@ -432,7 +437,7 @@ def test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window(h, cal
     if call.startswith("replayed_"):
         assert retry(original, holder["identity"]) == first
         seen = {p["task_id"]: p for p in h.read()["participants"]}["holder"]["last_seen"]
-        assert seen == (h.now if refreshes else due - 130)
+        assert seen == due - 130  # the time of the last new act, whether the retry keeps the holder live or not
     elif call == "heartbeat":
         assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
     elif call == "send":
@@ -566,7 +571,7 @@ def test_a_refused_late_call_records_nothing_so_a_later_send_still_confirms_its_
 
 @pytest.mark.parametrize("operation", ["send", "ack", "request_update"])
 def test_a_mailbox_retry_after_a_restart_confirms_nobody_so_a_handoff_still_waits(h, operation):
-    """A retry answered from its stored receipt refreshes liveness as the original did, but it is no new act (#901)."""
+    """A retry answered from its stored receipt keeps its sender live as the original did, but it is no new act (#901)."""
     from src.cooperation.models import parse_request_update
 
     old, new, handoff = _pending_handoff(h)
@@ -581,15 +586,69 @@ def test_a_mailbox_retry_after_a_restart_confirms_nobody_so_a_handoff_still_wait
         call = h.service.request_update
     original = call(request, h.identity)
     assert original["status"] == "ok", original
+    called = h.now
     _restart(h, down=7200)
     assert call(request, h.identity) == original
     participant = [p for p in h.read()["participants"] if p["participant_id"] == new["participant_id"]][0]
-    assert (participant["status"], participant["service_epoch"], participant["last_seen"]) == ("active", h.service.epoch - 1, h.now)
+    assert (participant["status"], participant["service_epoch"], participant["last_seen"]) == ("active", h.service.epoch - 1, called)
     refused = h.apply(old, handoff)
     assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
     # A new act of the new owner's own confirms it, and the same handoff goes through.
     assert send(h, new, old)["status"] == "ok"
     assert h.apply(old, handoff)["status"] == "ok"
+
+
+@pytest.mark.parametrize("retried_at", [-10, 10, 110], ids=["before the bound", "past it", "past the window as well"])
+def test_a_mailbox_retry_does_not_move_the_hour_that_a_renewal_counts_from(h, retried_at):
+    """The reviews of #1191: the retry moved that hour, so a handoff went to an owner that had made no new call since
+    before the start, and its session process went on vouching for it."""
+    with _through(h, PROCESS):
+        old, new, handoff = _pending_handoff(h)
+    request, start = send_request(new, old), h.now
+    original = h.service.send(request, h.identity)
+    assert original["status"] == "ok", original
+    _renewed_until(h, start + LEASE_TTL_SECONDS - 30)
+    h.now += 5
+    deadline = _restart(h, down=5)
+    assert h.service.renew_lease(PROCESS)["renewed"] == 2
+    h.now = start + LEASE_TTL_SECONDS + min(retried_at, 50)
+    assert h.apply(old, {"kind": "heartbeat"})["status"] == "ok"
+    h.now = start + LEASE_TTL_SECONDS + retried_at
+    assert (h.now > deadline) is (retried_at == 110)  # nobody has read the journal since, so the lapse is not recorded
+    assert h.service.send(request, h.identity) == original
+    h.now = max(h.now, start + LEASE_TTL_SECONDS)
+    assert h.service.renew_lease(PROCESS)["renewed"] == 1  # the old owner's, which has called since
+    participant = [p for p in h.read()["participants"] if p["participant_id"] == new["participant_id"]][0]
+    assert (participant["status"], participant["last_seen"]) == ("active", start)
+    refused = h.apply(old, handoff)
+    assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
+    assert [claim["participant_id"] for claim in h.read()["claims"]] == [old["participant_id"]]
+    assert h.apply(new, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.apply(old, handoff)["status"] == "ok"
+
+
+def test_a_new_owner_that_only_reads_and_polls_after_a_restart_stays_refused(h):
+    """Only an accepted call that refreshes liveness clears the refusal, and its message says so (#901)."""
+    from src.cooperation.models import parse_request_status, parse_wait
+
+    old, new, handoff = _pending_handoff(h)
+    asked = send(h, old, new, kind="request")["message"]
+    _restart(h, down=600)
+    for waits in (lambda: h.read(participant_ids=[new["participant_id"]]),
+                  lambda: receive(h, new),
+                  lambda: h.service.request_status(parse_request_status(auth(new, message_id=asked["message_id"])), h.identity),
+                  lambda: mailbox.Mailbox(h.service).notifications(parse_wait(auth(new, timeout_seconds=0)), h.identity)[0]):
+        assert waits()["status"] == "ok"
+        refused = h.apply(old, handoff)
+        assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
+    # It reached the coordinator through no session process, so the message names no renewal as a remedy.
+    for said in ("Only a new accepted call that refreshes its liveness confirms it: no renewal of its lease does",
+                 "A read, an inbox poll, a request-status read, a wait and a retry answered from its stored receipt do not count",
+                 "its recover would void its acceptance"):
+        assert said in refused["message"], refused["message"]
+    assert h.apply(new, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.apply(old, handoff)["status"] == "ok"
+
 
 def test_v2_migration_preserves_participants_claims_receipts_and_adds_mail(h):
     a, b = h.register("a"), h.register("b")

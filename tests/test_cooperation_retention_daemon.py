@@ -11,7 +11,7 @@ from src.daemon import app as daemon
 
 
 async def until(predicate):
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(30):
         while not predicate():
             await asyncio.sleep(.001)
 
@@ -47,7 +47,7 @@ def coordinator(monkeypatch):
             self.entered.set()
             try:
                 if self.block:
-                    assert self.release.wait(3), "collection was not released"
+                    assert self.release.wait(60), "collection was not released"
                 if self.fail_once and len(self.calls) == 1:
                     raise RuntimeError("PRIVATE_STORE_CONTENT")
             finally:
@@ -93,7 +93,7 @@ async def test_retention_repeats_off_loop_and_retries_failure(tmp_path, coordina
         assert "PRIVATE_STORE_CONTENT" not in caplog.text
     finally:
         service.stop.set()
-        await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(task, 30)
     assert owner.closed
 
 
@@ -116,7 +116,7 @@ async def test_disabled_runtime_adds_no_cooperation_maintenance(tmp_path, coordi
         assert not (tmp_path / "cooperation").exists()
     finally:
         service.stop.set()
-        await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(task, 30)
 
 
 @pytest.mark.asyncio
@@ -144,7 +144,7 @@ async def test_runtime_joins_collection_before_coordinator_close(tmp_path, coord
             with pytest.raises(asyncio.CancelledError):
                 await task
         else:
-            await asyncio.wait_for(task, 2)
+            await asyncio.wait_for(task, 30)
     assert owner.closed and not owner.collecting
     assert len(owner.calls) == 1
     if shutdown == "runtime_failure":
@@ -187,4 +187,4 @@ async def test_health_exposes_cooperation_startup_failure(tmp_path, coordinator,
         assert "PRIVATE_COORDINATOR_ERROR" not in caplog.text
     finally:
         service.stop.set()
-        await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(task, 30)

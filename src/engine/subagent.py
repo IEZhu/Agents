@@ -10,12 +10,13 @@ from pydantic import ValidationError
 import yaml
 
 from src import component_toggles
-from src.engine import clock, model_tiers
+from src.engine import clock, model_tiers, subagent_preflight
 from src.engine.persona_bundle import _declared_ids, _fresh_component, read_agent
-from src.engine.rules import get_rules
+from src.engine.rules import LAWS_HEADING, get_rules, rule_order
 from src.engine.subagent_text import render_assignment, render_result_format
 from src.engine.subagent_validation import (ContractError, bounded_object, canonical_json,
                                            contract_fingerprint, diagnostics, fingerprint)
+from src.schemas.artifacts import MAX_WORKSPACE_CHARS
 from src.schemas.subagent import (CONTEXT_BUDGET_REASON, Budgets, MAX_REQUEST_CHARS, PROTOCOL, RESULT_MODELS,
                                  ExecutionPlan, PreparationError, PreparationRequest, PreparedPackage,
                                  SelectionDecision, TaskContract, WorkerDescriptor)
@@ -92,10 +93,11 @@ def _rules(*, artifact_manifest: bool = False) -> tuple[list[tuple[str, str]], l
     from src.engine import rules as rules_module
 
     user_rules = RuleLibrary().rules() if rules_module.RULES_ENABLED else []
-    common_rules = sorted([*get_rules(fresh=True, strict=True), *user_rules],
-                          key=lambda rule: (rule.priority, rule.name))
+    common_rules = sorted([*get_rules(fresh=True, strict=True), *user_rules], key=rule_order)
     for rule in common_rules:
-        reason = ("worker_equivalent" if rule.name in WORKER_EQUIVALENT_RULE_IDS
+        # Priority zero first: no exclusion below may take a mandatory rule out of a package.
+        reason = ("mandatory_common_rule" if component_toggles.is_mandatory("rules", rule.name)
+                  else "worker_equivalent" if rule.name in WORKER_EQUIVALENT_RULE_IDS
                   else "presentation_rule" if rule.name in PRESENTATION_RULE_IDS
                   else "disabled" if rule.name in off else "mandatory_common_rule")
         enabled = reason == "mandatory_common_rule"
@@ -171,11 +173,14 @@ def _components(request: PreparationRequest, profile: dict) -> tuple[list[Compon
 
 def _assemble(request: PreparationRequest, task_id: str, prepared_at: str, body: str,
               rules: list[tuple[str, str]], components: list[Component], schema: dict,
-              execution: ExecutionPlan | None, workmap: dict | None = None
-              ) -> tuple[str, TaskContract, WorkerDescriptor]:
+              execution: ExecutionPlan | None, workmap: dict | None = None,
+              artifact_workspace: str | None = None) -> tuple[str, TaskContract, WorkerDescriptor]:
     plain = request.result_format == "text"
     reusable = [TEXT_WORKER_GUIDANCE if plain else WORKER_GUIDANCE, f"## Role: {request.agent_name}\n{body}"]
-    reusable.extend(f"## Rule: {name}\n{text}" for name, text in rules)
+    laws = [item for item in rules if component_toggles.is_mandatory("rules", item[0])]
+    if laws:
+        reusable.append("\n\n".join(["\n".join(LAWS_HEADING), *(f"### Law: {name}\n{text}" for name, text in laws)]))
+    reusable.extend(f"## Rule: {name}\n{text}" for name, text in rules if not component_toggles.is_mandatory("rules", name))
     reusable.extend(f"## {component.kind}: {component.id}\n{component.body}" for component in components)
     # The date is the contract's, never the bundle's: bundle_revision names the reusable
     # instructions, which are the same on every day (#869).
@@ -201,15 +206,19 @@ def _assemble(request: PreparationRequest, task_id: str, prepared_at: str, body:
     if request.artifact_manifest is not None:
         manifest = request.artifact_manifest
         contract_data["artifact_manifest"] = manifest.model_dump(mode="json", by_alias=True)
+        # The workspace the server pinned the inputs in, so that a worker on a connection with no
+        # project bound of its own reads them there (#1092); an instruction, not a contract term.
+        named = "" if artifact_workspace is None else ", workspace=" + canonical_json(artifact_workspace)
         artifact_reads = ["## Pinned artifact reads\n"
                           "Read required artifacts completely before claiming completion. Start with "
                           "the exact calls below, then follow returned chunk offsets until complete. "
-                          "Optional entries may be read only using the same pinned manifest ID and SHA256."]
+                          "Optional entries may be read only using the same pinned manifest ID and SHA256"
+                          + (f" with {named[2:]}." if named else ".")]
         artifact_reads.extend(
             "artifact_read(manifest_id=" + canonical_json(manifest.manifest_id)
             + ", manifest_sha256=" + canonical_json(manifest.sha256)
             + ", artifact_id=" + canonical_json(entry.artifact.artifact_id)
-            + ", offset=0, max_bytes=16384)"
+            + ", offset=0, max_bytes=16384" + named + ")"
             for entry in manifest.entries if entry.required)
     contract_data["contract_revision"] = contract_fingerprint(contract_data)
     contract = TaskContract.model_validate(contract_data)
@@ -229,11 +238,47 @@ def _assemble(request: PreparationRequest, task_id: str, prepared_at: str, body:
     return context, contract, descriptor
 
 
-def prepare_subagent(arguments: dict, *, workmap_root: str | None = None) -> PreparedPackage | PreparationError:
-    """All-or-nothing preparation with whole-component omissions; no global writes."""
+def checked_workspace(value) -> str | None:
+    """A workspace that each artifact_read call of a package may name, checked as a reader checks it.
+
+    A reader takes text of at most MAX_WORKSPACE_CHARS characters that encodes as UTF-8
+    (src/artifacts/service.py ManifestRead), so a package never prints a call its own reader
+    refuses (#1092). The value is read as resolve_client_context reads it: stripped, and blank is
+    none. Raises ContractError otherwise.
+    """
+    if value is None:
+        return None
+    try:
+        if type(value) is not str or len(value) > MAX_WORKSPACE_CHARS:
+            raise ValueError()
+        value.encode("utf-8")
+    except ValueError:  # UnicodeEncodeError included
+        raise ContractError("workspace_invalid", f"workspace must be text of at most {MAX_WORKSPACE_CHARS} "
+                                                 "characters.", "$.workspace") from None
+    return value.strip() or None
+
+
+def prepare_subagent(arguments: dict, *, workmap_root: str | None = None,
+                     preflight: subagent_preflight.Preflight | None = None,
+                     artifact_workspace: str | None = None) -> PreparedPackage | PreparationError:
+    """All-or-nothing preparation with whole-component omissions; no global writes.
+
+    The brief is preflighted before any source is read (#895): a refusal returns its own codes
+    and no package, a warning travels on the package. ``preflight`` is the finding of a caller
+    that already ran the check for this request, as the MCP endpoint does before it publishes
+    anything, so that git is not asked twice.
+
+    ``artifact_workspace`` is the workspace argument the server resolved the manifest's
+    workspace with; every artifact_read call the package prints names it, and a value no reader
+    takes is refused (checked_workspace).
+    """
     try:
         arguments = bounded_object(arguments, max_chars=MAX_REQUEST_CHARS)
         request = PreparationRequest.model_validate(arguments)
+        artifact_workspace = checked_workspace(artifact_workspace)
+        checked = preflight if preflight is not None else subagent_preflight.check(request)
+        if checked.refusals:
+            return PreparationError(errors=list(checked.refusals))
         workmap = None
         if request.workmap_node is not None:
             if workmap_root is None:
@@ -251,7 +296,7 @@ def prepare_subagent(arguments: dict, *, workmap_root: str | None = None) -> Pre
         # Read once: the assemblies below measure and build one contract, also across midnight.
         prepared_at = clock.today()
         mandatory_context, _, _ = _assemble(request, task_id, prepared_at, body, rules, [], schema, execution,
-                                            workmap=workmap)
+                                            workmap=workmap, artifact_workspace=artifact_workspace)
         if len(mandatory_context) > request.max_context_chars:
             # Both causes raise here, and only one of them has an artifact for an answer:
             # mandatory role, rule and schema text cannot be published away, and a manifest
@@ -263,7 +308,8 @@ def prepare_subagent(arguments: dict, *, workmap_root: str | None = None) -> Pre
             # bullets or JSON syntax around them, so the context-free package is assembled
             # and measured instead.
             bare, _, _ = _assemble(request.model_copy(update={"context": []}), task_id, prepared_at, body,
-                                   rules, [], schema, execution, workmap=workmap)
+                                   rules, [], schema, execution, workmap=workmap,
+                                   artifact_workspace=artifact_workspace)
             if len(bare) <= request.max_context_chars:
                 cost = len(mandatory_context) - len(bare)
                 remedy = (f"Context adds {cost}; without it the package fits. Consider "
@@ -277,13 +323,14 @@ def prepare_subagent(arguments: dict, *, workmap_root: str | None = None) -> Pre
                                 f"budget is {request.max_context_chars}. {remedy}")
         while True:
             context, contract, descriptor = _assemble(request, task_id, prepared_at, body, rules, components,
-                                                      schema, execution, workmap=workmap)
+                                                      schema, execution, workmap=workmap,
+                                                      artifact_workspace=artifact_workspace)
             if len(context) <= request.max_context_chars:
                 return PreparedPackage(
                     task_id=task_id, attempt_id=request.attempt_id, bundle_id=str(uuid.uuid4()),
                     descriptor=descriptor, contract=contract, contract_revision=contract.contract_revision,
                     worker_context=context, result_schema=schema, context_chars=len(context), selection=decisions,
-                    execution=execution,
+                    execution=execution, warnings=list(checked.warnings) or None,
                 )
             omitted = max(components, key=lambda component: component.priority)
             components.remove(omitted)

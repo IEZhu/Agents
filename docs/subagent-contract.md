@@ -3,7 +3,8 @@
 This reference describes the implemented worker API; the ordinary persona protocol
 remains version 2. The mandatory delegation guidance was updated on 2026-10-11, the
 compact exchange added on 2026-10-24, text-result diagnostics collected on 2026-11-06,
-and the truncation marker and diagnostic order added on 2026-11-14.
+the truncation marker and diagnostic order added on 2026-11-14, and the brief preflight
+added on 2026-12-23.
 Tracking: [Issue #291](https://github.com/IEZhu/Agents/issues/291).
 
 ## Problem and goals
@@ -26,7 +27,9 @@ The two worker MCP tools are:
   by default store both in private files and return a short receipt.
 - `validate_subagent_result`: validate a result against the task contract: the
   copy the server stored at preparation (`contract_revision`) or the one the
-  parent retained from an inline package. It is read-only.
+  parent retained from an inline package. It is read-only: it never writes
+  workspace or work-map state, and its only write is a line of the installation's
+  local [usage ledger](subagent-model-tiers.md#ledger).
 
 A package bound to a work-map node adds a third, `workmap_submit`, which validates
 the same way and records the result on the node ([work-map binding](#work-map-binding)).
@@ -35,8 +38,10 @@ These tools do not launch models, manage execution sessions, follow arbitrary
 task references or artifact URLs, install instructions or restart the daemon.
 When `artifact_manifest` is supplied, the MCP preparation endpoint verifies its
 active workspace binding and all selected stored bytes before preparing the
-package. It does not inline those bytes; the native worker reads them through
-`artifact_read`. Without a manifest, preparation does not resolve artifact storage.
+package, in the `workspace` the request names if it names one, which each
+`artifact_read` call the package prints then names too. It does not inline those
+bytes; the native worker reads them through `artifact_read`. Without a manifest,
+preparation does not resolve artifact storage.
 The pure builder and result validator perform no artifact I/O. See
 [shared artifacts](shared-artifacts.md) for publication, required reads and the
 parent's separate integrity check before acceptance.
@@ -80,6 +85,162 @@ return a structured error, never a partial usable bundle. Bound individual input
 strings, list lengths and total request size; document the concrete bounds in the
 API reference. Do not coerce booleans into integer budgets or objects into text.
 
+## Brief preflight
+
+Part of the format rejections is created by the brief itself: a task text that bans the em
+dash, bans headings or demands JSON contradicts the fixed result format, and a worker that
+obeys it returns a result the validator rejects
+([issue #895](https://github.com/IEZhu/Agents/issues/895)). `get_subagent_context`
+therefore checks every valid request before it prepares anything
+(`src/engine/subagent_preflight.py`). The checks are deterministic: fixed English patterns
+over the brief's own words first, then read-only git queries about a worktree the brief
+names. No model reads the brief, so a pattern can miss a paraphrase or a brief in another
+language, and can match a sentence that only mentions the rule.
+
+A finding gets one of two answers, by what it leaves open. A **refusal** is a preparation
+error with the finding's own code, for a brief that has to change before a worker can
+succeed. A **warning** is an entry of `warnings` on the receipt (inline: on the package),
+for a package that may be right as it stands. Each is a diagnostic `{path, code, message}`
+whose `path` names the entry, such as `$.scope[1]`.
+
+| Code | Answer | Found when |
+|---|---|---|
+| `brief_forbids_separator` | refusal | `result_format` is `text` and an entry bans the em dash, which the format requires in its ` — ` separator |
+| `brief_forbids_headings` | refusal | `result_format` is `text` and an entry bans headings, which the format uses for its `## ` sections |
+| `brief_demands_json` | refusal | `result_format` is `text` and an entry demands a JSON reply |
+| `worktree_base_mismatch` | refusal | a worktree the brief names by absolute path is not cut from the parent the same sentence states |
+| `relative_write_path` | warning | a path the brief names for writing is not absolute |
+
+**The brief against the result format.** The entries of `task`, `acceptance_criteria`,
+`scope` and `non_goals` are read. `context` holds facts and references, which may quote
+such a rule without giving it, and is not read. A ban is a prohibition (such as "no",
+"never", "without", "avoid", "do not use", "must not contain", or "are not allowed" after
+the thing) whose object is the em dash (by that name, as "long dash", "dash separator",
+`U+2014` or the quoted character) or headings. A JSON demand is "JSON only", "only JSON",
+a sentence that opens with reply, respond or answer and names JSON, or a statement that
+"your answer" is to be JSON. A sentence that only mentions the thing, such as "keep the em
+dash separator", "no heading changes" or "the endpoint must return JSON", is no conflict.
+A JSON package has none of the three to contradict, so these three are not checked for
+`result_format="json"`; the path checks below apply to both formats. The separator rule
+is read from the format itself: it exists while the separator the format writes
+(`WRITE_SEPARATOR` in `src/engine/subagent_text.py`) holds an em dash.
+
+The patterns cannot tell a rule for the work product ("no em dashes in the page") from a
+rule for the reply. The audit the issue quotes does not say which kind its briefs held,
+only that five of six `separator_required` rejections followed a brief that banned the em
+dash. Such an entry is therefore refused either way, and an entry that names the result
+format (the words "result format", "result's format", "result template" or "format of the
+result") is taken to have settled its relation to it and is not refused, as in
+`No em dashes in the page; the result format is unchanged.` That is also the sentence a
+worker needs to read next to the ban. It settles its own entry only.
+
+**Write paths.** `task` and `scope` are read. A write path is the path after "worktree",
+after "output directory" (also `dir`, `folder`, `path`, `file`), or after "to", "into",
+"under" or "as" when a verb of writing (write, save, store, export, dump) governs that
+preposition in the same sentence with an object of at most six words. A word counts as a
+path when it holds a separator and a lowercase letter, which leaves out a date and a
+choice of formats such as `CSV/TSV`, and is not one of a few fixed choices such as
+`and/or` or `stdout/stderr`; a file name with an extension counts too, `a.py` and
+`report-1.md` included but not an abbreviation such as `e.g.`, and after "in" and
+"inside" only a word with a separator does. Paths are read from the brief as written: a
+typographic apostrophe stays in a path (`/repos/O’Neil`), and typographic quotes around
+one are quotes. A path is absolute when it is so on POSIX or on Windows; a path starting
+with `~` is not, because only a shell expands it, as for `result_ref`. A placeholder, a
+variable or a URL (`{dir}/x`, `$RUN/x`, `https://...`) is not judged. A relative write
+path is warned about and not refused: it is right whenever the worker runs where the
+parent expects, which the server cannot see.
+
+**The base of a named worktree.** A worktree is checked when the brief names it as
+`worktree <absolute path>` (a path with spaces goes between backticks) and the same
+sentence goes on to state its parent: `cut from <ref>`, `branched from`, `forked from`,
+`created from`, `based on`, `parent: <ref>` or `base: <ref>`, optionally followed by a
+commit, as in `worktree /repos/w1 (branch fix-7, cut from origin/dev 50ec1523)`. The
+parent belongs to the worktree it follows, up to the next worktree the sentence names:
+in `worktree /repos/base and worktree /repos/fix (cut from feature)` it is stated for
+`/repos/fix` only. The ref is the whole word, as git allows `feature+api`; a word in
+revision syntax, such as `feature~1` or `feature@{upstream}`, leaves the worktree
+unchecked rather than being cut down to the name it starts with. With a commit the check
+is exact: the worktree's `HEAD` has to contain it. With a ref alone, a worktree that
+contains the ref's tip passes, and so does one that is only behind it; it is refused
+when it holds none of the commits the ref has beyond the repository's default
+branch (`origin/HEAD`, else `origin/main`, `origin/master`, `main` or `master`), which is
+what a worktree cut from the default branch looks like. History cannot tell that from a
+worktree cut from the parent before the parent had those commits, or whose base the
+default branch has since taken in; there the brief is right, and the commit after the ref
+pins the check. A ref that is the default branch itself has no such commits, so under it
+only a commit can show a wrong base: state the commit whenever the base matters. The first
+three named worktrees are checked. Whatever git cannot answer leaves the worktree
+unchecked and the package prepared: a directory that is absent on the server's machine, is
+no repository or is one git distrusts, a parent the repository does not know, no default
+branch, no git, a query that takes over three seconds, or an inspection that has not
+finished within five seconds in all. The inspection, from resolving the caller's
+workspace to the last git query, runs in a thread of its own that the preparation stops
+waiting for at that deadline, so a stalled filesystem holds neither the server's event
+loop nor a shared worker; at most four such threads run at once, and while four are held
+nothing more is inspected and no workspace is resolved for it. A worktree the host
+creates when it launches the worker does not exist at preparation and cannot be checked
+here.
+
+**Only the workspace's repository.** A worktree is inspected only when the caller's
+workspace repository lists it as a checkout: the workspace itself, the main checkout (the
+directory that holds the repository's `.git` directory), or a linked worktree, wherever it
+lies, whose checkout the repository's own list names (`.git/worktrees/*/gitdir`, absolute
+or relative to the entry). The path the brief names is compared with these as a string,
+normalized (on Windows also case-folded) but never resolved, and is never touched itself,
+so a worktree has to be named as the list records it, which is how `git worktree list`
+prints it: a symlink to a checkout, or another spelling of one, is skipped. A match is
+inspected at the checkout as recorded, never at the brief's spelling, which a symlink
+followed by a parent component (`/repos/main/link/..`) can lead elsewhere than its
+normalized string. A recorded checkout is first confirmed from its own side: a linked
+worktree's `.git` file has to name its entry back, and the main checkout's `.git` has to
+be the common directory, as the system follows the workspace's own pointers to it, the
+way git does; the list of linked worktrees is read from there too. The workspace itself
+is inspected as the root it is. A UNC or device path (`\\server\share\...`,
+`//server/share/...`, `\\?\...`, `\\.\...`) is skipped before any lookup, even where the
+list names it, since on Windows a lookup there can contact another machine. The workspace
+is the session's own root, resolved as for a call that names no `workspace` (over HTTP,
+the registered root): the resolution looks a named workspace up before it checks that the
+registration or the client's MCP roots cover it, so the argument is never resolved for
+the preflight, and one that starts with two separators skips the inspection before
+anything is resolved. A stdio client with several MCP roots, where only the argument
+would pick one, therefore gets no worktree inspected. The repository is the one that root
+is a checkout of, never one above it. Any other directory is skipped without a
+diagnostic: it is never looked up and git never runs in it, so no answer tells anything
+about another repository's refs. A caller whose workspace does not resolve, or is no
+checkout, gets no worktree inspected.
+
+**Only where the caller is authorized.** The repository's list associates a checkout with
+the workspace; it does not authorize the caller for that checkout. A listed checkout is
+therefore inspected only where a root the session is already authorized for covers it:
+over HTTP the registered memory root or a physical checkout its owner registered beside
+it, the roots that also decide whether a call may name a `workspace`; over stdio the
+client's own MCP roots, from the very answer the resolution checked the root against;
+otherwise the root alone (an `AGENTS_CLIENT_REPO_ROOT` override, a hook's proof, the
+server's start directory). A root covers a checkout as it covers a named workspace: the
+checkout, resolved, lies inside it. The recorded checkout is compared with the roots as a
+string first, before it is confirmed, so a checkout outside every root is never looked up,
+git never runs in it and no answer tells anything about its `HEAD`; the check runs in the
+inspection's thread, within its deadline. A linked worktree outside the registered
+checkout that no owner registration names, such as one a parent cut for a worker under a
+cache directory, is therefore not checked, and neither is the main checkout of a stdio
+client whose only MCP root is a linked worktree of it.
+
+**Order and effect.** The patterns run first: a brief they refuse is answered without
+touching the disk, and git is asked only for a brief whose words pass. The MCP endpoint
+preflights before it resolves the work map, publishes `workmap_inputs` or verifies an
+`artifact_manifest`, so a refusal publishes no package, stores no contract, adds nothing
+to the tier ledger and leaves a bound node as it was. One refusal lists every entry it
+found, within the limit of 20 diagnostics. A request that is not valid, its
+`workmap_node`, `workmap_inputs` and `artifact_manifest` included, is answered with its
+own diagnostics and is not preflighted. A brief without a finding prepares exactly as
+it did before the preflight existed: neither its receipt nor its package has a `warnings`
+field. Warnings are advice to the parent and appear in neither the contract nor
+`worker_context`. `prepare_subagent` runs the same patterns for a caller that does not go
+through the MCP endpoint, such as the autodev runner; having no workspace, it inspects no
+worktree unless that caller passes the preflight of one
+(`subagent_preflight.check(request, workspace)`, with a `Workspace` that names the roots
+the caller is granted, or with the root alone, which grants that root only).
+
 ## Prepared package
 
 A successful response has `protocol: agents-core/subagent/1` and
@@ -112,6 +273,8 @@ package, which holds:
   component IDs and selection reasons. Do not call character estimates exact
   model tokens. Compact component counts are defaults to evaluate, not quality
   guarantees.
+- `warnings`, present only when the [brief preflight](#brief-preflight) found
+  something that does not refuse the package.
 
 The model-facing context must clearly name the worker role, task/attempt IDs,
 the contract revision (the text form states it whole and asks the worker to check its
@@ -167,10 +330,13 @@ invalid submissions (`attempt_reused`: prepare a new attempt with a new `attempt
 map it cannot read or write answers `workmap_unavailable`. `workmap_inputs` names up to
 ten nodes, each `validated`, `verified`, `accepted` or `disputed` with a stored result
 (`input_not_ready` otherwise), whose results the server publishes and pins as artifacts
-for the worker. The request's fields, the node and its inputs are checked first, before
-anything is published; the agent profile, the request's size and the context budget are
-checked after the inputs are published, so a request refused there can leave published
-input artifacts behind. `attempt_reused` needs the contract's revision, so it is found
+for the worker. Each `artifact_read` call the package prints names the `workspace` the
+request named, so a worker on a connection with no project bound of its own reads the
+inputs in the workspace they were pinned in; the call is an instruction, not part of the
+contract. The brief is [preflighted](#brief-preflight) and the request's fields,
+the node and its inputs are checked first, before anything is published; the agent
+profile, the request's size and the context budget are checked after the inputs are
+published, so a request refused there can leave published input artifacts behind. `attempt_reused` needs the contract's revision, so it is found
 once the package is assembled. The node becomes `prepared` only after the contract is
 stored. The map keeps one contract per `attempt_id`, and the contract holds
 [the day of preparation](#the-day-of-preparation): an unchanged request reproduces the
@@ -184,14 +350,16 @@ cannot reach the server it tries once more after about a minute and then hands b
 full result. `workmap_submit` validates exactly as `validate_subagent_result` does and
 answers the same fields; a valid submission is stored and recorded on the node, and the
 response carries the receipt `workmap: {task_id, node, status, level, revision,
-duplicate, refused}`. The first valid submission is final for the contract: the same
+duplicate, refused, reason}`. The first valid submission is final for the contract: the same
 result again is accepted with `duplicate: true` and no new event. A structurally valid
 result the map refuses keeps `valid: true`, and `workmap.refused` names the code, with
 the node's status, level and revision as the map holds them when it could be read. Three
 codes are final for the contract: `already_submitted` (a different result is already
 recorded for it), `stale_contract` (the node was prepared again since) and
-`node_not_open` (the map is closed or the node no longer takes a result); the worker
-then answers `not recorded <task>/<node> <code>` instead of resubmitting. Any other
+`node_not_open` (the map is closed or the node no longer takes a result), and
+`workmap.reason` says why; the worker then answers `not recorded <task>/<node> <code>`
+instead of resubmitting. A corrected result is therefore written under a new attempt's
+contract, which the parent prepares before it asks for the correction. Any other
 code, `workmap_unavailable` (the map could not be read or written) or the store's own
 `store_full`, `unsafe_store`, `unknown_map`, `key_collision` or `unknown_node`, makes the
 worker submit once more and, refused again, hand back the full result, so that the
@@ -204,11 +372,17 @@ submissions send the node's still `prepared` attempt to `needs_attention`, and t
 record shows the codes of the last invalid submission. An invalid submission for a
 contract that has its result, for a contract the node was prepared again since, or for a
 closed or settled node is refused and writes nothing. Only a review result, one that
-carries findings, gives a verdict to the nodes its node `verifies`.
+carries findings, gives a verdict to the nodes its node `verifies`. A submission the node
+took whose output the server read from a Claude Code transcript also leaves that
+transcript's usage counters on the node, as a
+[usage record](workmap-plan.md#usage-records): numbers and a model id, with the
+submission's rejection codes when it was invalid.
 
-`validate_subagent_result` records nothing, for a bound contract as for any other: it
-stays read-only, so a worker's own check of a draft and the parent's validation never
-change the map. Only a contract the server stored records anything: `workmap_submit` takes
+`validate_subagent_result` records nothing on a map, for a bound contract as for any
+other: it stays read-only, so a worker's own check of a draft and the parent's
+validation never change the map. Its only write is a line of the installation's local
+[usage ledger](subagent-model-tiers.md#ledger), never workspace or map state. Only a
+contract the server stored records anything on a map: `workmap_submit` takes
 no inline contract, and a bound package whose contract cannot be stored is refused with
 `exchange_unwritable` for either delivery. The parent reads the node with `workmap_view`,
 not the result, and neither validates nor submits the one-line hand-back: it carries no
@@ -224,7 +398,9 @@ contract is no longer the node's current attempt. The result counts as recorded 
 `workmap_update` resolves it: over stdio against the client's MCP roots, so a session
 with several roots binds the map of the root it names, and over HTTP within the registered
 workspace, where a path outside it is refused with `workspace_mismatch` before anything is
-written.
+written. Since each `artifact_read` call the package prints names that `workspace`, it is
+checked first as the artifact readers check theirs: anything but text of at most 4096
+characters is refused with `workspace_invalid` before anything is resolved.
 
 ## Compact exchange
 
@@ -244,7 +420,9 @@ receipt of under 2,000 characters instead of the package: `protocol`, `status`,
 `context_chars`, `context_sha256`, `launch`, `descriptor`, with `complexity`,
 `execution`, and, when the context budget dropped components, `omitted`, their
 `<kind>/<id>` (the receipt carries no selection list, so nothing else would say
-a skill was traded for the budget). The parent starts the worker with `launch` as its prompt (the worker
+a skill was traded for the budget). A [brief preflight](#brief-preflight) warning
+adds `warnings`, which can take the receipt past that size.
+The parent starts the worker with `launch` as its prompt (the worker
 reads the package file itself), keeps `contract_revision`, and never holds the
 package or the contract. If the files cannot be written, file delivery returns
 `exchange_unwritable`. An unbound package can then retry with `delivery="inline"`; a
@@ -291,6 +469,14 @@ payload (`items`, `conclusions`, `findings` or `changes`), `checks`, `evidence`,
 `artifacts`, `limitations`, `remaining_work` and `question`; empty ones are omitted. A
 list item starts with `- `, continuation lines are indented, a finding's recommendation
 follows on a two-space-indented `fix:` line, and `[^id]` cites an evidence entry.
+
+A worker that fills an empty section instead of omitting it does not lose the result:
+`checks`, `artifacts`, `limitations` or `remaining_work` whose only item is `none`, in any
+case and with or without a full stop, is read as empty. So `completed` accepts it, while
+`partial` with such a `remaining_work` and `failed` with such `limitations` are rejected
+like a missing section. Any other wording is an item, `none` next to another item
+included, and so is `none` in the payload, where it can be the answer. A JSON result
+has an empty list for this, so `none` in it stays an item.
 
 The separator between the two parts of a line has one source, `SEPARATORS` in
 `src/engine/subagent_text.py`, and the block below is written from it by
@@ -364,7 +550,12 @@ The text before the call narrates a step, so it is not judged as the result and 
 answer carries no `escalation`; validate again when the worker has finished. A Codex
 rollout, and a Claude Code transcript whose records state no stop reason, are read by
 the final assistant message alone. These are files the parent
-could read itself; the server only parses them and never echoes their content. A
+could read itself; the server only parses them. A diagnostic about a line of the result
+quotes that line, as with any result, and no other record is ever echoed. Of a
+Claude Code transcript it also counts the
+[usage counters](subagent-model-tiers.md#usage-counters-and-rejection-codes), which
+the usage ledger and, through `workmap_submit`, a work-map node keep as numbers and a
+model id, never as text. A
 stored contract must carry the revision it is filed under. The response adds
 `result_sha256`, the SHA-256 of the exact text (or canonical JSON of a result
 object) it checked.
@@ -377,7 +568,7 @@ receipt's (inline: the package's) `execution.spawn` holds the arguments for the
 host's launching tool (`Agent`, `spawn_agent` or `Task`), and validation of such
 a contract returns `escalation`, the next tier, when a result fell short.
 Without `complexity` the package, contract and validation response keep the
-shape described here. Tiers, floors, model resolution and the opt-in ledger are
+shape described here. Tiers, floors, model resolution and the usage ledger are
 specified in [Model tiers for delegated workers](subagent-model-tiers.md).
 
 ## Authored compact personas and component selection
@@ -410,7 +601,12 @@ result contract must fit the budget together. If they do not fit, return a
 
 ## Worker rules
 
-Keep the installation-enabled non-presentation universal rules (including honesty
+Every package carries the [laws](../rules/README.md#laws-laiws), `human-decides` and
+`laiws`, whatever the switches and `RULES_ENABLED` say; a package without room for them is
+not prepared. A worker has no human to
+ask, so `worker-input` tells it to return an act that waits for a signature as `input_required`,
+with what it prepared, and an answer as usual. The parent asks the user to sign.
+Keep the other installation-enabled non-presentation universal rules (including honesty
 and uncertainty). Omit `answer-timestamp`, `language-match` and `thread-status`: they
 govern conversation presentation and chat titles, rather than the task worker.
 Language requirements can be stated in the assignment. The output is the data
@@ -569,13 +765,18 @@ codes, `verification: structural_only`, `truncated` when the cap dropped
 diagnostics, `result_sha256` when the result could be read and, for a contract
 prepared with `complexity`, possibly `escalation`.
 Validation reads only the stored contract and `result_ref` and does not write
-project memory or mutate persona state. It does not prove claims, rerun
+project memory, workspace or work-map state or mutate persona state; its only write
+is a line of the installation's local
+[usage ledger](subagent-model-tiers.md#ledger). It does not prove claims, rerun
 tests, open artifacts, establish authorization or mark the issue complete. The
 parent assesses evidence and acceptance criteria before integrating the work.
 
-The MCP preparation tool's `outputSchema` describes the server-produced receipt,
-package or error. It is distinct from `result_schema`, which describes the later
-worker output; test both through the actual MCP registration/call layer.
+The MCP preparation and validation tools validate their `StrictModel` responses
+server-side, while their listed MCP `outputSchema` is an open object so stateless-HTTP
+clients accept additive optional fields across rolling daemon updates without re-listing
+tools. That listing is distinct from `result_schema`, which remains closed
+(`additionalProperties: false`) for worker output; test both through the actual MCP
+registration/call layer.
 
 ## API limits and examples
 
@@ -672,7 +873,10 @@ Preparation errors have `status: error` and bounded `errors`, with no usable
 partial bundle. Examples include `unknown_agent`, `compact_profile_missing`,
 `invalid_profile`, `component_not_allowed`, `missing_component_text`,
 `worker_rules_missing`, `context_budget_exceeded` and `invalid_source`, plus
-strict field-validation diagnostics. Invalid JSON or result identity failures
+strict field-validation diagnostics. A brief the [preflight](#brief-preflight)
+refuses returns `brief_forbids_separator`, `brief_forbids_headings`,
+`brief_demands_json` or `worktree_base_mismatch`, each at the entry that holds it.
+Invalid JSON or result identity failures
 instead return `valid: false` from the validation tool.
 Preparation can also return `invalid_delivery` or, for file delivery,
 `exchange_unwritable`. Validation by reference returns `valid: false` with

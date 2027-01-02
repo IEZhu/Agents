@@ -314,7 +314,9 @@ class WorkmapReceipt(StrictModel):
     """What the work map holds for a submission; ``refused`` is the code when it was not recorded.
 
     A refusal leaves the result's validity alone: the result is structurally valid, the map did not
-    take it. status, level and revision then describe the node as the map holds it, when it could be read.
+    take it. status, level and revision then describe the node as the map holds it, when it could be read,
+    and ``reason`` says why a refusal no resubmission changes stands and, for a contract that already has
+    a result, how the node takes another one while the map is open.
     """
     task_id: Identifier
     node: WorkmapNodeId
@@ -323,10 +325,11 @@ class WorkmapReceipt(StrictModel):
     revision: int | None = None
     duplicate: bool = False
     refused: str | None = None
+    reason: str | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_fields(self, handler):
-        return _omit_none(handler(self), "status", "level", "revision", "refused")
+        return _omit_none(handler(self), "status", "level", "revision", "refused", "reason")
 
 
 class ValidationResponse(StrictModel):
@@ -368,6 +371,12 @@ class SelectionDecision(StrictModel):
     reason: str
 
 
+# What the brief preflight found without refusing the package (src/engine/subagent_preflight.py):
+# advice to the parent, outside the contract and the worker's context. Absent when nothing was
+# found, so a package and a receipt for a clean brief are what they were before the preflight.
+Warnings = Annotated[list[Diagnostic], Field(max_length=MAX_ERRORS)]
+
+
 class PreparedPackage(StrictModel):
     protocol: Literal["agents-core/subagent/1"] = PROTOCOL
     status: Literal["prepared"] = "prepared"
@@ -382,10 +391,11 @@ class PreparedPackage(StrictModel):
     context_chars: int
     selection: list[SelectionDecision]
     execution: ExecutionPlan | None = None
+    warnings: Warnings | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_execution(self, handler):
-        return _omit_none(handler(self), "execution")
+        return _omit_none(handler(self), "execution", "warnings")
 
 
 class PreparedReceipt(StrictModel):
@@ -409,10 +419,11 @@ class PreparedReceipt(StrictModel):
     # "<kind>/<id>" of every component the context budget cost this package, absent when none was
     # dropped: the receipt carries no selection list, so without it the trade is invisible.
     omitted: list[str] | None = None
+    warnings: Warnings | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_execution(self, handler):
-        return _omit_none(handler(self), "execution", "omitted")
+        return _omit_none(handler(self), "execution", "omitted", "warnings")
 
 
 class PreparationError(StrictModel):

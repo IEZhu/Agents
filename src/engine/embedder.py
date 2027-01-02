@@ -17,7 +17,7 @@ import threading
 import time
 import warnings
 from pathlib import Path
-from typing import List
+from typing import Callable, List
 
 import numpy as np
 
@@ -303,11 +303,37 @@ def model_fingerprint() -> str:
     return fingerprint(EMBEDDING_MODEL)
 
 
+# Called with (embedded, total) after each document; None, as in the servers, reports nothing.
+_on_progress: Callable[[int, int], None] | None = None
+
+
+def show_progress(label: str, every: float = 10) -> None:
+    """Print how far this process's next ``embed_texts`` calls got, at most once in *every*
+    seconds and at the end of each call. For setup, whose first index takes minutes on a slow
+    computer (scripts/init_repo.sh)."""
+    global _on_progress
+    started = printed = time.monotonic()
+
+    def report(embedded: int, total: int) -> None:
+        nonlocal printed
+        now = time.monotonic()
+        if embedded == total or now - printed >= every:
+            printed = now
+            print(f"  {label}: {embedded} of {total}, {now - started:.0f} s", flush=True)
+
+    _on_progress = report
+
+
 def _embed_texts(texts: List[str]) -> np.ndarray:
     """Embed documents/passages in bounded batches. Returns (N, D) numpy array."""
     model = _get_model()
-    return np.array(list(model.passage_embed([as_passage(EMBEDDING_MODEL, t) for t in texts],
-                                             batch_size=EMBEDDING_BATCH_SIZE)))
+    vectors = []
+    for vector in model.passage_embed([as_passage(EMBEDDING_MODEL, t) for t in texts],
+                                      batch_size=EMBEDDING_BATCH_SIZE):
+        vectors.append(vector)
+        if _on_progress:
+            _on_progress(len(vectors), len(texts))
+    return np.array(vectors)
 
 
 def _embed_query(text: str) -> np.ndarray:
@@ -327,7 +353,12 @@ if os.environ.get("AGENTS_TRANSPORT") == "http":
 
 
 def embed_texts(texts: List[str]) -> np.ndarray:
-    return _inference.run(_embed_texts, texts) if _inference else _embed_texts(texts)
+    """Documents' vectors. The shared worker takes them a batch at a time, so a query or a routing
+    call that comes meanwhile waits for one batch and not for the whole list."""
+    if not _inference or len(texts) <= EMBEDDING_BATCH_SIZE:
+        return _inference.run(_embed_texts, texts) if _inference else _embed_texts(texts)
+    return np.concatenate([_inference.run(_embed_texts, texts[start:start + EMBEDDING_BATCH_SIZE])
+                           for start in range(0, len(texts), EMBEDDING_BATCH_SIZE)])
 
 
 def embed_query(text: str) -> np.ndarray:

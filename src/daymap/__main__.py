@@ -1,6 +1,7 @@
-"""``python -m src.daymap``: list a day's threads and manage the day map's settings.
+"""``python -m src.daymap``: list a day's threads, save days and manage the day map's settings.
 
-``threads`` works while the day map is disabled. Commands that write print the state directory and
+``threads`` and ``coverage`` work while the day map is disabled; ``scan`` and ``backfill`` save days
+only while it is enabled. Commands that write print the state directory and
 warn when it holds no ``service.json``: a state directory belongs to one installation, and the
 running service may use another.
 """
@@ -95,6 +96,51 @@ def _threads(state: Path, arguments) -> int:
     return 0
 
 
+def _scan(state: Path, days: int) -> int:
+    from .scan import scan
+    _note_write(state)
+    saved = scan(state, days)
+    for value in saved:
+        print(f"day {value['day']}: {len(value['records'])} threads saved, "
+              f"scheduled {value['scheduled']['sessions']}, headless {value['headless']['sessions']}, "
+              f"unreadable {value['unreadable']}")
+    for day in saved.left:
+        print(f"day {day.isoformat()}: not changed, another scan saved it meanwhile with other bounds; "
+              "the next scan reads it with those")
+    for day in saved.beside:
+        print(f"day {day.isoformat()}: not saved, another scan saved a day before it meanwhile with other bounds; "
+              "the next scan saves it")
+    for day in saved.blocked:
+        print(f"day {day.isoformat()}: not filled in, its name in the days directory holds an entry that is not "
+              "a regular file; no day before the first one scanned was filled in")
+    for day in saved.refused:
+        print(f"error: day {day.isoformat()}: not saved, its file would be too large to read back, now or once "
+              "open-repo remove replaced its open repositories by digests; it is left as it was", file=sys.stderr)
+    return 1 if saved.refused else 0
+
+
+def _coverage(state: Path, arguments) -> int:
+    from .scan import coverage
+    report = coverage(state, arguments.days)
+    if arguments.json:
+        print(json.dumps(report, indent=2))
+        return 0
+    for day in report["days"]:
+        print(f"day {day['day']}: prompted {day['prompted']}, stored {day['stored']}"
+              + ("" if day["saved"] else " (not saved)"))
+        for thread in day["missing"]:
+            print(f"  missing {thread}")
+    waiting = report["waiting"]
+    print(f"waiting: {waiting['transcripts']} transcripts, {waiting['stored']} in {waiting['newest_day'] or 'no saved day'}")
+    for thread in waiting["missing"]:
+        print(f"  not shown waiting {thread}")
+    for thread in waiting["extra"]:
+        print(f"  shown waiting, not waiting in its transcript {thread}")
+    if report["unreadable"]:
+        print(f"unreadable files: {report['unreadable']}")
+    return 0
+
+
 def _status(state: Path) -> int:
     current = settings_module.load(state)
     print(json.dumps({**current.to_json(), "today": current.day_of(datetime.now(timezone.utc)).isoformat()},
@@ -118,7 +164,12 @@ def _removed(text: str) -> list[str]:
 
 
 def _remove(state: Path, names: list[str]) -> int:
-    """Takes each of ``names`` that is listed off the list; when none is, an error, and nothing is written."""
+    """Takes each of ``names`` that is listed off the list and replaces it by its digest in the saved days.
+
+    When none is listed, the saved days are still rewritten, since a removal interrupted after the list
+    changed leaves days that name the repository; when no day named one either, an error, and nothing is
+    written."""
+    from .store import DAYS, forget_repository
 
     def listed(current: settings_module.Settings) -> list[str]:
         found = [name for name in names if name in current.open_repositories]
@@ -126,7 +177,17 @@ def _remove(state: Path, names: list[str]) -> int:
             raise SettingsError("not on the open list: " + ", ".join(names) + "; nothing was removed")
         return found
 
-    listed(settings_module.load(state))  # before the lock, so a refused remove creates no directory
+    current = settings_module.load(state)
+    if not any(name in current.open_repositories for name in names) and (
+            settings_module.directory(state) / DAYS).is_dir():
+        rewritten, refused, superseded = forget_repository(state, settings_module.digest_key(state), names[0])
+        if superseded:
+            return _added_again(names[0])
+        if rewritten or refused:
+            _note_write(state)
+            print(f"not on the open list: {', '.join(names)}; saved days rewritten: {rewritten}")
+            return _refused_days(refused)
+    listed(current)  # before the lock, so a refused remove creates no directory
     _note_write(state)  # after that check, so a refused remove prints only its error
     removed: list[str] = []
 
@@ -137,9 +198,30 @@ def _remove(state: Path, names: list[str]) -> int:
         return current
 
     settings_module.update(state, change)
+    key, failed = settings_module.digest_key(state), 0
     for name in removed:
-        print("removed " + name)
-    return 0
+        rewritten, refused, superseded = forget_repository(state, key, name)
+        if superseded:
+            failed = _added_again(name)
+            continue
+        print(f"removed {name}; saved days rewritten: {rewritten}")
+        failed = _refused_days(refused) or failed
+    return failed
+
+
+def _added_again(name: str) -> int:
+    """The exit status 1, and an error, when another command put ``name`` back on the open list meanwhile."""
+    print(f"error: {name} was added to the open list again before the saved days were rewritten; "
+          "they still name it", file=sys.stderr)
+    return 1
+
+
+def _refused_days(refused: list[str]) -> int:
+    """The exit status after a rewrite of the saved days: 1, and an error that names them, when some were refused."""
+    if refused:
+        print("error: these saved days or their temporary copies could not be rewritten or deleted and may "
+              "still name it: " + ", ".join(refused), file=sys.stderr)
+    return 1 if refused else 0
 
 
 def _open_repo(state: Path, arguments) -> int:
@@ -168,6 +250,15 @@ def main(argv=None) -> int:
     threads = commands.add_parser("threads", help="list the day's threads")
     threads.add_argument("--day", help="YYYY-MM-DD; default: the current day")
     threads.add_argument("--json", action="store_true")
+    commands.add_parser("scan", help="save the current day and fill in the days since the newest saved one, "
+                                     "when it ended at most 7 days before, days the day map was disabled included")
+    backfill = commands.add_parser("backfill", help="save the last N days, the current one included, and fill in the "
+                                                    "days since the newest saved one before them, when it ended at "
+                                                    "most 7 days before, days the day map was disabled included")
+    backfill.add_argument("--days", type=int, required=True, help="1 to 30")
+    report = commands.add_parser("coverage", help="compare the saved days with a second count of the transcripts")
+    report.add_argument("--days", type=int, default=1, help="1 to 30 (default 1)")
+    report.add_argument("--json", action="store_true")
     commands.add_parser("status", help="show the settings")
     enable = commands.add_parser("enable", help="enable the day map and save the time zone name")
     enable.add_argument("--timezone", help="an IANA zone name such as Europe/Madrid")
@@ -182,6 +273,12 @@ def main(argv=None) -> int:
         state = _state(arguments.state)
         if arguments.command == "threads":
             return _threads(state, arguments)
+        if arguments.command == "scan":
+            return _scan(state, 1)
+        if arguments.command == "backfill":
+            return _scan(state, arguments.days)
+        if arguments.command == "coverage":
+            return _coverage(state, arguments)
         if arguments.command == "status":
             return _status(state)
         if arguments.command == "open-repo":

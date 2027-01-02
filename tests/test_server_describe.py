@@ -28,7 +28,9 @@ from src.result_size import INLINE_LIMIT, shown_size
 from tests.test_describer import _seed_escape_dense_repo, _seed_large_repo, _seed_repo, _valid_summary
 
 
-NEEDS_SUMMARY_KEYS = {"status", "workspace_id", "repo_hash", "repo_path", "prompt", "instruction"}
+# git cannot list the seeded repository, whose .git is an empty folder, so a reason code stands in for
+# the graph; tests/test_repo_graph.py covers the graph itself.
+NEEDS_SUMMARY_KEYS = {"status", "workspace_id", "repo_hash", "repo_path", "prompt", "instruction", "graph_error"}
 
 
 @pytest.fixture
@@ -433,3 +435,50 @@ def test_a_folder_marked_by_its_own_instruction_file_stays_describable(tmp_path,
 def engine_config_for_home():
     import src.engine.config as engine_config
     return engine_config
+
+
+@pytest.mark.asyncio
+async def test_needs_summary_non_git_marked_folder_omits_git_guidance(tmp_path, monkeypatch):
+    """A non-git folder marked by CLAUDE.md gets a needs_summary instruction without git/branch steps."""
+    folder = tmp_path / "notes-app"
+    folder.mkdir()
+    (folder / "CLAUDE.md").write_text("# Notes\n", encoding="utf-8")
+    (folder / "README.md").write_text("# Notes\n", encoding="utf-8")
+    monkeypatch.setenv("AGENTS_CLIENT_REPO_ROOT", str(folder))
+    monkeypatch.delenv("AGENTS_TRANSPORT", raising=False)
+    engine_config._reset_client_repo_root_cache()
+    try:
+        needs = await _describe()
+    finally:
+        engine_config._reset_client_repo_root_cache()
+    assert needs["status"] == "needs_summary"
+    assert "Handle needs_summary in this turn" in needs["instruction"]
+    assert "CLAUDE.md" in needs["instruction"]
+    assert "write_repo_summary(" in needs["instruction"]
+    prose = needs["instruction"].replace(json.dumps(needs["repo_path"]), "")
+    for git_word in ("worktree", "branch", "commit", "git"):
+        assert git_word not in prose.lower()
+
+
+@pytest.mark.asyncio
+async def test_needs_summary_linked_worktree_titles_main_checkout(repo, monkeypatch):
+    """Writing a summary from a nested linked worktree titles it with the main checkout name."""
+    gitdir = repo / ".git" / "worktrees" / "wt-slug"
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+    worktree = repo / ".worktrees" / "wt-slug"
+    worktree.mkdir(parents=True)
+    (worktree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    _seed_repo(worktree)
+
+    needs = await _describe(repo_path=str(worktree))
+    assert needs["status"] == "needs_summary"
+    assert f"`{repo.name}`" in needs["prompt"]
+    assert "`wt-slug`" not in needs["prompt"]
+    assert DESCRIBE_MARKER_BEGIN in needs["instruction"]
+
+    written = await _write(needs, _valid_summary("linked"))
+    assert written["status"] == "refreshed"
+    section = _section(worktree)
+    assert section is not None and section.startswith(f"# Repository: {repo.name}\n")
+

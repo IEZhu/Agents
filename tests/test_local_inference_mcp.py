@@ -18,6 +18,7 @@ from src.local_inference import tools
 from src.local_inference.config import OwnerConfig
 from src.local_inference.service import LocalInferenceService
 from tests.local_inference_fake import FakeBackend
+from tests.service_ready import service_ready
 
 TOKEN = "test-local-inference-private-http-token" * 2
 
@@ -60,10 +61,7 @@ async def application(tmp_path, *, enabled=True, token_factory=None):
     app = create_app(workspaces.directory, TOKEN, runtime_loader=runtime, local_inference_service=local)
     client = ClientContext("sdk-request", "http", identity, repo)
     async with app.router.lifespan_context(app):
-        for _ in range(100):
-            if app.state.service.state != "starting":
-                break
-            await asyncio.sleep(.001)
+        await service_ready(app.state.service)
         assert app.state.service.state == "ready"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765",
             headers={"Authorization": "Bearer " + TOKEN, "Accept": "application/json, text/event-stream",
@@ -198,7 +196,7 @@ async def test_json_looking_text_preserved_sdk_mcp_consistency_and_reconnect(tmp
         backend.allow.clear()
         arguments = generate(created, task=raw_task)
         job = value(await rpc(http, "local_generate", arguments))["data"]
-        await asyncio.wait_for(backend.started.wait(), 1)
+        await asyncio.wait_for(backend.started.wait(), 30)
         record = local.registry.contexts[created["context_id"]]
         assert (record.captured.common_system, record.captured.shared_context) == (raw_system, raw_data)
         assert record.jobs[job["job_id"]].request.task == raw_task

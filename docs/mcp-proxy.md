@@ -1,6 +1,6 @@
 # MCP proxy
 
-Agents-Core exposes manually configured Streamable HTTP and stdio MCP servers through its existing daemon endpoint. Tool names use `<alias>__<tool>`, for example `blincho__get_status`. Reconnect MCP in open chats after connecting a server or changing its catalog.
+Agents-Core exposes manually configured Streamable HTTP and stdio MCP servers through its existing daemon endpoint. Tool names use `<alias>__<tool>`, for example `blincho__get_status`. Reconnect MCP in open chats after connecting a server or changing its catalog. The [gate for sends](human-gate.md) judges a connected server's tools like those of any other server.
 
 ## Connect a server
 
@@ -22,7 +22,7 @@ With `--bearer`, the command reads one line from standard input. Supply it throu
 Choose **Stdio** in the MCP form or pass an absolute executable path to the CLI:
 
 ```bash
-.venv/bin/python -m src.daemon mcp add plata --command /absolute/path/to/plata-mcp --env ENABLE_WRITE_TOOLS=false --env KUBERNETES_ENABLED=true --apps codex,claude-code,cursor,claude-desktop
+.venv/bin/python -m src.daemon mcp add example --command /absolute/path/to/example-mcp --env ENABLE_WRITE_TOOLS=false --env KUBERNETES_ENABLED=true --apps codex,claude-code,cursor,claude-desktop
 ```
 
 Repeat `--arg=VALUE` for arguments and `--env NAME=VALUE` for nonsecret settings. These values are portable library metadata, not a secret store. Stdio credentials must stay in the executable’s own local credential store; inline credential arguments, secret environment variables and HTTP authentication fields are rejected. The child inherits only the MCP SDK’s small platform environment allowlist plus the declared settings, not the daemon’s complete environment. Its stderr is discarded because upstream diagnostics may contain credentials.
@@ -31,9 +31,9 @@ The daemon owns one serialized stdio session and child per alias, shared across 
 
 ## Existing clients with cached direct commands
 
-The private stdio bridge configuration accepts an optional `alias` (for example, `plata`). In this compatibility view, `tools/list` exposes only that upstream and removes its `<alias>__` prefix; `tools/call` adds the prefix back before forwarding. Native tools and other aliases are withheld, and prompts/resources are not forwarded. App selection and exact-revision consent are still enforced by the daemon. The bridge never starts an upstream or falls back to a separate server when the daemon is unavailable.
+The private stdio bridge configuration accepts an optional `alias`, such as `example`. In this compatibility view, `tools/list` exposes only that upstream and removes its `<alias>__` prefix; `tools/call` adds the prefix back before forwarding. Native tools and other aliases are withheld, and prompts/resources are not forwarded. App selection and exact-revision consent are still enforced by the daemon. The bridge never starts an upstream or falls back to a separate server when the daemon is unavailable.
 
-On a migrated host, remove direct Plata registrations from every active client/profile and keep a private rollback copy. Cached sessions may still try their old executable until reconnecting. A host-local compatibility launcher may route that former stdio entry point through the alias view while the daemon alone uses the preserved native binary at a different path. Keep CLI maintenance commands pointed at that native binary in its separate directory, so self-updates cannot overwrite the compatibility launcher. Do not run another daemon, onboarding or installer that reinstates direct server entries. Reconnect existing clients and verify the actual process tree; editing only future-session configuration does not stop a cached launch.
+On a migrated host, remove that server's direct registrations from every active client/profile and keep a private rollback copy. Cached sessions may still try their old executable until reconnecting. A host-local compatibility launcher may route that former stdio entry point through the alias view while the daemon alone uses the preserved native binary at a different path. Keep CLI maintenance commands pointed at that native binary in its separate directory, so self-updates cannot overwrite the compatibility launcher. Do not run another daemon, onboarding or installer that reinstates direct server entries. Reconnect existing clients and verify the actual process tree; editing only future-session configuration does not stop a cached launch.
 
 ## Storage and consent
 
@@ -53,7 +53,7 @@ Server aliases name shared definitions: using different URLs on different hosts 
 
 Sync previews distinguish invalid MCP records from ordinary secret-scanner hits. Fix the invalid record or re-save its settings in Agents-Core; `scope --allow-secret` cannot authorize it. Invalid historical versions remain local even after the current record is repaired.
 
-The runtime catalogs tools only on an explicit **Connect** operation. Ordinary `tools/list` reads the cached catalog and never connects upstream. Calls lazily open or reuse a session; idle sessions close after the configured timeout. Calls recheck app scope, revision and tool selection, including direct calls to guessed hidden names. Names containing unsupported characters or exceeding 32 characters are shortened deterministically; colliding exposed names are withheld.
+The runtime catalogs tools only on an explicit **Connect** operation. Ordinary `tools/list` reads the cached catalog and never connects upstream. Calls lazily open or reuse a session; idle sessions close after the configured timeout. Calls recheck app scope, revision and tool selection, including direct calls to guessed hidden names. Names that contain unsupported characters, exceed 32 characters or begin with an underscore are rewritten deterministically; colliding exposed names are withheld.
 
 The upstream receives only its own configured headers and declared secret headers. Downstream bearer credentials and workspace headers are not forwarded. Redirects and environment proxy settings are disabled. An upstream failure does not disable native tools. Upstream `CallToolResult` objects pass through with content, structured content, metadata and error flags intact. Unknown or hidden proxy names return an execution error, matching the installed SDK's normal tool-error handling.
 

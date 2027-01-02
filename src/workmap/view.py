@@ -1,8 +1,10 @@
 """Text views of a work map: what the parent reads instead of the event log or the results."""
 from __future__ import annotations
 
+from collections import Counter
+
 from src.workmap.store import (BUILDS_ON, LEVELS, EdgeIndex, WorkMap, WorkmapError, is_ready, is_stale,
-                                required_level, settled)
+                                required_level, settled, usage_spent)
 
 DEFAULT_BUDGET = 3_000
 MIN_BUDGET = 500
@@ -13,6 +15,7 @@ LIST_MAX = 10
 STALLS = "loops and stalls"
 STALL_MAX = 200  # characters of one node's line under that heading
 ATTENTION = ("needs_attention", "disputed")
+WAITING = ("planned", "blocked")  # the statuses a carried node arrives with
 # The statuses the outcome line counts as set aside. done needs a reason as these do, but it is work
 # done outside the map, which the line counts apart.
 SET_ASIDE = ("refuted", "superseded", "blocked")
@@ -174,6 +177,14 @@ def _line(workmap: WorkMap, node: dict, edges: EdgeIndex, *, summary: bool) -> s
     checked = edges.targets(node["id"], "verifies")
     if checked:
         line += f" (verifies {_ids(checked)})"
+    origin = node.get("carried")
+    if (origin and origin["status"] not in WAITING and node["status"] in WAITING
+            and "contract_revision" not in node["refs"]):
+        # A carry replaced the status a worker or an acceptance gave the node where it came from:
+        # the line says so until an attempt starts here, since that map may hold its result. A
+        # preparation here records its contract, which later status changes keep, so the mark
+        # stays off when the parent sets the node back to planned or blocked.
+        line += f" (was {origin['status']})"
     if summary and node["summary"]:
         line += f" — {node['summary']}"
     return line
@@ -192,6 +203,9 @@ def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | N
     ``stalls`` are the nodes that loop or stall with their reasons (``stalls.signals``): the
     attention list names them too, their reasons come last, under the two lists, and like the
     lists they cover the whole map, also under ``since``.
+
+    Once a node holds usage counters, the whole view, the one without ``since``, gives the map's
+    cost line below the outcome line.
     """
     budget = max(MIN_BUDGET, min(budget, MAX_BUDGET))
     if since is not None:
@@ -216,6 +230,11 @@ def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | N
         header.append(provenance)
     # Room for the two lists beside the header and the note.
     room = budget - len("\n".join(header + [note])) - 1
+    if since is None:
+        # The cost line may take what the two lists leave of that room at their shortest.
+        cost = _cost(workmap, room - len("\n".join(_footer(ready, attention, 0, stalls))) - 1)
+        header += cost
+        room -= sum(len(line) + 1 for line in cost)
     footer = _footer(ready, attention, room, stalls)
     lines: list[str] = []
     for summary in (True, False):
@@ -249,6 +268,70 @@ def _pins(pins: dict) -> str:
     return ", ".join(f"{node}={str(sha)[:12]}" for node, sha in pins.items())
 
 
+# The usage counters a node record names, in the order it names them (src/transcript_usage.py).
+USAGE_LABELS = (("responses", "responses"), ("input_tokens", "input tokens"), ("output_tokens", "output tokens"),
+                ("cache_read_input_tokens", "cache read"), ("cache_creation_input_tokens", "cache creation"),
+                ("tool_calls", "tool calls"))
+
+
+# What a node record says once its map's usage records have spent their budget (``usage_spent``).
+USAGE_FULL = "usage records: full, so this map keeps no further counters"
+
+
+def _usage(entry: dict) -> str:
+    """One attempt's usage entry on one line: its counters, then the submission they came with."""
+    counters = entry["counters"]
+    parts = [f"{label} {counters[field]}" for field, label in USAGE_LABELS]
+    if counters["model"]:
+        parts.append(f"model {counters['model']}")
+    if counters["duration_s"] is not None:
+        parts.append(f"duration {counters['duration_s']} s")
+    verdict = "valid" if entry["valid"] else "invalid"
+    if entry["rejection_codes"]:
+        verdict += f" (codes {', '.join(entry['rejection_codes'])})"
+    return f"usage (attempt {entry['attempt_id']}): {', '.join(parts)} · recorded with a result that was {verdict}"
+
+
+# What the cost line totals of those counters, under the same names: every count but the responses.
+COST_LABELS = tuple((field, label) for field, label in USAGE_LABELS if field != "responses")
+
+
+def _counted(count: int, plural: str) -> str:
+    """A count with its noun, which loses its plural s for one: ``3 tool calls``, ``1 tool call``."""
+    return f"{count} {plural[:-1] if count == 1 and plural.endswith('s') else plural}"
+
+
+def _cost(workmap: WorkMap, room: int) -> list[str]:
+    """The map's cost line, cut to ``room`` characters, once a node holds usage counters (#1001); no
+    line before that, nor where there is no room at all.
+
+    ``cost: <w> workers (<a> attempts), <n> input tokens, <n> output tokens, <n> cache read, <n> cache
+    creation, <n> tool calls, <n> s of worker time · <k> without counters`` totals every attempt that
+    holds counters, whatever the submission they were recorded with. A missing count is named and
+    never added as zero: the workers are the nodes that hold counters and ``<k>`` the other nodes a
+    package was ever prepared for; ``<a> of <m> attempts`` says that those workers ran attempts that
+    hold none; and the time covers the attempts that have a duration, then says how many have none.
+    """
+    counted = {node_id: [entry["counters"] for entry in node["usage"]]
+               for node_id, node in workmap.nodes.items() if node.get("usage")}
+    if not counted or room < 1:
+        return []
+    ran = Counter(node_id for node_id, _ in workmap.contracts.values())  # per node, the attempts ever prepared
+    usage = [counters for entries in counted.values() for counters in entries]
+    # A folded map names the contract of every usage entry, so its workers ran no fewer attempts than these.
+    attempts = max(len(usage), sum(ran[node_id] for node_id in counted))
+    shown = _counted(attempts, "attempts") if attempts == len(usage) else f"{len(usage)} of {attempts} attempts"
+    parts = [f"{_counted(len(counted), 'workers')} ({shown})"]
+    parts += [_counted(sum(counters[field] for counters in usage), label) for field, label in COST_LABELS]
+    timed = [counters["duration_s"] for counters in usage if counters["duration_s"] is not None]
+    if timed:
+        untimed = len(usage) - len(timed)
+        parts.append(f"{sum(timed)} s of worker time"
+                     + (f" ({_counted(untimed, 'attempts')} without a duration)" if untimed else ""))
+    without = sum(1 for node_id in ran if node_id not in counted)
+    return [_cut("cost: " + ", ".join(parts) + (f" · {without} without counters" if without else ""), room)]
+
+
 def render_node(workmap: WorkMap, node_id: str) -> str:
     node = workmap.nodes.get(node_id)
     if node is None:
@@ -264,6 +347,10 @@ def render_node(workmap: WorkMap, node_id: str) -> str:
         lines.append(f"reason: {node['reason']}")
     if node["ref"]:
         lines.append(f"ref: {node['ref']}")
+    origin = node.get("carried")
+    if origin:
+        lines.append(f"carried from {origin['from']} at revision {origin['revision']}, "
+                     f"where it was {origin['status']}")
     relations = [("after", workmap.targets(node_id, "depends_on")),
                  ("needed by", workmap.sources(node_id, "depends_on")),
                  ("verifies", workmap.targets(node_id, "verifies")),
@@ -296,6 +383,10 @@ def render_node(workmap: WorkMap, node_id: str) -> str:
     if invalid:  # in any status: it says why a node went to needs_attention
         codes = list(dict.fromkeys(workmap.invalid_codes.get(contract, [])))
         lines.append(f"invalid submissions: {invalid}" + (f" (codes {', '.join(codes)})" if codes else ""))
+    if usage_spent(workmap):  # why a later submission left no counters, before the ones kept
+        lines.append(USAGE_FULL)
+    # Last, the newest attempt first: when the record runs out of room, the oldest usage goes.
+    lines.extend(_usage(entry) for entry in reversed(node.get("usage", ())))
     text = "\n".join(lines)
     return text if len(text) <= NODE_BUDGET else text[:NODE_BUDGET - 1] + "…"
 

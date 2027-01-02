@@ -8,7 +8,7 @@ These instructions cover standalone stdio setup for Cline and other clients that
 
 ## 1. Install the local server
 
-On macOS or Linux, use Git, curl and Python 3.11 or newer, with `pip3` on PATH. The default installation downloads an embedding model of about 1.1 GB from Hugging Face and builds local indexes. It needs network access during setup.
+On macOS or Linux, use Git and curl. Setup uses an installed Python 3.11 to 3.14 or [downloads a private copy](docs/install.md#python). The default installation downloads an embedding model of about 1.1 GB from Hugging Face and builds local indexes. It needs network access during setup.
 
 To install only the server before configuring this client, download and read the installer, then run it with client registration disabled:
 

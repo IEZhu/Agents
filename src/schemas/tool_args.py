@@ -151,6 +151,10 @@ REFRESH_PERSONA_DESC = (
 )
 CHAT_HISTORY_DESC = "Optional relevant earlier conversation facts, as a JSON array of strings."
 REPO_PATH_DESC = "Optional directory within the caller workspace; defaults to the workspace."
+NODE_DESC = (
+    "Optional file or folder, as a path from repo_path (\"src/app.py\", \"docs/\"): returns its "
+    "neighbours in the repository graph instead of the description."
+)
 WORKSPACE_DESC = (
     "Absolute path of your working directory, the project this session works in. Pass it "
     "whenever you have one. It never widens this session's grant: over HTTP the workspace "

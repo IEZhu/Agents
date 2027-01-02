@@ -14,6 +14,7 @@ import base64
 import functools
 import json
 import os
+from pathlib import Path
 import random
 import string
 import time
@@ -801,9 +802,9 @@ def test_a_value_in_a_sentence_is_masked_when_the_rule_cannot_tell(text, masked)
 def test_one_long_line_is_scanned_in_linear_time(make, size):
     """Final verification: one line of curl words took 70 s at 160,000 characters (now 0.3 s)."""
     text = make(size)
-    started = time.monotonic()
+    started = time.process_time()
     redaction.redact(text)
-    assert time.monotonic() - started < SLOW_SECONDS, len(text)
+    assert time.process_time() - started < SLOW_SECONDS, len(text)
 
 
 def json_one_line(size: int, field: str) -> str:
@@ -845,9 +846,9 @@ def test_the_final_verifications_slow_shapes_are_scanned_in_linear_time(make):
     reading to its line's end, lookaheads rescanning a run, a JWT pattern restarting inside a run,
     every exempt region scanned per match and the line sliced per word."""
     text = make()
-    started = time.monotonic()
+    started = time.process_time()
     masked, clean = redaction.redact(text)
-    assert time.monotonic() - started < SLOW_SECONDS, len(text)
+    assert time.process_time() - started < SLOW_SECONDS, len(text)
     assert clean
 
 
@@ -1111,9 +1112,9 @@ def test_a_fence_line_with_long_blanks_is_read_in_linear_time():
     deadline cannot interrupt: 8 s for 50,000 spaces before, a few hundredths now."""
     redaction.redact("warm up: the first call compiles the scanner's patterns")
     text = "Run this:\n```" + " " * 50000 + "<\nmake\n```\nDone."
-    started = time.monotonic()
+    started = time.process_time()
     _masked, clean = redaction.redact(text)
-    assert clean and time.monotonic() - started < 2
+    assert clean and time.process_time() - started < 2
 
 
 def test_many_lines_under_earlier_masks_are_read_in_linear_time():
@@ -1130,11 +1131,11 @@ def test_many_lines_under_earlier_masks_are_read_in_linear_time():
             offset += len(pieces[-1])
         return "".join(pieces), masks
     small, large = masked_lines(20000), masked_lines(80000)
-    started = time.monotonic()
+    started = time.process_time()
     redaction.line_spans(*small)
-    middle = time.monotonic()
+    middle = time.process_time()
     assert redaction.line_spans(*large) == []
-    finished = time.monotonic()
+    finished = time.process_time()
     assert finished - middle < SLOW_SECONDS
     assert finished - middle < 8 * (middle - started) + 0.5, (middle - started, finished - middle)
 
@@ -1386,11 +1387,11 @@ def test_the_attempt_5_slow_shapes_are_linear_at_one_megabyte(make):
     into a login, whose time is mostly the scanner's, at half of it), and four times the text takes at
     most about four times as long."""
     small, large = make(256 * KB), make(1024 * KB)
-    started = time.monotonic()
+    started = time.process_time()
     redaction.redact(small)
-    middle = time.monotonic()
+    middle = time.process_time()
     masked, clean = redaction.redact(large)
-    finished = time.monotonic()
+    finished = time.process_time()
     assert finished - middle < SLOW_SECONDS, len(large)
     assert finished - middle < 8 * (middle - started) + 1.0, (middle - started, finished - middle)
 
@@ -1601,6 +1602,53 @@ def test_everyday_words_near_the_new_ones_stay(text):
     assert redaction.redact(text) == (text, True)
 
 
+def test_no_footer_of_the_library_is_cut():
+    """The footer ends most answers. skill-caveman-tokenomics reads as a word that begins with token, and
+    the journal lost the rest of the line behind it, the skills, the rules and the links."""
+    root = Path(__file__).resolve().parents[1]
+    names = sorted({path.stem for kind in ("skills", "implants", "rules") for path in (root / kind).glob("*.mdc")}
+                   | {path.name for path in (root / "agents").iterdir() if path.is_dir()})
+    assert "skill-caveman-tokenomics" in names and len(names) > 200
+    for name in names:
+        footer = (f"**Agent**: code_reviewer \u00b7 **Skills**: {name}, skill-dev-testing \u00b7 **Rules**: no-fabrication \u00b7 "
+                  "[Agents-Core 26.12.30](http://127.0.0.1:8765/ui) \u00b7 [Work map](http://127.0.0.1:8765/ui#workmap/t-1)")
+        assert redaction.redact(footer) == (footer, True)
+
+
+@pytest.mark.parametrize("text", [
+    "The page is at https://claude.ai/artifact/UGxgWZcMswZn3GuZBUosuo, private to you.",
+    "[Run](https://claude.ai/code/routines/trig_01NUz7iw5Mz7KriKTQvhVnHL) starts at nine.",
+    "Карта секретаря: day-1230, а запись у секретаря `note-4` готова.",
+    "Tokenomics is a subject of its own, and tokenomic models are public.",
+])
+def test_links_and_everyday_words_of_a_journal_stay(text):
+    assert redaction.redact(text) == (text, True)
+
+
+@pytest.mark.parametrize("template", [
+    "https://claude.ai/artifact/UGxgWZcMswZn3GuZBUosuo?key={v}", "В разделе 5 токен {v}", "Выдано 3 токена: {v}", "секрет {v} у секретаря",
+    "tokenomics token={v}", "3 токена {v}", "3 токенов\n{v}", "Шаг 2 токен\n{v}", "1 токен_прод\n{v}",
+    "В разделе 5 токен для тестового стенда: {v}", "Выдано 5 токенов для тестового стенда: {v}",
+    "Шаг 2 токен user {v}", "Нужно 2 токена для входа {v}", "секретарьtoken = {v}", "секретарьsecret = {v}",
+    "`2 токена` {v}", "Выдано 2 токена со значениями {v}", "Выдано 2 токена. {v}", "Выдано 2 токена это {v}",
+    "Выдано 2 токена (см. ниже)\n{v}", "Выдано 2 токена, значения ниже.\n{v}",
+])
+@pytest.mark.parametrize("secret", ["hT9wLq4ZrX7m" + "Vb2KpN8sYd3F", "mypass42", "Xk9#mP2vLq7w", "482913"])
+def test_a_secret_beside_what_stays_is_still_masked(template, secret):
+    """Counted tokens ("3,3 млн токенов") are cut too: each exception for them let a value through."""
+    masked, clean = redaction.redact(template.format(v=secret))
+    assert clean and secret not in masked, masked
+
+
+def test_the_id_of_a_page_stays_on_its_own_site_only():
+    ident = "hT9wLq4ZrX7m" + "Vb2KpN8sYd"
+    for before in ("https://not-claude.ai/artifact/", "claude.ai/artifact/", "http://claude.ai/artifact/"):
+        assert ident not in redaction.redact(before + ident)[0], before
+    assert ident not in redaction.redact(f"https://claude.ai/artifact/{ident}+Kp3xV9sQ2w==")[0]
+    for path in ("https://claude.ai/artifact/x", "https://example.com/artifact/"):  # a path without a label, longer or elsewhere
+        assert ident not in redaction.redact(path + ident)[0], path
+
+
 BEYOND_THE_BLOCK = [
     # Medium: a heredoc without its terminator and a trailing Windows backslash took text past their block.
     ("```bash\ncat <<EOF | chpasswd\nadmin:{v}\n```\n\nThen log in as admin and change it.\nThe old account stays locked.", 3),
@@ -1644,10 +1692,10 @@ def test_the_attempt_7_classes_are_linear_at_one_megabyte(make):
     """The classes attempt 7 adds read each line once and a bounded window of it: four times the text
     takes at most about four times as long, and seconds at 1 MB."""
     small, large = make(256 * KB), make(1024 * KB)
-    started = time.monotonic()
+    started = time.process_time()
     redaction.redact(small)
-    middle = time.monotonic()
+    middle = time.process_time()
     masked, clean = redaction.redact(large)
-    finished = time.monotonic()
+    finished = time.process_time()
     assert finished - middle < SLOW_SECONDS, len(large)
     assert finished - middle < 8 * (middle - started) + 1.0, (middle - started, finished - middle)

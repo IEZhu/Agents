@@ -1,6 +1,7 @@
 """User library sync (#165): two libraries as two machines, synced through a local bare repository."""
 from __future__ import annotations
 
+from concurrent.futures import Future
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -18,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src import component_toggles, user_library
+from src import component_toggles, user_flows, user_library
 from src.file_lock import file_lock
 from src.library_history import LibraryHistory
 from src.user_flows import FlowLibrary
@@ -141,7 +142,11 @@ def remote(tmp_path) -> Path:
 def machine(tmp_path, remote):
     def make(name: str, **options) -> Machine:
         return Machine(tmp_path, name, remote, **options)
-    return make
+    # One git call over the product's 10 seconds ends a cycle with attention, and on a loaded Windows runner a
+    # fixture's calls together took over a minute. A patch of its own, since tests undo monkeypatch's midway.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(gitcmd, "LOCAL_TIMEOUT", 60)
+        yield make
 
 
 @pytest.fixture
@@ -157,6 +162,45 @@ def pair(machine):
 
 def records(m: Machine) -> list[dict]:
     return m.sync.conflicts()
+
+
+#: How long a test waits for its other thread. A save and a disconnect each run about 30 git commands under their
+#: lock: half a second in all on a free machine, but by estimate 10 to 20 seconds on a Windows runner where a test
+#: that gave them 5 failed. Every wait ends with what it waits for, so only a thread that hangs takes this long.
+THREAD_WAIT_SECONDS = 300
+
+
+def start_at_lock(patch, module, name: str, action) -> tuple[Future, threading.Event]:
+    """Start ``action`` in a thread; returns once it asks ``module`` for the lock file ``name``, or has ended.
+
+    The future gets what ``action`` returns or raises. The event says that the thread got the lock, and unlike
+    the end of ``action`` it does not depend on how long the work under the lock takes.
+    """
+    asked, locked, outcome = threading.Event(), threading.Event(), Future()
+    real_lock = module.file_lock
+
+    @contextmanager
+    def watched_lock(path, **options):
+        watched = Path(path).name == name
+        if watched:
+            asked.set()
+        with real_lock(path, **options) as lease:
+            if watched:
+                locked.set()
+            yield lease
+
+    def work():
+        try:
+            outcome.set_result(action())
+        except BaseException as error:
+            outcome.set_exception(error)
+        finally:
+            asked.set()
+
+    patch.setattr(module, "file_lock", watched_lock)
+    threading.Thread(target=work, daemon=True).start()  # a lock that is never released must not hang the run
+    assert asked.wait(THREAD_WAIT_SECONDS)
+    return outcome, locked
 
 
 # --- joining and recovery (S1-S5) -----------------------------------------------------------
@@ -570,26 +614,23 @@ def test_a_save_during_the_sync_waits_for_the_library_lock_and_is_kept(pair, mon
     a, b = pair
     b.save("user:shared", "# Shared\n\nfrom B\n")
     b.run()
-    started, finished = threading.Event(), threading.Event()
     real_apply = a.sync._apply
+    saves = []
 
-    def apply_with_a_concurrent_save(*args, **kwargs):
-        def writer():
-            started.set()
-            a.save("user:concurrent", "# Saved while syncing\n")
-            finished.set()
-        threading.Thread(target=writer).start()
-        started.wait(5)
-        time.sleep(0.2)
-        assert not finished.is_set()  # the writer waits for the library lock
-        return real_apply(*args, **kwargs)
+    with monkeypatch.context() as patch:  # undoing monkeypatch itself would also undo conftest's longer git limit
+        def apply_with_a_concurrent_save(*args, **kwargs):
+            save, locked = start_at_lock(patch, user_flows, ".lock",
+                                         lambda: a.save("user:concurrent", "# Saved while syncing\n"))
+            assert not locked.wait(0.2) and not save.done()  # the writer waits for the library lock
+            saves.append(save)
+            return real_apply(*args, **kwargs)
 
-    monkeypatch.setattr(a.sync, "_apply", apply_with_a_concurrent_save)
-    a.run()
-    assert finished.wait(5)
+        patch.setattr(a.sync, "_apply", apply_with_a_concurrent_save)
+        a.run()
+        [save] = saves
+        assert save.result(THREAD_WAIT_SECONDS)["status"] == "created"
     assert a.text("common/shared.md") == "# Shared\n\nfrom B\n"
     assert a.text("common/concurrent.md") == "# Saved while syncing\n"
-    monkeypatch.undo()
     a.run()
     assert "common/concurrent.md" in remote_files(a.remote)
 
@@ -766,13 +807,26 @@ def test_disconnect_keeps_the_files_and_git_directory(pair):
     assert (a.lib / ".git").is_dir() and (a.lib / "common/shared.md").exists()
 
 
-def test_a_settings_change_racing_disconnect_never_brings_the_settings_back(pair):
+def test_disconnect_never_holds_the_whole_incoming_history(pair, monkeypatch):
+    """It keeps the received versions, and reads each one's bytes alone (#1239)."""
+    _, b = pair
+    before = {event["id"] for event in LibraryHistory(b.lib).events() if event["path"]}
+
+    def whole(self, events):
+        raise AssertionError("the whole history was read at once")
+    monkeypatch.setattr(LibraryHistory, "_hydrate", whole)
+    assert b.sync.disconnect()["status"] == "off"
+    monkeypatch.undo()
+    kept = {event["id"] for event in LibraryHistory(b.lib).events() if event["path"]}
+    assert before and before <= kept
+
+
+def test_a_settings_change_racing_disconnect_never_brings_the_settings_back(pair, monkeypatch):
     a, _ = pair
-    done = threading.Event()
     with file_lock(a.state / "settings.lock"):  # a pause or approval between its read and its save
-        threading.Thread(target=lambda: (a.sync.disconnect(), done.set()), daemon=True).start()
-        assert not done.wait(0.3) and a.sync.settings_path.exists()
-    assert done.wait(5) and not a.sync.settings_path.exists()
+        disconnect, locked = start_at_lock(monkeypatch, engine_module, "settings.lock", a.sync.disconnect)
+        assert not locked.wait(0.3) and not disconnect.done() and a.sync.settings_path.exists()
+    assert disconnect.result(THREAD_WAIT_SECONDS)["status"] == "off" and not a.sync.settings_path.exists()
     with pytest.raises(SyncError) as error:
         a.sync.pause()
     assert error.value.reason == "not_set_up" and not a.sync.settings_path.exists()
@@ -809,7 +863,8 @@ def test_an_unexpected_error_in_a_cycle_shows_in_the_status(pair, monkeypatch):
     status = a.sync.status()
     assert status["state"] == "attention" and status["reason"] == "internal"
     monkeypatch.undo()
-    assert a.run()["status"] == "synced" and a.text("common/shared.md") == "# Shared\n\nfrom B\n"
+    result = a.run()
+    assert result["status"] == "synced" and a.text("common/shared.md") == "# Shared\n\nfrom B\n", result
 
 
 def test_cli_reports_status_and_refuses_a_bad_remote(tmp_path, monkeypatch, capsys):

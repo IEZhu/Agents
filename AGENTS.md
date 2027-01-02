@@ -82,9 +82,11 @@ plans and catalogs out of tracked repository files.
   the current model to continue the work; it is not a completion result. Apply a
   `persona_activation` that `run_flow` returns as a switch before executing.
   Personal (`user:`) and repository (`repo:`) flows live in the installation's
-  git-ignored `flows/.user`; `get_flow`, `save_flow` and `delete_flow` manage
-  them, and `set_flow_persona` stores a flow's agent and components there,
-  without touching tracked flows or the caller's working tree.
+  git-ignored `flows/.user` and in
+  [attached libraries](flows/README.md#attached-libraries); `get_flow`,
+  `save_flow` and `delete_flow` manage them, and `set_flow_persona` stores a
+  flow's agent and components there, without touching tracked flows or the
+  caller's working tree.
 - Write all repository documentation in English, including AI instructions,
   plans, and reports. Retain other languages only for necessary passages such as
   verbatim quotations, language-specific examples or test data, and original
@@ -150,7 +152,9 @@ plans and catalogs out of tracked repository files.
   one, is a step of the Full suite's job
   ([tests/README.md](tests/README.md#the-suite-in-ci)), not a workflow of its own:
   the organization gets five macOS runners at once, and `tests/test_ci_shard.py`
-  fails when another workflow asks for a macOS or Windows one.
+  fails when another workflow asks for a macOS or Windows one. The exception is
+  `.github/workflows/clean-install.yml`, one Linux job for installer changes and a
+  weekly schedule.
 - Run checks appropriate to the changed contract and report their actual result.
   Run only one heavy test or embedding process at a time.
 - In GitHub issue and PR descriptions, keep each prose paragraph and list item on one physical line. Do not hard-wrap text to a fixed width; preserve meaningful paragraph, list, table and code-block boundaries.

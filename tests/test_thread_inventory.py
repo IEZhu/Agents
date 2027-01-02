@@ -467,9 +467,9 @@ def test_heredocs_and_arithmetic_stay_linear():
     command = ("cat <<A\nbody\nA\n" * 5000 + "echo $((1<<2))\n" * 5000
                + "cat " + " ".join(f"<<B{i}" for i in range(2000)) + "\n"
                + "".join(f"x\nB{i}\n" for i in range(2000)) + "git push")
-    start = time.monotonic()
+    start = time.process_time()  # the wall clock also counts the wait for a CPU that other shards use
     inv = thread_inventory.inventory(bash(command, "big"))
-    assert time.monotonic() - start < 2
+    assert time.process_time() - start < 2
     assert [m["command"] for m in inv["git_mutations"]] == ["git push"]
 
 
@@ -489,6 +489,44 @@ def test_git_clone_and_init_destinations_are_directories():
     assert [d for d in unresolved["directories"] if "$" in d] == []  # a shell variable is not a path
 
 
+def test_a_redirection_is_not_an_operand_of_a_git_command():
+    inv = thread_inventory.inventory(bash(
+        "cd /w && git clone -q https://github.com/o/r.git 2>&1 | tail -1; git clone https://github.com/o/s.git > log"
+        " && git clone 2>/dev/null https://github.com/o/t.git named && git init new >/dev/null", "rd"))
+    assert set(inv["directories"]) == {"/work/repo", "/w", "/w/r", "/w/s", "/w/named", "/w/new"}
+    listed = thread_inventory.inventory(bash(
+        "git branch 2>&1 | head; git tag 2>/dev/null | tail -4; git tag > /tmp/tags; git config user.email 2>/dev/null;"
+        " git symbolic-ref HEAD 2>/dev/null; git symbolic-ref --short HEAD 2> /tmp/err; git notes 2>&1;"
+        " git submodule > /tmp/s",
+        "ls"))
+    assert listed["git_mutations"] == []  # each prints; none creates a ref or sets a value
+    assert listed["unclassified_commands"] == []
+    written = thread_inventory.inventory(bash(
+        "git tag -a v1 -m '> note' 2>&1; git tag -m '> note' v2; git branch topic 2>/dev/null;"
+        " git config user.email a@b.c >/dev/null; git symbolic-ref HEAD refs/heads/x 2>&1; git notes 2>&1 add -m x", "wr"))
+    assert len(written["git_mutations"]) == 6
+    teed = thread_inventory.inventory(bash("echo z | tee out.txt 2>/dev/null", "te"))
+    assert [w["files"] for w in teed["shell_writes"]] == [["/work/repo/out.txt"]]
+
+
+def test_a_quoted_word_that_begins_like_a_redirection_is_an_operand():
+    """CodeRabbit on #1191: the quotes were gone before the check, so the next word took the operand's place."""
+    inv = thread_inventory.inventory(bash(
+        "cd /w && git worktree add '>wt' main; git worktree add \\>two main; git branch '2>topic'; git tag \"<v1\"", "q"))
+    assert {"/w/>wt", "/w/>two"} <= set(inv["directories"]) and "/w/main" not in inv["directories"]
+    assert len(inv["git_mutations"]) == 4
+    # The review of #1139: the name of git can be quoted or escaped as well.
+    for git in ('"git"', "'/usr/bin/git'", "\\git"):
+        inv = thread_inventory.inventory(bash(f"cd /w && {git} worktree add '>wt' main; {git} tag '>v1'", "n"))
+        assert "/w/>wt" in inv["directories"] and len(inv["git_mutations"]) == 2, git
+    # Only where it is the program: a quoted folder of that name comes before code as well.
+    folder = thread_inventory.inventory(bash("eval 'FOO=/srv/git' '2>/dev/null git push'", "f"))
+    assert len(folder["git_mutations"]) == 1
+    # The second review of it: code in quotes may begin with a real redirection.
+    code = thread_inventory.inventory(bash("eval '2>/dev/null git push'", "e"))
+    assert [m["command"] for m in code["git_mutations"]] == ["2>/dev/null git push"]
+
+
 def test_cd_in_a_subshell_or_child_shell_stays_there():
     inv = thread_inventory.inventory(bash(
         "(cd /tmp/other); git init next && cd /a && (cd b && git init x) && git init y"
@@ -505,6 +543,14 @@ def test_cd_alone_goes_home_and_cd_dash_is_unknown():
     dash = set(thread_inventory.inventory(bash("cd /a && cd -- -repo && git init x", "cd2"))["directories"])
     assert "/a/-repo/x" in dash
     assert not [d for d in dirs if d.endswith("/d")]  # `cd -` returns to a directory the helper cannot know
+
+
+@pytest.mark.parametrize("before", ["", "2>/dev/null ", "2> /dev/null ", "2>&1 >log.txt "])
+def test_a_worktree_is_listed_whatever_redirection_stands_before_add(before):
+    """The second review of #1165: the command counted as a write and its new directory was left out."""
+    inv = thread_inventory.inventory(bash(f"cd /work/repo && git worktree {before}add ../wt main", "w"))
+    assert [m["command"] for m in inv["git_mutations"]] == [f"git worktree {before}add ../wt main"]
+    assert "/work/wt" in inv["directories"], inv["directories"]
 
 
 def test_shell_writes_list_redirection_and_tee_targets():
@@ -540,6 +586,30 @@ def test_pasted_notifications_end_no_task():
     ]
     tasks = thread_inventory.inventory(entries)["background_tasks"]
     assert [(t["id"], t["ended"]) for t in tasks] == [("bg9", None)]
+
+
+def test_a_response_counts_the_largest_count_its_entries_carry():
+    """#893: the entries of one response may carry its output count as it stood when each was
+    written. The first entry's count alone would then undercount the thread, and the turn record
+    with it; whichever entry holds the final count, the response counts once, at its largest."""
+    early, final = assistant([{"type": "thinking", "thinking": "..."}, {"type": "text", "text": "Done."}],
+                             "2026-10-02T09:00:00Z", "msg_a", output_tokens=1)
+    final["message"]["usage"].update(output_tokens=120, cache_read_input_tokens=150)
+    inv = thread_inventory.inventory([early, final, *assistant([{"type": "text", "text": "More."}],
+                                                               "2026-10-02T09:01:00Z", "msg_b", output_tokens=7)])
+    assert inv["responses"] == 2 and inv["models"] == {"claude-opus-5-5": 2}
+    assert inv["tokens"] == {"input_tokens": 2, "output_tokens": 127, "cache_read_input_tokens": 250,
+                             "cache_creation_input_tokens": 0}
+    assert thread_inventory.inventory([final, early])["tokens"]["output_tokens"] == 120  # in either order
+    assert thread_inventory.inventory([])["tokens"] == {} and thread_inventory.inventory([])["models"] == {}
+
+
+def test_the_inventory_and_the_worker_exchange_share_one_response_count():
+    """One implementation counts both: the helper holds no token arithmetic of its own."""
+    from src import transcript_usage
+
+    assert isinstance(thread_inventory.scan([])["responses"], transcript_usage.Responses)
+    assert thread_inventory.transcript_usage is transcript_usage
 
 
 def test_responses_without_an_id_are_counted_as_skipped():
@@ -583,21 +653,21 @@ def test_deep_nesting_never_raises():
 
 
 def test_long_parentheses_stay_linear():
-    start = time.monotonic()
+    start = time.process_time()
     for command in ("(" * 300_000, "((" + "x" * 300_000, "$((" * 100_000):
         thread_inventory.inventory(bash(command, "paren"))
     # The bound covers splitting commands made of long runs of parentheses, which must stay linear. The test
     # takes 2.2 seconds on a recent Mac, close to its former bound of 3, which a slower hosted runner would cross.
-    assert time.monotonic() - start < 10
+    assert time.process_time() - start < 10
 
 
 def test_scratchpad_scan_is_linear_on_long_tokens():
-    start = time.monotonic()
+    start = time.process_time()
     thread_inventory.inventory(bash("echo " + "/a" * 80_000 + " " + "A" * 200_000, "big"))
     # The bound covers parsing the command and extracting its scratchpad tokens, which must stay linear on long
     # tokens. Nearly all of the time today is the standard library's shlex splitting the command: 1.6 seconds on a
     # recent Mac, and 2.08 to 2.23 on a hosted macOS runner in December 2026, over the former bound of 2.
-    assert time.monotonic() - start < 10
+    assert time.process_time() - start < 10
 
 
 def test_cli_reads_transcripts_subagents_and_git_roots(entries, tmp_path, capsys):

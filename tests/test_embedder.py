@@ -8,6 +8,7 @@ import sys
 import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from src.engine import embedder
@@ -35,6 +36,55 @@ def test_embed_texts_passes_configured_batch_size(monkeypatch):
 
     assert vectors.shape == (4, 2)
     assert model.calls == [(["a", "bb", "ccc", "dddd"], {"batch_size": 3})]
+
+
+def test_a_query_waits_for_one_batch_of_a_long_list(monkeypatch):
+    """The shared service has one inference worker: a history of thousands of entries, given to it
+    whole, kept every routing call waiting for hours (#582)."""
+    import threading
+
+    from src.daemon.execution import InferenceExecutor
+
+    order, running, release = [], threading.Event(), threading.Event()
+
+    def documents(texts):
+        order.append(list(texts))
+        running.set()
+        assert release.wait(30)
+        return np.array([[float(len(text))] for text in texts])
+
+    monkeypatch.setattr(embedder, "_inference", InferenceExecutor())
+    monkeypatch.setattr(embedder, "EMBEDDING_BATCH_SIZE", 2)
+    monkeypatch.setattr(embedder, "_embed_texts", documents)
+    monkeypatch.setattr(embedder, "_embed_query", lambda text: order.append(text))
+    vectors = []
+    build = threading.Thread(target=lambda: vectors.append(embedder.embed_texts(["a", "bb", "ccc", "dddd", "eeeee"])))
+    build.start()
+    assert running.wait(30)
+    query = threading.Thread(target=embedder.embed_query, args=("query",))
+    query.start()
+    while not embedder._inference.executor._work_queue.qsize():  # until the query waits in the queue
+        assert query.is_alive()
+    release.set()
+    build.join(30)
+    query.join(30)
+
+    assert order == [["a", "bb"], "query", ["ccc", "dddd"], ["eeeee"]]
+    assert vectors[0].tolist() == [[1.0], [2.0], [3.0], [4.0], [5.0]]  # in the order they were given
+
+
+def test_progress_is_printed_only_after_show_progress(monkeypatch, capsys):
+    """Setup turns it on, since its first index takes minutes; a server embeds silently."""
+    monkeypatch.setattr(embedder, "_get_model", RecordingModel)
+    monkeypatch.setattr(embedder, "_on_progress", None)
+    embedder._embed_texts(["a", "b"])
+    assert capsys.readouterr().out == ""
+
+    clock = iter([0.0, 4.0, 11.0, 12.0, 21.5, 22.0])  # the start, then after each document
+    monkeypatch.setattr(embedder.time, "monotonic", lambda: next(clock))
+    embedder.show_progress("skills")
+    assert embedder._embed_texts(["a", "b", "c", "d", "e"]).shape == (5, 2)
+    assert capsys.readouterr().out == "  skills: 2 of 5, 11 s\n  skills: 4 of 5, 22 s\n  skills: 5 of 5, 22 s\n"
 
 
 def _configured_batch_size(value):

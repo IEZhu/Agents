@@ -85,6 +85,18 @@ DESCRIBE_EXCLUDED_DIRS = frozenset({
     "history",  # archived history files — describe doesn't care
 })
 
+# --- Repository graph (#1201) ------------------------------------------------
+
+# Budgets in shown units, as above: the overview that every describe_repo response
+# carries, and one node's neighbours, which a caller asks for.
+DESCRIBE_GRAPH_MAX_CHARS = 4_000
+DESCRIBE_NODE_MAX_CHARS = 8_000
+# Work one build may do. What a cap leaves out is counted in the response.
+GRAPH_MAX_FILES = 20_000
+GRAPH_FILE_MAX_BYTES = 256 * 1024
+GRAPH_TOTAL_MAX_BYTES = 64 * 1024 * 1024
+GRAPH_MAX_REFERENCES = 500_000
+
 # --- Vector store name (not a path) ------------------------------------------
 
 HISTORY_VECTOR_STORE_NAME = "history_store"

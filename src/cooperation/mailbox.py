@@ -93,7 +93,7 @@ class Mailbox:
         for participant in participants:
             db.execute("INSERT OR IGNORE INTO participant_activity VALUES (?)", (participant["participant_id"],))
 
-    def _seen(self, db, *participants, confirm=True):
+    def _seen(self, db, *participants, retried=False):
         """Refresh liveness on the service clock for participants that acted.
 
         A send, an acknowledgement or a request update is an act of the
@@ -113,10 +113,12 @@ class Mailbox:
         decisions. For an active participant that a coordinator restart left
         waiting to reconnect, a new act also confirms it in the new epoch
         (``CooperationService._refresh``, #901). A replay answered from its
-        stored receipt passes ``confirm=False``: it refreshes liveness as the
-        original did, but it is no new act, so it confirms nobody and cannot
-        make a participant eligible as the new owner of a handoff. It never
-        changes ``status``: only ``cooperation_apply``
+        stored receipt passes ``retried=True``: it keeps the participant live
+        as the original did, but it is no new act, so it leaves ``last_seen``
+        alone, confirms nobody and cannot make a participant eligible as the
+        new owner of a handoff (``CooperationService._refresh_retried``).
+        Neither changes
+        ``status``: only ``cooperation_apply``
         clears a suspicion, by ``recover``, or, for a ``heartbeat_overdue``
         suspicion of the current epoch, by the participant's own next action
         when its last checkpoint is release-ready and it holds nothing else
@@ -127,8 +129,11 @@ class Mailbox:
         for participant in {p["participant_id"]: p for p in participants}.values():
             if participant["status"] == "cancelled":
                 continue
-            self.service._refresh(participant, now, confirm=confirm)
-            self.service._save_participant(db, participant)
+            if retried:
+                self.service._refresh_retried(db, participant, now)
+            else:
+                self.service._refresh(participant, now)
+                self.service._save_participant(db, participant)
 
     @staticmethod
     def _message(row):
@@ -186,7 +191,7 @@ class Mailbox:
                 actor, subject = self._authenticate(db, data, identity)
                 request_digest, receipt = self._receipt(db, data, "send")
                 if receipt is not None:
-                    self._seen(db, actor, subject, confirm=False)
+                    self._seen(db, actor, subject, retried=True)
                     return self._response(SendResponse, receipt)
                 if actor["status"] == "cancelled" or subject["status"] == "cancelled":
                     raise CooperationError("unauthorized_actor")
@@ -273,7 +278,7 @@ class Mailbox:
                 actor, subject = self._authenticate(db, data, identity)
                 request_digest, receipt = self._receipt(db, data, "ack")
                 if receipt is not None:
-                    self._seen(db, actor, subject, confirm=False)
+                    self._seen(db, actor, subject, retried=True)
                     return self._response(AckResponse, receipt)
                 now = self.service.clock()
                 changed_keys = set()
@@ -323,7 +328,7 @@ class Mailbox:
                 actor, subject = self._authenticate(db, data, identity)
                 request_digest, receipt = self._receipt(db, data, "request_update")
                 if receipt is not None:
-                    self._seen(db, actor, subject, confirm=False)
+                    self._seen(db, actor, subject, retried=True)
                     return self._response(RequestStatusResponse, receipt)
                 if actor["status"] == "cancelled" or subject["status"] == "cancelled":
                     raise CooperationError("unauthorized_actor")

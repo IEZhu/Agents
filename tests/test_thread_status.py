@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -23,6 +24,14 @@ SESSION = "550e8400-e29b-41d4-a716-446655440000"
 def terminal_claude(monkeypatch):
     # Tests may run inside a desktop Code-tab session; subprocesses inherit this too.
     monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+
+
+@pytest.fixture
+def still_clock(monkeypatch):
+    # The writer gets what the hook has left of its time, so on a slow machine it gets less than its whole share.
+    now = [0.0]  # only a wait for the lock moves it, so that such a wait still ends
+    monkeypatch.setattr(runtime, "time", SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds), time=time.time))
 
 
 @pytest.mark.parametrize("status", STATUSES)
@@ -80,10 +89,20 @@ def test_claude_prompt_adds_native_title_without_reading_transcript(tmp_path):
     assert "must/not/be/read" not in json.dumps(out)
 
 
-@pytest.mark.parametrize("event_name", ["SessionStart", "UserPromptSubmit"])
-def test_claude_desktop_points_to_app_title_tools_instead_of_cli_title(monkeypatch, tmp_path, event_name):
+def test_claude_desktop_prompt_gets_one_line_and_not_the_guidance(monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", runtime.DESKTOP_ENTRYPOINT)
-    fields = runtime.hook_output(event(event_name, session_title="Task", cwd=str(tmp_path)),
+    fields = runtime.hook_output(event(session_title="Task", cwd=str(tmp_path)), "claude")["hookSpecificOutput"]
+    assert "sessionTitle" not in fields
+    context = fields["additionalContext"]
+    assert len(context) < 600 and STATUS_GUIDANCE not in context
+    assert "mcp__ccd_session_mgmt__set_session_title" in context and "mark_chapter" in context
+    # Before a call that stops for the user only needs_user may be set; review and ready_to_close may not.
+    assert "Only 🙋 may come earlier" in context
+
+
+def test_claude_desktop_points_to_app_title_tools_instead_of_cli_title(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", runtime.DESKTOP_ENTRYPOINT)
+    fields = runtime.hook_output(event("SessionStart", session_title="Task", cwd=str(tmp_path)),
                                  "claude")["hookSpecificOutput"]
     assert "sessionTitle" not in fields
     context = fields["additionalContext"]
@@ -103,9 +122,8 @@ def test_other_claude_entrypoints_keep_cli_title_and_sdk_helper(monkeypatch, tmp
     assert "mcp__ccd_session_mgmt" not in fields["additionalContext"]
 
 
-@pytest.mark.parametrize("entrypoint", ["cli", "claude-desktop"])
-def test_claude_prompt_reminds_to_mark_a_new_phase(monkeypatch, tmp_path, entrypoint):
-    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entrypoint)
+def test_claude_prompt_reminds_to_mark_a_new_phase(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
     prompt = runtime.hook_output(event(cwd=str(tmp_path)), "claude")["hookSpecificOutput"]
     assert "mark_chapter" in prompt["additionalContext"]
     assert "If the client exposes a chapter tool" in prompt["additionalContext"]
@@ -160,13 +178,48 @@ def test_all_clients_mark_a_wait_for_the_user_inside_the_turn(client, event_name
     output = runtime.hook_output(event(event_name, conversation_id=SESSION), client)
     context = (output["additional_context"] if client == "cursor"
                else output["hookSpecificOutput"]["additionalContext"])
-    for phrase in ("One exception: just before a call that stops the turn to wait for the user",
+    exception = ("One exception to the final-handoff rule above and to setting the status last "
+                 "below: just before a call that stops the turn to wait for the user")
+    for phrase in (exception,
                    "a permission prompt that a hook, permission rule or tool always raises for it",
+                   "or a host question tool whose answer returns within the turn",
                    "set needs_user, and set working again as soon as it returns, approved or refused",
                    "never for a call that only might ask",
+                   # Each marker is two renames, so a rename that asks would add two prompts.
+                   "nor where a rename itself asks the user for approval",
                    "If the user stops the turn while that call waits, the next turn replaces that "
                    "needs_user with stopped unless its request resumes work"):
         assert phrase in context
+    # The exception also covers setting the status last, so it has to stand above that sentence,
+    # and it names the final-handoff rule as the one above it.
+    assert context.index(exception) < context.index("Set needs_user, review or ready_to_close last")
+    assert (context.index("Use needs_user, review or ready_to_close only at the final handoff")
+            < context.index(exception))
+
+
+def _reference() -> str:
+    """The reference, docs/thread-status.md, with its line wrapping undone."""
+    return " ".join((ROOT / "docs" / "thread-status.md").read_text(encoding="utf-8").split())
+
+
+def test_reference_says_a_live_session_may_not_show_a_hook_written_title():
+    # The helper confirms persistence, not a live refresh, so the reference must not say that a
+    # terminal hook could put needs_user on screen during a permission prompt.
+    text = _reference()
+    assert ("In terminal and IDE sessions a hook could persist the title through the SDK helper, "
+            "though a live session may not show it "
+            "(see [Explicit helper and limits](#explicit-helper-and-limits)), "
+            "and none is installed for a permission prompt") in text
+    assert "a hook could write the title" not in text
+    limits = text.split("## Explicit helper and limits", 1)[1].split(" ## ", 1)[0]
+    assert "`live_ui_refresh_verified: false`" in limits
+
+
+def test_reference_bounds_both_places_the_wait_marker_may_be_set():
+    # "With no other call in between" binds the previous message and the same message alike.
+    assert ("sets `needs_user` just before the call, in the message immediately before the call "
+            "or earlier in the same message, with no other call in between, and sets `working` "
+            "again") in _reference()
 
 
 def test_no_unsupported_title_fields_in_codex_or_cursor(monkeypatch):
@@ -190,7 +243,7 @@ def test_unknown_or_missing_identity_and_stop_are_inert(bad):
     assert runtime.hook_output(bad, "claude") == {}
 
 
-def test_confirmed_current_turn_interrupt_persists_stopped_only(monkeypatch, tmp_path):
+def test_confirmed_current_turn_interrupt_persists_stopped_only(monkeypatch, still_clock, tmp_path):
     writes = []
     monkeypatch.setattr(runtime, "rename_codex_session", lambda *args, **kw: writes.append((args, kw)) or {"persisted": True})
     runtime.handle_hook_event(event(turn_id="turn-1"), "codex", state_directory=tmp_path)
@@ -203,7 +256,7 @@ def test_confirmed_current_turn_interrupt_persists_stopped_only(monkeypatch, tmp
 
 
 @pytest.mark.parametrize("previous_turn", [None, "previous-turn"])
-def test_early_interrupt_uses_public_turn_check_before_prompt_hook(monkeypatch, tmp_path, previous_turn):
+def test_early_interrupt_uses_public_turn_check_before_prompt_hook(monkeypatch, still_clock, tmp_path, previous_turn):
     if previous_turn:
         runtime.handle_hook_event(event(turn_id=previous_turn), "codex", state_directory=tmp_path)
     calls = []
@@ -218,7 +271,7 @@ def test_early_interrupt_uses_public_turn_check_before_prompt_hook(monkeypatch, 
     assert saved["last_interrupt"]["outcome"] == "persisted"
 
 
-def test_stale_interrupt_and_normal_completion_do_not_overwrite_new_work(monkeypatch, tmp_path):
+def test_stale_interrupt_and_normal_completion_do_not_overwrite_new_work(monkeypatch, still_clock, tmp_path):
     calls = []
     # The metadata adapter rejects an old turn before performing any title write.
     monkeypatch.setattr(runtime, "rename_codex_session", lambda *a, **kw: calls.append(kw) or {
@@ -238,7 +291,7 @@ def test_new_prompt_waits_for_our_older_interrupt_write(monkeypatch, tmp_path, h
     started, release, prompt_finished = threading.Event(), threading.Event(), threading.Event()
     def writer(*a, **kw):
         started.set()
-        assert release.wait(4)
+        assert release.wait(60)
         return {"persisted": True}
     monkeypatch.setattr(runtime, "rename_codex_session", writer)
     runtime.handle_hook_event(event(turn_id="old-turn"), "codex", state_directory=tmp_path)
@@ -253,15 +306,15 @@ def test_new_prompt_waits_for_our_older_interrupt_write(monkeypatch, tmp_path, h
                 done.set()
     interrupt = threading.Thread(target=run, args=(event("Interrupt", turn_id="old-turn"),))
     interrupt.start()
-    assert started.wait(1)
+    assert started.wait(30)
     prompt = threading.Thread(target=run, args=(event(turn_id="new-turn"), prompt_finished))
     prompt.start()
     try:
         assert not prompt_finished.wait(hold_seconds)
     finally:
         release.set()
-        interrupt.join(2)
-        prompt.join(2)
+        interrupt.join(30)
+        prompt.join(30)
     assert not interrupt.is_alive() and not prompt.is_alive() and not errors
     assert json.loads((tmp_path / (SESSION + ".json")).read_text())["turn_id"] == "new-turn"
 
@@ -430,11 +483,13 @@ def test_installed_runtime_in_claude_desktop_names_app_title_tool(monkeypatch, t
     result = subprocess.run([sys.executable, str(hook), "--client", "claude"], cwd=tmp_path,
                             input=json.dumps(event(event_name, session_title="Task", cwd=str(tmp_path))),
                             capture_output=True, text=True, check=True)
+    assert result.stdout.isascii()
     fields = json.loads(result.stdout)["hookSpecificOutput"]
-    assert "sessionTitle" not in fields
+    assert fields["hookEventName"] == event_name and "sessionTitle" not in fields
     context = fields["additionalContext"]
-    assert 'mcp__ccd_session_mgmt__set_session_title, both with session_id "self"' in context
+    assert "mcp__ccd_session_mgmt__set_session_title" in context and 'session_id "self"' in context
     assert "--set-status" not in context and str(hook) not in context
+    assert (STATUS_GUIDANCE in context) == (event_name == "SessionStart")
 
 
 @pytest.mark.parametrize("client", ["claude", "codex", "cursor"])

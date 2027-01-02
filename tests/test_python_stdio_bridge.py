@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,24 @@ from types import SimpleNamespace
 
 BRIDGE = Path(__file__).resolve().parents[1] / "bridge" / "stdio.py"
 TOKEN = "bridge-test-secret"
+# A paced test runs a bridge whose default renewal wait is this and not 30 seconds.
+PACE = 1.0
+PACED = {"LEASE_INTERVAL": PACE}
+# A scaled test runs a bridge, and a daemon, whose seconds are a hundredth of the real ones.
+SCALE = 100
+SCALED = {"LEASE_INTERVAL": 30 / SCALE, "LEASE_UNANSWERED_FOR": 3600 / SCALE}
+
+
+def bridge_with(directory, constants):
+    """A copy of the bridge in ``directory`` whose named constants have these values, everything else as it is."""
+    source = BRIDGE.read_text(encoding="utf-8")
+    for name, value in constants.items():
+        source, found = re.subn(rf"^{name} = [\d.]+", f"{name} = {value}", source, flags=re.MULTILINE)
+        if found != 1:
+            raise AssertionError(f"{name} stands {found} times in {BRIDGE.name}")
+    copy = Path(directory) / BRIDGE.name
+    copy.write_text(source, encoding="utf-8")
+    return copy
 
 
 def call(identity, workspace=None, signature=None, name="describe_repo"):
@@ -42,10 +61,14 @@ def signature(workspace):
 
 
 class Daemon:
-    def __init__(self, registration=None, response=None):
+    def __init__(self, registration=None, response=None, renewal=None):
         self.registrations, self.calls, self.authorization = [], [], []
+        # `renewals` holds the lease keys posted to /cooperation/lease and `times` when each arrived;
+        # `order` tells them from tool calls.
+        self.renewals, self.times, self.order = [], [], []
         self.registration = registration or self.bind
         self.response = response
+        self.renewal = renewal or (lambda _count: (200, {"renewed": 1, "renew_after": 0.05}))
         daemon = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -62,11 +85,21 @@ class Daemon:
                 if self.path == "/workspaces":
                     daemon.registrations.append(message)
                     status, payload = daemon.registration(message, len(daemon.registrations))
+                elif self.path == "/cooperation/lease":
+                    daemon.times.append(time.monotonic())
+                    daemon.renewals.append(message.get("lease"))
+                    daemon.order.append("renewal")
+                    answer = daemon.renewal(len(daemon.renewals))
+                    if answer is None:
+                        self.close_connection = True
+                        return
+                    status, payload = answer
                 else:
                     event = {"message": message, "workspace": self.headers.get("X-Agents-Workspace"),
                         "claimed": self.headers.get("X-Agents-Claimed-Workspace"), "refused": self.headers.get("X-Agents-Workspace-Refused"),
-                        "protocol": self.headers.get("MCP-Protocol-Version")}
+                        "protocol": self.headers.get("MCP-Protocol-Version"), "lease": self.headers.get("X-Agents-Lease")}
                     daemon.calls.append(event)
+                    daemon.order.append((message.get("params") or {}).get("name") or message["method"])
                     if daemon.response:
                         custom = daemon.response(event)
                         if custom is None:
@@ -106,6 +139,44 @@ class Daemon:
     def event(self, identity):
         return next(event for event in self.calls if event["message"].get("id") == identity)
 
+    def renewed(self, count, timeout=8.0):
+        """Wait until `count` renewals have arrived; whether they did."""
+        deadline = time.monotonic() + timeout
+        while len(self.renewals) < count and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return len(self.renewals) >= count
+
+    def paced(self, paced=2, since=0, gap=0.9 * PACE, timeout=8.0):
+        """Wait until `paced` renewals have come at the default pace; how many came before it began.
+
+        The pace begins at the first renewal after the first `since` that came `gap` seconds or
+        more after the one before, and every later renewal has to keep it: one that comes sooner
+        fails, and so does a loop that stops before `paced` renewals have kept it. A test that
+        holds a renewal back passes `since`, so that the time it held one is not read as the pace.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            times = list(self.times)
+            gaps = [after - before for before, after in zip(times, times[1:])]
+            first = next((index for index, value in enumerate(gaps) if index >= since and value >= gap), None)
+            if first is not None and any(value < gap for value in gaps[first:]):
+                raise AssertionError(f"a renewal came before the default pace: {gaps} {self.order}")
+            if first is not None and len(gaps) - first >= paced:
+                return first + 1
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"renewals did not go on at the default pace: {gaps} {self.order}")
+            time.sleep(0.01)
+
+    def settled(self, quiet=0.5, timeout=8.0):
+        """Wait until the renewals stop; how many there were. Fails if they do not stop."""
+        deadline, seen = time.monotonic() + timeout, -1
+        while seen != len(self.renewals) and time.monotonic() < deadline:
+            seen = len(self.renewals)
+            time.sleep(quiet)
+        if seen != len(self.renewals):
+            raise AssertionError(f"renewals did not stop: {self.order}")
+        return seen
+
     def close(self):
         self.server.shutdown()
         self.server.server_close()
@@ -113,7 +184,8 @@ class Daemon:
 
 
 class Client:
-    def __init__(self, directory, daemon, settings=None, env=None, cwd=None, roots=None, capabilities=None, answer_roots=True):
+    def __init__(self, directory, daemon, settings=None, env=None, cwd=None, roots=None, capabilities=None, answer_roots=True,
+                 constants=None):
         self.roots = roots if roots is not None else []
         self.roots_asked = 0
         self.messages = queue.Queue()
@@ -127,7 +199,8 @@ class Client:
         environment.update({key: value for key, value in (env or {}).items() if value is not None})
         # No PATH or PYTHONPATH lookup is needed by the installed fallback.
         environment["PATH"] = ""
-        self.process = subprocess.Popen([sys.executable, str(BRIDGE), str(config)], cwd=cwd or directory,
+        command = [sys.executable, str(bridge_with(directory, constants) if constants else BRIDGE), str(config)]
+        self.process = subprocess.Popen(command, cwd=cwd or directory,
             env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", bufsize=1)
 
@@ -188,8 +261,8 @@ class Client:
 
 class PythonStdioBridgeTests(unittest.TestCase):
     @contextmanager
-    def session(self, registration=None, response=None, **options):
-        daemon = Daemon(registration, response)
+    def session(self, registration=None, response=None, renewal=None, **options):
+        daemon = Daemon(registration, response, renewal)
         try:
             with tempfile.TemporaryDirectory(prefix="python-bridge-") as directory:
                 client = Client(directory, daemon, **options)
@@ -211,6 +284,310 @@ class PythonStdioBridgeTests(unittest.TestCase):
                 self.assertIsNotNone(daemon.event(1)["workspace"])
                 self.assertEqual(client.roots_asked, 0)
                 self.assertEqual(daemon.event("init")["message"]["params"]["capabilities"], {})
+
+    def test_cooperation_call_starts_renewals_under_this_process_key(self):
+        """#900: the bridge vouches for its client between the model's own calls."""
+        # The daemon names the interval; an answer it cannot mean keeps the last one.
+        answers = [0.05, 10000, "soon", None, -1]
+        renewal = lambda count: (200, {"renewed": 1, "renew_after": answers[min(count, len(answers)) - 1]})
+        with self.session(renewal=renewal) as (daemon, client):
+            client.request(call(1))
+            client.request(call(2, name="cooperation_register"))
+            self.assertTrue(daemon.renewed(6), daemon.renewals)
+            lease = daemon.event(2)["lease"]
+            self.assertRegex(lease, r"\A[A-Za-z0-9_-]{43}\Z")
+            # One key for the whole process, on every renewal, and on no call but those that bind it.
+            self.assertEqual(set(daemon.renewals), {lease})
+            self.assertEqual([daemon.event(identity)["lease"] for identity in ("init", 1)], [None, None])
+            # Nothing is renewed for a session that has made no cooperation call.
+            self.assertEqual(daemon.order[:daemon.order.index("renewal")], ["initialize", "describe_repo", "cooperation_register"])
+            with self.session() as (other_daemon, other):
+                other.request(call(1, name="cooperation_apply"))
+                self.assertTrue(other_daemon.renewed(1))
+                self.assertNotEqual(other_daemon.renewals[0], lease)
+        self.assertNotIn(lease, "".join(client.stderr))
+
+    def test_a_refused_renewal_stops_until_the_next_cooperation_call(self):
+        with self.session(renewal=lambda _count: (409, {"error": "unauthorized_actor"})) as (daemon, client):
+            client.request(call(1, name="cooperation_register"))
+            self.assertTrue(daemon.renewed(1))
+            # The loop has ended: another round trip and a wait of several intervals bring none.
+            client.request(call(2))
+            self.assertFalse(daemon.renewed(2, timeout=0.5), daemon.order)
+            client.request(call(3, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(2))
+            self.assertFalse(daemon.renewed(3, timeout=0.5), daemon.order)
+
+    def test_renewals_reach_the_daemon_inside_its_window_after_an_outage(self):
+        # Scaled 1:100. The start that ends an outage gives every participant 120 seconds to
+        # reconnect (#901). A model inside one tool call makes no call in them, so the bridge must
+        # still be asking, however long ago its participants' time by the last answer ran out.
+        for outage in (135, 600):
+            away = threading.Event()
+
+            def renewal(count):
+                if away.is_set():  # a daemon that drains or starts, or no answer at all
+                    return (503, {"error": "draining"}) if count % 2 else None
+                return 200, {"renewed": 1, "renew_after": 30 / SCALE, "renew_for": 120 / SCALE, "live_for": 120 / SCALE}
+
+            with self.subTest(outage=outage), self.session(renewal=renewal, constants=SCALED) as (daemon, client):
+                client.request(call(1, name="cooperation_apply"))
+                self.assertTrue(daemon.renewed(2))
+                away.set()
+                before = len(daemon.renewals)
+                time.sleep(outage / SCALE)
+                asked = len(daemon.renewals)
+                away.clear()
+                self.assertTrue(daemon.renewed(asked + 1, timeout=120 / SCALE), daemon.order)
+                self.assertTrue(daemon.renewed(asked + 3), daemon.order)
+                # The outage cost one request for every 30 seconds of it.
+                self.assertLessEqual(asked - before, outage // 30 + 1, daemon.order)
+                self.assertGreater(asked - before, 0)
+
+    def test_a_refusal_after_an_outage_ends_the_renewals_at_once(self):
+        # Scaled 1:100. Nobody is live any more when the daemon is back after 150 seconds.
+        def renewal(count):
+            if count == 1:
+                return 200, {"renewed": 1, "renew_after": 30 / SCALE, "renew_for": 120 / SCALE, "live_for": 120 / SCALE}
+            return (503, {"error": "starting"}) if count < 7 else (409, {"error": "unauthorized_actor"})
+
+        with self.session(renewal=renewal, constants=SCALED) as (daemon, client):
+            client.request(call(1, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(7), daemon.order)
+            self.assertFalse(daemon.renewed(8, timeout=1.0), daemon.order)
+
+    def test_unanswered_renewals_end_at_the_bound_counted_from_the_last_answer(self):
+        # A daemon that is gone for good is asked until no renewal could help any more, here 1.5
+        # seconds, and then no longer. Every answer starts that time anew.
+        renewal = lambda count: ((200, {"renewed": 1, "renew_after": 0.1, "renew_for": 0.4, "live_for": 0.4})
+                                 if count <= 8 else (503, {"error": "draining"}))
+        with self.session(renewal=renewal, constants={"LEASE_INTERVAL": 0.1, "LEASE_UNANSWERED_FOR": 1.5}) as (daemon, client):
+            client.request(call(1, name="cooperation_apply"))
+            ended = daemon.settled()
+            asked_for = daemon.times[-1] - daemon.times[7]
+            self.assertGreater(asked_for, 1.0, daemon.order)
+            self.assertLess(asked_for, 2.5, daemon.order)
+            # The model's next cooperation call starts over.
+            client.request(call(2, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(ended + 1))
+
+    def test_a_cooperation_call_gives_unanswered_renewals_the_whole_bound_again(self):
+        # The call may have bound a participant that renewals can carry for as long.
+        with self.session(renewal=lambda _count: (503, {"error": "draining"}),
+                          constants={"LEASE_INTERVAL": 0.1, "LEASE_UNANSWERED_FOR": 1.5}) as (daemon, client):
+            client.request(call(1, name="cooperation_register"))
+            time.sleep(1.0)
+            client.request(call(2, name="cooperation_apply"))
+            called = time.monotonic()
+            daemon.settled()
+            asked_for = daemon.times[-1] - called
+            self.assertGreater(asked_for, 1.0, daemon.order)
+            self.assertLess(asked_for, 2.5, daemon.order)
+
+    def test_a_cooperation_call_right_after_the_last_unanswered_renewal_starts_over(self):
+        # The second renewal is the last one, past a bound of half a second. A loop that still waited
+        # out an interval after it would swallow the call.
+        renewal = lambda count: ((200, {"renewed": 1, "renew_after": 1.0, "renew_for": 0.5, "live_for": 0.5})
+                                 if count == 1 else (503, {"error": "draining"}))
+        with self.session(renewal=renewal, constants={"LEASE_UNANSWERED_FOR": 0.5}) as (daemon, client):
+            client.request(call(1, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(2))
+            client.request(call(2, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(3), daemon.order)
+
+    def test_a_cooperation_call_does_not_hurry_unanswered_renewals(self):
+        # The second renewal goes unanswered only after the time the first answer named for its short
+        # interval is over, and after a second call: the loop goes on at the default interval. A
+        # running loop only counts the next call too, so that one starts no renewal at once either.
+        crossed = threading.Event()
+
+        def renewal(count):
+            if count == 2:
+                crossed.wait(8)
+            return ((200, {"renewed": 1, "renew_after": 0.05, "renew_for": 0.3, "live_for": 0.3})
+                    if count == 1 else (503, {"error": "draining"}))
+
+        with self.session(renewal=renewal, constants=PACED) as (daemon, client):
+            client.request(call(1, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(2))
+            time.sleep(0.4)
+            client.request(call(2, name="cooperation_apply"))
+            crossed.set()
+            self.assertEqual(daemon.paced(since=1), 2, daemon.order)
+            client.request(call(3, name="cooperation_apply"))
+            self.assertEqual(daemon.paced(len(daemon.renewals), since=1), 2, daemon.order)
+
+    def test_a_short_interval_without_a_time_to_hold_ends_with_its_answer(self):
+        # An answer that names a short interval and no usable time for it must not set the pace of
+        # the hour in which nobody answers: the first unanswered renewal is followed at the default one.
+        for held in ({}, {"renew_for": 10000}):
+            renewal = lambda count: ((200, {"renewed": 0, "renew_after": 0.05, "live_for": 3, **held})
+                                     if count == 1 else (503, {"error": "draining"}))
+            with self.subTest(held=held), self.session(renewal=renewal, constants=PACED) as (daemon, client):
+                client.request(call(1, name="cooperation_apply"))
+                self.assertEqual(daemon.paced(1), 2, daemon.order)
+
+    def test_a_short_interval_lasts_only_for_the_renew_for_its_answer_names(self):
+        # Beside a longer-lived participant, an answer names a short wait for a held-out one near
+        # its end and a long live_for. Unanswered renewals keep that wait for its renew_for, and go
+        # at the default pace once it is over, although live_for is not.
+        renewal = lambda count: ((200, {"renewed": 1, "renew_after": 0.05, "renew_for": 0.4, "live_for": 3})
+                                 if count == 1 else (503, {"error": "draining"}))
+        with self.session(renewal=renewal, constants=PACED) as (daemon, client):
+            client.request(call(1, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(2))
+            quick = daemon.paced(1)
+            self.assertGreaterEqual(quick, 3, daemon.order)
+            self.assertLess(quick, 20, daemon.order)
+            client.request(call(2, name="cooperation_apply"))
+            self.assertEqual(daemon.paced(len(daemon.renewals) - quick + 2), quick, daemon.order)
+
+    def test_a_slow_answer_does_not_put_off_the_next_renewal(self):
+        # The daemon decides renew_after on the answer's way: counted from when the answer arrives,
+        # a slow one would push the next renewal past the deadline a short wait was named for.
+        def renewal(count):
+            if count == 1:
+                time.sleep(1.5)
+            return 200, {"renewed": 1, "renew_after": 2.0, "renew_for": 60, "live_for": 60}
+
+        with self.session(renewal=renewal) as (daemon, client):
+            client.request(call(1, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(2), daemon.order)
+            gap = daemon.times[1] - daemon.times[0]
+            self.assertGreater(gap, 1.8)
+            self.assertLess(gap, 3.0)
+
+    def test_renewals_go_on_while_forwarded_calls_hold_every_worker(self):
+        # Forwarded calls share the loop's default executor; a renewal queued behind them would
+        # wait while the lease runs out, so renewals have a thread of their own.
+        release = threading.Event()
+
+        def response(event):
+            message = event["message"]
+            if message.get("method") == "tools/call" and message["params"]["name"] == "describe_repo":
+                release.wait(10)
+            if "id" not in message:
+                return 202, None
+            result = ({"protocolVersion": "2025-11-25", "serverInfo": {"name": "Agents-Core"},
+                       "capabilities": {"tools": {}, "resources": {}}} if message["method"] == "initialize" else {})
+            return 200, {"jsonrpc": "2.0", "id": message["id"], "result": result}
+
+        with self.session(response=response) as (daemon, client):
+            try:
+                client.request(call(1, name="cooperation_apply"))
+                self.assertTrue(daemon.renewed(2))
+                # As many as the bridge takes at once, more than any default executor has workers.
+                for identity in range(10, 42):
+                    client.send(call(identity))
+                held, deadline = -1, time.monotonic() + 8
+                while held != len(daemon.calls) and time.monotonic() < deadline:
+                    held = len(daemon.calls)
+                    time.sleep(0.3)
+                self.assertGreater(held, 2, daemon.order)
+                self.assertTrue(daemon.renewed(len(daemon.renewals) + 5, timeout=2), daemon.order)
+            finally:
+                release.set()
+            for identity in range(10, 42):
+                client.wait(identity)
+
+    def test_a_refusal_that_crosses_a_cooperation_call_asks_again_at_once(self):
+        # The daemon decided the refusal before the second call bound a participant, and
+        # answers it only after that call: the bridge must not take it as the last word.
+        crossed = threading.Event()
+
+        def renewal(count):
+            if count == 1:
+                crossed.wait(8)
+            return 409, {"error": "unauthorized_actor"}
+
+        with self.session(renewal=renewal) as (daemon, client):
+            client.request(call(1, name="cooperation_register"))
+            self.assertTrue(daemon.renewed(1))
+            client.request(call(2, name="cooperation_apply"))
+            crossed.set()
+            self.assertTrue(daemon.renewed(2), daemon.order)
+            # That second refusal crossed nothing, so it ends the renewals.
+            self.assertFalse(daemon.renewed(3, timeout=0.5), daemon.order)
+
+    def test_a_client_that_leaves_ends_a_renewal_that_is_on_its_way(self):
+        """The daemon does not answer: the process waited out LEASE_TIMEOUT, ten seconds, before it ended."""
+        release = threading.Event()
+
+        def renewal(_count):
+            release.wait(30)
+
+        with self.session(renewal=renewal) as (daemon, client):
+            try:
+                client.request(call(1, name="cooperation_register"))
+                self.assertTrue(daemon.renewed(1))
+                began = time.monotonic()
+                client.process.stdin.close()
+                self.assertEqual(client.process.wait(30), 0)
+                self.assertLess(time.monotonic() - began, 5)
+            finally:
+                release.set()
+
+    def test_a_client_that_leaves_ends_the_renewals_before_its_open_calls(self):
+        """The renewals went on for a client that was gone, as long as one of its calls was open: two minutes at most."""
+        release, waiting = threading.Event(), threading.Event()
+
+        def respond(event):
+            identity = event["message"].get("id")
+            if identity == 2:
+                waiting.set()
+                release.wait(30)
+            return 200, {"jsonrpc": "2.0", "id": identity, "result": {}}
+
+        with self.session(response=respond) as (daemon, client):
+            try:
+                client.request(call(1, name="cooperation_register"))
+                client.send(call(2, name="cooperation_apply"))
+                self.assertTrue(waiting.wait(8) and daemon.renewed(3))
+                client.process.stdin.close()
+                renewed = daemon.settled()
+                self.assertIsNone(client.process.poll())
+                release.set()
+                self.assertNotIn("error", client.wait(2))  # the open call is still answered
+                self.assertEqual(client.process.wait(8), 0)
+                self.assertEqual(len(daemon.renewals), renewed)  # and starts no renewals again
+            finally:
+                release.set()
+
+    def test_a_client_that_stops_reading_first_does_not_hold_the_process(self):
+        release = threading.Event()
+
+        def renewal(_count):
+            release.wait(30)
+
+        daemon = Daemon(renewal=renewal)
+        try:
+            with tempfile.TemporaryDirectory(prefix="python-bridge-") as directory:
+                config = Path(directory) / "config.json"
+                config.write_text(json.dumps({"url": daemon.url, "headers": {"Authorization": "Bearer " + TOKEN}}))
+                config.chmod(0o600)
+                process = subprocess.Popen([sys.executable, str(BRIDGE), str(config)], cwd=directory,
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                try:
+                    process.stdin.write(json.dumps(call(1, name="cooperation_register")).encode() + b"\n")
+                    process.stdin.flush()
+                    process.stdout.readline()
+                    self.assertTrue(daemon.renewed(1))
+                    process.stdout.close()
+                    began = time.monotonic()
+                    process.stdin.write(b"not a message\n")  # its refusal cannot be delivered
+                    process.stdin.flush()
+                    process.wait(30)
+                    self.assertLess(time.monotonic() - began, 5)
+                finally:
+                    process.kill()
+                    process.wait(8)
+                    try:
+                        process.stdin.close()
+                    except OSError:
+                        pass  # what is left in its buffer has no reader
+        finally:
+            release.set()
+            daemon.close()
 
     def test_environment_override_decides_alone_and_strips_hook_signature(self):
         with self.session(settings={"workspace": "auto"}, env={"AGENTS_CLIENT_REPO_ROOT": "relative-folder", "CLAUDE_PROJECT_DIR": "/ignored"}, roots=["file:///other"]) as (daemon, client):
@@ -402,18 +779,18 @@ class PythonStdioBridgeTests(unittest.TestCase):
     def test_alias_filters_tools_and_preserves_compatibility_view(self):
         def respond(event):
             message = event["message"]
-            result = {"tools": [{"name": "native"}, {"name": "plata__run"}, {"name": "other__run"}]} if message["method"] == "tools/list" else {
+            result = {"tools": [{"name": "native"}, {"name": "example__run"}, {"name": "other__run"}]} if message["method"] == "tools/list" else {
                 "serverInfo": {"name": "Agents-Core", "version": "test"}, "capabilities": {"tools": {}, "resources": {}}, "instructions": "native"}
             return 200, {"jsonrpc": "2.0", "id": message["id"], "result": result}
 
-        with self.session(settings={"alias": "plata"}, response=respond, roots=["file:///irrelevant-project"]) as (daemon, client):
+        with self.session(settings={"alias": "example"}, response=respond, roots=["file:///irrelevant-project"]) as (daemon, client):
             initialize = client.request({"jsonrpc": "2.0", "id": "init-again", "method": "initialize", "params": {"capabilities": {"roots": {}}}})
-            self.assertEqual(initialize["result"]["serverInfo"]["name"], "plata")
+            self.assertEqual(initialize["result"]["serverInfo"]["name"], "example")
             self.assertEqual(initialize["result"]["capabilities"], {"tools": {}})
             tools = client.request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
             self.assertEqual(tools["result"]["tools"], [{"name": "run"}])
             client.request(call(2, name="run"))
-            self.assertEqual(daemon.event(2)["message"]["params"]["name"], "plata__run")
+            self.assertEqual(daemon.event(2)["message"]["params"]["name"], "example__run")
             refusal = client.request({"jsonrpc": "2.0", "id": 3, "method": "resources/list"})
             self.assertEqual(refusal["error"]["code"], -32601)
             self.assertFalse(any(event["message"].get("id") == 3 for event in daemon.calls))

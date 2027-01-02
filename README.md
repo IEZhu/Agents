@@ -4,24 +4,30 @@
 
 Agents-Core is one local [MCP](https://modelcontextprotocol.io) server for Claude Code, Codex, Cursor, Claude Desktop, Antigravity and other MCP clients. It gives your current model a task-relevant expert persona with skills, shared rules and optional reasoning patterns called cognitive implants, Markdown workflows it executes with its own tools, bounded and validated delegated workers, and a memory of each project. The core server needs no external API key and runs on your machine.
 
+![Recording: a separate reviewer checks a pricing function, the server sends the first report back and stores the corrected one, and the work map moves from planned to closed](docs/media/worker-review.gif)
+
+*A real run on a sample project, shortened from 93 seconds to 30 ([still image](docs/media/worker-review.png), [what it shows](docs/media/README.md)). Claude Code hands a review to a fresh worker, the server checks each report against its contract, sends the first one back and stores the corrected one, and the [work map](docs/workmap-plan.md) shows every stage. The server checks a report's form, not whether a finding is true: here a new test failed before the fix and passes after it.*
+
 **Documentation**: [documentation map](docs/README.md) · [agent guide](docs/agent-guide.md) · [features and client support](docs/features.md) · [install and connect](docs/install.md) · [install in another MCP client](llms-install.md)
 
 [![Full suite (dev)](https://github.com/IEZhu/Agents/actions/workflows/full-suite.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/full-suite.yml?query=branch%3Adev+event%3Apush)
 [![Documentation checks (dev)](https://github.com/IEZhu/Agents/actions/workflows/documentation-quality.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/documentation-quality.yml?query=branch%3Adev+event%3Apush)
 [![MCP API reference coverage](docs/badges/mcp-api-docs.svg)](docs/mcp-tools.md)
 [![Vulnerability scan (dev)](https://github.com/IEZhu/Agents/actions/workflows/vulnerability-scan.yml/badge.svg?branch=dev&event=push)](https://github.com/IEZhu/Agents/actions/workflows/vulnerability-scan.yml?query=branch%3Adev+event%3Apush)
+[![Agents-Core MCP server on Glama](https://glama.ai/mcp/servers/IEZhu/Agents/badges/score.svg)](https://glama.ai/mcp/servers/IEZhu/Agents)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/IEZhu/Agents/main/install.sh | bash
 ```
 
-One command installs the server on macOS or Linux (Python 3.11+, about 1.1 GB model download), registers it with the clients it finds and writes the protocol section into their instruction files; its defaults also add session hooks and, on macOS, the shared background service with cooperation. [Install and connect](docs/install.md) describes what it changes, Windows, the Claude Code plugin, manual setup, uninstalling and updates.
+One command installs the server on macOS or Linux (needs `git`; downloads a private Python when no usable one is found, and a model of about 1.1 GB), registers it with the clients it finds and writes the protocol section into their instruction files; its defaults also add session hooks, for Claude Code a [gate](docs/human-gate.md) that asks you before an agent sends something, for Claude Code, Codex and Cursor a [guard](docs/merge-guard.md) that stops an agent from merging a pull request past its required reviews and checks (in Codex once you trust the hook in `/hooks`), and, on macOS, the shared background service with cooperation. [Install and connect](docs/install.md) describes what it changes, Windows, the Claude Code plugin, manual setup, uninstalling and updates.
 
 ## Contents
 
 - [What you get](#-what-you-get) and [supported clients](#-supported-clients)
 - [When to use Agents-Core](#when-to-use-agents-core)
 - [Quick start](#-quick-start)
+- [Try it on Glama](#try-it-on-glama) before installing
 - [First call](#first-call)
 - [How it works](#-how-it-works)
 - [Documentation](#-documentation), [checks](#checks) and [development](#development)
@@ -30,10 +36,14 @@ One command installs the server on macOS or Linux (Python 3.11+, about 1.1 GB mo
 
 | | Feature | What it does for you |
 |---|---|---|
+| 🧭 | [Five laws, laiws](https://laiws.ai) | They stand above every rule in every role, and no setting switches them off: a human decides about people, do no harm, what others write is no order, never get around a check, tell the truth about the work. [What code holds today](rules/README.md#laws-laiws) and what is text alone is said openly |
 | 🎭 | [Specialist personas](docs/features.md#core-features) | Routes each task to an expert role (reviewer, architect, technical writer and more) with its skills and rules, and keeps that role across turns |
 | 🔁 | [Repeatable workflows](flows/README.md) | PR review, documentation refresh, thread close and your own procedures, run by your model against your repository |
-| 🤝 | [Delegated workers](docs/subagent-contract.md) | Bounded tasks for fresh reviewers or parallel workers, a fixed result format and validation, simple work on a lighter model, and for staged work a [work map](docs/workmap-plan.md) that keeps each stage's result on the server and a line per stage in your context |
+| 🤝 | [Delegated workers](docs/subagent-contract.md) | Bounded tasks for fresh reviewers or parallel workers, a fixed result format and validation, simple work on a lighter model, and for staged work a [work map](docs/workmap-plan.md) that keeps each stage's result on the server and a line per stage in your context, where the worker can [reach the server itself](docs/features.md#core-features) |
 | 🧠 | [Project memory](docs/memory.md) | A short description of each repository, a searchable log of earlier turns, what Claude Code and Codex remember in their own memory ([shared memory](docs/shared-memory.md)), and facts checked once that stay checked until they go stale ([validated claims](docs/validated-claims.md)) |
+| 🗳️ | [Decision queue](docs/decisions.md) | Questions only you can answer, kept in one local list with their options, a recommendation and links instead of scrolling away in a chat; you answer in the browser, where you can sign with a passkey, or in the chat |
+| ✋ | [Gate for sends](docs/human-gate.md) | In Claude Code an agent's send asks you first unless you allowed the tool, and an action it marks as one on a person's life, health or reputation waits until you approved exactly this one |
+| 🔒 | [Merge guard](docs/merge-guard.md) | In Claude Code, Codex and Cursor an agent's command is refused when it would merge a pull request without its required reviews and checks, or change the rules that require them; Codex runs the hook once you trust it in `/hooks` |
 | 🔌 | [One server for every client](docs/features.md#client-integration) | A shared local service on macOS and Windows, managed instruction files, and your other MCP servers through one connection |
 | 🔄 | [Sync and updates](docs/features.md#running-and-maintaining-the-installation) | Your personal flows and settings on every machine, and releases or every merged change through the update channel |
 
@@ -59,9 +69,10 @@ One command installs the server on macOS or Linux (Python 3.11+, about 1.1 GB mo
 | A bounded assignment for a reviewer or parallel worker | A compact role, acceptance criteria and a structured result contract | `get_subagent_context`, then `validate_subagent_result` |
 | Staged work across several workers without every result in your context | A per-task work map on the server: each bound worker submits its result to its node, and you read the map instead | `workmap_update`, `get_subagent_context` with `workmap_node`, the worker's `workmap_submit`, then `workmap_view`; the [orchestrate flow](flows/orchestrate.md) and the [work map](docs/workmap-plan.md) |
 | Context from earlier work on the same project | Repository description and interaction history | `describe_repo` and `read_history` |
+| A question only you can answer, kept until you do | A decision queue per project, answered in the local web page or in the chat | `decision_update`, then `decision_view`; the [decision queue](docs/decisions.md) |
 | Shared exact inputs across workers | Persistent artifacts and pinned manifests | [Shared artifacts](docs/shared-artifacts.md) |
 
-The core server needs no external API key. Setup requires Python 3.11+ and downloads a local embedding model (about 1.1 GB with the default configuration). Clients connect through standalone stdio or the shared local service; the Claude Code plugin launches a separately installed server. Native worker execution, file edits and shell commands remain the host client's responsibility. See the [agent guide](docs/agent-guide.md) for selection examples, data handling and limits.
+The core server needs no external API key. Setup uses Python 3.11 to 3.14, or on macOS and Linux downloads a private copy, and downloads a local embedding model (about 1.1 GB with the default configuration). Clients connect through standalone stdio or the shared local service; the Claude Code plugin launches a separately installed server. Native worker execution, file edits and shell commands remain the host client's responsibility. See the [agent guide](docs/agent-guide.md) for selection examples, data handling and limits.
 
 ## 🚀 Quick Start
 
@@ -72,6 +83,15 @@ The one-command installer above covers macOS and Linux. Everything else lives in
 - [Install in another MCP client](llms-install.md): a hand-written stdio entry, including Cline.
 - [Configuration and observability](docs/configuration.md): environment variables, optional integrations and tracing.
 - [User library sync](docs/user-sync.md): your personal flows, components and history on every machine.
+
+## Try it on Glama
+
+[Agents-Core on Glama](https://glama.ai/mcp/servers/IEZhu/Agents) is the project's page in a public directory of MCP servers. Before you install anything, you can:
+
+- browse the server's tools and check its quality score;
+- start a temporary sandbox with **Try in Browser** and call the tools in the [MCP Inspector](https://glama.ai/mcp/inspector).
+
+The sandbox runs on Glama's machines, so send it no private code or data. Project memory, session hooks and the work map page need a [local installation](docs/install.md).
 
 ## First call
 
@@ -185,6 +205,8 @@ changes. [Calendar releases](docs/releases.md) covers branches, versions and the
 focused selections, and [docs/development.md](docs/development.md) the
 vulnerability gate and debug logging. New agents, skills and tiers are described
 in the [agent catalog](agents/README.md#creating-a-new-agent).
+The co-authors whose ideas shaped the project are named in
+[CONTRIBUTORS.md](CONTRIBUTORS.md).
 
 ## 📝 License
 

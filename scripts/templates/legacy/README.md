@@ -58,3 +58,7 @@ installations from either branch can migrate:
   rose to 24000: the delegation trigger now names `max_context_chars=24000` among the
   default compact budgets, where it named 16000, which the mandatory context of some
   worker packages had outgrown.
+- `memory-routing-v32.md` retains the reminder before it named the priority-zero rule
+  `human-decides` (#1139): the fallback for a session without the server now says to read
+  `rules/rule-human-decides.mdc` and, even without that file, to leave every decision on a
+  person's life, health or reputation to a human, where it named no rule at all.
