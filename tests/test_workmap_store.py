@@ -2953,6 +2953,34 @@ def test_a_map_without_a_goal_keeps_its_title_with_its_first_node_and_one_withou
     assert workmap.title == "Named" and workmap.nodes["a"]["changed"] == 4 and workmap.nodes["b"]["changed"] == 3
 
 
+def test_a_carry_copies_no_title_and_the_new_map_takes_its_own_in_the_same_call(store, tmp_path):
+    worked(store)
+    store.apply(TASK, [title("Monday")])
+    written = map_file(tmp_path).read_bytes()
+    # The title names the map, not its goal: a map carried from a named one goes by the goal it copied.
+    assert store.apply(NEXT, [{"op": "carry", "from": TASK}])["changed"] == []
+    untitled = store.load(NEXT)
+    assert untitled.title is None and map_title(untitled) == untitled.nodes["goal"]["title"] == "Ship the feature"
+    # The title may stand before the carry that brings the map its first nodes.
+    answer = store.apply("task-3", [title("Tuesday"), {"op": "carry", "from": TASK}])
+    assert answer["changed"] == ["goal"] and answer["carried"]["nodes"] == 9
+    named = store.load("task-3")
+    assert named.title == "Tuesday" and named.edges == untitled.edges
+    assert named.nodes == {**untitled.nodes, "goal": {**untitled.nodes["goal"], "changed": named.revision}}
+    assert map_file(tmp_path).read_bytes() == written and map_title(store.load(TASK)) == "Monday"
+
+
+def test_a_carry_from_a_closed_map_leaves_both_maps_their_titles(store):
+    worked(store)
+    store.apply(TASK, [title("Monday"), {"op": "close"}])
+    # This map has no goal of its own: its title is kept with its first node, and stays when a goal is copied in.
+    store.apply(NEXT, [{"op": "add_node", "id": "today", "title": "Today's own stage"}, title("Tuesday")])
+    assert store.apply(NEXT, [{"op": "carry", "from": TASK}])["carried"]["closed"] is True
+    assert store.load(NEXT).title == "Tuesday" and store.load(TASK).title == "Monday"
+    assert store.apply(NEXT, [title("Tuesday, second shift")])["changed"] == ["goal"]
+    assert store.load(NEXT).title == "Tuesday, second shift"
+
+
 # A map's log as the version before titles wrote it, line for line.
 BEFORE_TITLES = """\
 {"at": "2026-09-21T14:13:20Z", "by": "parent", "commit": 3, "op": "open", "rev": 1, "task_id": "task-1", "v": 1}

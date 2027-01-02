@@ -250,7 +250,10 @@ open or closed, and never writes it.
   highest complexity it was prepared with, so a node that needed V3 because it was once
   prepared as `high` still does. A result left behind stays in the other map:
   `workmap_inputs` cannot pin it here, so read it there with
-  `workmap_view(node=..., detail="result")`, or finish the stage that needs it there.
+  `workmap_view(node=..., detail="result")`, or finish the stage that needs it there. The
+  other map's own title stays there too, open or closed: a map without one goes by the first
+  goal it holds, a copied one included, until `set_title` names it, which may stand in the
+  same call, before the carry or after it.
 - **The status a node arrives with.** `planned` stays `planned` and `blocked` stays
   `blocked` with its reason, unless it also loses what it needs (below). A `needs_attention` or `disputed` node waited for the
   parent's decision, and a copied `done` node waited for the user's, so it arrives `blocked` too, with the reason `Carried from <task_id>
