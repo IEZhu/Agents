@@ -4,9 +4,11 @@ Nothing here touches the real account: every path is under ``tmp_path`` and ever
 (launchctl, systemctl, crontab, schtasks, security) goes to ``FakeRunner``. The platform is
 injected, so the macOS, Linux and Windows branches run on any OS.
 """
+import base64
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1491,6 +1493,23 @@ def test_uninstall_keeps_readiness_runtime_referenced_by_another_desktop_server(
     updated = json.loads(target.read_bytes())
     assert "Agents-Readiness" not in updated["mcpServers"]
     assert updated["mcpServers"]["user-runtime"] == document["mcpServers"]["user-runtime"]
+
+
+@pytest.mark.parametrize("form", ["line", "encoded", "unreadable"])
+def test_uninstall_keeps_readiness_runtime_that_arguments_name_in_a_command(tmp_path, monkeypatch, form):
+    """A line after ``-c`` and an encoded command name the runtime with its apostrophe escaped, so not as it stands."""
+    ctx, paths, runtimes, _ = readiness_profiles(tmp_path, monkeypatch, "linux", "O'Neil home")
+    runtime, target = runtimes["claude"][0], paths["cursor"][0]
+    line = "& 'python3' '" + str(runtime).replace("'", "''") + "'"
+    arguments = {"line": ["-c", "python3 " + shlex.quote(str(runtime))], "unreadable": ["-EncodedCommand", "AAAA"],
+                 "encoded": ["-EncodedCommand", base64.b64encode(line.encode("utf-16-le")).decode("ascii")]}[form]
+    document = json.loads(target.read_bytes())
+    document["hooks"]["stop"] = [{"command": "a-shell", "args": arguments}]
+    target.write_text(json.dumps(document), encoding="utf-8")
+    plan = uninstall.readiness_items(ctx, uninstall.Backups(ctx), ctx.home / ".agents-core")
+    assert [item.action for item in plan if item.target == str(runtime)] == ["keep"]
+    uninstall.execute(plan, credentials=False)
+    assert runtime.exists()
 
 
 @pytest.mark.parametrize("keep_data", [False, True])

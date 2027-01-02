@@ -29,7 +29,11 @@ person who decides to bypass a rule does it on GitHub.
 ## What it does not see
 
 The guard reads the command as shell text: quotes, heredocs, substitutions, variables
-assigned in the same command, `bash -c`, `eval`, and shell scripts that the command runs.
+assigned in the same command, `bash -c`, `eval`, and shell scripts that the command runs. What the
+command gives to `bash` or `source` is a script, whatever its name. A variable counts with every
+value the command gives it, as in `[ x ] && D=one || D=two`, also where it names a folder or the
+file that a command writes, or stands in the text it writes. The guard does not ask which value
+comes last, so a name used again for a second file can lead to a refusal too: use two names.
 A script is judged in every version: as it is before the command runs, and as the command
 writes it. So a command that first removes the flag from a script, or replaces the script, and
 then runs it is refused; edit and run in two steps. The order does not count for the rest
@@ -47,12 +51,12 @@ It stops a habit, not an attacker. It does not see:
   a script sent to `ssh` on its stdin;
 - a bypass that only a script names which the guard could not read: one that a program writes, one
   larger than 256 kB, or one past the limits for one command: 20 files, 20 folders, a million
-  characters and three seconds;
-- a folder, the target of a write or a written text that the command picks from several values, as in
-  `[ x ] && D=one || D=two`: it follows one of them only
-  ([#1225](https://github.com/IEZhu/Agents/issues/1225));
+  characters, three seconds and the number of values it tries for the variables;
+- the file a command writes when its name gets its value only further down in the text, as in
+  `write() { echo ... > "$OUT"; }; OUT=run.sh; write`;
 - a file with an extension other than `.sh`, `.bash`, `.zsh`, `.ksh` or `.command` and without a
-  shell's `#!` line, such as `deploy.txt`, that is given to `bash` or `source` (the same issue);
+  shell's `#!` line, such as `deploy.txt`, that is started directly (`./deploy.txt`) or given to a
+  shell by another program (`xargs bash deploy.txt`);
 - a click in a browser;
 - a client without hooks, or one where the hook is not installed or not trusted.
 
