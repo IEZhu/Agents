@@ -12,7 +12,7 @@
 #   tier             Run only the tier inference eval.
 #   search [args]    Measure read_history, read_shared_memory and claim_lookup on a synthetic
 #                    corpus with recorded embeddings (no model, no network) and fail when a
-#                    number is worse than its threshold.
+#                    number is worse than its threshold. --live asks your own questions.
 #   validate         Probe the configured HuggingFace datasets (no API).
 #   prepare          Re-sample queries → evals/datasets/_unlabeled.jsonl and refresh batches.
 #   aggregate        Join labeled batches into evals/datasets/routing.jsonl (run after labeling).

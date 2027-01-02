@@ -11,11 +11,18 @@ Usage:
     ./scripts/eval.sh search --baseline c364b9a0  # write the report and the thresholds; the argument
                                                   # names the version of the code that was measured
     ./scripts/eval.sh search --record             # embed the texts of the corpus again (loads the model)
+    ./scripts/eval.sh search --live               # your own questions against your own stores
+
+--live reads evals/datasets/_search_private.jsonl, which Git ignores: one JSON object per line with
+"id", "search" (one of the three names), "query" and "expected" (a list of entry ids, fact ids or
+claim keys, empty when there is no answer). It searches the stores of --workspace as the tools do,
+on copies of their indexes, and prints only ids, ranks and the state of each index.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import logging
 import shutil
 import sys
 import tempfile
@@ -33,6 +40,7 @@ from evals.runners._search_report import render  # noqa: E402
 
 REPORT = REPO_ROOT / "evals" / "reports" / "search_baseline.md"
 THRESHOLDS = "thresholds.json"
+PRIVATE = REPO_ROOT / "evals" / "datasets" / "_search_private.jsonl"
 
 
 @dataclass(frozen=True)
@@ -140,6 +148,20 @@ def as_json(measured: Run) -> dict:
                           for question, answer in measured.answers.items()}}
 
 
+def _live(path: Path, workspace: Path) -> int:
+    from evals.runners import _search_live
+    level = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)  # a store's log may quote an entry or name a file
+    try:
+        found = _search_live.run(path, workspace)
+    except Exception as error:  # noqa: BLE001 - its text may quote an entry
+        raise SystemExit(f"the live run failed: {type(error).__name__}") from None
+    finally:
+        logging.disable(level)
+    print(json.dumps(found, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="run_search", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -147,8 +169,13 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--json", action="store_true", help="print the numbers and every answer as JSON")
     mode.add_argument("--baseline", metavar="VERSION", help="write the report and the thresholds of VERSION")
     mode.add_argument("--record", action="store_true", help="embed the corpus again with the default model")
+    mode.add_argument("--live", action="store_true", help="ask your own questions to your own stores")
+    parser.add_argument("--questions", type=Path, default=PRIVATE, help="the questions of --live")
+    parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="the project --live searches")
     args = parser.parse_args(argv)
 
+    if args.live:
+        return _live(args.questions, args.workspace)
     if args.record:
         print(f"recorded {record()} texts in {corpus.DATA}")
         return 0
