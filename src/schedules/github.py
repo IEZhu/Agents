@@ -153,10 +153,12 @@ def urllib_transport(url: str, headers: Mapping[str, str], *,
         if name.lower() == "authorization":
             request.add_unredirected_header(name.capitalize(), value)
     try:
-        with urlopen(request, timeout=timeout) as response:  # noqa: S310 (the URL is checked by the client)
-            return response.status, dict(response.headers), response.read()
-    except HTTPError as error:
-        return error.code, dict(error.headers or {}), error.read() or b""
+        try:
+            response = urlopen(request, timeout=timeout)  # noqa: S310 (the URL is checked by the client)
+        except HTTPError as error:  # an answer too, and its body can break off like any other
+            response = error
+        with response:
+            return response.status, dict(response.headers or {}), response.read() or b""
     except (URLError, OSError, HTTPException) as error:  # the last one: the answer broke off halfway
         raise NetworkError(f"GitHub is unreachable: {type(error).__name__}") from None
 
@@ -236,14 +238,15 @@ class GitHubClient:
         items: list = []
         for _ in range(self.max_pages):
             _, data, headers = self._fetch(url)
+            limits = Limits.of(headers)
             if not isinstance(data, list):
-                raise GitHubError(f"GET {path}: expected a list", 200)
+                raise GitHubError(f"GET {path}: expected a list", 200, limits)
             items.extend(data)
             match = _NEXT.search(_header(headers, "link") or "")
             if not match:
                 return items
             url = API + path + "?" + urlsplit(match[1]).query
-        raise GitHubError(f"GET {path}: more than {self.max_pages} pages", 200)
+        raise GitHubError(f"GET {path}: more than {self.max_pages} pages", 200, limits)
 
 
 def fetch_snapshot(client: GitHubClient, now: datetime) -> dict:

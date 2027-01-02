@@ -2,7 +2,6 @@
 import contextlib
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import http.client
 import json
 import subprocess
 import threading
@@ -304,12 +303,22 @@ def test_the_gate_waits_longer_than_a_poller(monkeypatch):
     assert waits == [github.TIMEOUT, github.POLL_TIMEOUT] == [30, 10]
 
 
-def test_an_answer_that_breaks_off_is_a_network_error(monkeypatch):
-    def broken(*args, **kwargs):
-        raise http.client.IncompleteRead(b"{")
-    monkeypatch.setattr(github, "urlopen", broken)
-    with pytest.raises(github.NetworkError, match="IncompleteRead"):
-        github.urllib_transport("https://api.github.com" + PULL, {})
+@pytest.mark.parametrize("status", [200, 429])
+def test_an_answer_that_breaks_off_is_a_network_error(status):
+    with http_server(lambda path: (status, {"Content-Length": "100"})) as origin:
+        with pytest.raises(github.NetworkError, match="IncompleteRead"):
+            github.urllib_transport(f"http://127.0.0.1:{origin.server_port}{PULL}", {})
+
+
+def test_a_list_that_cannot_be_taken_also_says_what_the_limits_are():
+    left = {"X-RateLimit-Remaining": "12"}
+    more = {**left, "Link": f'<https://api.github.com{PULL}?page=2>; rel="next"'}
+    for answer, said in (((200, left, b"{}"), "expected a list"), ((200, more, b"[]"), "more than 1 pages")):
+        api, _ = answering(answer)
+        api.max_pages = 1
+        with pytest.raises(GitHubError, match=said) as raised:
+            api.get_all(PULL)
+        assert raised.value.limits == Limits(12)
 
 
 def test_snapshot_reads_the_issue_a_merged_pr_closed():
