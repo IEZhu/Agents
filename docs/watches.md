@@ -58,8 +58,8 @@ about the chat that set it.
 | `handled` | It fired, and `watch_cancel` closed it |
 | `cancelled` | `watch_cancel` closed it before its time |
 
-`told_at` is the first time that a wait or `watch_read` handed a fired timer to somebody, and
-`late_seconds` says how long after its time it fired. A closed timer stays readable for 30
+`told_at` is the first time that a chat was told of a fired timer, `notified_at` the time of the
+user's notification, and `late_seconds` says how long after its time it fired. A closed timer stays readable for 30
 days.
 
 ## How a chat wakes up
@@ -105,6 +105,16 @@ A chat to which the timer does not belong names it to the user and leaves it alo
 whose Stop hook logs the turn does not see the second one. A server without the shared service
 says nothing.
 
+## When no chat is there
+
+On macOS the service shows the user a notification when a timer fired a minute ago and no chat
+has heard of it: with no command waiting, no answer that named it and no chat that took it. It
+says what the timer is for and in which project, and names several timers in one notification.
+Each timer is notified of once, also when showing it failed. `AGENTS_TIMER_NOTIFICATIONS=0` in
+the service's environment turns this off. Other systems show none.
+
+A notification starts nothing. No chat opens by itself.
+
 ## When it fires
 
 The service compares the wall clock with the next due time at least every 15 seconds, and
@@ -116,8 +126,7 @@ before it answers any call about timers. So a timer fires once in each of these 
   a timer that fired, so a clock that was wrong for a moment can fire timers early.
 - **Two processes read the store.** Firing is one transaction, so only one of them fires it.
 
-Nothing runs while the computer sleeps or is off, and nothing opens a chat or shows a
-notification when no chat is at work.
+Nothing runs while the computer sleeps or is off, or while the service is stopped.
 
 ## Limits and storage
 

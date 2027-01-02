@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import math
+import os
 import uuid
 
 from src.cooperation.store import CooperationError
@@ -110,7 +111,7 @@ def view(row: dict, now: float, *, waited_on: bool | None = None, lost: bool = F
     for name in ("task_id", "node", "session_id", "taken_by", "note"):
         if row[name] is not None:
             shown[name] = row[name]
-    for name in ("created_at", "fired_at", "told_at", "taken_at", "ended_at"):
+    for name in ("created_at", "fired_at", "told_at", "notified_at", "taken_at", "ended_at"):
         if row[name] is not None:
             shown[name] = iso(row[name])
     if row["fired_at"] is not None:
@@ -132,6 +133,13 @@ def news(rows: list[dict], unattended: int = 0) -> str | None:
         said.append(f"Timers that wait with no command waiting for them: {unattended}. If one is yours, as after a restart "
                     "of the client, find it with watch_list, and run the wait_command that watch_read gives.")
     return " ".join(said) or None
+
+
+def notification(rows: list[dict]) -> tuple[str, str]:
+    """The title and the message for the user when no chat heard of these timers."""
+    named = [f"{_short(row['purpose'])} ({os.path.basename(row['workspace'])})" for row in rows]
+    title = "Agents-Core: a timer fired" if len(rows) == 1 else f"Agents-Core: {len(rows)} timers fired"
+    return title, "; ".join(named[:NEWS_ROWS]) + (f"; and {len(rows) - NEWS_ROWS} more" if len(rows) > NEWS_ROWS else "")
 
 
 def _short(purpose: str) -> str:

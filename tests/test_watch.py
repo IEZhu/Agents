@@ -19,8 +19,10 @@ import httpx
 import pytest
 import uvicorn
 
-import src.server as server
+from src import mac_notification
+from src.daemon import app as daemon_app
 from src.daemon.app import create_app
+import src.server as server
 from src.daemon.workspaces import WorkspaceRegistry, directory_mark
 from src.watch import __main__ as command
 from src.watch import models, service as service_module, store
@@ -549,6 +551,108 @@ async def test_a_store_that_fails_shows_in_health_and_is_tried_again(tmp_path, c
     await until(lambda: timers.health()["state"] == "ready")
     stopped.set()
     await task
+
+
+# The user, when no chat is there
+
+@pytest.mark.asyncio
+async def test_the_user_is_notified_once_of_timers_that_no_chat_heard_of(tmp_path, clock):
+    shown = []
+    timers = started(tmp_path, clock, tick=.01, notify=lambda *words: shown.append(words))
+    heard, taken = await made(timers, "heard by its chat", 10), await made(timers, "taken by a chat", 10)
+    stopped, task = await running(timers)
+    clock.now += 10
+    await timers.wait([heard["watch_id"]], 5)
+    await timers.read(HERE, taken["watch_id"], take=True)
+    alone = [await made(timers, f"alone {number}", 10) for number in range(5)]
+    clock.now += 10
+    await until(lambda: timers.health()["fired"] == 7)
+    clock.now += store.NOTIFY_SECONDS - 1
+    await asyncio.sleep(.1)
+    assert shown == [], "a chat has a minute to hear of it"
+    clock.now += 1
+    await until(lambda: shown)
+    assert shown == [("Agents-Core: 5 timers fired", "alone 0 (here); alone 1 (here); alone 2 (here); and 2 more")]
+    await asyncio.sleep(.1)
+    stopped.set()
+    await task
+    assert len(shown) == 1
+    last = (await timers.read(HERE, alone[0]["watch_id"]))["watches"][0]
+    assert last["notified_at"] == models.iso(clock.now)
+    again = started(tmp_path, clock, tick=.01, notify=lambda *words: shown.append(words))
+    assert not again._has_unheard(), "a restart repeats nothing"
+
+
+@pytest.mark.asyncio
+async def test_a_notification_names_only_the_timers_whose_minute_is_over(timers, clock):
+    shown = []
+    timers.notify = lambda *words: shown.append(words)
+    await made(timers, "first", 10)
+    await made(timers, "second", 40)
+    for seconds in (10, 30, 30, 30):  # the first fires, the second fires, the first is told, the second is told
+        clock.now += seconds
+        await timers.listing(HERE)
+        await timers._notify()
+    assert [message for _, message in shown] == ["first (here)", "second (here)"]
+
+
+@pytest.mark.asyncio
+async def test_a_notification_that_fails_is_not_repeated_and_stops_no_timer(tmp_path, clock):
+    tried = []
+
+    def broken(*words):
+        tried.append(words)
+        raise OSError("no screen")
+    timers = started(tmp_path, clock, tick=.01, notify=broken)
+    await made(timers, "pay the invoice", 10)
+    stopped, task = await running(timers)
+    clock.now += 10
+    await until(lambda: timers.health()["fired"] == 1)
+    clock.now += store.NOTIFY_SECONDS
+    await until(lambda: tried)
+    assert tried == [("Agents-Core: a timer fired", "pay the invoice (here)")]
+    late = await made(timers, "next", 10)
+    clock.now += 10
+    await until(lambda: timers.health() == {"state": "ready", "waiting": 0, "fired": 2, "waits": 0})
+    assert len(tried) == 1 and (await timers.read(HERE, late["watch_id"]))["watches"][0]["state"] == "fired"
+    stopped.set()
+    await task
+
+
+@pytest.mark.asyncio
+async def test_the_service_wakes_for_the_next_moment_it_has_to_act(tmp_path, clock):
+    timers = started(tmp_path, clock, tick=100, notify=lambda *words: None)
+    assert timers._pause() == 100
+    await made(timers, "first", 10)
+    assert timers._pause() == 10
+    clock.now += 10
+    await timers.listing(HERE)
+    assert timers._pause() == store.NOTIFY_SECONDS
+    timers.notify = None  # nobody to tell, so the moment of the notification is no reason to wake
+    assert timers._pause() == 100
+    clock.now += store.NOTIFY_SECONDS
+    await timers._notify()
+    assert "notified_at" not in (await timers.listing(HERE))["watches"][0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform, setting, shows", [("darwin", None, True), ("darwin", "0", False), ("linux", None, False)])
+async def test_notifications_are_for_a_mac_and_can_be_turned_off(daemon, monkeypatch, platform, setting, shows):
+    app, _, _ = daemon
+    monkeypatch.setattr(daemon_app.sys, "platform", platform)
+    monkeypatch.delenv("AGENTS_TIMER_NOTIFICATIONS", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("AGENTS_TIMER_NOTIFICATIONS", setting)
+    shown = []
+    monkeypatch.setattr(mac_notification, "notify", lambda *words: shown.append(words))
+    stopped = asyncio.Event()
+    stopped.set()
+    await (await app.state.service.start_watches(stopped))
+    notify = app.state.service.watches.notify
+    assert (notify is not None) is shows
+    if shows:
+        notify("title", "message")
+        assert shown == [("title", "message")]
 
 
 # The command that waits

@@ -15,7 +15,7 @@ SCHEMA_VERSION = 1
 SCHEMA = f"""
 CREATE TABLE watches (cursor INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, workspace TEXT NOT NULL,
     folder TEXT, state TEXT NOT NULL, purpose TEXT NOT NULL, task_id TEXT, node TEXT, session_id TEXT,
-    created_at REAL NOT NULL, due_at REAL NOT NULL, fired_at REAL, told_at REAL, taken_at REAL, taken_by TEXT,
+    created_at REAL NOT NULL, due_at REAL NOT NULL, fired_at REAL, told_at REAL, notified_at REAL, taken_at REAL, taken_by TEXT,
     ended_at REAL, note TEXT, operation_id TEXT, digest TEXT);
 CREATE INDEX watches_due ON watches(due_at) WHERE state='{WAITING}';
 CREATE INDEX watches_workspace ON watches(workspace, cursor);
@@ -27,6 +27,8 @@ MAX_OPEN_PER_WORKSPACE = 50
 MAX_WAITING = 500
 #: How long a fired timer belongs to the chat that took it. After that another one may, as the first may be gone.
 TAKE_SECONDS = 6 * 60 * 60
+#: How long a fired timer waits for a chat before the user is notified.
+NOTIFY_SECONDS = 60
 #: How long a timer that ended stays readable.
 KEEP_ENDED_SECONDS = 30 * 24 * 60 * 60
 
@@ -64,11 +66,24 @@ def fire(db, now: float) -> list[str]:
     return ids
 
 
+UNHEARD = f"state='{FIRED}' AND told_at IS NULL AND notified_at IS NULL"
+
+
+def unheard(db, now: float) -> list[dict]:
+    """The timers that fired a while ago and that no chat has heard of. They are marked as the user's to know before the
+    notification is shown, so a second process or a failure shows none of them twice."""
+    rows = [dict(row) for row in db.execute(f"SELECT * FROM watches WHERE {UNHEARD} AND fired_at<=? ORDER BY due_at, cursor",
+                                            (now - NOTIFY_SECONDS,))]
+    db.executemany("UPDATE watches SET notified_at=? WHERE id=?", [(now, row["id"]) for row in rows])
+    return rows
+
+
 def facts(db) -> dict:
     """How many timers wait and how many fired with nobody having handled them, and when the next one is due."""
     counts = dict(db.execute("SELECT state, COUNT(*) FROM watches WHERE state IN (?,?) GROUP BY state", OPEN).fetchall())
     return {"waiting": counts.get(WAITING, 0), "fired": counts.get(FIRED, 0),
-            "next_due": db.execute("SELECT MIN(due_at) FROM watches WHERE state=?", (WAITING,)).fetchone()[0]}
+            "next_due": db.execute("SELECT MIN(due_at) FROM watches WHERE state=?", (WAITING,)).fetchone()[0],
+            "first_unheard": db.execute(f"SELECT MIN(fired_at) FROM watches WHERE {UNHEARD}").fetchone()[0]}
 
 
 def adopt(db, workspace: str, folder: str | None) -> None:

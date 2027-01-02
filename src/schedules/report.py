@@ -25,41 +25,31 @@ the issue and PR numbers, the review status, the next command (``run-now --mode 
 a PR that waits for the bots, or whose resume was refused, #350), the export paths and the run ID;
 never a reason, a blocker, a finding or a secret. A run that turned the schedule off (the report's
 ``schedule_off``: a tripwire or a failed sandbox probe, #350) gets the title `SCHEDULE_OFF_TITLE`
-and the cause's fixed phrase first. `notify` shows it with ``osascript``, passing
-the title and the message as arguments of a constant AppleScript ``on run argv`` handler, never
-inside the script text (design 10.1). `should_notify` says when: every real run, a dry-run only
+and the cause's fixed phrase first. `notify` shows it (`src.mac_notification`). `should_notify` says when: every real run, a dry-run only
 when it did not complete (#347 open question Q-notify-dry, default adopted), and every run that
 turned the schedule off.
 `selection_view` is the selection part of the dry-run printout and the report.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 import json
 import os
 from pathlib import Path
 import re
-import subprocess
-import sys
 from typing import Any
+
+from src.mac_notification import MESSAGE_MAX, TITLE_MAX, clean, notify, notify_argv  # noqa: F401  (notify: the runner's)
 
 from . import broker, records, workers
 from .stages import KINDS, score_table
 
-OSASCRIPT = "/usr/bin/osascript"
-# The constant script: the data arrive as the run handler's arguments (osascript(1): arguments after
-# the script go to the run handler as a list of strings; with -e no file name is looked for).
-SCRIPT = ("on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run")
-NOTIFY_TIMEOUT = 30
-TITLE_MAX = 100
-MESSAGE_MAX = 600
 DECISION_NAMES = ("fixed", "declined", "mitigated", "known_risk")
 # A run that turned the schedule off (`decoys.tripped_by`, #350): the title and the first phrase of
 # its notification, by the cause `decoys.trip` recorded.
 SCHEDULE_OFF_TITLE = "Autodev schedule off"
 SCHEDULE_OFF = {"tripwire": "a tripwire fired and turned the schedule off",
                 "probe": "a sandbox probe failed and turned the schedule off"}
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _ATTEMPT = re.compile(r"attempt-([1-9][0-9]{0,2})\.json")
 
 
@@ -220,11 +210,6 @@ def should_notify(record: Mapping) -> bool:
         or bool(record.get("schedule_off"))
 
 
-def _clean(text: str, limit: int) -> str:
-    flat = " ".join(_CONTROL.sub(" ", text).split()).lstrip("-").strip()
-    return flat if len(flat) <= limit else flat[:limit - 1] + "…"
-
-
 def notification(report: Mapping, *, known: Iterable[str] = ()) -> tuple[str, str]:
     """The title and the message for the owner, from a fixed vocabulary (see the module docstring)."""
     status = str(report.get("status") or "unknown").split(":")[0].strip() or "unknown"
@@ -254,26 +239,4 @@ def notification(report: Mapping, *, known: Iterable[str] = ()) -> tuple[str, st
     parts.append(f"details in run {report.get('run_id')}")
     message = "; ".join(parts) + "."
     masked = records.mask([title, message], list(known))
-    return _clean(masked[0], TITLE_MAX), _clean(masked[1], MESSAGE_MAX)
-
-
-def notify_argv(title: str, message: str, osascript: str = OSASCRIPT) -> list[str]:
-    """``osascript -e <SCRIPT line> ... <title> <message>``: the data only as arguments."""
-    argv = [osascript]
-    for line in SCRIPT:
-        argv += ["-e", line]
-    return argv + [_clean(title, TITLE_MAX) or "Autodev", _clean(message, MESSAGE_MAX) or "."]
-
-
-def notify(title: str, message: str, *, runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-           osascript: str = OSASCRIPT, platform: str = sys.platform) -> bool:
-    """Show a macOS notification; True when ``osascript`` exited with 0. Never raises."""
-    if platform != "darwin":
-        return False
-    try:
-        result = runner(notify_argv(title, message, osascript), capture_output=True, text=True,
-                        stdin=subprocess.DEVNULL, timeout=NOTIFY_TIMEOUT, check=False,
-                        env={"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"})
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0
+    return clean(masked[0], TITLE_MAX), clean(masked[1], MESSAGE_MAX)

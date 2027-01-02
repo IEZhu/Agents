@@ -42,13 +42,15 @@ def _is_gone(path: str) -> bool:
 
 
 class WatchService:
-    def __init__(self, directory, *, clock=time.time, tick=TICK):
+    def __init__(self, directory, *, clock=time.time, tick=TICK, notify=None):
+        """``notify(title, message)`` shows the user a notification; None shows none."""
         self.store = WatchStore(directory)
         self.clock = clock
         self.tick = tick
+        self.notify = notify
         self.closing = False
         self.waits = 0
-        self._facts = {"waiting": 0, "fired": 0, "next_due": None}
+        self._facts = {"waiting": 0, "fired": 0, "next_due": None, "first_unheard": None}
         self._pruned = 0.0
         self._failed = False
         self._changed = asyncio.Event()  # a timer was made or ended, so the next due time may be another one
@@ -95,6 +97,7 @@ class WatchService:
                 if not self.closing:
                     try:
                         await self._run()
+                        await self._notify()
                         self._failed = False
                     except Exception:  # whatever it is, the next tick tries again: a loop that ended would fire nothing
                         if not self._failed:
@@ -106,11 +109,26 @@ class WatchService:
         finally:
             stop.cancel()
 
+    async def _notify(self):
+        """Tells the user of the timers that fired while no chat was there to hear it."""
+        if self.notify is None or not self._has_unheard():
+            return
+        rows = await self._run(store.unheard)
+        if rows:
+            await asyncio.to_thread(self.notify, *models.notification(rows))
+
+    def _has_unheard(self) -> bool:
+        fired = self._facts["first_unheard"]
+        return fired is not None and fired + store.NOTIFY_SECONDS <= self.clock()
+
     def _pause(self) -> float:
-        due = self._facts["next_due"]
-        if self._failed or self.closing or due is None:
+        """Until the next timer is due or the user has to be notified, and never longer than a tick."""
+        if self._failed or self.closing:
             return self.tick
-        return min(self.tick, max(0.01, due - self.clock()))
+        moments = [self._facts["next_due"]]
+        if self.notify is not None and self._facts["first_unheard"] is not None:
+            moments.append(self._facts["first_unheard"] + store.NOTIFY_SECONDS)
+        return min([self.tick, *(max(0.01, moment - self.clock()) for moment in moments if moment is not None)])
 
     def begin_drain(self):
         """Ends every wait; the process that comes next goes on with the same file."""

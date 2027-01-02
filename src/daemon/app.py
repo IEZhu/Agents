@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import signal
+import sys
 import time
 import uuid
 
@@ -131,7 +132,6 @@ class Service:
                                 LocalInferenceService(self.directory / "local-inference", artifact_service=self.artifacts))
 
     def health(self):
-        import sys
         inference = getattr(sys.modules.get("src.engine.embedder"), "_inference", None)
         return {"state": self.state, "service": "Agents-Core", "boot_id": self.boot_id,
                 "pid": os.getpid(), "version": importlib.metadata.version("mcp"),
@@ -211,8 +211,12 @@ class Service:
     async def start_watches(self, stopped):
         """The task that fires this service's timers (docs/watches.md), or None when their store cannot be opened: the
         other tools go on without timers."""
+        from src import mac_notification
         from src.watch.service import WatchService
-        watches = WatchService(self.directory / "watch")
+        shows = sys.platform == "darwin" and os.environ.get("AGENTS_TIMER_NOTIFICATIONS", "1") != "0"
+        # Looked up at each call, so that a test can put its own in place.
+        watches = WatchService(self.directory / "watch",
+                               notify=(lambda *words: mac_notification.notify(*words)) if shows else None)
         try:
             await asyncio.to_thread(watches.start)
         except Exception:
