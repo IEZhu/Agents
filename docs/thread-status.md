@@ -155,7 +155,10 @@ saved title. A monotonic timestamp before the script's other imports lets parsin
 lock waiting and receipt preparation consume the same budget. Loading the title
 adapter also consumes the writer's allowance; an exhausted allowance starts no
 App Server. The next prompt waits for the full Interrupt window before recording
-its turn. The exit margin covers the final receipt and hook shutdown, but time
+its turn. A prompt whose turn cannot be recorded, because the state directory is
+read-only or the record stays locked beyond that window, still gets the full policy,
+with the reason on stderr; an interrupt that cannot write its record changes no title.
+The exit margin covers the final receipt and hook shutdown, but time
 before Python begins, including Windows PowerShell startup, is outside this
 clock; this is a bounded best-effort update, not a host-level timing guarantee.
 This also covers an early Stop before `UserPromptSubmit` has recorded the turn.

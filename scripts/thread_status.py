@@ -228,6 +228,16 @@ def _write_record(record, current: dict) -> None:
     record.flush()
 
 
+def _record_prompt(directory: Path, event: dict) -> None:
+    """Name the prompt's turn as the newest one, once a previous interrupt write is over: a prompt can
+    wait for it longer than an interrupt can, before its model is allowed to start."""
+    with _turn_record(directory, event["session_id"], _INTERRUPT_LIMIT) as record:
+        current = _read_record(record)
+        # Keep the last receipt available after the user resumes work.
+        current["turn_id"] = event["turn_id"]
+        _write_record(record, current)
+
+
 def handle_hook_event(event: object, client: str, *, state_directory: Path | None = None,
                       started_at: float | None = None) -> dict:
     started_at = time.monotonic() if started_at is None else started_at
@@ -235,43 +245,42 @@ def handle_hook_event(event: object, client: str, *, state_directory: Path | Non
             and event.get("hook_event_name") in ("UserPromptSubmit", "Interrupt")
             and _known_identity(event.get("session_id")) is not None
             and _known_identity(event.get("turn_id")) is not None):
-        interrupted = event["hook_event_name"] == "Interrupt"
         directory = state_directory or Path(__file__).resolve().parent / "agents-core-thread-status-state"
-        # Interrupt hooks have a three-second maximum; a prompt can wait longer
-        # for the previous interrupt write, before its model is allowed to start.
-        with _turn_record(directory, event["session_id"], 0.15 if interrupted else _INTERRUPT_LIMIT) as record:
+        if event["hook_event_name"] == "UserPromptSubmit":
+            try:
+                _record_prompt(directory, event)
+            except (OSError, ValueError, RuntimeError) as error:
+                _report(error)  # the policy does not depend on the record
+            return hook_output(event, client)
+        # Interrupt hooks have a three-second maximum.
+        with _turn_record(directory, event["session_id"], 0.15) as record:
             current = _read_record(record)
-            if not interrupted:
-                # Keep the last receipt available after the user resumes work.
-                current["turn_id"] = event["turn_id"]
-                _write_record(record, current)
-            else:
-                # Stop can precede UserPromptSubmit during context setup. The
-                # public turn metadata, rather than this optional prompt record,
-                # must establish whether the interrupted turn still owns the title.
-                receipt = {"turn_id": event["turn_id"], "received_at": time.time(),
-                           "outcome": "running", "persisted": False}
-                current["last_interrupt"] = receipt
-                _write_record(record, current)
-                try:
-                    timeout = min(_INTERRUPT_WRITER_CAP,
-                                  _INTERRUPT_LIMIT - _INTERRUPT_EXIT_MARGIN - (time.monotonic() - started_at))
-                    if timeout <= 0:
-                        raise RuntimeError("Codex Interrupt deadline exhausted before title update")
-                    result = rename_codex_session(event["session_id"], "stopped", timeout=timeout,
-                                                  expected_turn_id=event["turn_id"],
-                                                  recorded_turn_id=current.get("turn_id"))
-                    if result.get("persisted") is not True:
-                        receipt.update(outcome="skipped", reason=result.get("reason", "unconfirmed"))
-                        _write_record(record, current)
-                        return {}
-                except (OSError, ValueError, RuntimeError, UnicodeError, TypeError) as error:
-                    receipt.update(outcome="failed", error_type=type(error).__name__, error=str(error)[:240])
+            # Stop can precede UserPromptSubmit during context setup. The
+            # public turn metadata, rather than this optional prompt record,
+            # must establish whether the interrupted turn still owns the title.
+            receipt = {"turn_id": event["turn_id"], "received_at": time.time(),
+                       "outcome": "running", "persisted": False}
+            current["last_interrupt"] = receipt
+            _write_record(record, current)
+            try:
+                timeout = min(_INTERRUPT_WRITER_CAP,
+                              _INTERRUPT_LIMIT - _INTERRUPT_EXIT_MARGIN - (time.monotonic() - started_at))
+                if timeout <= 0:
+                    raise RuntimeError("Codex Interrupt deadline exhausted before title update")
+                result = rename_codex_session(event["session_id"], "stopped", timeout=timeout,
+                                              expected_turn_id=event["turn_id"],
+                                              recorded_turn_id=current.get("turn_id"))
+                if result.get("persisted") is not True:
+                    receipt.update(outcome="skipped", reason=result.get("reason", "unconfirmed"))
                     _write_record(record, current)
-                    raise
-                receipt.update(outcome="persisted", persisted=True, live_ui_refresh_verified=False)
+                    return {}
+            except (OSError, ValueError, RuntimeError, UnicodeError, TypeError) as error:
+                receipt.update(outcome="failed", error_type=type(error).__name__, error=str(error)[:240])
                 _write_record(record, current)
-                return {"systemMessage": "Stopped: title saved as 🛑; live UI refresh is unverified."}
+                raise
+            receipt.update(outcome="persisted", persisted=True, live_ui_refresh_verified=False)
+            _write_record(record, current)
+            return {"systemMessage": "Stopped: title saved as 🛑; live UI refresh is unverified."}
     return hook_output(event, client)
 
 

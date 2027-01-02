@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -474,14 +475,48 @@ def test_interrupt_writer_failure_is_not_reported_as_saved(monkeypatch, tmp_path
     assert saved["error"] == "write failed"
 
 
-def test_turn_state_never_follows_links_into_client_files(monkeypatch, tmp_path):
+@pytest.fixture(params=["read-only-folder", "held-lock"])
+def unwritable_record(request, still_clock, tmp_path):
+    """A turn record that cannot be written while the test runs; what the hook says about it."""
+    folder = tmp_path / "agents-core-thread-status-state"
+    folder.mkdir()
+    if request.param == "held-lock":
+        with runtime._turn_record(folder, SESSION, 1):
+            yield "turn record is busy"
+        return
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("the folder's mode stops no write here")
+    folder.chmod(0o500)
+    yield "Permission denied"
+    folder.chmod(0o700)
+
+
+def test_a_prompt_whose_turn_cannot_be_recorded_still_gets_the_full_policy(ask, unwritable_record):
+    output, reason = ask("codex", prompt_event("codex", 1000))
+    assert output == runtime.hook_output(event(), "codex") and policy_of(output).startswith(STATUS_GUIDANCE)
+    assert reason.startswith("Thread status: ") and unwritable_record in reason
+
+
+def test_an_interrupt_whose_record_cannot_be_written_writes_no_title(monkeypatch, ask, tmp_path, unwritable_record):
+    writes = []
+    monkeypatch.setattr(runtime, "rename_codex_session", lambda *a, **kw: writes.append(a) or {"persisted": True})
+    stopped = event("Interrupt", turn_id="turn-1")
+    with pytest.raises((OSError, RuntimeError), match=unwritable_record):
+        runtime.handle_hook_event(stopped, "codex", state_directory=tmp_path / "agents-core-thread-status-state")
+    output, reason = ask("codex", json.dumps(stopped).encode())
+    assert output == {} and unwritable_record in reason and writes == []
+
+
+def test_turn_state_never_follows_links_into_client_files(tmp_path, capsys):
     victim = tmp_path / "client.json"
     victim.write_text("preserve")
     state = tmp_path / "state"
     state.mkdir()
     (state / (SESSION + ".json")).symlink_to(victim)
     with pytest.raises(ValueError, match="symbolic link"):
-        runtime.handle_hook_event(event(turn_id="turn-1"), "codex", state_directory=state)
+        runtime.handle_hook_event(event("Interrupt", turn_id="turn-1"), "codex", state_directory=state)
+    assert policy_of(runtime.handle_hook_event(event(turn_id="turn-1"), "codex", state_directory=state))
+    assert "symbolic link" in capsys.readouterr().err
     assert victim.read_text() == "preserve"
 
 
