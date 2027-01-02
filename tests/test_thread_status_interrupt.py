@@ -597,7 +597,11 @@ def test_a_late_watcher_that_waits_does_not_take_its_interrupt_record_for_its_fi
     assert_only_the_newer_prompt_wakes(transcript, state, capsys, newer, newer_result)
 
 
-def test_a_late_watcher_does_not_take_an_oversized_tool_result_for_its_first_record(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("fields", [
+    lambda message: {"type": "user", "promptId": PROMPT, "message": message},
+    lambda message: {"type": "user", "message": message, "promptId": PROMPT},
+], ids=["id-first", "id-last"])
+def test_a_late_watcher_does_not_take_an_oversized_tool_result_for_its_first_record(tmp_path, monkeypatch, capsys, fields):
     monkeypatch.setattr(watcher, "MAX_READ_BYTES", 30_000)
     monkeypatch.setattr(watcher, "MAX_PARTIAL_BYTES", 20_000)
     transcript = tmp_path / "session.jsonl"
@@ -605,10 +609,56 @@ def test_a_late_watcher_does_not_take_an_oversized_tool_result_for_its_first_rec
     state = tmp_path / "state"
     newer, newer_result = start(transcript, state, NEWER, seconds=30)
     wait_started(state, NEWER)
-    append(transcript, entry(type="user", promptId=PROMPT, message={"content": [
-        {"type": "tool_result", "content": "y" * 100_000}]}) + interrupt())
+    append(transcript, entry(**fields({"content": [{"type": "tool_result", "content": "y" * 100_000}]})) + interrupt())
     assert watcher.watch(event(transcript), state, environ=DESKTOP, poll=0.01, settle=0.01, seconds=2) == 0
     assert_only_the_newer_prompt_wakes(transcript, state, capsys, newer, newer_result)
+
+
+def follow_in_parts(monkeypatch, tmp_path, *lines, offset=0):
+    """A follower that read these records in small parts, each too large to keep."""
+    monkeypatch.setattr(watcher, "MAX_READ_BYTES", 3_001)
+    monkeypatch.setattr(watcher, "MAX_PARTIAL_BYTES", 2_000)
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text("".join(lines))
+    follower = watcher._Follower(transcript, PROMPT, offset)
+    while follower.read():
+        pass
+    return follower
+
+
+@pytest.mark.parametrize("message, opens", [
+    ({"content": [{"type": "text", "text": "tool_result"}, {"type": "image", "data": "y" * 50_000}]}, True),
+    ({"content": [{"type": "text", "text": '{"type":"tool_result", "type": "tool_result"}' + "y" * 50_000}]}, True),
+    ({"content": [{"type": "tool_result", "content": "y" * 50_000}]}, False),
+    ({"content": [{"type": "text", "text": "y" * 50_000}, {"type": "tool_result", "content": "done"}]}, False),
+], ids=["its-name-as-a-text", "its-json-as-a-text", "first", "behind-the-first-part"])
+@pytest.mark.parametrize("id_first", [True, False], ids=["id-first", "id-last"])
+def test_a_huge_record_is_judged_by_all_its_parts_and_not_by_words_in_a_text(monkeypatch, tmp_path, message, opens, id_first):
+    fields = {"type": "user", "isSidechain": False, "promptId": PROMPT, "message": message}
+    line = entry(**(fields if id_first else dict(reversed(fields.items()))))
+    follower = follow_in_parts(monkeypatch, tmp_path, typed("earlier-prompt"), line, reply("done"))
+    assert follower.opened is opens and follower.first_end == len(typed("earlier-prompt") + line)
+
+
+def test_a_mark_on_the_edge_between_two_parts_is_seen(monkeypatch, tmp_path):
+    for shift in range(0, 60, 3):
+        line = entry(type="user", promptId=PROMPT, text="y" * (2_950 + shift), message={"content": [
+            {"type": "tool_result", "content": "y" * 9_000}]})
+        assert follow_in_parts(monkeypatch, tmp_path, line).opened is False, shift
+
+
+@pytest.mark.parametrize("line", [
+    entry(type="user", isSidechain=True, promptId=PROMPT, message={"content": "y" * 50_000}),
+    entry(type="user", isSidechain=False, promptId="another", message={"content": f'"promptId": "{PROMPT}"' + "y" * 50_000}),
+], ids=["a-subagents", "the-id-in-a-text"])
+def test_a_huge_record_of_somebody_else_is_not_the_prompts_first(monkeypatch, tmp_path, line):
+    assert follow_in_parts(monkeypatch, tmp_path, line).first_end is None
+
+
+def test_the_rest_of_a_huge_record_that_began_before_the_window_says_nothing(monkeypatch, tmp_path):
+    line = entry(type="user", message={"content": "y" * 50_000}, promptId=PROMPT)
+    follower = follow_in_parts(monkeypatch, tmp_path, line, typed(), offset=20_000)
+    assert follower.opened is True and follower.first_end == len(line + typed())
 
 
 @pytest.mark.parametrize("buffered", [True, False], ids=["buffered", "too-large-to-buffer"])
