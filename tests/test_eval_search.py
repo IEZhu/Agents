@@ -16,6 +16,7 @@ import pytest
 
 from evals.metrics.search import Answer
 from evals.runners import _recorded_vectors as recorded, _search_corpus as corpus, run_search
+from src import actuality
 from src.claims.store import ClaimStore
 from src.engine import config as engine_config, embedder, onnx_embedding
 from src.memory import entry_actuality, shared
@@ -259,6 +260,7 @@ def served(stores, monkeypatch):
     monkeypatch.setattr(embedder, "embed_query", stores.vectors.embed_query)
     monkeypatch.setattr(embedder, "embed_texts", stores.vectors.embed_texts)
     monkeypatch.setattr(server, "_readiness_problem", ready)
+    monkeypatch.setattr(actuality, "clock", lambda: corpus.NOW)  # the time the evaluation asks at
     monkeypatch.setattr(server.readiness, "is_ready", lambda: True)
     index = shared.SharedMemoryIndex(str(stores.index_directory / "served"), fingerprint=recorded.fingerprint,
                                      busy=lambda: False)

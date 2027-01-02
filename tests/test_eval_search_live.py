@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from evals.runners import _search_corpus as corpus, _search_live as live, run_search
-from src.engine import embedder as engine_embedder
+from src.engine import config, embedder as engine_embedder
 from src.memory import shared
 from src.memory.history import HistoryStore
 
@@ -115,6 +115,19 @@ def test_installed_indexes_are_used_and_left_as_they_are(owner, service_state_di
     assert found["index"]["read_shared_memory"] == {"chunks": owner.chunks, "with_a_vector": owner.chunks}
     assert owner.embedded == 0
     assert {path: path.read_bytes() for path in files} == before
+
+
+@pytest.mark.parametrize("place", ["service", "slot", "workspace", "named"])
+def test_the_history_index_is_found_wherever_a_server_keeps_it(owner, service_state_dir, tmp_path, monkeypatch, place):
+    monkeypatch.setattr(config, "INSTALL_DATA_DIR", str(tmp_path / "installation"))
+    monkeypatch.delenv("AGENTS_DERIVED_DIR", raising=False)
+    base = {"service": service_state_dir / "history", "slot": tmp_path / "installation" / "stdio" / "1",
+            "workspace": owner.workspace / "data" / "memory", "named": tmp_path / "derived"}[place]
+    if place == "named":
+        monkeypatch.setenv("AGENTS_DERIVED_DIR", str(base))
+    key = hashlib.sha256(str(owner.workspace).encode()).hexdigest()
+    HistoryStore(str(owner.workspace / "history.md"), str(base / key)).ensure_index(owner.embed_texts)
+    assert owner.run()["index"]["read_history"] == {"entries": owner.entries, "with_a_vector": owner.entries}
 
 
 def test_an_index_of_another_model_counts_as_none(owner, service_state_dir, monkeypatch):

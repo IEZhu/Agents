@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import tempfile
@@ -70,12 +71,15 @@ def _embedder():
 
 
 def _installed_history_index(workspace: Path) -> Path | None:
-    """Where the servers keep this workspace's index: the shared service in its state directory, a
-    stdio server in the workspace (``HistoryStores``); the one saved last when both do."""
+    """Where the servers keep this workspace's index (``HistoryStores``): the shared service in its state
+    directory, a stdio server in its slot of the installation (``stdio_derived_state``), one started without
+    the bootstrap in the workspace; the one saved last when several do."""
     from src.daemon.state import state_dir
+    from src.engine import config
     key = hashlib.sha256(str(workspace).encode()).hexdigest()
     saved = [(path.stat().st_mtime, path.parent)
-             for base in (state_dir() / "history", workspace / "data" / "memory")
+             for base in (state_dir() / "history", *(Path(config.INSTALL_DATA_DIR) / "stdio").glob("*"),
+                          Path(os.environ.get("AGENTS_DERIVED_DIR", str(workspace / "data" / "memory"))))
              if (path := base / key / f"{HISTORY_VECTOR_STORE_NAME}.json").is_file()]
     return max(saved)[1] if saved else None
 
