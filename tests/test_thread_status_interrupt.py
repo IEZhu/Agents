@@ -619,7 +619,7 @@ def follow_in_parts(monkeypatch, tmp_path, *lines, offset=0):
     monkeypatch.setattr(watcher, "MAX_READ_BYTES", 3_001)
     monkeypatch.setattr(watcher, "MAX_PARTIAL_BYTES", 2_000)
     transcript = tmp_path / "session.jsonl"
-    transcript.write_text("".join(lines))
+    transcript.write_bytes("".join(lines).encode())  # as the client writes it: no line ending of Windows
     follower = watcher._Follower(transcript, PROMPT, offset)
     while follower.read():
         pass
