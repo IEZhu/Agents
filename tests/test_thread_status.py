@@ -628,6 +628,33 @@ def test_cli_format_is_explicitly_not_an_applied_write(client, status, prefix):
     assert json.loads(result.stdout) == {"title": prefix + " Task", "applied": False}
 
 
+@pytest.mark.parametrize("options,reason", [
+    (["--title", "Review API changes"], "require --set-status"),
+    (["--title", ""], "require --set-status"),
+    (["--session-id", SESSION], "require --set-status"),
+    (["--directory", str(ROOT)], "require --set-status"),
+    (["--session-id", SESSION, "--directory", str(ROOT)], "require --set-status"),
+    (["--title", "", "--set-status", "review"], "title"),
+    (["--set-status", "review"], "--session-id"),
+    (["--session-id", "unknown", "--directory", str(ROOT), "--set-status", "review"], "UUID"),
+], ids=["title", "empty-title", "session", "directory", "session-and-directory", "nothing-to-format",
+        "nothing-to-rename", "unknown-session"])
+@pytest.mark.parametrize("client", ["claude", "codex"])
+def test_a_failed_helper_call_ends_nonzero_and_is_never_taken_for_a_hook(client, options, reason):
+    # A good event stands on stdin, and a helper call must not answer it.
+    result = subprocess.run([sys.executable, str(ROOT / "scripts/thread_status.py"), "--client", client, *options],
+                            input=json.dumps(event("SessionStart")), capture_output=True, text=True)
+    assert result.returncode == 1 and json.loads(result.stdout) == {}
+    assert result.stderr.startswith("Thread status: ") and reason in result.stderr
+
+
+def test_help_names_both_title_writers():
+    result = subprocess.run([sys.executable, str(ROOT / "scripts/thread_status.py"), "--help"],
+                            capture_output=True, text=True, check=True)
+    summary = " ".join(result.stdout.split())
+    assert "Claude SDK" in summary and "Codex App Server" in summary
+
+
 @pytest.mark.parametrize("raw", [b"not json", b"\xff"], ids=["invalid-json", "invalid-utf8"])
 def test_bad_hook_input_fails_open_without_leaking_input(raw):
     result = subprocess.run([sys.executable, str(ROOT / "scripts/thread_status.py"), "--client", "codex"],

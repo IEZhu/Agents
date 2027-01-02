@@ -343,7 +343,10 @@ and a `note`: the helper writes the CLI session title, which a Claude desktop ap
 sidebar does not show. Run from a desktop Code tab, where the entrypoint is
 `claude-desktop`, the note says that the sidebar title did not change and names
 `mcp__ccd_session_mgmt__set_session_title` with `session_id: "self"`; the write
-itself still happens. Failures return nonzero and do not claim application.
+itself still happens. Failures return nonzero and do not claim application, also when
+`--title`, `--session-id` or `--directory` is given without `--set-status`. A call with
+none of these four options is a hook call, and a failure of it returns zero, so that it
+never blocks the user's work.
 The helper never picks the newest session as a substitute for an unknown ID.
 It consumes no transcript paths and contains no client storage-format writer.
 
@@ -385,7 +388,9 @@ PYTHONDONTWRITEBYTECODE=1 LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pyt
 
 Tests use temporary profiles and fake SDKs; they check preservation, idempotence,
 event/output compatibility, stale-interrupt races, bounded transport, failure
-readback and worker exclusion. The interrupt watcher tests cover record matching
+readback and worker exclusion, and also a prompt longer than 64 KiB and an event over
+the limit for every client, a turn that cannot be recorded, and the exit code of a
+failed helper call. The interrupt watcher tests cover record matching
 through the transcript follower, the reminder's contract, supersession by
 registration or by a newer prompt's transcript record, a prompt typed within the
 settle window, an interrupt written before the watcher started, a stop that

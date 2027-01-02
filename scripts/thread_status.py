@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lifecycle context and supported Claude SDK writes for emoji thread titles."""
+"""Lifecycle context for emoji thread titles, and title writes through the Claude SDK and the Codex App Server."""
 from __future__ import annotations
 
 import time
@@ -322,12 +322,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--directory")
     parser.add_argument("--title", help="Format a known title only; performs no client write")
     args = parser.parse_args(argv)
+    # An installed handler passes --client alone.
+    helper = any(value is not None for value in (args.set_status, args.title, args.session_id, args.directory))
     try:
+        if helper and args.set_status is None:
+            raise ValueError("--title, --session-id and --directory require --set-status")
         if args.title is not None:
-            if not args.set_status:
-                raise ValueError("--title requires --set-status")
             result = {"title": status_title(args.title, args.set_status), "applied": False}
-        elif args.set_status:
+        elif helper:
             if args.client == "codex":
                 if not args.session_id:
                     raise ValueError("Codex metadata writes require --session-id")
@@ -349,10 +351,10 @@ def main(argv: list[str] | None = None) -> int:
                 event = json.loads(raw.decode("utf-8"))
                 result = handle_hook_event(event, args.client, started_at=_HOOK_STARTED_AT)
     except (OSError, ValueError, RuntimeError, UnicodeError, TypeError) as error:
-        # A hook must never block the user's work. An explicit write must fail visibly.
+        # A hook must never block the user's work. A helper call must fail visibly.
         _report(error)
         print("{}")
-        return 1 if args.set_status else 0
+        return 1 if helper else 0
     print(json.dumps(result, ensure_ascii=True))
     return 0
 
