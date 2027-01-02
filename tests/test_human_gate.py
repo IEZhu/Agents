@@ -1250,7 +1250,7 @@ def test_a_subagents_older_look_does_not_stand_for_the_part_that_was_not_read(de
     os.utime(agent, (time.time() + 5,) * 2)  # it is still at work, so its transcript is read first
     monkeypatch.setattr(pages, "REACH", agent.stat().st_size + desk.transcript.stat().st_size - unread + 1)
     assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is False
-    desk.transcript.write_text(desk.transcript.read_text()[unread:])  # with nothing left out the same rows are enough
+    desk.transcript.write_bytes(desk.transcript.read_bytes()[unread:])  # with nothing left out the same rows are enough
     os.utime(agent, (time.time() + 5,) * 2)
     assert pages.users_alone(desk.event(FILES), SLUG, "v2", time.time()) is True
 
