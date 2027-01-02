@@ -1,36 +1,42 @@
-"""Whether anybody but the user can open a page, by what the client's own server for pages said of it.
+"""Whether anybody but the user can open a page, and whether the user refused the last change of it, by what the client wrote
+of the calls to its own server for pages.
 
 A call that puts a new version on a page does not say who can open it. The server's answers do, and the client writes each
-of them into its transcript of the session. The gate reads them there, so it keeps nothing about pages itself and nobody
-can hand it an answer. Where they do not say it, in the words they were seen to use, the gate asks (docs/human-gate.md).
+of them into its transcript of the session, as it does a call that the user refused. The gate reads them there, so it keeps
+nothing about pages itself and nobody can hand it an answer. Where they do not say it, in the words they were seen to use,
+the gate asks (docs/human-gate.md).
 """
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime
 import json
+import math
 import mmap
+from pathlib import Path
 
 from src.decisions import tools
 from src.decisions.allowed import open_plain
-from src.decisions.tools import PAGE_ID
 
 # The server's tools that only look at a page, with the fields of such a call; one that names a file of the page is answered
 # with what stands in the file, which others may have written.
 LOOKS = {f"mcp__{tools.PAGES}__{name}": frozenset(fields.split()) for name, fields in (
     ("get_artifact", "slug"), ("read_artifact", "limit offset slug"))}
-# And those that save a version of it. Their answers say, too, who can open the page.
+# Those that save a version of it, whose answers say, too, who can open the page; and every one that changes a page.
 SAVES = frozenset({f"mcp__{tools.PAGES}__edit_version", *tools.NEW_PAGE})
+CHANGES = tools.CHANGES_PAGE | tools.NEW_PAGE.keys()
 # What each such answer says of a page that is open to nobody else: whom it is shared with, and whom its folder is.
 ALONE = {"read": tools.NOT_SHARED, "folder_audience": tools.NOT_SHARED}
 # What only a look at the page says, and no answer to a save: for whom its link does not work.
 FAILS, FOR_OTHERS = "link_fails_for", "everyone but the user"
-# Every other field the answers about pages of one user were seen to have. The server names guests and the like in fields
-# of their own, so an answer with one that is not known here may say that somebody else can open the page.
+# Every other field the answers about pages of one user were seen to have, but for the notice that somebody else wrote on
+# the page. The server names guests and the like in fields of their own, so an answer with one that is not known here may
+# say that somebody else can open the page.
 KNOWN = frozenset((
-    "appliedOver authorship_notice contract favicon files history icon local_copy made_from_type minContract next_offset "
-    "notice offset own_file_count owned_by_user part preferredContract seq slug title total_lines type_note updated_at url "
-    "version version_note wake").split()) | ALONE.keys() | {FAILS}
+    "appliedOver contract favicon files history icon local_copy made_from_type minContract next_offset notice offset "
+    "own_file_count owned_by_user part preferredContract seq slug title total_lines type_note updated_at url version "
+    "version_note wake").split()) | ALONE.keys() | {FAILS}
 WAKE = frozenset({"reason", "state"})
 # How old the newest answer can be, and the one that speaks of everybody: the look at the page, or the making of it.
 ANSWER_SECONDS = 2 * 3600
@@ -39,63 +45,96 @@ LOOK_SECONDS = 12 * 3600
 REACH = 256 * 1024 * 1024
 
 
+@dataclass(frozen=True)
+class Call:
+    """A call of the server's tools, as the transcript shows it."""
+    name: str
+    input: dict
+    at: float = math.inf  # when its answer was written, and for a call without one when the call was
+    answered: bool = False
+    failed: bool = False
+    said: dict | None = None  # the server's answer, where it is in its usual form
+
+    @property
+    def page(self) -> str | None:
+        """The id of the page that the call names, also inside its link; None where it names none, or in another way."""
+        return page_id(self.input.get("slug"))
+
+    @property
+    def made(self) -> bool:
+        """Whether it is the call that makes a page, and so cannot name it."""
+        return self.name in tools.NEW_PAGE and "slug" not in self.input
+
+
+def page_id(slug: object) -> str | None:
+    """The one page id in what a call gives as its page."""
+    found = set(tools.PAGE_ID.findall(slug.lower())) if isinstance(slug, str) else ()
+    return found.pop() if len(found) == 1 else None
+
+
 def users_alone(event: dict, slug: str, version: str, now: float) -> bool:
-    """Whether the session's transcript shows that nobody but the user can open the page whose ``version`` the event's call
-    is about to replace. Anything in it that cannot be read or is not as expected shows nothing, and neither does it for a
-    call of a subagent, whose own calls the client writes into another file."""
+    """Whether the session's transcripts show that nobody but the user can open the page whose ``version`` the event's call
+    is about to replace, and no refusal of a change of it that still stands. Anything in them that is not as expected shows
+    nothing, and neither do they for a call of a subagent, which can lie between the calls that they order by time."""
     if event.get("agent_id"):
         return False
     try:
-        with open_plain(event.get("transcript_path")) as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as rows:
-            return _alone(rows, slug, version, event.get("tool_use_id"), now)
+        calls, whole = _calls(event)
+        return not _refused(calls, whole, slug) and _alone(calls, slug, version, now)
     except Exception:  # noqa: BLE001 - whatever fails here only has the gate ask
         return False
 
 
 def refused(event: dict, slug: object) -> bool:
-    """Whether the newest save of the page that has an answer failed, by the same transcript: one that the human refused is
-    such a save. So their No to one of the tools that save a page holds for the others, until they let a save pass."""
-    if not isinstance(slug, str) or PAGE_ID.fullmatch(slug) is None:
-        return False
+    """Whether the user refused a change of the page and has let none pass since, whichever tool changes it. Any change that
+    failed counts as refused, since the two cannot be told apart for certain."""
     try:
-        with open_plain(event.get("transcript_path")) as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as rows:
-            for _, stop, call in _blocks(rows, slug, max(0, len(rows) - REACH), len(rows)):
-                if call["type"] == "tool_use" and call["id"] != event.get("tool_use_id") and call["name"] in SAVES and _names(
-                        call, slug):
-                    _, result = _result(rows, call, stop)
-                    if result is not None:
-                        return bool(result.get("is_error"))
-    except Exception:  # noqa: BLE001 - where no such save is seen, a change of a page stays what it is
+        return _refused(*_calls(event), page_id(slug))
+    except Exception:  # noqa: BLE001 - where the transcript cannot be read, a change of a page stays what it is
         return False
-    return False
 
 
-def _alone(rows: mmap.mmap, slug: str, version: str, asking: object, now: float) -> bool:
+def _refused(calls: list[Call], whole: bool, page: str | None) -> bool:
+    """For a page that is not named by its id, a refusal of any page counts, and for each page one of a page that is not.
+    Where the transcripts were not read from their start and show no change that passed, there may be one before."""
+    passed = set()
+    for call in calls:
+        if call.name not in CHANGES or call.made or not call.answered or page and call.page not in (None, page):
+            continue
+        if call.failed:
+            if call.page not in passed:
+                return True
+        elif call.page is not None:
+            passed.add(call.page)
+            if call.page == page:
+                return False
+    return not whole
+
+
+def _alone(calls: list[Call], page: str, version: str, now: float) -> bool:
     """The newest answer about the page gave this version, a short while ago. From there back no answer says that somebody
     else can open it, up to one that speaks of everybody and is not too old: a look at the page, or the making of it,
-    since the server says that a new page is the user's alone. And no save of the page failed since the last one that did
-    not: one that the human refused is such a save, and a look does not take their No back."""
-    newest, shown, saved = True, False, False
-    for call, at, said in _calls(rows, slug, asking):
-        look = call["name"] in LOOKS
-        if said is None:
-            if not (shown if look else saved):
-                return False
+    since the server says that a new page is the user's alone."""
+    newest = True
+    for call in calls:
+        if call.name not in LOOKS.keys() | SAVES or call.failed or call.page not in (None, page):
             continue
-        saved = saved or not look
-        if not shown:
-            if newest and (said["version"] != version or now - at > ANSWER_SECONDS):
-                return False
-            newest = False
-            if not 0 <= now - at <= LOOK_SECONDS or not _users(said):
-                return False
-            made = call["name"] in tools.NEW_PAGE and "slug" not in call["input"]
-            if look and said[FAILS] != FOR_OTHERS or made and not _private(call["input"]):
-                return False
-            shown = look or made
-        if shown and saved:
-            return True
-    return shown
+        about = page_id((call.said or {}).get("slug"))
+        if call.page is None and about not in (None, page) or call.made and about is None:
+            continue  # it is about another page
+        look, said = call.name in LOOKS, call.said
+        if look and not call.input.keys() <= LOOKS[call.name] or said is None or said.get("slug") != page:
+            return False
+        if newest and (said["version"] != version or now - call.at > ANSWER_SECONDS):
+            return False
+        newest = False
+        if not 0 <= now - call.at <= LOOK_SECONDS or not _users(said):
+            return False
+        if look:
+            return said[FAILS] == FOR_OTHERS
+        if call.made:
+            return _private(call.input)
+    return False
 
 
 def _users(said: dict) -> bool:
@@ -109,75 +148,69 @@ def _private(made: dict) -> bool:
     return made.keys() <= tools.NEW_PAGE_FIELDS | set(tools.NEW_PAGE.values()) and not tools.names_readers(made)
 
 
-def _calls(rows: mmap.mmap, slug: str, asking: object) -> Iterator[tuple[dict, float | None, dict | None]]:
-    """The calls of the server that were about the page, the newest first: each with when its answer came and what it says.
-    Both are None for a call that failed, for one whose answer is not there, is in other words or is about another page,
-    and for a look in a form that is not known. Only the call the gate is asked about (``asking``) is left out."""
-    floor = max(0, len(rows) - REACH)
-    if rows.find(slug.encode(), rows.rfind(b"\n", floor) + 1) >= 0:
-        raise ValueError("the row about the page is still being written")
-    for start, stop, block in _blocks(rows, slug, floor, len(rows)):
-        if block["type"] == "tool_use":
-            call = block
-            if call["id"] == asking or not _names(call, slug):
-                continue
-        elif block["type"] == "tool_result":
-            call = next((made for _, _, made in _blocks(rows, f'"{block["tool_use_id"]}"', floor, start)
-                         if made["type"] == "tool_use" and made["id"] == block["tool_use_id"]), None)
-            if call is None:
-                raise ValueError("an answer without its call")
-            stop = start
-            # A call that names the page stands in a row of its own, and one that made it or has its link could not.
-            if _names(call, slug) or call["name"] not in LOOKS.keys() | SAVES or _answer(rows, call, slug, stop)[1] is None:
-                continue
-        else:
-            continue
-        known = call["input"].keys() <= LOOKS.get(call["name"], call["input"].keys())
-        yield call, *(_answer(rows, call, slug, stop) if known else (None, None))
+def _calls(event: dict) -> tuple[list[Call], bool]:
+    """The calls of the server's tools in the session and in its subagents, the newest first, without the one that the gate
+    is asked about; and whether every transcript was read from its start. The client writes a subagent's calls into a file
+    of its own, in a folder beside the session's."""
+    named = Path(event["transcript_path"])
+    own = named.parent.parent if named.parent.name == "subagents" else named.with_suffix("")
+    found, whole = [], True
+    for path in {named, own.with_name(f"{own.name}.jsonl"), *(own / "subagents").rglob("agent-*.jsonl")}:
+        try:
+            with open_plain(str(path)) as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as rows:
+                whole = whole and len(rows) <= REACH
+                found += list(_rows(rows, event.get("tool_use_id")))[::-1]
+        except (OSError, ValueError):  # not there, or empty
+            if path == named:
+                raise
+            whole = whole and (not path.exists() or path.stat().st_size == 0)
+    return sorted(found, key=lambda call: -call.at), whole
 
 
-def _names(call: dict, slug: str) -> bool:
-    """Whether it is a call about pages that names this one."""
-    return call["name"] in LOOKS.keys() | SAVES and slug in json.dumps(call["input"])
-
-
-def _answer(rows: mmap.mmap, call: dict, slug: str, start: int) -> tuple[float | None, dict | None]:
-    """When the server answered a call, and what it said of the page."""
-    at, result = _result(rows, call, start)
-    if result is None or result.get("is_error"):
-        return None, None
-    # The server's own answer stands first; a page's content or a word to the agent can follow it.
-    text = result["content"] if isinstance(result["content"], str) else result["content"][0]["text"]
-    try:
-        said = json.loads(text)
-    except ValueError:
-        return None, None
-    return (at, said) if isinstance(said, dict) and said.get("slug") == slug else (None, None)
-
-
-def _result(rows: mmap.mmap, call: dict, start: int) -> tuple[float | None, dict | None]:
-    """The result of a call and when it was written, from the rows after ``start``; None for one that is not there."""
-    needle = f'"{call["id"]}"'.encode()
-    while (at := rows.find(needle, start)) >= 0:
+def _rows(rows: mmap.mmap, asking: object) -> Iterator[Call]:
+    """The calls of one transcript in the order of its rows, each with its answer. A row that names the server and is no row
+    of the client's, or not yet a whole one, stands as a call of which nothing is known, in its place among the others."""
+    needle, end = f'"mcp__{tools.PAGES}__'.encode(), rows.rfind(b"\n") + 1
+    start = rows.find(b"\n", len(rows) - REACH) + 1 if len(rows) > REACH else 0
+    last = 0.0
+    while (at := rows.find(needle, start, end)) >= 0:
         begin, start = rows.rfind(b"\n", 0, at) + 1, rows.find(b"\n", at)
-        row = json.loads(rows[begin:start])
-        content = row["message"]["content"] if row.get("type") == "user" else ()
-        for block in content if isinstance(content, list) else ():
-            if block.get("tool_use_id") == call["id"]:
-                return moment(row.get("timestamp")), block
-    return None, None
-
-
-def _blocks(rows: mmap.mmap, needle: str, floor: int, end: int) -> Iterator[tuple[int, int, dict]]:
-    """The blocks of the rows that hold the needle, from the last row that ends before ``end`` back, with where the row
-    begins and ends. Only the rows of the conversation count, not the client's other copies of a message."""
-    while (at := rows.rfind(needle.encode(), floor, end)) >= 0:
-        end, stop = rows.rfind(b"\n", 0, at) + 1, rows.find(b"\n", at)
-        if rows.find(b'"tool_', end, stop) < 0:
+        try:
+            row = json.loads(rows[begin:start])
+            content = row["message"]["content"] if row.get("type") == "assistant" else ()
+            made = [block for block in content if isinstance(block, dict) and block.get("type") == "tool_use"
+                    and block["name"].startswith(needle[1:].decode()) and block["id"] != asking]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            yield Call(min(SAVES), {}, last)
             continue
-        row = json.loads(rows[end:stop])
-        if row.get("type") in ("assistant", "user") and isinstance(row["message"]["content"], list):
-            yield from ((end, stop, block) for block in reversed(row["message"]["content"]))
+        for block in made:
+            last = moment(row.get("timestamp")) or math.inf
+            yield Call(block["name"], block["input"], **{"at": last, **_answer(rows, block["id"], start, end)})
+    if rows.find(needle, end) >= 0 and (not isinstance(asking, str) or rows.find(asking.encode(), end) < 0):
+        yield Call(min(SAVES), {})
+
+
+def _answer(rows: mmap.mmap, call: str, start: int, end: int) -> dict:
+    """The answer to a call from the rows after ``start``, as the fields of a ``Call``; none of them for one without it."""
+    needle = f'"{call}"'.encode()
+    while (at := rows.find(needle, start, end)) >= 0:
+        begin, start = rows.rfind(b"\n", 0, at) + 1, rows.find(b"\n", at)
+        try:
+            row = json.loads(rows[begin:start])
+            content = row["message"]["content"] if row.get("type") == "user" else ()
+            result = next(block for block in content if block.get("tool_use_id") == call)
+        except (ValueError, KeyError, TypeError, AttributeError, StopIteration):
+            continue
+        # The server's own answer stands first; a page's content or a word to the agent can follow it.
+        text, said = result.get("content"), None
+        try:
+            said = json.loads(text if isinstance(text, str) else text[0]["text"])
+        except (ValueError, LookupError, TypeError):
+            pass
+        at = moment(row.get("timestamp"))
+        return {"at": math.inf if at is None else at, "answered": True, "failed": bool(result.get("is_error")),
+                "said": said if isinstance(said, dict) else None}
+    return {}
 
 
 def moment(stamp: object) -> float | None:

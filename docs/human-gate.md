@@ -376,42 +376,55 @@ With a `slug` the same two tools put a new version on a page that is there. Such
 show who can open the page. By the server's own words others can open even one whose readers are
 the `owner`, when the user gave them access, or through a folder. But each answer of the server
 about a page names its readers (`read`), whom its folder is open to (`folder_audience`) and its
-version, and the client writes the answer into its transcript of the session. The gate reads it
-there (`users_alone` in [src/decisions/pages.py](../src/decisions/pages.py)) and says nothing when
-all of this holds:
+version, and the client writes the answer into its transcript of the session. The gate reads the
+calls of this server and their answers there (`users_alone` in
+[src/decisions/pages.py](../src/decisions/pages.py)), also in the files of the session's
+subagents, which the client keeps in a folder beside it, and orders them by time. It says nothing
+when all of this holds:
 
 - The tool is `publish_files`, and the call has the form of [the one for a new
   page](#a-new-page-of-the-users-own), on the client's own server. It names besides only the
   page's id (`slug`) and the version it replaces (`base_version`). So a `mode`, a `remove`, a
   second file and every `shared_live` but `owner` are asked about, and so is every update with
   `publish_version`.
-- The newest answer about the page in this session is at most two hours old and gave the very
-  version that the call replaces.
+- The newest answer about the page is at most two hours old and gave the very version that the
+  call replaces.
 - This answer says `owner` in both fields. So does every answer before it, back to one that speaks
   of everybody and is at most twelve hours old: a look at the page (`get_artifact` or
   `read_artifact`), which says that the link fails for "everyone but the user", or the answer to
-  the call that made the page in this session.
-- None of these answers has a field that the gate does not know (`KNOWN` in the same file). The
-  server names guests and other organizations in fields of their own, so an unknown one may say
-  that somebody else can open the page.
-- No look at the page and no save of it since then went without an answer that the gate
-  understands: one that failed, that is not there yet, that the client put into a file, or that
-  names the page in another way than by its id.
-- No save of the page failed since the last one that did not. A save that the human refused is such
-  a one. So a No is not taken back by another look at the page: the gate asks again until the human
-  lets a save of the page pass. Until then it asks about [every other change of the
-  page](#a-change-of-a-page) too.
-- The call comes from the session itself. The client writes the calls of a subagent into another
-  file, so an update by one is asked about.
+  the call that made the page, if that call named nobody else and has only known fields.
+- None of these answers has a field that the gate does not know (`KNOWN` in the same file), also
+  inside `wake`, or says that the page is not the user's (`owned_by_user`). The server names guests
+  and other organizations in fields of their own, so an unknown one may say that somebody else can
+  open the page. What the text of a known field says is not read.
+- The gate understands the answer to every look and save since then. It asks where one is not
+  there yet, where the client put it into a file, where it names the page in another way than by
+  its id, and after a look with another field than `slug`, `limit` and `offset`, such as one at a
+  file of the page. A call through a link that the gate cannot tell from one about this page counts
+  as one about it. A new plain look ends the doubt. A look that failed says nothing and is passed
+  over.
+- The user has refused no change of the page, or has let one pass since. So a No is not taken back
+  by another look: the gate asks again, as it does about [every other change of the
+  page](#a-change-of-a-page), until the human lets one of them pass.
+- The call comes from the session itself. An update by a subagent is asked about.
 - No decision about a person is held, as [for a new page](#a-new-page-of-the-users-own). What is
   marked, and what is like it, is looked at first here too, and the same two things pass.
 
+**What counts as a No.** Every change of the page that failed, by any of the two publishing tools
+and the nine below, since the transcript does not tell a refusal from a technical failure for
+certain. So after an edit whose old text was not found the gate asks once more than it has to, and
+in a run without a human, where every question is denied, no later change of the page gets through.
+A change that passed ends the No only for the page whose id its `slug` names, also inside a link.
+Where a call names its page in another way, a No to any page counts. The gate looks back 256 MiB in
+each transcript. In a longer one it asks until a change of the page passes there. A No that was
+given in another session, or to the client's own `Artifact` tool, is not seen.
+
 Every other update is asked about as before, unless a rule of the human covers the tool. That is
 so when the session has no answer about the page, when the newest is too old or is about another
-version, and when the transcript cannot be read or its last row is still being written. An agent
-whose last answer is too old can look at the page with `get_artifact`, which is not asked about,
-and update it then. A transcript that is cut short in the moment in which the gate reads it ends
-the hook, and the client refuses the call.
+version, and when the transcript cannot be read or a row that names the server is still being
+written. An agent whose last answer is too old can look at the page with `get_artifact`, which is
+not asked about, and update it then. A transcript that is cut short in the moment in which the gate
+reads it ends the hook, and the client refuses the update.
 
 The gate keeps nothing about pages and takes no answer from a hook's event, so this needs no new
 entry in the client's settings. An agent with a shell can write such an answer into the
@@ -458,11 +471,12 @@ the page's readers:
   exceptions, in which it asks about every such change that no rule of the human covers. While a
   decision about a person was asked about or refused within the last day, with whatever tool, it
   asks as it does about a new page and for the same reason: the call can name a file, a picture or
-  another page's file, and the gate does not read what is in it. And when the newest save of this
-  page in the session failed, as one does that the human refused, it asks until they let a save
-  pass (`refused` in [src/decisions/pages.py](../src/decisions/pages.py)), so that what they
-  refused does not go out through another tool. It goes by the transcript, and where that cannot
-  be read, or the No was given in another session, the change passes.
+  another page's file, and the gate does not read what is in it. And while [a No to a change of
+  this page](#an-update-of-the-users-own-page) stands, it asks until the human lets one pass
+  (`refused` in [src/decisions/pages.py](../src/decisions/pages.py)), so that what they refused
+  does not go out through another tool. A rule of the human for one of the tools lets its calls
+  pass, and the first that does ends the No. Where the transcript cannot be read, and for a change
+  sent in the same message as the refused one, the change passes.
 
 The name of the tool is enough here, whoever registered the server, since the rule only adds
 questions. These changes of a page that others read pass without a question:
@@ -473,7 +487,8 @@ questions. These changes of a page that others read pass without a question:
   `users` or `org`. These three tools take the field only for a `public` page.
 - One whose call leaves the readers out, or gives wrong ones. The other six tools say that the
   server refuses such a call.
-- Any of them while [the gate itself is broken](#speed-and-failure).
+- Any of them while [the gate itself is broken](#speed-and-failure), also when the hook dies while
+  it reads the transcript.
 
 `delete_artifact` is not among the nine. It has no such field, and the server says that the user
 confirms each call.
@@ -488,7 +503,7 @@ read. That the desktop app adds the server as one of its own (`sdk`) was read in
 and not seen in a hook's event. Where the client says something else, or nothing, the gate asks
 about a new page and about an update as before.
 
-The form of the server's answers was seen: 384 of them, from December 2026 to 2027-01-01, in the
+The form of the server's answers was seen: 390 of them, from December 2026 to 2027-01-02, in the
 transcripts of one computer. All were about pages with the reader `owner` in a folder of the
 `owner`, and so were the eleven that answered the making of a page. How an answer looks for a page
 that others can open was never seen. The server's guide names a field for guests and one for
