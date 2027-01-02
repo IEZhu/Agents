@@ -50,6 +50,7 @@ PROGRAMS = {"gh"} | HTTP_CLIENTS | SHELLS
 READERS = {"echo", "printf", "cat", "bat", "head", "tail", "less", "ls", "file", "stat", "wc", "diff",
            "grep", "egrep", "fgrep", "rg", "ag", "sed", "awk", "shellcheck", "shfmt", "git", "chmod",
            "cp", "mv", "rm", "touch", "which", "type", "man"}
+PLACES = {"cd", "pushd", "for", "tee", "cp", "mv"}  # their words name a folder, the values of a loop or a file
 KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time"}
 WRAPPERS = {"env", "command", "exec", "sudo", "nohup", "timeout", "gtimeout", "nice", "caffeinate"}
 DECLARES = {"export", "local", "declare", "typeset", "readonly"}
@@ -429,7 +430,17 @@ class Guard:
             if not match:
                 break
             self.assign(match.group(1), match.group(2))
-        words = self.ran(command.words[start:])
+        words = command.words[start:]
+        texts = [path for _, path in command.writes]
+        if PLACES.intersection(words[self.program(words):][:1]):
+            texts += words
+        before = self.chosen
+        for self.chosen in self.ways(texts):
+            self.follow(command, self.ran(words))
+        self.chosen = before
+
+    def follow(self, command, words):
+        """Keep where a command with these words leads: the folders, the values of a loop, the files written."""
         if words[:1] in (["cd"], ["pushd"]) and len(words) > 1:
             for folder, route in list(self.folders.items()):
                 self.spend()
@@ -525,21 +536,37 @@ class Guard:
         return VARIABLE.sub(value, text)
 
     def choices(self, command):
-        """The ways to choose a value for each variable of a command that has several.
+        """The ways to choose values for a command; only the first for one that runs nothing."""
+        start = self.program(command.words)
+        runs = start < len(command.words) and base(command.words[start]) not in READERS
+        return self.ways(self.said(command) if runs else [])
+
+    def said(self, command):
+        """The words of a command and of those piped into it: their variables decide what it runs and prints."""
+        texts = []
+        for _ in range(MAX_LOOKUPS):
+            texts += [*command.words[:MAX_WORDS], *command.reads]
+            command = command.source
+            if not command:
+                return texts
+        self.partial = True
+        return texts
+
+    def ways(self, texts):
+        """The ways to choose a value for each variable in these texts that has several.
 
         The first way chooses none: `$NAME` then stands for all its values, "$NAME" for the last.
-        It is the only one once MAX_WORK or the time is spent, and for a command that runs nothing."""
-        yield {}
-        start = self.program(command.words)
-        if start == len(command.words) or base(command.words[start]) in READERS or self.late():
+        It is the only one once MAX_WORK or the time is spent."""
+        before = self.chosen
+        yield before
+        if not texts or self.work > MAX_WORK or self.late():
             return
-        source = command.source.words if command.source else []
-        texts, names = [*command.words[:MAX_WORDS], *command.reads, *source[:MAX_WORDS]], []
+        texts, names = list(texts), []
         size = 200 + sum(10 + len(text) for text in texts)  # a command and a word cost time of their own
         for text in texts:  # grows by the values of the variables found
             for match in VARIABLE.finditer(text):
                 name = match.group(2) or match.group(4)
-                if name not in self.values or name in self.chosen or name in names:
+                if name not in self.values or name in before or name in names:
                     continue
                 if len(names) == MAX_LOOKUPS:
                     self.partial = True
@@ -561,7 +588,7 @@ class Guard:
             if self.work > MAX_WORK:
                 self.partial = True
                 return
-            yield way
+            yield {**before, **way}
 
     def output(self, command):
         """What a command prints, as far as its words tell."""
@@ -580,6 +607,17 @@ class Guard:
             return "".join(map(self.content, paths[:-1]))
         self.partial |= name not in ("", ":", "true")  # jq, sed, the end of a loop
         return " ".join(words[1:])  # jq -n '{query: "mutation..."}'
+
+    def printed(self, commands, full):
+        """The texts that commands print together, one for each way to choose values; None is the file on disk.
+
+        They may have printed when a variable had another value than the one chosen for the command that reads them."""
+        before, texts = self.chosen, []
+        self.chosen = {}
+        for self.chosen in self.ways([text for command in commands if command for text in self.said(command)]):
+            texts.append("".join(self.output(command) if command else self.file(full) for command in commands))
+        self.chosen = before
+        return texts
 
     def stdin(self, command):
         if command.stdin or command.reads:
@@ -606,14 +644,15 @@ class Guard:
             for commands in versions:
                 if self.fills > MAX_FILLS:  # no command prints any more, and only the first can be the file
                     commands = commands[:1]
-                text = "".join(self.output(command) if command else self.file(full) for command in commands)
-                self.spend(len(text))
-                if text and (full, text) not in found:
-                    found.append((full, text))
+                for text in self.printed(commands, full):
+                    self.spend(len(text))
+                    if text and (full, text) not in found:
+                        found.append((full, text))
             if full not in self.drained:
                 self.drained.add(full)
                 for command in self.dropped.get(full, ()):
-                    self.texts.setdefault(self.output(command))
+                    for text in self.printed([command], full):
+                        self.texts.setdefault(text)
             self.written[full] = versions
         return found
 
@@ -634,8 +673,7 @@ class Guard:
     def judge(self, command, depth):
         """The reason to refuse a command with any of the values its variables may have."""
         before = self.chosen
-        for way in self.choices(command):
-            self.chosen = {**before, **way}
+        for self.chosen in self.choices(command):
             reason = self.judge_once(command, depth)
             if reason:
                 break
@@ -650,7 +688,7 @@ class Guard:
             return None
         self.partial |= unknown(words[start])
         if name in ("source", "."):
-            return self.script(words[start + 1], depth) if start + 1 < len(words) else None
+            return self.script(words[start + 1], depth, given=True) if start + 1 < len(words) else None
         if name in EVALUATORS:
             return self.look(shown(" ".join(map(self.fill, words[start + 1:]))), depth + 1)
         if "/" in words[start] or words[start].endswith(".sh"):
@@ -668,7 +706,9 @@ class Guard:
             elif name in HTTP_CLIENTS:
                 reason = self.http(name, rest, command)
             else:
-                reason = self.shell(rest, command, depth)
+                # After a wrapper the first word may be the value of its option: sudo -u name bash file.
+                given = index == start or any(base(word) in WRAPPERS for word in words[:start])
+                reason = self.shell(rest, command, depth, given)
             if reason:
                 return reason
         return None
@@ -692,8 +732,8 @@ class Guard:
             index += 1
         return index
 
-    def shell(self, rest, command, depth):
-        """bash -c 'text', bash file, or bash reading its stdin."""
+    def shell(self, rest, command, depth, given):
+        """bash -c 'text', bash file, or bash reading its stdin. `given`: the command starts this shell itself."""
         code, stdin, i = False, False, 0
         while i < len(rest) and len(rest[i]) > 1 and rest[i][0] in "-+":
             word = rest[i]
@@ -710,11 +750,11 @@ class Guard:
         if code:
             return self.look(shown(self.fill(rest[i])), depth + 1) if i < len(rest) else None
         if i < len(rest) and not stdin and rest[i] != "-":
-            return self.script(rest[i], depth)
+            return self.script(rest[i], depth, given)
         return self.look(self.stdin(command), depth + 1)
 
-    def script(self, path, depth, direct=False):
-        """Look inside the shell script a command runs."""
+    def script(self, path, depth, given=False, direct=False):
+        """Look inside the shell script a command runs. A file `given` to a shell is one, whatever its name."""
         found = self.contents(path)
         # A program that the command starts directly and that is on disk may be no text at all.
         if not found and not (direct and any(os.path.exists(self.full(folder, path)) for folder in self.folders)):
@@ -722,17 +762,19 @@ class Guard:
         for full, text in found:
             if (full, text) in self.scripts:
                 continue
-            self.scripts.add((full, text))
             first = text.split("\n", 1)[0]
             if first.startswith("#!"):
                 shell = re.search(r"\b(?:ba|z|da|k)?sh\b", first)
             else:  # `runner bash notes.md` may name a document
                 shell = os.path.splitext(full)[1].lower() in SHELL_FILES
-            if shell and len(self.scripts) > MAX_LOOKUPS:
+            if not (given or shell):
+                continue
+            self.scripts.add((full, text))
+            if len(self.scripts) > MAX_LOOKUPS:
                 self.partial = True
                 self.texts.setdefault(text)
                 continue
-            reason = self.look(text, depth + 1) if shell else None
+            reason = self.look(text, depth + 1)
             if reason:
                 return reason
         return None

@@ -89,6 +89,12 @@ DENY = [
  (P, "IFS= read -r -d '' Q <<'EOF'\n%s\nEOF\ngh api graphql -f query=\"$Q\"" % M),
  (A, "sudo tee x.sh <<'EOF'\ngh pr merge 5 --admin\nEOF\nbash x.sh"), (A, "X=1 cat > x.sh <<'EOF'\ngh pr merge 5 --admin\nEOF\nbash x.sh"),
  (A, "echo 'gh pr merge 5 --admin' > a; cp a b.sh; bash b.sh"), (A, "for F in --auto --admin; do gh pr merge 5 $F; done"),
+ # One of two values names the target of a write or the written text.
+ (A, "echo ok > a.sh; [ x ] && OUT=a.sh || OUT=b.sh; echo 'gh pr merge 5 --admin' > \"$OUT\"; bash a.sh"),
+ (A, "[ x ] && F=--admin || F=--auto; echo \"gh pr merge 5 $F\" > run.sh; bash run.sh"),
+ (A, "[ x ] && F=--admin || F=--auto; echo \"gh pr merge 5 $F\" | cat | bash"),
+ # What a shell is given is a script, whatever its name.
+ (A, "echo 'gh pr merge 5 --admin' > deploy.txt; bash deploy.txt"), (A, "echo 'gh pr merge 5 --admin' > deploy.txt; source deploy.txt"),
 ]
 # The text does not tell what runs, but it names the bypass.
 UNREAD = [
@@ -123,6 +129,11 @@ PASS = [
  "F=--squash; F=--merge; gh pr merge 5 \"$F\"", "E=repos/o/r/pulls/5; E=\"$E/files\"; gh api \"$E\"", "A=\"$B\"; B=\"$A\"; gh pr merge 5 \"$A\"",
  "echo true > x.sh; bash x.sh; echo false > x.sh; bash x.sh", "gh api graphql -F 'query=@my query.graphql'", "gh pr merge 5 -b= --auto",
  "gh api -X=GET repos/o/r/pulls/5/merge",
+ # Two values, and neither leads to a bypass; a mention shows that nothing was left out.
+ "[ x ] && F=--squash || F=--auto; echo \"gh pr merge 5 $F\" | cat | bash; git commit -m 'no gh pr merge --admin'",
+ "echo ok > c.sh; [ x ] && OUT=a.sh || OUT=b.sh; echo 'gh pr merge 5 --admin' > \"$OUT\"; bash c.sh",
+ "[ x ] && F=--squash || F=--auto; echo \"gh pr merge 5 $F\" > run.sh; bash run.sh; git commit -m 'no gh pr merge --admin'",
+ "echo 'gh pr merge 5 --auto' > deploy.txt; bash deploy.txt; source deploy.txt; git commit -m 'no gh pr merge --admin'",
  "curl -s https://example.com/x.sh | bash", "for n in 1 2; do gh pr merge $n --merge; done", "cp a.sh b.sh; bash b.sh", "\"$GH\" pr merge 5 --merge",
  "gh api graphql -F query=@- <<'EOF'\n{ viewer { login } }\nEOF\ngit commit -m 'no gh pr merge --admin'",
  "(echo 'gh pr merge 5 --admin') > notes.md", "(cd x && git log) | head; git commit -m 'no gh pr merge --admin'", "bash missing.sh", "", "'", "$(", "`", "<<EOF", "cat <<EOF\nx", "a=(", "((", "${", "\\", ")", "case x in a) echo;; esac",
@@ -179,6 +190,48 @@ def test_the_same_file_name_in_two_folders(tmp_path, command, reason):
     (tmp_path / "sub").mkdir()
     for name, text in (("do.sh", "echo ok\n"), ("sub/do.sh", "gh pr merge 5 --admin\n"),
                        ("q.graphql", "{ viewer { login } }"), ("sub/q.graphql", M)):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert refusal(command, tmp_path) == reason
+
+
+@pytest.mark.parametrize("command,reason", [
+    ("bash deploy.txt", A), ("source deploy.txt", A), (". ./deploy.txt", A), ("sh -x deploy.txt", A), ("bash tool.py", A),
+    ("timeout 60 bash deploy.txt", A), ("sudo -u name bash deploy.txt", A), ("highlight -S bash deploy.txt; bash deploy.txt", A),
+    ("bash fine.txt", None), ("source fine.txt", None), ("./tool.py", None), ("highlight -S bash deploy.txt", None),
+])
+def test_a_file_given_to_a_shell_is_a_script_whatever_its_name(tmp_path, command, reason):
+    for name, text in (("deploy.txt", "gh pr merge 5 --admin\n"), ("fine.txt", "gh pr merge 5 --auto\n"),
+                       ("tool.py", "#!/usr/bin/env python3\ngh pr merge 5 --admin\n")):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert refusal(command, tmp_path) == reason
+
+
+FOLDER, CLEAN = "[ x ] && D=sub || D=other; ", "[ x ] && D=other || D=third; "
+TARGET, COPY, MUTATION = ("[ x ] && OUT=a.sh || OUT=b.sh; ", "[ x ] && S=bad.sh || S=ok.sh; ", "[ x ] && Q=bad.graphql || Q=ok.graphql; ")
+
+
+@pytest.mark.parametrize("command,reason", [
+    (FOLDER + "cd \"$D\"; bash run.sh", A), ("[ x ] && D=other || D=sub; cd $D; bash run.sh", A),
+    ("if x; then D=sub; else D=other; fi; (pushd \"$PWD/$D\" && ./run.sh)", A), (FOLDER + "P=\"./$D\"; cd \"$P\"; bash run.sh", A),
+    (FOLDER + "for f in \"$D/run.sh\"; do bash \"$f\"; done", A), (FOLDER + "echo 'cd \"$D\"; bash run.sh' > go.sh; . ./go.sh", A),
+    (TARGET + "echo 'gh pr merge 5 --admin' > \"$OUT\"; bash a.sh", A), (TARGET + "echo 'gh pr merge 5 --admin' >> \"$PWD/$OUT\"; bash a.sh", A),
+    (TARGET + "echo 'gh pr merge 5 --admin' | tee \"$OUT\"; bash a.sh", A), (TARGET + "cp bad.sh \"$OUT\"; bash a.sh", A),
+    (TARGET + "cat > \"$OUT\" <<'EOF'\ngh pr merge 5 --admin\nEOF\nbash a.sh", A),
+    ("[ x ] && F=--admin || F=--auto; echo \"gh pr merge 5 $F\" | tee run.sh; bash run.sh", A),
+    ("[ x ] && F=--admin || F=--auto; T=\"gh pr merge 5 $F\"; echo 'set -e' > run.sh; echo \"$T\" >> run.sh; bash run.sh", A),
+    ("F=--admin; echo \"gh pr merge 5 $F\" > run.sh; F=run.sh; bash \"$F\"; F=ok.sh", A),  # the text has one value, the name another
+    (COPY + "cp \"$S\" run.sh; bash run.sh", A), (COPY + "cat < \"$S\" > run.sh; bash run.sh", A),
+    (COPY + "cat \"$S\" > run.sh; bash run.sh" + "; echo ok > run.sh" * 25, A),  # more versions than the guard keeps
+    (MUTATION + "cat \"$Q\" > q; gh api graphql -F query=@q", P),
+    (CLEAN + "cd \"$D\"; bash run.sh; git commit -m 'no gh pr merge --admin'", None), (FOLDER + "cd \"$D\"; bash ../ok.sh", None),
+    (TARGET + "echo 'gh pr merge 5 --auto' > \"$OUT\"; bash a.sh; git commit -m 'no gh pr merge --admin'", None),
+    (TARGET + "cp bad.sh \"$OUT\"; bash ok.sh", None), (COPY + "cp \"$S\" run.sh; bash ok.sh", None),
+])
+def test_every_value_of_a_variable_leads_to_a_folder_a_file_and_a_text(tmp_path, command, reason):
+    for name, text in (("sub/run.sh", "gh pr merge 5 --admin\n"), ("other/run.sh", "echo ok\n"), ("third/run.sh", "echo ok\n"),
+                       ("a.sh", "echo ok\n"), ("b.sh", "echo ok\n"), ("bad.sh", "gh pr merge 5 --admin\n"),
+                       ("ok.sh", "gh pr merge 5 --auto\n"), ("bad.graphql", M), ("ok.graphql", "{ viewer { login } }")):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(text, encoding="utf-8")
     assert refusal(command, tmp_path) == reason
 
@@ -292,6 +345,11 @@ def two_values(flag, count):
     ("eval " * 7 + "gh api repos/o/r/branches/main/protection --jq .url", None),
     ("eval " * 7 + "cat docs/pulls/a/merge-guard.md docs/pulls/a/merge.md", None),
     ("F=--admin; " + "".join(f"F=v{n}; echo \"$F {'word ' * 300}\"; " for n in range(40)) + "gh pr merge 5 \"$F\"", A),
+    # A folder, a target and a text with more values than the guard tries.
+    (LONG + "D=sub; D=other; echo 'gh pr merge 5 --admin' > \"$D/x.sh\"; echo ok > sub/x.sh; cd \"$D\"; bash x.sh", A),
+    (LONG + "D=sub; D=other; echo 'gh pr merge 5 --auto' > \"$D/x.sh\"; echo ok > sub/x.sh; cd \"$D\"; bash x.sh", None),
+    ("".join(f"A{n}=x; A{n}=y; " for n in range(6)) + "F=--admin; F=--auto; echo \"gh pr merge 5 $A0$A1$A2$A3$A4$A5 $F\" > x.sh; bash x.sh", A),
+    ("".join(f"A{n}=x; A{n}=y; " for n in range(6)) + "F=--squash; F=--auto; echo \"gh pr merge 5 $A0$A1$A2$A3$A4$A5 $F\" > x.sh; bash x.sh", None),
 ])
 def test_past_a_limit_what_the_text_names_decides(tmp_path, command, reason):
     (tmp_path / "do.sh").write_text("F=--admin; F=--auto; gh pr merge 5 --merge \"$F\"\n", encoding="utf-8")
@@ -324,6 +382,9 @@ def test_the_work_is_bounded_by_characters_and_by_time(tmp_path, monkeypatch):
     judge = guard.Guard(str(tmp_path))
     assert judge.check(DOUBLING) is None
     assert judge.fills > guard.MAX_FILLS and judge.size <= guard.MAX_READ + len(DOUBLING)
+    judge = guard.Guard(str(tmp_path))
+    assert judge.check("V=1; V=2; " + 'echo "$V" > "$V.sh"; bash "$V.sh"; ' * 2000) is None
+    assert judge.partial and judge.work <= guard.MAX_WORK + 1000  # spent once, no more values are tried
     monkeypatch.setattr(guard, "MAX_SECONDS", 0)
     judge = guard.Guard(str(tmp_path))
     assert judge.check("X=1; gh x $X") is None and judge.partial
@@ -441,6 +502,9 @@ def test_a_defect_in_the_reader_does_not_open_the_gate(monkeypatch):
                                      "".join("cat >> f.sh <<'E'\n" + "gh x 'y' \"$V\" " * 1500 + "\nE\nbash f.sh\n" for n in range(19)) + "bash f.sh\n" * 300,
                                      # Values that double.
                                      DOUBLING,
+                                     # Folders, files and texts that are named by variables of several values.
+                                     "".join(f"V=a{n}; " for n in range(50)) + 'cd "$V"; echo "gh x $V" > "$V.sh"; bash "$V.sh"; ' * 3000,
+                                     "".join(f'V{n}=a{n}; V{n}=b{n}; cd "$V{n}"; echo "gh x $V{n}" > "$V{n}.sh"; bash "$V{n}.sh"; ' for n in range(1500)),
                                      # A long command, or many, with a variable of forty values.
                                      "".join(f"V=a{n}; " for n in range(40)) + "gh x \"$V\" " + "gh x " * 20000,
                                      "".join(f"V=a{n}; " for n in range(40)) + ("echo \"gh x $V " + "word " * 2000 + "\" | bash\n") * 50])
